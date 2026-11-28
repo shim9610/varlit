@@ -82,7 +82,7 @@
 //! reader.points_decoded_into(&mut points)?; // decodes into a Vec you own
 //! assert_eq!(points, vec![Point { x: 1, y: 2 }]);
 //! let mut user = User::empty(); // reads decode into a value you own
-//! assert!(reader.users()?.get(&7, &mut user)?);
+//! assert!(reader.users_by_key()?.get(&7, &mut user)?);
 //! assert_eq!(user.name, "Ada");
 //! # std::fs::remove_dir_all(&dir).unwrap();
 //! # Ok(())

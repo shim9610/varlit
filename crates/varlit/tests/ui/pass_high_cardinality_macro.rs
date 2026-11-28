@@ -21,8 +21,8 @@ varlit_format! {
 
 fn stream_reader_api(reader: &HighCardinalityFormatStreamReader) -> varlit::Result<()> {
     let _events = reader.events()?;
-    let _accounts = reader.accounts()?;
-    let _frames = reader.frames()?;
+    let _accounts = reader.accounts_cursor()?;
+    let _frames = reader.frames_cursor()?;
     let _state = reader.resident_state();
     Ok(())
 }

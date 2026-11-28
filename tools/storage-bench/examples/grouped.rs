@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Independent reader while the writer remains open; no live-file mmap.
     let reader = PackedCapture::open_reader(&path)?;
     let mut block = ItemBlock::empty();
-    if !reader.item_blocks()?.get(&7, &mut block)? {
+    if !reader.item_blocks_by_key()?.get(&7, &mut block)? {
         return Err("missing group".into());
     }
     if block.data.len() != 512 * 8 {

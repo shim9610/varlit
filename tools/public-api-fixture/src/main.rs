@@ -461,14 +461,14 @@ fn check_format_roundtrip(dir: &std::path::Path) {
     let mut sample_out = vec![Sample::empty(); 2];
     let mut payload = Vec::new();
     let mut page = reader
-        .samples(&mut payload, &mut sample_out)
+        .samples_page(&mut payload, &mut sample_out)
         .expect("fixed collection");
     loop {
         samples.extend_from_slice(&sample_out[..page.filled]);
         match page.next {
             Some(next) => {
                 page = reader
-                    .samples_from(next, &mut payload, &mut sample_out)
+                    .samples_page_from(next, &mut payload, &mut sample_out)
                     .expect("read fixed blocks")
             }
             None => break,
@@ -477,7 +477,7 @@ fn check_format_roundtrip(dir: &std::path::Path) {
     assert_eq!(samples, vec![sample]);
     // A keyed variable block reads back through `KeyedBlockVec`, so both the
     // keyed lookup and the underlying block view are exercised.
-    let keyed = reader.records().expect("variable collection");
+    let keyed = reader.records_by_key().expect("variable collection");
     let mut record_out = Record::empty();
     assert!(
         keyed
@@ -531,7 +531,7 @@ varlit_format! {
 /// Reads every `ScalableItem` the stream reader's snapshot holds, returning the
 /// values in append order.
 fn scalable_values(reader: &ScalableFixtureStreamReader) -> Vec<u64> {
-    let mut items = reader.scalable_items().unwrap();
+    let mut items = reader.scalable_items_cursor().unwrap();
     let mut item = ScalableItem::empty();
     let mut values = Vec::new();
     while items.next_into(&mut item).unwrap() {

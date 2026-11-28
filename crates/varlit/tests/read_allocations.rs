@@ -505,7 +505,7 @@ fn settled_stream_reads_allocate_nothing() -> varlit::Result<()> {
         w.sync()?;
     }
     let stream = Plain::open_stream_reader(&path, StreamOptions::default())?;
-    let mut cursor = stream.blobs()?;
+    let mut cursor = stream.blobs_cursor()?;
     // A cursor is single-pass: settle on the first record, count the second.
     assert!(cursor.next_into(&mut out)?);
     assert!(cursor.next_into(&mut out)?);

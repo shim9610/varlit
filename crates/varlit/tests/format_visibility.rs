@@ -107,7 +107,7 @@ use varlit::VarlitEmpty as _;
 fn latest_name<R: ScopedRead>(reader: &R, key: u64) -> varlit::Result<Option<String>> {
     let mut user = ScopedUser::empty();
     Ok(reader
-        .scoped_users()?
+        .scoped_users_by_key()?
         .get(&key, &mut user)?
         .then_some(user.name))
 }

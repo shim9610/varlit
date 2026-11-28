@@ -25,6 +25,11 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Breaking: generated plural accessors name their shape:
+  `<plural>_page` / `<plural>_page_from` (paged reads of a block without a
+  key), `<plural>_by_key` (keyed `KeyedBlockVec`) and `<plural>_cursor`
+  (stream reader). The delete, remove and clear verbs are documented side by
+  side in the API reference.
 - Breaking: keyed reads no longer take a scratch buffer:
   `get_<block>(&key, &mut out)` and `range_<block>(range, &mut out, visit)`
   (and `get_keyed` / `range_keyed`) read through a buffer the handle reserves

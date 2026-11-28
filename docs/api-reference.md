@@ -157,11 +157,28 @@ Generated typed methods depend on block names:
 
 | Declaration | Writer method | Reader method |
 | --- | --- | --- |
-| `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points(&mut payload, &mut out) -> Page`, `points_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
-| `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users() -> KeyedBlockVec<K, User>` |
+| `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points_page(&mut payload, &mut out) -> Page`, `points_page_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
+| `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
 | `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
-| `matrix Cell` | `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
+| `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
 | `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux(offset, len) -> Vec<u8>`, `thumbnail_aux_len()` |
+
+A stream reader names its walk `<plural>_cursor()`. The plural accessors
+carry the shape they return in their name: `_page` fills a page you own,
+`_by_key` returns the newest record per key, `_cursor` walks one record at a
+time.
+
+The verbs that take a record away differ on purpose, because the storage
+does:
+
+| Verb | Storage | What it does | What a reader of an older generation sees |
+| --- | --- | --- | --- |
+| `delete_<block>(&key)` | the append log (keyed blocks without `keyed_storage`) | appends a tombstone; the old records stay in the file | the history up to its generation, tombstone included once it reaches it |
+| `remove_<block>(&key)` | `keyed_storage: in_place` | frees the record's space for reuse; no tombstone is written | its own snapshot, until it follows past the change |
+| `clear_<cell>(key)` | matrix | resets the cell to unwritten in the next generation | the cell as its generation holds it |
+
+`replace_<block>(index, &value)` rewrites one record of the log, and
+`put_<block>` / `put_<cell>` store the one current value of a key or cell.
 
 ## FormatSpec
 
@@ -457,7 +474,7 @@ and keep it across a loop:
 
 ```rust
 // A stream reader's plural accessor returns a cursor.
-let mut cursor = stream_reader.frames()?;
+let mut cursor = stream_reader.frames_cursor()?;
 let mut frame = Frame::empty();
 while cursor.next_into(&mut frame)? {
     consume(&frame); // borrow it; the next step decodes over it
@@ -548,9 +565,9 @@ The generated per-block accessors follow the block kind:
 
 | block | generated accessor |
 | --- | --- |
-| not keyed, resident handle | `<plural>(&mut payload, &mut out) -> Result<Page>` and `<plural>_from(cursor, &mut payload, &mut out)` |
-| keyed, resident handle | `<plural>() -> Result<KeyedBlockVec<K, T>>` (unchanged) |
-| stream reader | `<plural>() -> Result<StreamingBlocks<T>>` (unchanged) |
+| not keyed, resident handle | `<plural>_page(&mut payload, &mut out) -> Result<Page>` and `<plural>_page_from(cursor, &mut payload, &mut out)` |
+| keyed, resident handle | `<plural>_by_key() -> Result<KeyedBlockVec<K, T>>` |
+| stream reader | `<plural>_cursor() -> Result<StreamingBlocks<T>>` |
 
 A `BlockVec<T>` (`get`, `cursor`) is still available through
 `with_directory(&dir)?.blocks::<T>()`; `decode_blocks_into` collects every

@@ -202,7 +202,7 @@ Typed reads reverse the process:
 flowchart TD
     A["open_reader(path)"] --> B["read header and validate spec"]
     B --> C["build the record directory"]
-    C --> D["reader.users()?"]
+    C --> D["reader.users_by_key()?"]
     D --> E["select records by block id"]
     E --> F["read payload bytes on demand"]
     F --> G["decompress if needed"]
@@ -314,7 +314,7 @@ A block declared with `key = [id]` or `key = [a, b]` gets keyed collection
 helpers.
 
 ```rust
-let users = reader.users()?;
+let users = reader.users_by_key()?;
 let mut user = User::empty();
 let found = users.get(&7, &mut user)?;
 ```

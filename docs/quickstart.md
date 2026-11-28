@@ -42,7 +42,7 @@ fn main() -> varlit::Result<()> {
 
     let reader = Capture::open_stream_reader(path, StreamOptions::default())?;
     let mut samples_read = 0;
-    let mut cursor = reader.frames()?;
+    let mut cursor = reader.frames_cursor()?;
     let mut frame = Frame::empty(); // decoded into, reused for every record
     let mut block = 0u64;
     while cursor.next_into(&mut frame)? {

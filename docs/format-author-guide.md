@@ -1057,13 +1057,13 @@ let reader = AppFormat::open_reader("data.varlit")?;
 // Unkeyed blocks are read a page at a time into caller buffers.
 let mut payload = Vec::new();
 let mut page_buf: [Point; 64] = std::array::from_fn(|_| Point::empty());
-let mut page = reader.points(&mut payload, &mut page_buf)?;
+let mut page = reader.points_page(&mut payload, &mut page_buf)?;
 loop {
     for point in &page_buf[..page.filled] { /* use point */ }
     let Some(next) = page.next else { break };
-    page = reader.points_from(next, &mut payload, &mut page_buf)?;
+    page = reader.points_page_from(next, &mut payload, &mut page_buf)?;
 }
-let users = reader.users()?; // keyed: KeyedBlockVec, latest put per key
+let users = reader.users_by_key()?; // keyed: KeyedBlockVec, latest put per key
 ```
 
 Readers are snapshot-on-open and move forward with `follow()`. Writers are

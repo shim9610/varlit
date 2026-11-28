@@ -67,7 +67,7 @@ fn main() -> varlit::Result<()> {
 
     // A reader in another thread or process sees what was synced.
     let mut reader = Capture::open_stream_reader(path, StreamOptions::default())?;
-    let mut frames = reader.frames()?;
+    let mut frames = reader.frames_cursor()?;
     let mut out = Frame::empty(); // decoded into, reused for every record
     let mut seen = 0;
     while frames.next_into(&mut out)? {

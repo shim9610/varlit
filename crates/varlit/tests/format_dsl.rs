@@ -283,11 +283,11 @@ fn format_first_dsl_generates_typed_api_and_offset_chains() -> varlit::Result<()
     );
 
     let reader = DslFormat::open_reader(&path)?;
-    let points = crate::pages::all_generated!(reader, points, points_from)?;
+    let points = crate::pages::all_generated!(reader, points_page, points_page_from)?;
     assert_eq!(points.len(), 2);
     assert_eq!(filled(|o| points.get(1, o))?.unwrap(), Point { x: 3, y: 4 });
 
-    let users = reader.users()?;
+    let users = reader.users_by_key()?;
     assert_eq!(users.len(), 1);
     assert_eq!(
         filled(|o| users.get(&7, o))?.unwrap(),
@@ -340,7 +340,8 @@ fn explicit_transaction_marker_controls_reader_visibility() -> varlit::Result<()
 
     let reader = ExplicitCommitFormat::open_reader(&path)?;
     assert!(
-        crate::pages::all_generated!(reader, explicit_points, explicit_points_from)?.is_empty()
+        crate::pages::all_generated!(reader, explicit_points_page, explicit_points_page_from)?
+            .is_empty()
     );
 
     writer.commit()?;
@@ -348,7 +349,8 @@ fn explicit_transaction_marker_controls_reader_visibility() -> varlit::Result<()
     drop(writer);
 
     let reader = ExplicitCommitFormat::open_reader(&path)?;
-    let points = crate::pages::all_generated!(reader, explicit_points, explicit_points_from)?;
+    let points =
+        crate::pages::all_generated!(reader, explicit_points_page, explicit_points_page_from)?;
     assert_eq!(points.len(), 1);
     assert_eq!(
         filled(|o| points.get(0, o))?.unwrap(),
@@ -371,7 +373,8 @@ fn durable_commit_marks_visible_records() -> varlit::Result<()> {
     drop(writer);
 
     let reader = ExplicitCommitFormat::open_reader(&path)?;
-    let points = crate::pages::all_generated!(reader, explicit_points, explicit_points_from)?;
+    let points =
+        crate::pages::all_generated!(reader, explicit_points_page, explicit_points_page_from)?;
     assert_eq!(points.len(), 1);
     assert_eq!(
         filled(|o| points.get(0, o))?.unwrap(),
@@ -441,14 +444,14 @@ fn typed_replacement_translates_keyed_tails_after_resize() -> varlit::Result<()>
     assert_eq!(
         filled(|o| crate::pages::all_generated!(
             reader,
-            replacement_points,
-            replacement_points_from
+            replacement_points_page,
+            replacement_points_page_from
         )?
         .get(0, o))?,
         Some(ReplacementPoint { value: 2 }),
     );
     assert_eq!(
-        filled(|o| reader.replacement_users()?.get(&1, o))?,
+        filled(|o| reader.replacement_users_by_key()?.get(&1, o))?,
         Some(ReplacementUser {
             id: 1,
             name: "a much longer replacement value".to_string(),
@@ -480,7 +483,8 @@ fn transaction_writer_open_truncates_uncommitted_tail() -> varlit::Result<()> {
     }
 
     let reader = ExplicitCommitFormat::open_reader(&path)?;
-    let points = crate::pages::all_generated!(reader, explicit_points, explicit_points_from)?;
+    let points =
+        crate::pages::all_generated!(reader, explicit_points_page, explicit_points_page_from)?;
     assert_eq!(points.len(), 1);
     assert_eq!(
         filled(|o| points.get(0, o))?.unwrap(),
@@ -512,7 +516,10 @@ fn crc32_covers_varlit3_record_footer() -> varlit::Result<()> {
     // And under the default the damage is still caught -- on the read.
     let reader = CrcFooterFormat::open_reader(&path)?;
     assert!(matches!(
-        filled(|o| crate::pages::all_generated!(reader, crc_points, crc_points_from)?.get(1, o)),
+        filled(
+            |o| crate::pages::all_generated!(reader, crc_points_page, crc_points_page_from)?
+                .get(1, o)
+        ),
         Err(Error::ChecksumMismatch { .. })
     ));
     drop(reader);
@@ -535,7 +542,8 @@ fn transaction_marker_crc_tail_after_latest_marker_is_ignored() -> varlit::Resul
 
     tamper_byte(&path, tail.payload_offset)?;
     let reader = CrcTxnFormat::open_reader(&path)?;
-    let points = crate::pages::all_generated!(reader, crc_txn_points, crc_txn_points_from)?;
+    let points =
+        crate::pages::all_generated!(reader, crc_txn_points_page, crc_txn_points_page_from)?;
     assert_eq!(points.len(), 1);
     assert_eq!(
         filled(|o| points.get(0, o))?.unwrap(),
@@ -565,17 +573,19 @@ fn crc_transaction_fixed_cow_preserves_old_snapshot_and_footer_chain() -> varlit
     }
 
     assert_eq!(
-        filled(
-            |o| crate::pages::all_generated!(old_reader, crc_txn_points, crc_txn_points_from)?
-                .get(0, o)
-        )?,
+        filled(|o| crate::pages::all_generated!(
+            old_reader,
+            crc_txn_points_page,
+            crc_txn_points_page_from
+        )?
+        .get(0, o))?,
         Some(CrcTxnPoint { value: 1 })
     );
     assert_eq!(
         filled(|o| crate::pages::all_generated!(
             CrcTxnFormat::open_reader(&path)?,
-            crc_txn_points,
-            crc_txn_points_from
+            crc_txn_points_page,
+            crc_txn_points_page_from
         )?
         .get(0, o))?,
         Some(CrcTxnPoint { value: 2 })
@@ -604,10 +614,12 @@ fn transaction_marker_crc_corruption_before_marker_is_fatal() -> varlit::Result<
     ));
     let reader = CrcTxnFormat::open_reader(&path)?;
     assert!(matches!(
-        filled(
-            |o| crate::pages::all_generated!(reader, crc_txn_points, crc_txn_points_from)?
-                .get(0, o)
-        ),
+        filled(|o| crate::pages::all_generated!(
+            reader,
+            crc_txn_points_page,
+            crc_txn_points_page_from
+        )?
+        .get(0, o)),
         Err(Error::ChecksumMismatch { .. })
     ));
     drop(reader);
@@ -641,7 +653,8 @@ fn crc32_with_header_detects_header_tampering() -> varlit::Result<()> {
     // valid.
     let reader = CrcHeaderFormat::open_reader(&path)?;
     let observed = filled(|o| {
-        crate::pages::all_generated!(reader, crc_header_points, crc_header_points_from)?.get(0, o)
+        crate::pages::all_generated!(reader, crc_header_points_page, crc_header_points_page_from)?
+            .get(0, o)
     });
     assert!(
         !matches!(observed, Ok(Some(_))),

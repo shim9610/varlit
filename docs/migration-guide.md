@@ -72,8 +72,8 @@ for record in reader.frames()? { let record = record?; use_it(&record); }
 // after
 use varlit::VarlitEmpty;
 let mut frame = Frame::empty();
-if !reader.frames()?.get(&key, &mut frame)? { return Err(Missing); }
-let mut cursor = reader.frames()?;
+if !reader.frames_by_key()?.get(&key, &mut frame)? { return Err(Missing); }
+let mut cursor = stream_reader.frames_cursor()?;
 let mut record = Frame::empty();
 while cursor.next_into(&mut record)? { use_it(&record); }
 ```

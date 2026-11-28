@@ -2242,9 +2242,9 @@ pub(super) fn high_cardinality_api_tokens(
 
     let stream_reader_methods = append_blocks.iter().map(|block| {
         let ty = &block.name;
-        let plural = plural_method_ident(ty);
+        let cursor = format_ident!("{}_cursor", plural_method_ident(ty));
         quote! {
-            pub fn #plural(
+            pub fn #cursor(
                 &self,
             ) -> ::varlit::__core::Result<::varlit::__core::StreamingBlocks<#ty>> {
                 self.inner.blocks::<#ty>()
@@ -3367,7 +3367,10 @@ pub(super) fn reader_block_methods(
     target: ReaderMethodTarget,
 ) -> Vec<TokenStream2> {
     let ty = &block.name;
-    let plural = plural_method_ident(ty);
+    // One name per shape: `_page` fills a caller page, `_by_key` returns the
+    // keyed map, and a stream reader's `_cursor` walks one record at a time.
+    let page = format_ident!("{}_page", plural_method_ident(ty));
+    let by_key = format_ident!("{}_by_key", plural_method_ident(ty));
     let entries_into = format_ident!("{}_entries_into", plural_method_ident(ty));
     let decoded_into = format_ident!("{}_decoded_into", plural_method_ident(ty));
     let plural_into = format_ident!("{}_into", plural_method_ident(ty));
@@ -3381,10 +3384,10 @@ pub(super) fn reader_block_methods(
     let mut methods: Vec<(TokenStream2, TokenStream2)> = Vec::new();
 
     if block.key_fields.is_empty() {
-        let plural_from = quote::format_ident!("{}_from", plural);
+        let page_from = quote::format_ident!("{}_from", page);
         methods.push((
             quote! {
-                #vis fn #plural(
+                #vis fn #page(
                     &self,
                     payload: &mut ::std::vec::Vec<u8>,
                     out: &mut [#ty],
@@ -3394,7 +3397,7 @@ pub(super) fn reader_block_methods(
         ));
         methods.push((
             quote! {
-                #vis fn #plural_from(
+                #vis fn #page_from(
                     &self,
                     from: ::varlit::__core::PageCursor,
                     payload: &mut ::std::vec::Vec<u8>,
@@ -3424,7 +3427,7 @@ pub(super) fn reader_block_methods(
     } else {
         methods.push((
             quote! {
-                #vis fn #plural(
+                #vis fn #by_key(
                     &self,
                 ) -> ::varlit::__core::Result<
                     ::varlit::__core::KeyedBlockVec<

@@ -131,7 +131,8 @@ fn tdms_data_model_reader_writer_can_be_built_on_public_api() -> varlit::Result<
 
     let reader = TdmsModelFormat::open_reader(&path)?;
 
-    let segments = crate::pages::all_generated!(reader, tdms_segments, tdms_segments_from)?;
+    let segments =
+        crate::pages::all_generated!(reader, tdms_segments_page, tdms_segments_page_from)?;
     assert_eq!(segments.len(), 2);
     assert_eq!(
         get_at(&segments, 0)?,
@@ -152,7 +153,7 @@ fn tdms_data_model_reader_writer_can_be_built_on_public_api() -> varlit::Result<
         })
     );
 
-    let objects = reader.tdms_objects()?;
+    let objects = reader.tdms_objects_by_key()?;
     assert_eq!(objects.len(), 3);
     assert_eq!(
         get_keyed(&objects, &s("/"))?.unwrap().kind,
@@ -177,7 +178,7 @@ fn tdms_data_model_reader_writer_can_be_built_on_public_api() -> varlit::Result<
         })
     );
 
-    let properties = reader.tdms_properties()?;
+    let properties = reader.tdms_properties_by_key()?;
     assert_eq!(properties.len(), 6);
     assert_eq!(
         get_keyed(&properties, &(s("/"), s("title")))?
@@ -221,7 +222,7 @@ fn tdms_data_model_reader_writer_can_be_built_on_public_api() -> varlit::Result<
         10
     );
 
-    let chunks = reader.tdms_channel_chunks()?;
+    let chunks = reader.tdms_channel_chunks_by_key()?;
     assert_eq!(chunks.len(), 2);
     let mut samples = Vec::new();
     let mut expected_start = 0;
