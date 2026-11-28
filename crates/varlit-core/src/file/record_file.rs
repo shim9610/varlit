@@ -443,6 +443,7 @@ impl RecordFile {
     pub(super) fn overwrite_indexed_record(
         &mut self,
         write: RecordOverwrite,
+        sequence: u64,
         header_bytes: &[u8],
         payload: &[u8],
     ) -> Result<()> {
@@ -451,9 +452,6 @@ impl RecordFile {
         // high-water mark, so each is raised to the new one first: a crash
         // between the two leaves a mark above every sequence in the file,
         // which only skips sequences, never one below a record that has it.
-        let sequence = crate::native_layout::read_native_record_header(&mut &header_bytes[..], 0)?
-            .fields
-            .sequence;
         self.file
             .raise_summary_sequences_from(write.record_offset(), sequence)?;
         self.file
