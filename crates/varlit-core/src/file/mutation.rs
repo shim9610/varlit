@@ -873,9 +873,9 @@ impl VarlitFile {
             // differs.
             self.snapshot.copy_physical_to(temp_file.raw_mut())?;
             temp_file.set_layout(self.file.anchor_layout());
-            // The copied anchors' summaries from the patched record on no
-            // longer describe the file: its sequence changes.
-            temp_file.clear_summaries_from(record_offset)?;
+            // The patched record takes a new sequence, which the copied
+            // anchors' summaries past it must count in their high-water mark.
+            temp_file.raise_summary_sequences_from(record_offset, sequence)?;
             temp_file.overwrite_at(record_offset, &header_bytes)?;
             temp_file.overwrite_at(payload_offset, &payload)?;
             if let Some((offset, cold)) = cold_tails.as_ref() {
@@ -1066,9 +1066,12 @@ impl VarlitFile {
         // file whose header table outlives the invariant it was derived under.
         // See `header_tails_invalidation`.
         self.retire_header_tails_in_place()?;
-        let write_result =
-            self.ensure_write()?
-                .overwrite_record_bytes_in_place(target, &header_bytes, &payload);
+        let write_result = self.ensure_write()?.overwrite_record_bytes_in_place(
+            target,
+            sequence,
+            &header_bytes,
+            &payload,
+        );
         if let Err(error) = write_result {
             self.poison.poison();
             return Err(error);

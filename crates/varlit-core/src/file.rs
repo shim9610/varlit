@@ -1258,6 +1258,7 @@ impl FileMutationPermit<'_> {
     fn overwrite_record_bytes_in_place(
         &mut self,
         target: ReplacementTarget,
+        sequence: u64,
         header_bytes: &[u8],
         payload: &[u8],
     ) -> Result<()> {
@@ -1269,7 +1270,7 @@ impl FileMutationPermit<'_> {
         let write = RecordOverwrite::prepare(target, &mut writer.keyed_tails)?;
         writer
             .file
-            .overwrite_indexed_record(write, header_bytes, payload)
+            .overwrite_indexed_record(write, sequence, header_bytes, payload)
     }
     /// Appends the user record encoded at `buffer[room..]`; see
     /// [`prepare_user_record_payload_in_room`] for what the room is for.

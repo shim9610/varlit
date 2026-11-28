@@ -25,6 +25,14 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Changed: the default native open starts from an anchor in more cases
+  instead of walking the whole file. It now searches every anchor from the
+  newest back (past damaged summaries, and past an uncommitted tail in a
+  marker format, framing that tail about twice). An in-place `replace_*`
+  raises later anchors' sequence high-water mark instead of clearing their
+  summaries. A writer opened with `open_lazy*` learns the record count at
+  open, so its anchors carry summaries too. See
+  [the design](docs/design/open-without-full-scan.md).
 - Breaking: generated plural accessors name their shape:
   `<plural>_page` / `<plural>_page_from` (paged reads of a block without a
   key), `<plural>_by_key` (keyed `KeyedBlockVec`) and `<plural>_cursor`

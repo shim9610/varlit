@@ -409,7 +409,7 @@ fn a_rewritten_generation_still_opens_at_its_newest_anchor() -> varlit::Result<(
 }
 
 #[test]
-fn an_in_place_replacement_withdraws_the_summaries_after_it() -> varlit::Result<()> {
+fn an_in_place_replacement_keeps_the_summaries_after_it_current() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("withdraw.varlit");
     write(&path, 2_000)?;
@@ -425,6 +425,17 @@ fn an_in_place_replacement_withdraws_the_summaries_after_it() -> varlit::Result<
             },
         )?;
         file.flush()?;
+    }
+    // The later summaries count the replaced record's new sequence instead of
+    // being withdrawn, so the open still starts at the newest anchor.
+    #[cfg(feature = "__test-fault-injection")]
+    {
+        let reader_frames = framed_by(|| VarlitFile::open_readonly(spec(), &path).map(drop))?;
+        let writer_frames = framed_by(|| spec().open(&path).map(drop))?;
+        assert!(
+            reader_frames < 600 && writer_frames < 600,
+            "an open after an in-place replacement framed {reader_frames} / {writer_frames} records"
+        );
     }
     // Reopen and append: the next sequence must be past the replaced one.
     {
@@ -830,5 +841,88 @@ fn mapped_matrix_cells_split_by_an_anchor_read_like_owned_ones() -> varlit::Resu
             );
         }
     }
+    Ok(())
+}
+
+/// An uncommitted tail longer than several anchor spacings: the newest
+/// anchors have no commit marker after them, so the open steps back to one
+/// that does instead of walking the whole file.
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn an_open_steps_back_past_an_uncommitted_tail() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("long-tail.varlit");
+    write(&path, 3_000)?;
+    let tail = 2_000u64;
+    {
+        let mut file = spec().open(&path)?;
+        // About 16 bytes of payload each: well over four 8 KiB spacings,
+        // never flushed, so no commit marker follows them.
+        for i in 0..tail {
+            file.push(&Tick {
+                value: 50_000 + i,
+                other: 0,
+            })?;
+        }
+    }
+    let frames = framed_by(|| VarlitFile::open_readonly(spec(), &path).map(drop))?;
+    // The tail is framed twice (once to find no marker in it, once from the
+    // anchor before it), which is still well short of the 8,000 records a
+    // full walk frames.
+    assert!(
+        frames < 2 * tail + 600,
+        "an open past an uncommitted tail of {tail} records framed {frames}"
+    );
+    let file = VarlitFile::open_readonly(spec(), &path)?;
+    check_all(&file, 3_000)?;
+    Ok(())
+}
+
+/// A writer opened from its open digest learns the record count at open, so
+/// the anchors it writes carry summaries and the next default open still
+/// starts from the newest one.
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn anchors_a_lazy_writer_writes_carry_summaries() -> varlit::Result<()> {
+    let digest_spec = spec().with_index_policy(spec().index_policy.with_open_digest_on_flush(true));
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("lazy-writer.varlit");
+    {
+        let mut file = digest_spec.create(&path)?;
+        for i in 0..3_000u64 {
+            file.push(&Tick {
+                value: i,
+                other: !i,
+            })?;
+        }
+        file.flush()?;
+    }
+    {
+        let mut file = VarlitFile::open_lazy(digest_spec, &path)?;
+        for i in 3_000..6_000u64 {
+            file.push(&Tick {
+                value: i,
+                other: !i,
+            })?;
+        }
+        file.flush()?;
+    }
+    let frames = framed_by(|| VarlitFile::open_readonly(digest_spec, &path).map(drop))?;
+    assert!(
+        frames < 600,
+        "an open after a lazy writer framed {frames} of 6000 records"
+    );
+    // The count the anchored open reports is the one a walk of every record
+    // finds.
+    let file = VarlitFile::open_readonly(digest_spec, &path)?;
+    let mut buffer = Vec::new();
+    let mut map = file.record_map(&mut buffer)?;
+    let (mut walked, mut ticks) = (0usize, 0u64);
+    while let Some(entry) = map.advance()? {
+        walked += 1;
+        ticks += u64::from(entry.block_id == Tick::ID);
+    }
+    assert_eq!(ticks, 6_000);
+    assert_eq!(file.record_count()?, walked);
     Ok(())
 }

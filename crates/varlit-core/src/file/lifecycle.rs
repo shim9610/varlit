@@ -443,7 +443,11 @@ impl VarlitFile {
 
     /// Opens a read-only handle.
     ///
-    /// Uses bounded scan/directory buffers and private temporary spill files.
+    /// Starts from the newest anchor that carries an open summary, so it
+    /// frames about one anchor spacing whatever the file's size, and then
+    /// keeps the record count rather than a list of every record. A file
+    /// shorter than one spacing, or one with no usable anchor, is walked from
+    /// the start and keeps its list, as before.
     /// [`open_readonly_with_scratch`](Self::open_readonly_with_scratch) instead
     /// fills a reusable caller-owned entry array, which retains its result-size limit.
     pub fn open_readonly<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
@@ -685,7 +689,10 @@ impl VarlitFile {
     ///
     /// Like [`Self::open_readonly_lazy`], returns metadata/I/O/allocation errors
     /// directly. A failed metadata open does not truncate the native tail; its
-    /// writer lock is released. No resident directory is built.
+    /// writer lock is released. No resident directory is built. On a file
+    /// with anchors, the writer also frames from its newest usable anchor to
+    /// the digest's end (about one anchor spacing) to learn the record count,
+    /// so the anchors it writes carry open summaries.
     ///
     /// Checkpoint/segment-on-flush policies are refused because they serialize
     /// a directory this handle does not retain. AtOpen verification requires an
@@ -830,12 +837,24 @@ impl VarlitFile {
             &header_extensions,
             source,
         )?;
+        // The digest names every block's tail but not how many records the
+        // file holds, which every anchor this writer writes records in its
+        // summary. One bounded walk from the newest usable anchor supplies
+        // it; without one, the count stays unknown and so do the summaries.
+        let anchored_count =
+            anchored_record_count(spec, &mut file, append_start, digest.physical_end)?;
         let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, digest.physical_end)?;
+        let index = match anchored_count {
+            Some(records) => {
+                ResidentIndex::none_retained_opened(snapshot.clone(), spec, records, false, None)
+            }
+            None => ResidentIndex::none_retained(snapshot.clone(), spec),
+        };
         let mut opened = Self {
             spec,
             path: path.to_path_buf(),
             file: RecordFile::new(file.with_device_flush(spec.device_flush)),
-            index: ResidentIndex::none_retained(snapshot.clone(), spec),
+            index,
             snapshot,
             mode: OpenMode::ReadWrite,
             follow_scan: None,

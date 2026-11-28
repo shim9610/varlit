@@ -63,8 +63,11 @@ pub(crate) struct PrimaryFile {
     record: Option<(u64, u64, u64)>,
     /// The open summary for the anchor the declared record reaches, encoded
     /// when the record was declared. Only a record that reaches an anchor
-    /// carries one, so a rewrite pays for it once per anchor spacing.
+    /// carries one; the buffer is taken the first time and reused, so a
+    /// rewrite allocates it once, not once per anchor.
     summary: Option<Box<[u8]>>,
+    /// Whether [`Self::summary`] holds the declared record's summary.
+    summary_ready: bool,
     /// A reader's bound: the file's `VPUB` block, read by every [`Self::len`].
     bound: Option<ReaderBound>,
     /// A writer's `VPUB` block, which `RecordFile::publish_end` moves after
@@ -172,6 +175,7 @@ impl PrimaryFile {
             position: 0,
             record: None,
             summary: None,
+            summary_ready: false,
             bound: None,
             published: None,
             flush: crate::DeviceFlush::Full,
@@ -271,7 +275,7 @@ impl PrimaryFile {
     /// each record.
     pub(crate) fn begin_record(&mut self, start: u64, sequence: u64, end: u64) {
         self.record = Some((start, sequence, end));
-        self.summary = None;
+        self.summary_ready = false;
     }
 
     /// [`Self::begin_record`] for a writer that knows the state of the file
@@ -296,14 +300,23 @@ impl PrimaryFile {
         let Ok(hole) = usize::try_from(layout.hole()) else {
             return;
         };
-        let mut bytes = Vec::new();
-        if bytes.try_reserve_exact(hole).is_err() {
-            return;
-        }
-        bytes.resize(hole, 0);
-        if summary.write_summary(&mut bytes) {
+        if self
+            .summary
+            .as_ref()
+            .is_none_or(|bytes| bytes.len() != hole)
+        {
+            let mut bytes = Vec::new();
+            if bytes.try_reserve_exact(hole).is_err() {
+                return;
+            }
+            bytes.resize(hole, 0);
             self.summary = Some(bytes.into_boxed_slice());
         }
+        let Some(bytes) = self.summary.as_deref_mut() else {
+            return;
+        };
+        bytes.fill(0);
+        self.summary_ready = summary.write_summary(bytes);
     }
 
     pub(crate) const fn layout(&self) -> Option<AnchorLayout> {
@@ -329,6 +342,7 @@ impl PrimaryFile {
             position: 0,
             record: None,
             summary: None,
+            summary_ready: false,
             bound: self.bound.as_ref().map(|bound| ReaderBound {
                 slots_at: bound.slots_at,
                 floor: bound.floor,
@@ -561,12 +575,14 @@ impl PrimaryFile {
         .map(|summary| (anchor, summary)))
     }
 
-    /// Withdraws the open summary of every anchor whose summary covers the
-    /// record at logical `from`: a record there was rewritten in place, and a
-    /// summary that predates the rewrite no longer describes the file. The
-    /// anchors themselves stay valid. One small write per anchor at or past
-    /// the record.
-    pub(crate) fn clear_summaries_from(&self, from: u64) -> Result<()> {
+    /// Brings the open summary of every anchor after the record at logical
+    /// `from` up to date with that record's new `sequence`: a record rewritten
+    /// in place takes a new sequence, which raises the high-water mark of
+    /// every summary that covers it, and changes nothing else they describe.
+    /// The anchors stay valid and keep their summaries, so the next open
+    /// still starts from the newest one. One small write per anchor past the
+    /// record.
+    pub(crate) fn raise_summary_sequences_from(&self, from: u64, sequence: u64) -> Result<()> {
         let Some(layout) = self.layout else {
             return Ok(());
         };
@@ -580,8 +596,9 @@ impl PrimaryFile {
                 && anchor.record_start > from
             {
                 let hole = usize::try_from(layout.hole()).expect("anchor fits memory");
-                crate::anchor::clear_summary(&mut bytes[..hole]);
-                write_all_at(&self.file, physical, &bytes[..hole])?;
+                if crate::anchor::raise_summary_sequence(&mut bytes[..hole], sequence) {
+                    write_all_at(&self.file, physical, &bytes[..hole])?;
+                }
             }
             k += 1;
         }
@@ -741,7 +758,11 @@ impl Write for PrimaryFile {
         match self.record {
             Some((start, sequence, end)) => {
                 let records = [(start, sequence)];
-                let encoded = self.summary.as_deref().map(crate::anchor::EncodedSummary);
+                let encoded = self
+                    .summary
+                    .as_deref()
+                    .filter(|_| self.summary_ready)
+                    .map(crate::anchor::EncodedSummary);
                 self.write_all_at(
                     self.position,
                     bytes,
