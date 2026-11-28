@@ -25,6 +25,16 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Fixed: dropping a poisoned writer, or one unwound in the middle of a
+  mutation, no longer marks the file cleanly closed or publishes its tail;
+  the next open runs the recovery pass a crash would get.
+- Changed: a stream writer allocates its staging buffers once, at create or
+  open (about 5 MiB of bytes and 16,384 record descriptors). `push_iter` with
+  bounds larger than that is split into more chunks through them instead of
+  growing memory with the batch.
+- Docs: the memory-mapping safety contracts of `VarlitFile` and
+  `VarlitReader` are reconciled and list what may continue while a mapping
+  is alive.
 - Breaking: typed reads decode into a value the caller owns (`out: &mut T`)
   instead of returning one.
 - Breaking: `blocks::<T>()` on `VarlitFile` and `VarlitReader`, and the

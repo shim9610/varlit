@@ -103,32 +103,33 @@ impl VarlitFile {
     ///
     /// # Safety
     ///
-    /// The caller must keep the captured mapped record region immutable and
-    /// valid through every handle, thread and process for the full lifetime of
-    /// the returned mapping. Truncation, replacement of the backing object and
-    /// operations that rewrite any captured record must be excluded. The mapping
-    /// remains tied to this already-open backing object even if its path is
-    /// renamed or replaced.
-    /// Appending strictly beyond the captured region and updating unmapped
-    /// header bytes are permitted while the captured records remain unchanged.
+    /// The caller must keep every byte of the captured region unchanged,
+    /// through every handle, thread and process, for the full lifetime of the
+    /// returned mapping. The mapping remains tied to this already-open backing
+    /// object even if its path is renamed or replaced.
+    ///
+    /// **The file header is not mapped.** The mapping begins at the start of
+    /// the append log, so these may continue while it is alive:
+    ///
+    /// - appending records strictly beyond the captured end;
+    /// - the header writes a publication makes (the published end, the
+    ///   `IndexPolicy::header_tails` region, the writer liveness flags).
+    ///
+    /// Everything that writes a byte inside the captured region must be
+    /// excluded:
+    ///
+    /// - truncation, or replacement of the backing object;
+    /// - `replace_*` and `defragment`, which rewrite records;
+    /// - `mark_record_dead`, which writes a record's footer word in place;
+    /// - on a format declaring matrix or keyed blocks, any commit or sync by a
+    ///   writer, because those regions are written in place;
+    /// - writes by any other program.
     ///
     /// Once that condition holds, Varlit keeps safe accessors sound by creating
     /// a read-only mapping from a clone of the existing handle, validating every
     /// indexed extent with checked arithmetic, rejecting entries outside the
     /// copied snapshot, and tying every returned slice to the mapping owner.
-    /// Use owned reads instead when external immutability cannot be guaranteed.
-    ///
-    /// **The file header is not mapped.** The mapping begins at the start of
-    /// the append log, so the bytes a commit can rewrite — the
-    /// `IndexPolicy::header_tails` region among them — are outside every
-    /// reference this type constructs. The condition above is therefore about
-    /// the *records* — and a `replace_*` is **not** the only thing that rewrites
-    /// one. On a format declaring `with_growing_matrix_dimension`, any
-    /// `flush`, `commit`, `sync` or drop that writes an already-backed chunk
-    /// goes through `rewrite_chunk_record`, which overwrites that record's
-    /// header and payload where they sit — inside this mapping. A writer of
-    /// such a format has to be excluded for the mapping's lifetime like any
-    /// other; "I call no `replace_*`" is not enough.
+    /// Use owned reads instead when these operations cannot be excluded.
     #[allow(
         unsafe_code,
         reason = "memory mapping; the caller accepts that the file is not modified while mapped"
@@ -456,6 +457,11 @@ impl VarlitFile {
     /// and process for the full lifetime of the returned mapping. The mapping
     /// remains tied to this already-open backing object even if its path is
     /// renamed or replaced.
+    ///
+    /// This is stricter than [`Self::mmap_payloads`]: the mapping starts at
+    /// byte 0 and covers the file header, which every publication rewrites
+    /// (the published end, the writer liveness flags). No writer of the file
+    /// may publish while the mapping is alive.
     #[allow(
         unsafe_code,
         reason = "memory mapping; the caller accepts that the file is not modified while mapped"
