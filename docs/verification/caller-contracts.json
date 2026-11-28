@@ -562,7 +562,7 @@
       "callers": {
         "default": [
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>) -> std::result::Result<(), error::Error> [body:254d8355a1e8da4f]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>) -> std::result::Result<(), error::Error> [body:678da9f13e56ac40]",
             "target": "slot_after",
             "result": "model/caller-specific"
           },
@@ -584,7 +584,7 @@
         ],
         "all": [
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>) -> std::result::Result<(), error::Error> [body:254d8355a1e8da4f]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>) -> std::result::Result<(), error::Error> [body:678da9f13e56ac40]",
             "target": "slot_after",
             "result": "model/caller-specific"
           },
@@ -2760,22 +2760,22 @@
       "callers": {
         "default": [
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::adopt_writer_published(_1: &mut PrimaryFile, _2: u64) -> std::result::Result<(), error::Error> [body:7c384d46dfb7603f]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::adopt_writer_published(_1: &mut PrimaryFile, _2: u64) -> std::result::Result<(), error::Error> [body:955f1c8a74f93e7f]",
             "target": "decode_slot",
             "result": "model/caller-specific"
           },
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::len(_1: &PrimaryFile) -> std::result::Result<u64, std::io::Error> [body:b6e7b6b4d74109f6]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::len(_1: &PrimaryFile) -> std::result::Result<u64, std::io::Error> [body:f4f758b657f0b426]",
             "target": "known_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::len(_1: &PrimaryFile) -> std::result::Result<u64, std::io::Error> [body:b6e7b6b4d74109f6]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::len(_1: &PrimaryFile) -> std::result::Result<u64, std::io::Error> [body:f4f758b657f0b426]",
             "target": "visible_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>) -> std::result::Result<(), error::Error> [body:254d8355a1e8da4f]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>) -> std::result::Result<(), error::Error> [body:678da9f13e56ac40]",
             "target": "encode_slot",
             "result": "model/caller-specific"
           },
@@ -2802,22 +2802,22 @@
         ],
         "all": [
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::adopt_writer_published(_1: &mut PrimaryFile, _2: u64) -> std::result::Result<(), error::Error> [body:7c384d46dfb7603f]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::adopt_writer_published(_1: &mut PrimaryFile, _2: u64) -> std::result::Result<(), error::Error> [body:955f1c8a74f93e7f]",
             "target": "decode_slot",
             "result": "model/caller-specific"
           },
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::len(_1: &PrimaryFile) -> std::result::Result<u64, std::io::Error> [body:b6e7b6b4d74109f6]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::len(_1: &PrimaryFile) -> std::result::Result<u64, std::io::Error> [body:f4f758b657f0b426]",
             "target": "known_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::len(_1: &PrimaryFile) -> std::result::Result<u64, std::io::Error> [body:b6e7b6b4d74109f6]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::len(_1: &PrimaryFile) -> std::result::Result<u64, std::io::Error> [body:f4f758b657f0b426]",
             "target": "visible_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>) -> std::result::Result<(), error::Error> [body:254d8355a1e8da4f]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>) -> std::result::Result<(), error::Error> [body:678da9f13e56ac40]",
             "target": "encode_slot",
             "result": "model/caller-specific"
           },

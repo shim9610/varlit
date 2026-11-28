@@ -13,8 +13,8 @@ that. A full walk of the log happens only when the caller asks for one
 nothing to start from (it is shorter than one anchor spacing).
 
 Holding memory proportional to the file is the other half of the same
-problem, and it is a goal too: the default reader keeps a count and the
-anchor summary, not a list of every record.
+problem: an open that resumes at an anchor keeps a count and the anchor
+summary, not a list of every record.
 
 ## How an open finds its state today
 
@@ -34,7 +34,8 @@ Each case below was traced in the code at `8c59f57`.
 | # | Case | Why the anchored open gives up | Fix in this change |
 | --- | --- | --- | --- |
 | 1 | The file is shorter than one anchor spacing | There is no anchor yet | None needed: the walk is bounded by the spacing |
-| 2 | A writer opened lazily (from the open digest or the header tails) wrote the newest anchors | That handle does not know the whole file's resident record count (`whole_file_count()` is `None`), so `WriterSummary::write_summary` writes no summary | The writer derives the count at the first anchor it crosses from the anchor before it (below) |
+| 2 | A writer opened lazily (`open_lazy*`, from the open digest or the header tails) wrote the newest anchors | That handle does not know the whole file's resident record count (`whole_file_count()` is `None`), so `WriterSummary::write_summary` writes no summary | The writer learns the count at open, from the newest usable anchor (below) |
+| 2b | An in-place `replace_*` withdrew every later anchor's summary | The replaced record takes a new sequence, and the summaries were cleared rather than updated | Raise those summaries' sequence high-water mark instead; nothing else they describe changes |
 | 3 | A marker format whose newest summarized anchor lies after the last commit marker | `anchored_open` requires a commit marker after the anchor and gives up when there is none | Step back to older summarized anchors until one precedes a commit, not just the last four |
 | 4 | None of the last four anchors has a summary (damage, or case 2 for a long time) | The search stops after four | Search every anchor from the newest back, stopping at the first usable one |
 | 5 | More block types than an anchor's summary holds (333 with the default 4 KiB anchor, 13 with the small 256-byte one) | `encode_summary` refuses tails that do not fit | Unchanged; documented as a limit of the small anchor |
@@ -44,10 +45,10 @@ Two notes from tracing:
 
 - A rewrite (`replace_*`, `defragment`) already writes summaries
   (`RewriteSummary`), so it is not a case.
-- Writing a summary allocates a `Vec` the size of the anchor each time an
-  append crosses an anchor (`PrimaryFile::begin_record_summarized`). That
-  breaks the rule that data paths allocate nothing after open. This change
-  moves it to a buffer allocated once when the handle opens.
+- An append encodes its summary into a stack buffer. A rewrite, though,
+  allocated a `Vec` the size of the anchor each time it crossed one
+  (`PrimaryFile::begin_record_summarized`). This change reuses one buffer for
+  the whole rewrite.
 
 ## Design
 
@@ -72,37 +73,39 @@ newest qualifying anchor. For the marker condition it frames forward from the
 candidate and, if no marker follows, retries from the previous candidate; the
 second walk reuses nothing but stays bounded by the distance to it.
 
-### A lazy writer learns the count at its first anchor (case 2)
+### A lazy writer learns the count at open (case 2)
 
 A writer opened from the open digest or the header tails knows each block's
-tail and the sequence high-water mark but not the resident record count. When
-one of its appends is about to cross an anchor and the count is still
-unknown, it:
+tail and the sequence high-water mark but not the resident record count. At
+open it now runs the anchored open's walk once (`anchored_record_count`): the
+newest usable anchor's `records_before` plus the resident records framed
+after it, up to the digest's end. That is the same bounded work a default
+open does. The append path is unchanged.
 
-1. reads the summary of the newest earlier anchor,
-2. counts the resident records framed between that anchor and the end of the
-   file (at most one spacing plus what this handle appended),
-3. adopts `records_before + counted` as the whole-file count and writes the
-   summary as any other writer does.
+If no anchor qualifies, the count stays unknown and its anchors carry no
+summary, as before. The next writer that opens with a full count heals the
+chain.
 
-If no earlier anchor has a summary, the count stays unknown and this anchor
-has none, as today. The next writer that opens with a full count heals the
-chain. The extra framing happens once per handle, at its first anchor.
+### An in-place replacement keeps later summaries (case 2b)
 
-### The default reader keeps no record list
+`replace_*` rewrites a record where it is and gives it a new, highest
+sequence. Every later summary's sequence high-water mark is raised to it
+before the record is written; a crash between the two leaves a mark above
+every sequence in the file, which only skips sequences.
 
-`VarlitFile::open_readonly` and `VarlitReader::open` use
-`DirectoryRetention::None`: the handle keeps the resident count and the
-anchor summary, and builds a list only when a call needs one, through the
-existing directory routes (`with_directory`, `open_readonly_with_scratch`).
-An open that resumed at an anchor already does this; the change makes the
-full-scan fallback do the same, so memory no longer grows with the file on
-either route.
+### Memory after an open
 
-### No allocation for summaries on the append path
+An open that resumes at an anchor keeps the resident count, not a list of
+every record, so its memory does not grow with the file. The full-scan
+fallback still keeps its list. With the changes above it is reached only for
+a file shorter than one spacing, or one with no usable anchor, so that list
+is bounded in practice. Dropping it as well would change what many reads do
+on small files for little gain, so this change leaves it.
 
-The writer reserves one buffer of the anchor size when it opens and encodes
-summaries into it.
+### One summary buffer per rewrite
+
+A rewrite takes the anchor-sized summary buffer once and reuses it for every
+anchor it crosses.
 
 ## Compatibility
 
@@ -110,9 +113,9 @@ No format change: anchors and summaries keep their layout, and files written
 before this change open the same way, just faster once a summarized anchor
 exists.
 
-`open_readonly` no longer keeps a record list after a full scan. Calls that
-need one keep working through the directory routes, and the API reference
-says which reads walk the file instead of a list.
+A writer opened with `open_lazy*` on a file with anchors now reads its
+newest usable anchor and the records after it at open (about one spacing).
+Before, it read only the digest.
 
 ## Tests
 
@@ -122,5 +125,4 @@ says which reads walk the file instead of a list.
 - A marker format with an uncommitted tail longer than four spacings opens
   from the anchor before the tail, and still rejects the tail.
 - Damaged summaries on the newest anchors fall back to an older one.
-- A default reader over a file larger than its list budget keeps no list.
-- The append path allocates nothing when it crosses an anchor.
+- An in-place replacement leaves the next open framing about one spacing.

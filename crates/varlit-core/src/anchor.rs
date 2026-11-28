@@ -477,7 +477,34 @@ pub(crate) fn reseal(out: &mut [u8]) {
     out[at..].copy_from_slice(&crc.to_le_bytes());
 }
 
-/// Clears a summary in place (the anchor itself stays valid) and reseals.
+/// Raises a native summary's sequence high-water mark to at least
+/// `sequence`, in place, and reseals. `false` (range untouched) when the range
+/// holds no native summary.
+///
+/// A record rewritten in place before the anchor takes a new sequence; it is
+/// the only fact of the summary that changes, since the record keeps its
+/// offset, its block and its residency.
+pub(crate) fn raise_summary_sequence(out: &mut [u8], sequence: u64) -> bool {
+    let at = SUMMARY_AT;
+    if out.len() < at + SUMMARY_PREFIX + 4 {
+        return false;
+    }
+    let mut flags = u16::from_le_bytes([out[at], out[at + 1]]);
+    if flags & SUMMARY_COMPLETE == 0
+        || flags & !(SUMMARY_COMPLETE | SUMMARY_SEQUENCE | SUMMARY_SEGMENT) != 0
+    {
+        return false;
+    }
+    let old = (flags & SUMMARY_SEQUENCE != 0)
+        .then(|| u64::from_le_bytes(out[at + 16..at + 24].try_into().expect("eight bytes")));
+    let high = old.map_or(sequence, |old| old.max(sequence));
+    flags |= SUMMARY_SEQUENCE;
+    out[at..at + 2].copy_from_slice(&flags.to_le_bytes());
+    out[at + 16..at + 24].copy_from_slice(&high.to_le_bytes());
+    reseal(out);
+    true
+}
+
 /// A stream writer's summary: what a stream handle resumes from, which is
 /// not what a native open needs (a stream counts its own records and keeps a
 /// tail with its sequence per block it tracks). Its flag is unknown to
@@ -592,12 +619,6 @@ impl StreamSummary {
         }
         Some(summary)
     }
-}
-
-pub(crate) fn clear_summary(out: &mut [u8]) {
-    let end = out.len() - 4;
-    out[SUMMARY_AT..end].fill(0);
-    reseal(out);
 }
 
 impl AnchorSummary {

@@ -873,9 +873,13 @@ impl VarlitFile {
             // differs.
             self.snapshot.copy_physical_to(temp_file.raw_mut())?;
             temp_file.set_layout(self.file.anchor_layout());
-            // The copied anchors' summaries from the patched record on no
-            // longer describe the file: its sequence changes.
-            temp_file.clear_summaries_from(record_offset)?;
+            // The patched record takes a new sequence, which the copied
+            // anchors' summaries past it must count in their high-water mark.
+            let sequence =
+                crate::native_layout::read_native_record_header(&mut &header_bytes[..], 0)?
+                    .fields
+                    .sequence;
+            temp_file.raise_summary_sequences_from(record_offset, sequence)?;
             temp_file.overwrite_at(record_offset, &header_bytes)?;
             temp_file.overwrite_at(payload_offset, &payload)?;
             if let Some((offset, cold)) = cold_tails.as_ref() {

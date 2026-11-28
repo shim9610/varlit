@@ -1455,37 +1455,59 @@ fn anchored_open<B: ScanBuffer>(
     if last == 0 {
         return Ok(None);
     }
-    // The newest few anchors; one damaged or written without a summary (by a
-    // rewrite) falls back to the one before it.
-    let mut found = None;
-    for k in (last.saturating_sub(3).max(1)..=last).rev() {
-        if let Some((anchor, summary)) = file.anchor_summary(k, append_start)?
-            && anchor.record_start >= append_start
-            && anchor.record_start < end
-        {
-            found = Some((anchor, summary));
-            break;
+    // From the newest anchor back: one damaged, written without a summary,
+    // or (for a marker format) with no commit marker after it gives way to
+    // the one before it. Reading a candidate costs one anchor-sized read.
+    //
+    // A walk that finds no marker proves there is none from its anchor to
+    // the end, so an older candidate only has to look as far as the newer
+    // one (`limit`). Only the candidate that finds a marker there is walked
+    // again, to the end: about twice the uncommitted tail in all, instead of
+    // once per anchor in it.
+    let mut k = last;
+    let mut limit = end;
+    let (summary, mut progress) = loop {
+        if k == 0 {
+            out.reset();
+            return Ok(None);
         }
-    }
-    let Some((anchor, summary)) = found else {
-        return Ok(None);
+        let candidate = file.anchor_summary(k, append_start)?;
+        k -= 1;
+        let Some((anchor, summary)) = candidate else {
+            continue;
+        };
+        if anchor.record_start < append_start || anchor.record_start >= limit {
+            continue;
+        }
+        let walk = |file: &mut crate::primary_file::PrimaryFile,
+                    out: &mut B,
+                    to: u64|
+         -> Result<ScanProgress> {
+            out.reset();
+            let mut progress = ScanProgress::new(spec, anchor.record_start, 0, None)?;
+            progress.scanned.seed_from_anchor(&summary)?;
+            if !intent.reads_only() && spec.block_residency.iter().any(|block| !block.resident) {
+                // As the full scan does for a writer: the boundaries this
+                // walk frames are proved as it goes. One before the anchor
+                // is discovered on demand.
+                progress.scanned.boundaries = Some(resident_index::BoundaryProof::new(
+                    anchor.record_start,
+                    resident_index::boundary_budget(spec),
+                ));
+            }
+            resume_record_scan(spec, file, progress, intent, out, to)
+        };
+        let progress = walk(file, out, limit)?;
+        if spec.commit_policy.is_transaction_marker() && progress.latest_commit_end.is_none() {
+            limit = anchor.record_start;
+            continue;
+        }
+        if limit == end {
+            break (summary, progress);
+        }
+        let progress = walk(file, out, end)?;
+        break (summary, progress);
     };
-    out.reset();
-    let mut progress = ScanProgress::new(spec, anchor.record_start, 0, None)?;
-    progress.scanned.seed_from_anchor(&summary)?;
-    if !intent.reads_only() && spec.block_residency.iter().any(|block| !block.resident) {
-        // As the full scan does for a writer: the boundaries this walk frames
-        // are proved as it goes. One before the anchor is discovered on demand.
-        progress.scanned.boundaries = Some(resident_index::BoundaryProof::new(
-            anchor.record_start,
-            resident_index::boundary_budget(spec),
-        ));
-    }
-    let mut progress = resume_record_scan(spec, file, progress, intent, out, end)?;
-    if spec.commit_policy.is_transaction_marker() && progress.latest_commit_end.is_none() {
-        out.reset();
-        return Ok(None);
-    }
     out.finish(spec, &mut progress.scanned)?;
     progress.scanned.base_records =
         usize::try_from(summary.records_before).map_err(|_| Error::ResourceArithmeticOverflow {
@@ -1493,6 +1515,41 @@ fn anchored_open<B: ScanBuffer>(
         })?;
     progress.scanned.base_segment = summary.segment;
     Ok(Some(progress.scanned))
+}
+
+/// The whole file's resident record count, from the newest usable anchor and
+/// the records after it, ending at `end`.
+///
+/// What a writer opened from its digest learns at open, so the anchors it
+/// writes carry summaries like any other writer's and the next open still
+/// starts from the newest one. The walk is the anchored open's, bounded by
+/// how far back the newest usable anchor lies. `None` when no anchor
+/// qualifies.
+pub(super) fn anchored_record_count(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    append_start: u64,
+    end: u64,
+) -> Result<Option<usize>> {
+    let mut scratch = BufferedScan::new(spec);
+    let Some(scanned) = anchored_open(
+        spec,
+        file,
+        append_start,
+        ScanIntent::ReadOnly,
+        &mut scratch,
+        end,
+    )?
+    else {
+        return Ok(None);
+    };
+    scanned
+        .base_records
+        .checked_add(scratch.record_count())
+        .map(Some)
+        .ok_or(Error::ResourceArithmeticOverflow {
+            resource: "record count",
+        })
 }
 
 /// Finds the newest segment record from the end of the file.

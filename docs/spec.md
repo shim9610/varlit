@@ -109,9 +109,12 @@ and compile-time schema validation.
   segment present) | reserved u16 | tail count u32 | records_before u64 |
   sequence_high_water u64 | segment next position u64 | segment covered start
   u64`, then `tail count` entries of `block id u32 | newest offset u64`. A
-  summary that does not fit is left out; an open resumes at the newest anchor
-  that carries one. Matrix slots an anchor splits are copied on read (see
-  `MmapMatrix`).
+  summary that does not fit is left out. An open resumes at the newest anchor
+  that carries one and, for a marker format, is followed by a commit marker,
+  trying older anchors in turn. An in-place record replacement raises the
+  `sequence_high_water` of every later summary to the replaced record's new
+  sequence (setting `0x2`) instead of clearing it. Matrix slots an anchor
+  splits are copied on read (see `MmapMatrix`).
 
 ### Chunked Records
 

@@ -447,11 +447,15 @@ impl RecordFile {
         payload: &[u8],
     ) -> Result<()> {
         // In place: anchors inside the record were written with it and stay.
-        // Their open summaries, and every later one, described the record as
-        // it was (its sequence among them), so they are withdrawn first: a
-        // crash between the two leaves an open that scans, never one that
-        // trusts a stale summary.
-        self.file.clear_summaries_from(write.record_offset())?;
+        // Every later summary counted the record's old sequence in its
+        // high-water mark, so each is raised to the new one first: a crash
+        // between the two leaves a mark above every sequence in the file,
+        // which only skips sequences, never one below a record that has it.
+        let sequence = crate::native_layout::read_native_record_header(&mut &header_bytes[..], 0)?
+            .fields
+            .sequence;
+        self.file
+            .raise_summary_sequences_from(write.record_offset(), sequence)?;
         self.file
             .overwrite_at(write.record_offset(), header_bytes)?;
         self.file.overwrite_at(write.payload_offset(), payload)?;
