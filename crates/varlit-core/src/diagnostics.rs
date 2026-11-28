@@ -931,7 +931,7 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
         | Error::MatrixSizeMismatch { .. }
         | Error::MatrixNumericOutOfBounds { .. }
         | Error::MatrixNotCommitted
-        | Error::MatrixSnapshotExpired { .. }
+        | Error::SnapshotExpired { .. }
         | Error::MatrixCellNotWritten
         | Error::LayoutFieldMissing(_)
         | Error::LayoutFieldUnexpected(_)

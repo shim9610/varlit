@@ -42,7 +42,7 @@ fn main() -> varlit::Result<()> {
 
     let reader = Capture::open_stream_reader(path, StreamOptions::default())?;
     let mut samples_read = 0;
-    let mut cursor = reader.frames()?;
+    let mut cursor = reader.frames_cursor()?;
     let mut frame = Frame::empty(); // decoded into, reused for every record
     let mut block = 0u64;
     while cursor.next_into(&mut frame)? {
@@ -68,7 +68,7 @@ staging memory. See [batch sizing](scalable-io.md#choose-the-physical-block-befo
 Each reader captures a confirmed snapshot. Move a reader to its worker thread
 before creating typed cursors, and use `follow` or `follow_blocks` to adopt new
 publications. A matrix reader also holds one confirmed generation; one that
-falls behind the write-ahead ring gets `MatrixSnapshotExpired` and must
+falls behind the write-ahead ring gets `SnapshotExpired` and must
 `follow()`. A reader that has not followed keeps its existing view. Readers own
 their buffers and
 caches independently.

@@ -57,7 +57,7 @@ fn declarations_and_native_writer_api_work_without_scalable_features() -> varlit
     drop(writer);
     let reader = NativeImmediate::open_reader(&path)?;
     assert_eq!(
-        crate::pages::all_generated!(reader, native_samples, native_samples_from)?.len(),
+        crate::pages::all_generated!(reader, native_samples_page, native_samples_page_from)?.len(),
         2
     );
     Ok(())

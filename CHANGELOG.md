@@ -25,6 +25,24 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Breaking: generated plural accessors name their shape:
+  `<plural>_page` / `<plural>_page_from` (paged reads of a block without a
+  key), `<plural>_by_key` (keyed `KeyedBlockVec`) and `<plural>_cursor`
+  (stream reader). The delete, remove and clear verbs are documented side by
+  side in the API reference.
+- Breaking: keyed reads no longer take a scratch buffer:
+  `get_<block>(&key, &mut out)` and `range_<block>(range, &mut out, visit)`
+  (and `get_keyed` / `range_keyed`) read through a buffer the handle reserves
+  at open, sized by the declared `max_record_payload_len`.
+- Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
+  storage reports it too.
+- Added: `close()` on `VarlitFile`, `VarlitWriter` and `VarlitStreamWriter`
+  syncs and releases the writer, reporting every failure. A debug build warns
+  on stderr when a writer is dropped with records appended since its last
+  sync.
+- Added: generated `put_<cell>(key, &value)` writes and commits a matrix cell
+  in one call.
+- Added: `From<BatchAppendError> for Error`, so `?` carries a batch failure.
 - Fixed: dropping a poisoned writer, or one unwound in the middle of a
   mutation, no longer marks the file cleanly closed or publishes its tail;
   the next open runs the recovery pass a crash would get.
@@ -63,7 +81,7 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   matrix files written by 0.12.x are refused (with `SchemaHashMismatch` when the
   format declares a schema hash); recreate them, or convert them by reading
   with 0.12.1 and writing with 0.13 (see the migration guide). A reader that falls behind the
-  ring gets `MatrixSnapshotExpired` and must `follow()`.
+  ring gets `SnapshotExpired` and must `follow()`.
 - Breaking: remove matrix APIs that tiled storage never used:
   `MatrixMetadataResidency`, `MatrixMetadataVerification` and the `ReadLimits`
   fields, setters and accessors for matrix metadata residency, verification,

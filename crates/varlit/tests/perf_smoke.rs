@@ -738,7 +738,7 @@ fn varlit3_footer_and_chain(case: PerfCase) -> varlit::Result<()> {
 
     let elapsed = timed(|| {
         let reader = PerfVarlit3Format::open_reader(&path)?;
-        let users = reader.perf_v3_users()?;
+        let users = reader.perf_v3_users_by_key()?;
         assert_eq!(users.len(), key_space);
         let mut last = PerfV3User::empty();
         assert!(

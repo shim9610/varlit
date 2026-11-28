@@ -67,7 +67,7 @@ fn main() -> varlit::Result<()> {
 
     // A reader in another thread or process sees what was synced.
     let mut reader = Capture::open_stream_reader(path, StreamOptions::default())?;
-    let mut frames = reader.frames()?;
+    let mut frames = reader.frames_cursor()?;
     let mut out = Frame::empty(); // decoded into, reused for every record
     let mut seen = 0;
     while frames.next_into(&mut out)? {
@@ -124,11 +124,10 @@ fn main() -> varlit::Result<()> {
     writer.sync()?; // publishes every change above as one generation
 
     let reader = Accounts::open_reader(path)?;
-    let mut scratch = Vec::new();
     let mut out = Account::empty();
-    assert!(reader.get_account(&7, &mut scratch, &mut out)?);
+    assert!(reader.get_account(&7, &mut out)?);
     assert_eq!(out.balance, 250);
-    assert!(!reader.get_account(&8, &mut scratch, &mut out)?);
+    assert!(!reader.get_account(&8, &mut out)?);
     Ok(())
 }
 ```

@@ -756,7 +756,7 @@ fn native_and_stream_records_round_trip_at_chunk_boundaries() -> varlit::Result<
         assert_eq!(out.bytes, bytes(SIZES[i], i as u64));
     }
     let sr = Plain::open_stream_reader(&streamed, StreamOptions::default())?;
-    let mut blobs = sr.blobs()?;
+    let mut blobs = sr.blobs_cursor()?;
     for (i, len) in SIZES.iter().enumerate() {
         let mut out = Blob::empty();
         assert!(blobs.next_into(&mut out)?);

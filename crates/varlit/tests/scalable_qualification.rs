@@ -81,12 +81,12 @@ fn blank_published_end(path: &Path) -> varlit::Result<()> {
 /// Reads everything `reader` sees through fresh walks.
 fn snapshot(reader: &QualificationStreamReader) -> varlit::Result<Model> {
     let mut model = Model::default();
-    let mut items = reader.items()?;
+    let mut items = reader.items_cursor()?;
     let mut item = Item::empty();
     while items.next_into(&mut item)? {
         model.items.push(item.clone());
     }
-    let mut markers = reader.markers()?;
+    let mut markers = reader.markers_cursor()?;
     let mut marker = Marker::empty();
     while markers.next_into(&mut marker)? {
         model.markers.push(marker.value);
@@ -452,7 +452,7 @@ fn opening_readers_does_not_interrupt_the_single_writer() -> varlit::Result<()> 
                                 let mut found = Item::empty();
                                 assert!(
                                     reader
-                                        .items()
+                                        .items_cursor()
                                         .and_then(|mut items| items.next_into(&mut found))
                                         .expect("opened snapshot must remain readable"),
                                 );

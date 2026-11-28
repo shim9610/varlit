@@ -156,7 +156,7 @@ fn reading_one_block_reads_that_blocks_records_and_not_the_file() -> Result<()> 
     let reader = FourKeyedFormat::open_reader(&path)?;
 
     let _ = varlit::VarlitFile::take_record_entry_faults();
-    let channels = reader.channels()?;
+    let channels = reader.channels_by_key()?;
     let faults = varlit::VarlitFile::take_record_entry_faults();
 
     assert_eq!(channels.len(), KEYS_PER_BLOCK as usize);

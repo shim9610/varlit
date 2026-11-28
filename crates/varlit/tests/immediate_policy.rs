@@ -60,17 +60,17 @@ fn stream_options() -> StreamOptions {
 }
 
 fn visible_samples(path: &std::path::Path) -> varlit::Result<usize> {
-    Ok(
-        collect_blocks(StreamBoundaries::open_stream_reader(path, stream_options())?.samples()?)?
-            .len(),
-    )
+    Ok(collect_blocks(
+        StreamBoundaries::open_stream_reader(path, stream_options())?.samples_cursor()?,
+    )?
+    .len())
 }
 
 fn visible_barriers(path: &std::path::Path) -> varlit::Result<usize> {
-    Ok(
-        collect_blocks(StreamBoundaries::open_stream_reader(path, stream_options())?.barriers()?)?
-            .len(),
-    )
+    Ok(collect_blocks(
+        StreamBoundaries::open_stream_reader(path, stream_options())?.barriers_cursor()?,
+    )?
+    .len())
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn mandatory_blocks_cover_prior_writes() -> varlit::Result<()> {
     writer.push_barrier(&Barrier { value: 7 })?;
     assert_eq!(visible_samples(&path)?, 1);
     assert_eq!(visible_barriers(&path)?, 1);
-    assert_eq!(collect_blocks(pinned.samples()?)?.len(), 0);
+    assert_eq!(collect_blocks(pinned.samples_cursor()?)?.len(), 0);
     Ok(())
 }
 
@@ -126,7 +126,8 @@ fn stream_scalar_and_batch_writes_honor_declarations() -> varlit::Result<()> {
     writer.push_sample(&Sample { value: 0 })?;
     assert_eq!(
         collect_blocks(
-            StreamBoundaries::open_stream_reader(&path, StreamOptions::default())?.samples()?
+            StreamBoundaries::open_stream_reader(&path, StreamOptions::default())?
+                .samples_cursor()?
         )?
         .len(),
         0
@@ -144,7 +145,8 @@ fn stream_scalar_and_batch_writes_honor_declarations() -> varlit::Result<()> {
         .map_err(|e| e.source)?;
     assert_eq!(
         collect_blocks(
-            StreamBoundaries::open_stream_reader(&path, StreamOptions::default())?.samples()?
+            StreamBoundaries::open_stream_reader(&path, StreamOptions::default())?
+                .samples_cursor()?
         )?
         .len(),
         7
@@ -154,7 +156,8 @@ fn stream_scalar_and_batch_writes_honor_declarations() -> varlit::Result<()> {
     writer.push_sample(&Sample { value: 10 })?;
     assert_eq!(
         collect_blocks(
-            StreamBoundaries::open_stream_reader(&path, StreamOptions::default())?.samples()?
+            StreamBoundaries::open_stream_reader(&path, StreamOptions::default())?
+                .samples_cursor()?
         )?
         .len(),
         9

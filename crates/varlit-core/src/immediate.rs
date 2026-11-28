@@ -84,9 +84,21 @@ pub(crate) struct ImmediateState {
     pub(crate) policy: ImmediatePolicy,
     records: u64,
     bytes: u64,
+    /// Whether a record was appended since the last durable publication;
+    /// cleared with the counters by [`Self::reset`], which runs exactly when
+    /// one completes.
+    unsynced: bool,
 }
 
 impl ImmediateState {
+    pub(crate) fn note_unsynced(&mut self) {
+        self.unsynced = true;
+    }
+
+    pub(crate) const fn is_unsynced(&self) -> bool {
+        self.unsynced
+    }
+
     pub(crate) fn event(
         &self,
         block_id: u32,
@@ -114,6 +126,20 @@ impl ImmediateState {
     pub(crate) fn reset(&mut self) {
         self.records = 0;
         self.bytes = 0;
+        self.unsynced = false;
+    }
+}
+
+/// Says, in a debug build, that a writer was dropped with work no durable
+/// publication covers. The work is not lost on a clean exit, but nothing
+/// promised it would survive a crash: `sync` (or `close`) is what does.
+/// Silent while unwinding, where the drop is not the caller's choice.
+pub(crate) fn warn_unsynced_drop(writer: &'static str) {
+    if cfg!(debug_assertions) && !std::thread::panicking() {
+        eprintln!(
+            "varlit: {writer} dropped with records appended since the last sync; \
+             call sync() or close() to make them durable"
+        );
     }
 }
 

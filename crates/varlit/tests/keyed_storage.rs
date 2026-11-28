@@ -46,8 +46,7 @@ fn get_account(file: &VarlitFile, id: u64) -> Option<Account> {
         id: 0,
         bytes: Vec::new(),
     };
-    let mut scratch = Vec::new();
-    file.get_keyed::<Account>(&id, &mut scratch, &mut out)
+    file.get_keyed::<Account>(&id, &mut out)
         .unwrap()
         .then_some(out)
 }
@@ -89,7 +88,7 @@ fn puts_gets_and_removes_survive_reopen() -> varlit::Result<()> {
         name: String::new(),
         value: 0,
     };
-    assert!(file.get_keyed::<Setting>(&"limit".to_string(), &mut Vec::new(), &mut setting)?);
+    assert!(file.get_keyed::<Setting>(&"limit".to_string(), &mut setting)?);
     assert_eq!(setting.value, 7);
     assert_eq!(file.keyed_storage_stats()?.keys, 500);
     Ok(())
@@ -242,9 +241,8 @@ fn the_declaration_generates_put_get_and_remove() -> varlit::Result<()> {
     })?;
     // Unkeyed blocks still append to the log.
     writer.push_visit(&Visit { at: 1 })?;
-    let mut scratch = Vec::new();
     let mut out = Profile::empty();
-    assert!(writer.get_profile(&"ada".to_string(), &mut scratch, &mut out)?);
+    assert!(writer.get_profile(&"ada".to_string(), &mut out)?);
     assert_eq!(out.bio, "second, longer than the first");
     assert!(writer.remove_profile(&"ada".to_string())?);
     writer.put_profile(&Profile {
@@ -254,8 +252,8 @@ fn the_declaration_generates_put_get_and_remove() -> varlit::Result<()> {
     writer.sync()?;
     drop(writer);
     let reader = Profiles::open_reader(&path)?;
-    assert!(!reader.get_profile(&"ada".to_string(), &mut scratch, &mut out)?);
-    assert!(reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)?);
+    assert!(!reader.get_profile(&"ada".to_string(), &mut out)?);
+    assert!(reader.get_profile(&"bob".to_string(), &mut out)?);
     assert_eq!(out.bio, "b");
     Ok(())
 }
@@ -312,10 +310,9 @@ fn key_fields_are_stored_once_and_come_back_from_the_key() -> varlit::Result<()>
     assert_eq!(stats.live_bytes, 1000 * (4 + 2 + 8));
     drop(writer);
     let reader = Cells::open_reader(&path)?;
-    let mut scratch = Vec::new();
     let mut out = Cell::empty();
     for (row, col) in [(0u32, 0u16), (7, 3), (99, 9)] {
-        assert!(reader.get_cell(&(row, col), &mut scratch, &mut out)?);
+        assert!(reader.get_cell(&(row, col), &mut out)?);
         assert_eq!(
             out,
             Cell {
@@ -325,7 +322,7 @@ fn key_fields_are_stored_once_and_come_back_from_the_key() -> varlit::Result<()>
             }
         );
     }
-    assert!(!reader.get_cell(&(100, 0), &mut scratch, &mut out)?);
+    assert!(!reader.get_cell(&(100, 0), &mut out)?);
     Ok(())
 }
 
@@ -352,15 +349,9 @@ fn range_reads_visit_keys_in_order_on_writers_and_readers() -> varlit::Result<()
         }
     }
     assert!(writer.remove_cell(&(150, 2))?);
-    let mut scratch = Vec::new();
     let mut out = Cell::empty();
     let mut rows = Vec::new();
-    let visited = writer.range_cell(
-        (7, 0)..=(7, 3),
-        &mut scratch,
-        &mut out,
-        &mut collect(&mut rows),
-    )?;
+    let visited = writer.range_cell((7, 0)..=(7, 3), &mut out, &mut collect(&mut rows))?;
     assert_eq!(visited, 4);
     assert_eq!(
         rows,
@@ -373,12 +364,7 @@ fn range_reads_visit_keys_in_order_on_writers_and_readers() -> varlit::Result<()
 
     let reader = Cells::open_reader(&path)?;
     let mut rows = Vec::new();
-    reader.range_cell(
-        (149, 3)..(151, 0),
-        &mut scratch,
-        &mut out,
-        &mut collect(&mut rows),
-    )?;
+    reader.range_cell((149, 3)..(151, 0), &mut out, &mut collect(&mut rows))?;
     assert_eq!(
         rows,
         [
@@ -389,7 +375,7 @@ fn range_reads_visit_keys_in_order_on_writers_and_readers() -> varlit::Result<()
         ]
     );
     let mut rows = Vec::new();
-    let all = reader.range_cell(.., &mut scratch, &mut out, &mut collect(&mut rows))?;
+    let all = reader.range_cell(.., &mut out, &mut collect(&mut rows))?;
     assert_eq!(all, 300 * 4 - 1);
     assert!(
         rows.windows(2)
@@ -401,7 +387,6 @@ fn range_reads_visit_keys_in_order_on_writers_and_readers() -> varlit::Result<()
             std::ops::Bound::Excluded((298, 3)),
             std::ops::Bound::Unbounded,
         ),
-        &mut scratch,
         &mut out,
         &mut collect(&mut rows),
     )?;
@@ -409,16 +394,15 @@ fn range_reads_visit_keys_in_order_on_writers_and_readers() -> varlit::Result<()
     assert_eq!(rows.len(), 4);
     // Stopping early.
     let mut seen = 0;
-    let visited = reader.range_cell(.., &mut scratch, &mut out, &mut |_| {
+    let visited = reader.range_cell(.., &mut out, &mut |_| {
         seen += 1;
         Ok(seen < 3)
     })?;
     assert_eq!((visited, seen), (3, 3));
     // Reading the same handle's keyed storage from the callback is refused.
     let mut inner = Cell::empty();
-    let mut inner_scratch = Vec::new();
-    let refused = reader.range_cell(.., &mut scratch, &mut out, &mut |_| {
-        reader.get_cell(&(1, 1), &mut inner_scratch, &mut inner)?;
+    let refused = reader.range_cell(.., &mut out, &mut |_| {
+        reader.get_cell(&(1, 1), &mut inner)?;
         Ok(false)
     });
     assert!(matches!(refused, Err(varlit::Error::KeyedStorageBusy)));

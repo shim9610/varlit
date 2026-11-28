@@ -79,7 +79,7 @@ fn open(path: &Path) -> varlit::Result<VarlitReader> {
 fn expired(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
     matches!(
         error.downcast_ref::<varlit::Error>(),
-        Some(varlit::Error::MatrixSnapshotExpired { .. })
+        Some(varlit::Error::SnapshotExpired { .. })
     )
 }
 /// Open a reader and read its epoch; a fresh open can itself be overtaken by
@@ -163,7 +163,7 @@ fn run() -> Result {
             workers.push(scope.spawn(move || -> Result {
                 // A pinned reader that never follows and a reader that follows
                 // every round. A reader whose snapshot is older than what the
-                // write-ahead ring keeps gets `MatrixSnapshotExpired`, by
+                // write-ahead ring keeps gets `SnapshotExpired`, by
                 // contract: the following reader follows again, the pinned one
                 // re-pins with a fresh open. Any other error, and any wrong
                 // value, fails the run.

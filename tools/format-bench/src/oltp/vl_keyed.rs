@@ -45,13 +45,11 @@ fn row(a: &Account) -> Row {
 
 pub struct W {
     w: BankRowsWriter,
-    scratch: Vec<u8>,
     acc: Account,
 }
 pub fn create(p: &Path) -> Result<Box<dyn Oltp>> {
     Ok(Box::new(W {
         w: BankRowsWriter::from_inner(vl_write(BankRows::spec()).create_writer(p)?)?,
-        scratch: Vec::new(),
         acc: Account::empty(),
     }))
 }
@@ -84,7 +82,7 @@ impl Oltp for W {
     }
     fn txn(&mut self, deltas: &[(u64, i64)]) -> Result<()> {
         for &(id, d) in deltas {
-            if !self.w.get_account(&id, &mut self.scratch, &mut self.acc)? {
+            if !self.w.get_account(&id, &mut self.acc)? {
                 return Err("missing account".into());
             }
             self.acc.balance += d;
@@ -97,7 +95,6 @@ impl Oltp for W {
 
 pub struct R {
     r: VarlitReader,
-    scratch: Vec<u8>,
     acc: Account,
     br: RowBranch,
 }
@@ -105,26 +102,25 @@ pub fn open(p: &Path) -> Result<Box<dyn OltpRead>> {
     let r = vl_spec(BankRows::spec()).open_reader(p)?;
     Ok(Box::new(R {
         r,
-        scratch: Vec::new(),
         acc: Account::empty(),
         br: RowBranch::empty(),
     }))
 }
 impl OltpRead for R {
     fn point(&mut self, id: u64) -> Result<Row> {
-        if !self.r.get_keyed(&id, &mut self.scratch, &mut self.acc)? {
+        if !self.r.get_keyed(&id, &mut self.acc)? {
             return Err("missing account".into());
         }
         Ok(row(&self.acc))
     }
     fn branch(&mut self, b: u32) -> Result<(i64, u64)> {
-        if !self.r.get_keyed(&b, &mut self.scratch, &mut self.br)? {
+        if !self.r.get_keyed(&b, &mut self.br)? {
             return Err("missing branch".into());
         }
         let mut sum = 0;
         for i in 0..self.br.ids.len() {
             let id = self.br.ids[i];
-            if !self.r.get_keyed(&id, &mut self.scratch, &mut self.acc)? {
+            if !self.r.get_keyed(&id, &mut self.acc)? {
                 return Err("missing account".into());
             }
             sum += self.acc.balance;

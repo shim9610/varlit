@@ -156,7 +156,7 @@ let record = Frame { key, payload: 17 };
 writer.push_frame(&record)?; // resident writer
 writer.flush()?;
 let mut latest = Frame::empty();
-let found = reader.frames()?.get(&FrameKey::Scan1Frame2, &mut latest)?;
+let found = reader.frames_by_key()?.get(&FrameKey::Scan1Frame2, &mut latest)?;
 assert_eq!(key.values(), (1, 2));
 assert!(FrameKey::from_values((1, 4)).is_err());
 ```
@@ -228,8 +228,8 @@ let reader = Capture::open_stream_reader(
     "capture.varlit",
     StreamOptions::default(),
 )?;
-let all_runs = reader.runs()?;       // explicit lazy native scan
-let all_events = reader.events()?;  // explicit lazy native scan
+let all_runs = reader.runs_cursor()?;     // explicit lazy native scan
+let all_events = reader.events_cursor()?; // explicit lazy native scan
 let verified = reader.verify_all()?; // explicit eager full validation
 # Ok::<(), varlit::Error>(())
 ```
@@ -569,7 +569,7 @@ cursor is rejected even if it names the same path.
 
 ```rust,ignore
 let mut reader = MyFormat::open_stream_reader(path, options)?;
-let mut cursor = reader.items()?;
+let mut cursor = reader.items_cursor()?;
 loop {
     for item in cursor.by_ref() {
         consume(item?);

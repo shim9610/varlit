@@ -2,7 +2,7 @@
 //!
 //! A pinned reader keeps its snapshot only while the file can still serve it.
 //! Once a checkpoint puts a newer published generation in place, reads of an
-//! older snapshot return `MatrixSnapshotExpired` and the reader must follow
+//! older snapshot return `SnapshotExpired` and the reader must follow
 //! (docs/durability-model.md, "Readers"). The oracle accepts exactly that:
 //! expiry of a reader that is behind the newest published generation, after
 //! which it follows and must match the published model. Expiry of a reader
@@ -83,7 +83,7 @@ pub fn run(data: &[u8]) -> varlit::Result<()> {
         }
         let fresh = Model::open_reader(&path)?;
         match check(&reader, &captured, captured_aux, step) {
-            Err(Error::MatrixSnapshotExpired { .. })
+            Err(Error::SnapshotExpired { .. })
                 if reader.matrix_generation() < fresh.matrix_generation() =>
             {
                 reader.follow()?;

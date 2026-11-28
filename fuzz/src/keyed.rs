@@ -40,11 +40,10 @@ impl Drop for Scratch {
 }
 
 fn check(file: &varlit::VarlitFile, model: &Model, keys: u16) {
-    let mut scratch = Vec::new();
     let mut out = FuzzEntry::empty();
     for key in 0..keys {
         let found = file
-            .get_keyed::<FuzzEntry>(&key, &mut scratch, &mut out)
+            .get_keyed::<FuzzEntry>(&key, &mut out)
             .expect("a keyed read of a healthy file succeeds");
         match model.get(&key) {
             Some(value) => {
@@ -230,11 +229,10 @@ pub fn run_corrupt(data: &[u8]) {
         return;
     }
 
-    let mut scratch = Vec::new();
     let mut out = FuzzEntry::empty();
     if let Ok(mut reader) = varlit::VarlitFile::open_readonly(spec, &path) {
         for key in 0..keys {
-            match reader.get_keyed::<FuzzEntry>(&key, &mut scratch, &mut out) {
+            match reader.get_keyed::<FuzzEntry>(&key, &mut out) {
                 Ok(true) => {
                     if pristine {
                         assert_eq!(Some(&out.value), model.get(&key), "key {key}");
@@ -245,7 +243,7 @@ pub fn run_corrupt(data: &[u8]) {
             }
         }
         let mut seen = 0u64;
-        let visited = reader.range_keyed::<FuzzEntry, _>(.., &mut scratch, &mut out, &mut |_| {
+        let visited = reader.range_keyed::<FuzzEntry, _>(.., &mut out, &mut |_| {
             seen += 1;
             Ok(seen < 64)
         });
@@ -254,12 +252,12 @@ pub fn run_corrupt(data: &[u8]) {
         }
         let _ = reader.keyed_storage_stats();
         let _ = reader.follow();
-        let _ = reader.get_keyed::<FuzzEntry>(&1, &mut scratch, &mut out);
+        let _ = reader.get_keyed::<FuzzEntry>(&1, &mut out);
     } else {
         assert!(!pristine, "the undamaged file did not open");
     }
     if let Ok(mut writer) = varlit::VarlitFile::open(spec, &path) {
-        let _ = writer.get_keyed::<FuzzEntry>(&1, &mut scratch, &mut out);
+        let _ = writer.get_keyed::<FuzzEntry>(&1, &mut out);
         if writer
             .put_keyed(&FuzzEntry {
                 key: 1,

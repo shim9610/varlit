@@ -157,11 +157,28 @@ Generated typed methods depend on block names:
 
 | Declaration | Writer method | Reader method |
 | --- | --- | --- |
-| `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points(&mut payload, &mut out) -> Page`, `points_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
-| `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users() -> KeyedBlockVec<K, User>` |
-| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut scratch, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
-| `matrix Cell` | `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
+| `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points_page(&mut payload, &mut out) -> Page`, `points_page_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
+| `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
+| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
+| `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
 | `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux(offset, len) -> Vec<u8>`, `thumbnail_aux_len()` |
+
+A stream reader names its walk `<plural>_cursor()`. The plural accessors
+carry the shape they return in their name: `_page` fills a page you own,
+`_by_key` returns the newest record per key, `_cursor` walks one record at a
+time.
+
+The verbs that take a record away differ on purpose, because the storage
+does:
+
+| Verb | Storage | What it does | What a reader of an older generation sees |
+| --- | --- | --- | --- |
+| `delete_<block>(&key)` | the append log (keyed blocks without `keyed_storage`) | appends a tombstone; the old records stay in the file | the history up to its generation, tombstone included once it reaches it |
+| `remove_<block>(&key)` | `keyed_storage: in_place` | frees the record's space for reuse; no tombstone is written | its own snapshot, until it follows past the change |
+| `clear_<cell>(key)` | matrix | resets the cell to unwritten in the next generation | the cell as its generation holds it |
+
+`replace_<block>(index, &value)` rewrites one record of the log, and
+`put_<block>` / `put_<cell>` store the one current value of a key or cell.
 
 ## FormatSpec
 
@@ -457,7 +474,7 @@ and keep it across a loop:
 
 ```rust
 // A stream reader's plural accessor returns a cursor.
-let mut cursor = stream_reader.frames()?;
+let mut cursor = stream_reader.frames_cursor()?;
 let mut frame = Frame::empty();
 while cursor.next_into(&mut frame)? {
     consume(&frame); // borrow it; the next step decodes over it
@@ -548,9 +565,9 @@ The generated per-block accessors follow the block kind:
 
 | block | generated accessor |
 | --- | --- |
-| not keyed, resident handle | `<plural>(&mut payload, &mut out) -> Result<Page>` and `<plural>_from(cursor, &mut payload, &mut out)` |
-| keyed, resident handle | `<plural>() -> Result<KeyedBlockVec<K, T>>` (unchanged) |
-| stream reader | `<plural>() -> Result<StreamingBlocks<T>>` (unchanged) |
+| not keyed, resident handle | `<plural>_page(&mut payload, &mut out) -> Result<Page>` and `<plural>_page_from(cursor, &mut payload, &mut out)` |
+| keyed, resident handle | `<plural>_by_key() -> Result<KeyedBlockVec<K, T>>` |
+| stream reader | `<plural>_cursor() -> Result<StreamingBlocks<T>>` |
 
 A `BlockVec<T>` (`get`, `cursor`) is still available through
 `with_directory(&dir)?.blocks::<T>()`; `decode_blocks_into` collects every
@@ -1136,12 +1153,14 @@ if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
   `replace_` methods are generated for those blocks. The untyped equivalents
   are `VarlitFile::put_keyed`, `remove_keyed`, `get_keyed` and `range_keyed`
   (also on `VarlitWriter` and `VarlitReader`).
-- **Reads.** `get_keyed(key, scratch, out)` encodes the key into `scratch`,
-  then reads the payload into it and decodes into `out`; it allocates nothing
-  else. A lookup reads one 4 KiB page per tree level and, for a record over
+- **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
+  into a buffer the handle reserved at open, then decodes into `out`; it
+  allocates nothing. The buffer is sized by the declared
+  `max_record_payload_len`; without a finite limit the handle reserves
+  nothing and the buffer grows to the largest record read. A lookup reads one 4 KiB page per tree level and, for a record over
   1 KiB, its overflow pages. A reader keeps 512 pages (2 MiB, taken when
   it opens) of its generation in memory and reads them from there.
-- **Range reads.** `range_keyed(range, scratch, out, visit)` visits the
+- **Range reads.** `range_keyed(range, out, visit)` visits the
   records whose keys lie in `range` (any `RangeBounds` of the key) in key
   order, decoding each into `out` before `visit(&out)` runs; `visit` returns
   `false` to stop, and the call returns the records visited. Key order is
@@ -1157,7 +1176,7 @@ if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
   staged up to and including it. Each publication is atomic; a writer dropped
   without `sync` publishes nothing past the last round it ended.
   A reader keeps its generation until `follow`; one the ring has moved past
-  gets `MatrixSnapshotExpired` and must `follow`.
+  gets `SnapshotExpired` and must `follow`.
 - **Space.** Records live in a B-tree of 4 KiB pages, one tree per keyed
   block type: a record keeps its key fields once (in the key) and its other
   fields as the value, whole in its leaf up to 1 KiB, else its first bytes
@@ -1279,7 +1298,7 @@ Reader handles are `Send + !Sync`: each reading thread owns a reader and its
 private caches, and creates its cursors there. Each query reads the reader's
 snapshot; `follow(&mut self)` adopts later publications explicitly. A reader
 does not hold back the writer: one that falls further behind than the
-write-ahead ring holds gets `MatrixSnapshotExpired` instead of a mixed answer.
+write-ahead ring holds gets `SnapshotExpired` instead of a mixed answer.
 
 `crates/varlit/tests/matrix_concurrent_reads.rs` checks the shared-borrow entry
 points, `Send` handle bounds and correct cell values through independent readers.
@@ -1468,7 +1487,7 @@ with `InvalidMatrixLayout`; cells of other tiles stay readable.
 
 An overwrite stages the new slot in the writer; published bytes change only
 through the write-ahead ring and its checkpoints, so readers keep their
-snapshot until they follow or the ring passes them (`MatrixSnapshotExpired`).
+snapshot until they follow or the ring passes them (`SnapshotExpired`).
 An I/O error during a matrix mutation poisons the writer. `sync()` and explicit
 Immediate publish the staged changes; `flush()` or dropping the writer does
 not. Readers may overlap writes to the same cells, using a separate reader per
@@ -1933,7 +1952,7 @@ minor-version policy as the rest of the library.
 | `IntegrityFeatureDisabled` | enable `integrity` or disable CRC policy |
 | `MatrixDimensionsRequired` | matrix file creation needs runtime dimensions |
 | `MatrixNotCommitted` | slot bytes exist but commit bit is clear |
-| `MatrixSnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
+| `SnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
 | `MatrixChecksumMismatch { offset, expected, actual }` | a cell's slot bytes do not match their stored CRC32 |
 | `MatrixCellNotWritten` | `commit_matrix_cell` on a cell whose slot was never written |
 | `MatrixSidecarMismatch(reason)` | matrix sidecar rejected: wrong native identity, matrix metadata offset (reported as `"matrix layout generation"`), creation nonce, or sidecar version; regenerate the sidecar |

@@ -313,12 +313,12 @@ fn eight_independent_stream_readers_keep_pending_records_hidden_in_every_mode() 
                 if visible > 0 {
                     let (failed, denied) = deny_large(|| {
                         let mut entry = Entry::empty();
-                        r.entries()?.next_into(&mut entry)
+                        r.entries_cursor()?.next_into(&mut entry)
                     });
                     assert!(failed.is_err());
                     assert!(denied > 0);
                 }
-                let mut entries = r.entries()?;
+                let mut entries = r.entries_cursor()?;
                 let mut entry = Entry::empty();
                 let mut seen = 0;
                 while entries.next_into(&mut entry)? {

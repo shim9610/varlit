@@ -37,7 +37,7 @@ fn options() -> StreamOptions {
 
 /// Every sample a fresh walk of `reader` yields, in order.
 fn values(reader: &FeedStreamReader) -> varlit::Result<Vec<u64>> {
-    Ok(drain(&mut reader.samples()?)?
+    Ok(drain(&mut reader.samples_cursor()?)?
         .into_iter()
         .map(|sample| sample.value)
         .collect())
@@ -82,7 +82,7 @@ fn dirty_reopen_and_restore_do_not_invalidate_existing_readers() -> varlit::Resu
     let mut reader = Feed::open_stream_reader(&path, options())?;
     assert_eq!(values(&reader)?, [1]);
     assert_eq!(std::fs::metadata(&path)?.len(), dirty_length);
-    let mut cursor = reader.samples()?;
+    let mut cursor = reader.samples_cursor()?;
     let mut sample = Sample::empty();
     assert!(cursor.next_into(&mut sample)?);
     assert_eq!(sample.value, 1);
@@ -134,7 +134,7 @@ fn eight_followers_observe_atomic_generations_during_single_writer_updates() -> 
                 let barrier = &barrier;
                 scope.spawn(move || -> varlit::Result<u64> {
                     let mut reader = Feed::open_stream_reader(path, options())?;
-                    let mut cursor = reader.samples()?;
+                    let mut cursor = reader.samples_cursor()?;
                     let mut parsed = 0;
                     let mut reads = 0;
                     let mut sample = Sample::empty();
@@ -189,7 +189,7 @@ fn stream_cursors_resume_from_eof_across_dirty_generations() -> varlit::Result<(
     let mut writer = Feed::create_stream_writer(&path, opts)?;
     writer.push_sample(&Sample { value: 0 })?;
     let mut reader = Feed::open_stream_reader(&path, opts)?;
-    let mut blocks = reader.samples()?;
+    let mut blocks = reader.samples_cursor()?;
     let mut events = reader.events()?;
     let initial_events = events.by_ref().collect::<varlit::Result<Vec<_>>>()?.len();
     let mut sample = Sample::empty();
@@ -225,7 +225,7 @@ fn foreign_cursor_is_rejected_before_the_reader_changes() -> varlit::Result<()> 
     let mut writer = Feed::create_stream_writer(&path, StreamOptions::default())?;
     let mut reader = Feed::open_stream_reader(&path, StreamOptions::default())?;
     let other = Feed::open_stream_reader(&path, StreamOptions::default())?;
-    let mut cursor = other.samples()?;
+    let mut cursor = other.samples_cursor()?;
     let eof = reader.committed_len();
     writer.push_sample(&Sample { value: 1 })?;
     writer.immediate()?;

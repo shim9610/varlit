@@ -2248,3 +2248,25 @@ fn a_poisoned_writer_does_not_release_as_clean() -> Result<()> {
     assert!(!clean.opened_after_crash());
     Ok(())
 }
+
+#[test]
+fn close_syncs_and_releases_the_writer() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let spec = test_spec()
+        .with_index_policy(IndexPolicy::BlockOffsetChain)
+        .with_liveness_policy(LivenessPolicy::FooterFlags);
+    let path = directory.path().join("closed");
+    let mut writer = VarlitFile::create(spec, &path)?;
+    assert!(!writer.immediate_state.is_unsynced());
+    let _ = writer.push_info_for_test(10, b"value")?;
+    assert!(writer.immediate_state.is_unsynced());
+    writer.sync()?;
+    assert!(!writer.immediate_state.is_unsynced());
+    let _ = writer.push_info_for_test(10, b"second")?;
+    writer.close()?;
+    // The lock is given back and the release was clean.
+    let reopened = VarlitFile::open(spec, &path)?;
+    assert!(!reopened.opened_after_crash());
+    assert_eq!(reopened.record_count()?, 2);
+    Ok(())
+}

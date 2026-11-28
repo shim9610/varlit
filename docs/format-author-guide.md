@@ -200,7 +200,7 @@ inside the primary file; readers remain safe while it writes. Explicit `sync()`
 or Immediate publishes the staged changes as a new generation; `flush()` and
 drop do not. Readers advance through `follow(&mut self)` and queries take
 `&self`. Use one reader per thread. A reader that falls further behind than
-the ring holds gets `MatrixSnapshotExpired` and must `follow()`; the ring size
+the ring holds gets `SnapshotExpired` and must `follow()`; the ring size
 is set with `FormatSpec::with_matrix_ring_bytes`. Everything is in the primary
 file; there is no companion file. The byte layout is in the
 [matrix wire contract](spec.md#tiled-matrix-wire-contract), and the
@@ -1057,13 +1057,13 @@ let reader = AppFormat::open_reader("data.varlit")?;
 // Unkeyed blocks are read a page at a time into caller buffers.
 let mut payload = Vec::new();
 let mut page_buf: [Point; 64] = std::array::from_fn(|_| Point::empty());
-let mut page = reader.points(&mut payload, &mut page_buf)?;
+let mut page = reader.points_page(&mut payload, &mut page_buf)?;
 loop {
     for point in &page_buf[..page.filled] { /* use point */ }
     let Some(next) = page.next else { break };
-    page = reader.points_from(next, &mut payload, &mut page_buf)?;
+    page = reader.points_page_from(next, &mut payload, &mut page_buf)?;
 }
-let users = reader.users()?; // keyed: KeyedBlockVec, latest put per key
+let users = reader.users_by_key()?; // keyed: KeyedBlockVec, latest put per key
 ```
 
 Readers are snapshot-on-open and move forward with `follow()`. Writers are

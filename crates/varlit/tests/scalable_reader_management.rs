@@ -18,7 +18,7 @@ varlit_format! {
 
 /// Every sample a fresh walk of `reader` yields, in order.
 fn samples(reader: &FeedStreamReader) -> varlit::Result<Vec<u64>> {
-    let mut cursor = reader.samples()?;
+    let mut cursor = reader.samples_cursor()?;
     let mut sample = Sample::empty();
     let mut values = Vec::new();
     while cursor.next_into(&mut sample)? {
@@ -42,7 +42,7 @@ fn moving_reader_with_live_local_cursors_keeps_positions_independent() -> varlit
     writer.immediate()?;
     let reader = Feed::open_stream_reader(&path, options)?;
     let mut cursors = (0..8)
-        .map(|_| reader.samples())
+        .map(|_| reader.samples_cursor())
         .collect::<varlit::Result<Vec<_>>>()?;
     let barrier = Barrier::new(2);
     std::thread::scope(|scope| -> varlit::Result<()> {
@@ -82,7 +82,7 @@ fn stream_status_reports_lag_and_follow_preserves_the_cursor() -> varlit::Result
     writer.push_sample(&Sample { value: 1 })?;
     writer.immediate()?;
     let mut reader = Feed::open_stream_reader(&path, options)?;
-    let mut cursor = reader.samples()?;
+    let mut cursor = reader.samples_cursor()?;
     let mut sample = Sample::empty();
     assert!(cursor.next_into(&mut sample)?);
     assert_eq!(sample, Sample { value: 1 });

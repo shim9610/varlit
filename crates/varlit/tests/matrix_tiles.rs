@@ -147,7 +147,7 @@ fn a_reader_that_falls_behind_the_ring_is_told_to_follow() -> varlit::Result<()>
                 assert!(!expired, "an expired snapshot answered again");
                 assert_eq!(seen, 1, "the old snapshot moved");
             }
-            Err(Error::MatrixSnapshotExpired { .. }) => {
+            Err(Error::SnapshotExpired { .. }) => {
                 expired = true;
                 break;
             }
@@ -490,7 +490,7 @@ fn a_page_never_mixes_generations() -> varlit::Result<()> {
             let page = match reader
                 .read_matrix_region_into::<Cell>(MatrixRegion::new(0..16, 0..16), &mut out)
             {
-                Err(varlit::Error::MatrixSnapshotExpired { .. }) => continue,
+                Err(varlit::Error::SnapshotExpired { .. }) => continue,
                 page => page?,
             };
             assert_eq!(page.filled, 256);
@@ -664,7 +664,7 @@ fn a_key_batch_never_mixes_generations() -> varlit::Result<()> {
             reader.follow()?;
             // An expired snapshot follows again (see `a_page_never_mixes_generations`).
             match reader.read_matrix_cells_into::<Cell>(&keys, &mut out) {
-                Err(varlit::Error::MatrixSnapshotExpired { .. }) => continue,
+                Err(varlit::Error::SnapshotExpired { .. }) => continue,
                 read => read?,
             }
             let first = out[0].value;

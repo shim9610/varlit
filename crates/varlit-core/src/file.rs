@@ -792,6 +792,9 @@ impl Drop for VarlitFile {
         // publishes nothing and leaves the dirty bit set, so the next open
         // runs the recovery pass a crash would get.
         if self.mode == OpenMode::ReadWrite && !self.poison.is_refusing() {
+            if self.immediate_state.is_unsynced() || self.in_place_is_dirty() {
+                crate::immediate::warn_unsynced_drop("writer");
+            }
             // A release promises no durability, as `flush` does not: what
             // this writer appended becomes visible, as it was before the
             // published end existed.
@@ -834,6 +837,9 @@ pub struct VarlitFile {
     keyed: std::cell::OnceCell<keyed_access::KeyedEngine>,
     /// The last chunk a record read checked (`record_read`).
     record_cache: std::cell::RefCell<record_read::ChunkCache>,
+    /// Holds a keyed read's encoded key and then its payload; reserved at
+    /// open for a format with keyed storage (`keyed_access::scratch_for_spec`).
+    keyed_scratch: std::cell::RefCell<Vec<u8>>,
     // O(1) commit-point state for the internal segment chain; must equal
     // `SegmentCursor::from_index(&index)` at all times.
     segment_cursor: SegmentCursor,
@@ -1633,6 +1639,9 @@ impl FileMutationPermit<'_> {
         // point of it. The digest is the one record that clears it: it is
         // written last and describes everything before it, including itself.
         self.appended_since_digest = block_id != OPEN_DIGEST_BLOCK_ID;
+        if block_id < 0xFFFF_FF00 {
+            self.immediate_state.note_unsynced();
+        }
         self.snapshot = new_snapshot;
         // The directory's entries are rebuilt from the file, and the record
         // just installed is past the end of the snapshot this handle held a

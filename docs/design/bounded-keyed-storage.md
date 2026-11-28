@@ -153,7 +153,7 @@ crash before publication leaves the hole a hole.
 
 Readers keep their snapshot as matrix readers do: what the writer changes in
 place goes through the ring, and a reader that falls behind the ring gets
-`MatrixSnapshotExpired`-style expiry and follows. Space a published value
+`SnapshotExpired`-style expiry and follows. Space a published value
 occupied is reused only after its generation is reclaimed.
 
 ## Implementation order

@@ -53,7 +53,7 @@ Matrix APIs that tiled storage never used were removed. Delete these from
 Matrix behavior changes: open runs no matrix verification; call
 `verify_matrix_metadata()`. A damaged tile commit bitmap is
 `InvalidMatrixLayout` until `clear_matrix_category` resets it. A matrix reader
-that falls behind the write-ahead ring gets `MatrixSnapshotExpired` and must
+that falls behind the write-ahead ring gets `SnapshotExpired` and must
 `follow()`. `matrix_generation_path()` returns the primary path. `diagnose_file`
 on a matrix file runs `verify_matrix_metadata()` and reports each finding as
 `file.matrix.recovery_finding`, or the error `file.matrix.verification_failed`
@@ -72,8 +72,8 @@ for record in reader.frames()? { let record = record?; use_it(&record); }
 // after
 use varlit::VarlitEmpty;
 let mut frame = Frame::empty();
-if !reader.frames()?.get(&key, &mut frame)? { return Err(Missing); }
-let mut cursor = reader.frames()?;
+if !reader.frames_by_key()?.get(&key, &mut frame)? { return Err(Missing); }
+let mut cursor = stream_reader.frames_cursor()?;
 let mut record = Frame::empty();
 while cursor.next_into(&mut record)? { use_it(&record); }
 ```

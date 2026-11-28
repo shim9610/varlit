@@ -505,7 +505,7 @@ fn settled_stream_reads_allocate_nothing() -> varlit::Result<()> {
         w.sync()?;
     }
     let stream = Plain::open_stream_reader(&path, StreamOptions::default())?;
-    let mut cursor = stream.blobs()?;
+    let mut cursor = stream.blobs_cursor()?;
     // A cursor is single-pass: settle on the first record, count the second.
     assert!(cursor.next_into(&mut out)?);
     assert!(cursor.next_into(&mut out)?);
@@ -517,5 +517,44 @@ fn settled_stream_reads_allocate_nothing() -> varlit::Result<()> {
         ALLOCATIONS.with(Cell::get) - before,
     ));
     report("stream", &cases);
+    Ok(())
+}
+
+varlit_format! {
+    pub format KeyedReads {
+        magic: b"RALLOCKS"; version: 1; integrity: crc32;
+        keyed_storage: in_place(free_space = 2%);
+        blocks { variable KeyedBlob(id = 4, key = [id]) { id: u64, bytes: Vec<u8> } }
+    }
+}
+
+/// A keyed read and a range read go through the buffer the handle reserved
+/// at open: no call allocates, whichever record size it reads.
+#[test]
+fn settled_keyed_reads_allocate_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("keyed");
+    {
+        let mut w = KeyedReads::create_writer(&path)?;
+        for (id, len) in SIZES.iter().enumerate() {
+            w.put_keyed_blob(&KeyedBlob {
+                id: id as u64,
+                bytes: vec![id as u8; *len],
+            })?;
+        }
+        w.sync()?;
+    }
+    let r = KeyedReads::open_reader(&path)?;
+    let mut out = KeyedBlob::empty();
+    let allocations = steady(20, || {
+        for id in 0..SIZES.len() as u64 {
+            assert!(r.get_keyed_blob(&id, &mut out)?);
+            assert_eq!(out.bytes.len(), SIZES[id as usize]);
+        }
+        let visited = r.range_keyed_blob(.., &mut out, &mut |_| Ok(true))?;
+        assert_eq!(visited, SIZES.len() as u64);
+        Ok(())
+    })?;
+    assert_eq!(allocations, 0, "settled keyed reads allocate nothing");
     Ok(())
 }

@@ -576,12 +576,13 @@ pub enum Error {
     MatrixNotCommitted,
 
     /// A reader's snapshot fell further behind than the write-ahead ring
-    /// keeps: the file holds newer values than the snapshot for some cells.
+    /// keeps: the file holds newer values than the snapshot for some matrix
+    /// cells or keyed records.
     /// `follow()` (or a reopen) moves the reader to the newest generation.
     #[error(
-        "matrix snapshot {snapshot} expired: generations up to {checkpointed} were written in place; follow to continue"
+        "snapshot {snapshot} expired: generations up to {checkpointed} were written in place; follow to continue"
     )]
-    MatrixSnapshotExpired { snapshot: u64, checkpointed: u64 },
+    SnapshotExpired { snapshot: u64, checkpointed: u64 },
 
     #[error("matrix cell was not written before commit")]
     MatrixCellNotWritten,

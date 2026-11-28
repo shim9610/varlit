@@ -517,12 +517,12 @@ circularly.
   ring. A read takes the file bytes and lays the overlay over them.
 - After reading, the reader rereads the ring header. When `mark` is above its
   snapshot, the file may hold newer values, and the read is
-  `MatrixSnapshotExpired { snapshot, checkpointed }` instead of a mix of
+  `SnapshotExpired { snapshot, checkpointed }` instead of a mix of
   generations
   (`a_reader_that_falls_behind_the_ring_is_told_to_follow`). When a range it
   laid from the ring was reclaimed during the read, the read is repeated (up
-  to eight times, then `MatrixSnapshotExpired`). An open whose scan is spoiled by a concurrent
-  reclaim retries up to 32 times before `MatrixSnapshotExpired`.
+  to eight times, then `SnapshotExpired`). An open whose scan is spoiled by a concurrent
+  reclaim retries up to 32 times before `SnapshotExpired`.
 - `follow()` adopts the newest `published` generation, scanning only frames
   after its snapshot; when the ring has reclaimed frames past the snapshot it
   rebuilds the overlay from what the ring keeps. Queries never advance the

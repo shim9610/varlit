@@ -89,20 +89,14 @@ impl VarlitReader {
     }
 
     /// See [`VarlitFile::get_keyed`].
-    pub fn get_keyed<T: VarlitKeyedBlock>(
-        &self,
-        key: &T::Key,
-        scratch: &mut Vec<u8>,
-        out: &mut T,
-    ) -> Result<bool> {
-        self.file.get_keyed(key, scratch, out)
+    pub fn get_keyed<T: VarlitKeyedBlock>(&self, key: &T::Key, out: &mut T) -> Result<bool> {
+        self.file.get_keyed(key, out)
     }
 
     /// See [`VarlitFile::range_keyed`].
     pub fn range_keyed<T, R>(
         &self,
         range: R,
-        scratch: &mut Vec<u8>,
         out: &mut T,
         visit: &mut dyn FnMut(&T) -> Result<bool>,
     ) -> Result<u64>
@@ -110,7 +104,7 @@ impl VarlitReader {
         T: VarlitKeyedBlock,
         R: core::ops::RangeBounds<T::Key>,
     {
-        self.file.range_keyed(range, scratch, out, visit)
+        self.file.range_keyed(range, out, visit)
     }
 
     /// Reads a block out of the editable header region.
