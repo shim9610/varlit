@@ -572,7 +572,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:affd9304323216eb]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:97ac467419005019]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -594,7 +594,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:affd9304323216eb]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:97ac467419005019]",
             "target": "restore",
             "result": "model/caller-specific"
           },
