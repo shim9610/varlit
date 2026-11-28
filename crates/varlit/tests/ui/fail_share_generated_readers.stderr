@@ -13,35 +13,21 @@ error[E0277]: `std::cell::Cell<()>` cannot be shared between threads safely
    = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock`
 note: required because it appears within the type `PhantomData<std::cell::Cell<()>>`
   --> $RUST/core/src/marker.rs
-   |
-   | pub struct PhantomData<T: PointeeSized>;
-   |            ^^^^^^^^^^^
 note: required because it appears within the type `VarlitStreamReader`
   --> $WORKSPACE/crates/varlit-core/src/stream.rs
    |
    | pub struct VarlitStreamReader {
    |            ^^^^^^^^^^^^^^^^^^
 note: required because it appears within the type `ThreadOwnedStreamReader`
-  --> tests/ui/fail_share_generated_readers.rs:4:1
+  --> tests/ui/fail_share_generated_readers.rs:5:16
    |
- 4 | / varlit_format! {
- 5 | |     pub format ThreadOwned {
- 6 | |         magic: b"THRD";
- 7 | |         version: 1;
-...  |
-12 | | }
-   | |_^ required by this field
+ 5 |     pub format ThreadOwned {
+   |                ^^^^^^^^^^^
    = note: required for `Arc<ThreadOwnedStreamReader>` to implement `Send`
-note: required because `reader` is used within this closure
-  --> tests/ui/fail_share_generated_readers.rs:16:17
+note: required because it's used within this closure
+  --> tests/ui/fail_share_generated_readers.rs:15:24
    |
-16 |         let _ = reader.events();
-   |                 ^^^^^^
+15 |     std::thread::spawn(move || {
+   |                        ^^^^^^^
 note: required by a bound in `spawn`
   --> $RUST/std/src/thread/functions.rs
-   |
-   | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
-...
-   |     F: Send + 'static,
-   |        ^^^^ required by this bound in `spawn`
-   = note: this error originates in the macro `varlit_format` (in Nightly builds, run with -Z macro-backtrace for more info)
