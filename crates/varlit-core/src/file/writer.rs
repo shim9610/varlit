@@ -633,6 +633,12 @@ impl VarlitWriter {
         self.file.sync()
     }
 
+    /// Syncs and releases the writer, reporting every failure; see
+    /// [`VarlitFile::close`].
+    pub fn close(self) -> Result<()> {
+        self.file.close()
+    }
+
     pub fn immediate(&mut self) -> Result<()> {
         self.file.immediate()
     }

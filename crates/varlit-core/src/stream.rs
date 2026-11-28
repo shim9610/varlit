@@ -702,6 +702,17 @@ fn staging_records() -> Result<Vec<(u32, AppendInfo)>> {
     Ok(records)
 }
 
+/// Dropping a writer is a release, not a sync: what was appended since the
+/// last `sync` is in the file but promised nothing. A debug build says so.
+impl Drop for VarlitStreamWriter {
+    fn drop(&mut self) {
+        if self._lock.is_some() && !self.poison.is_refusing() && self.immediate_state.is_unsynced()
+        {
+            crate::immediate::warn_unsynced_drop("stream writer");
+        }
+    }
+}
+
 pub struct VarlitStreamWriter {
     spec: FormatSpec,
     file: PrimaryFile,
@@ -727,7 +738,8 @@ pub struct VarlitStreamWriter {
     /// writer is created or opened.
     /// See [`crate::sync_marker`].
     sync_chain: Option<crate::sync_marker::SyncChain>,
-    _lock: WriterLock,
+    /// `None` only once [`Self::close`] has given it back.
+    _lock: Option<WriterLock>,
 }
 
 impl GuardedWriter for VarlitStreamWriter {
@@ -834,7 +846,7 @@ impl VarlitStreamWriter {
             staged_records: staging_records()?,
             immediate_state: Default::default(),
             sync_chain: None,
-            _lock: lock,
+            _lock: Some(lock),
         };
         // stamp the per-create nonce as the very first record of the
         // log, before anything else can be appended. It has to live inside the
@@ -975,7 +987,7 @@ impl VarlitStreamWriter {
             staged_records: staging_records()?,
             immediate_state: Default::default(),
             sync_chain: None,
-            _lock: lock,
+            _lock: Some(lock),
         };
         writer.begin_sync_chain();
         Ok(writer)
@@ -1012,7 +1024,11 @@ impl VarlitStreamWriter {
             end_offset: start_offset,
             ..BatchAppendInfo::default()
         };
-        if let Err(source) = self.push_iter_inner::<T, I>(values, options, &mut written) {
+        let result = self.push_iter_inner::<T, I>(values, options, &mut written);
+        if written.records != 0 {
+            self.immediate_state.note_unsynced();
+        }
+        if let Err(source) = result {
             if written.records != 0 {
                 self.poison.poison();
             }
@@ -1065,6 +1081,7 @@ impl VarlitStreamWriter {
         };
         self.staging = buffer;
         let info = result?;
+        self.immediate_state.note_unsynced();
         self.apply_immediate::<T>(info, crate::ImmediateOperation::Append, mandatory)?;
         Ok(info)
     }
@@ -1096,6 +1113,7 @@ impl VarlitStreamWriter {
         let info = self
             .ensure_writable()?
             .append_prepared(TOMBSTONE_BLOCK_ID, record)?;
+        self.immediate_state.note_unsynced();
         self.apply_immediate::<T>(info, crate::ImmediateOperation::Delete, T::IMMEDIATE)?;
         Ok(info)
     }
@@ -1144,6 +1162,21 @@ impl VarlitStreamWriter {
             }
             Ok(())
         })
+    }
+
+    /// Syncs, then releases the writer, reporting the failures a drop has
+    /// to swallow.
+    ///
+    /// Dropping a writer releases it too, but promises no durability and
+    /// cannot report an error. `close` makes everything appended durable and
+    /// visible with [`Self::sync`] and gives back the writer lock, each step
+    /// reporting its own failure.
+    pub fn close(mut self) -> Result<()> {
+        self.sync()?;
+        if let Some(lock) = self._lock.take() {
+            lock.release()?;
+        }
+        Ok(())
     }
 
     /// Persist all preceding records and publish their end.
@@ -2803,6 +2836,33 @@ mod tests {
         assert_eq!(info.last_sequence, Some(100));
         assert_eq!(info.write_calls, 7);
         assert_stream_bodies_match(spec, &single_path, &batch_path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn close_syncs_and_gives_the_lock_back() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("closed.varlit");
+        let spec = spec(IndexPolicy::ScanOnOpen, CommitPolicy::None);
+        let mut writer = VarlitStreamWriter::create(spec, &path, StreamOptions::default())?;
+        assert!(!writer.immediate_state.is_unsynced());
+        writer.push_info(&TestBlock(1))?;
+        assert!(writer.immediate_state.is_unsynced());
+        writer.close()?;
+        let reader = VarlitStreamReader::open(spec, &path, StreamOptions::default())?;
+        let mut cursor = reader.blocks::<TestBlock>()?;
+        let mut out = TestBlock(0);
+        assert!(cursor.next_into(&mut out)?);
+        assert_eq!(out, TestBlock(1));
+        drop(cursor);
+        // The lock was given back: a second writer opens.
+        let mut again = VarlitStreamWriter::open(spec, &path, StreamOptions::default())?;
+        again
+            .push_iter::<TestBlock, _>([TestBlock(2)], BatchOptions::default())
+            .map_err(|error| error.source)?;
+        assert!(again.immediate_state.is_unsynced());
+        again.sync()?;
+        assert!(!again.immediate_state.is_unsynced());
         Ok(())
     }
 

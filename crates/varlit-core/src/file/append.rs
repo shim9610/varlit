@@ -693,6 +693,31 @@ impl VarlitFile {
         Ok(())
     }
 
+    /// Syncs, then releases the writer, reporting the failures a drop has
+    /// to swallow.
+    ///
+    /// Dropping a writer releases it too, but promises no durability and
+    /// cannot report an error. `close` makes everything appended durable
+    /// with [`Self::sync`], marks the file cleanly closed and gives back the
+    /// writer lock, each step reporting its own failure. On a read-only
+    /// handle it does nothing.
+    ///
+    /// A failed sync leaves the handle to its drop, which keeps the file
+    /// marked for recovery when the failure poisoned it.
+    pub fn close(mut self) -> Result<()> {
+        if self.mode != OpenMode::ReadWrite {
+            return Ok(());
+        }
+        self.sync()?;
+        self.mark_writer_closed()?;
+        // Released: the drop that follows has nothing left to do.
+        self.mode = OpenMode::ReadOnly;
+        if let Some(lock) = self._lock.take() {
+            lock.release()?;
+        }
+        Ok(())
+    }
+
     /// Persist all preceding writes. Does not append a transaction commit marker.
     pub fn immediate(&mut self) -> Result<()> {
         self.sync()
