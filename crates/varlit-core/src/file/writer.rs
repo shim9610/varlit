@@ -183,11 +183,7 @@ impl VarlitWriter {
     }
 
     /// See [`VarlitFile::get_keyed`].
-    pub fn get_keyed<T: VarlitKeyedBlock>(
-        &self,
-        key: &T::Key,
-        out: &mut T,
-    ) -> Result<bool> {
+    pub fn get_keyed<T: VarlitKeyedBlock>(&self, key: &T::Key, out: &mut T) -> Result<bool> {
         self.file.get_keyed(key, out)
     }
 
