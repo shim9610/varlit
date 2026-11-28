@@ -159,7 +159,7 @@ Generated typed methods depend on block names:
 | --- | --- | --- |
 | `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points(&mut payload, &mut out) -> Page`, `points_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
 | `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users() -> KeyedBlockVec<K, User>` |
-| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut scratch, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
+| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
 | `matrix Cell` | `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
 | `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux(offset, len) -> Vec<u8>`, `thumbnail_aux_len()` |
 
@@ -1136,12 +1136,14 @@ if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
   `replace_` methods are generated for those blocks. The untyped equivalents
   are `VarlitFile::put_keyed`, `remove_keyed`, `get_keyed` and `range_keyed`
   (also on `VarlitWriter` and `VarlitReader`).
-- **Reads.** `get_keyed(key, scratch, out)` encodes the key into `scratch`,
-  then reads the payload into it and decodes into `out`; it allocates nothing
-  else. A lookup reads one 4 KiB page per tree level and, for a record over
+- **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
+  into a buffer the handle reserved at open, then decodes into `out`; it
+  allocates nothing. The buffer is sized by the declared
+  `max_record_payload_len`; without a finite limit the handle reserves
+  nothing and the buffer grows to the largest record read. A lookup reads one 4 KiB page per tree level and, for a record over
   1 KiB, its overflow pages. A reader keeps 512 pages (2 MiB, taken when
   it opens) of its generation in memory and reads them from there.
-- **Range reads.** `range_keyed(range, scratch, out, visit)` visits the
+- **Range reads.** `range_keyed(range, out, visit)` visits the
   records whose keys lie in `range` (any `RangeBounds` of the key) in key
   order, decoding each into `out` before `visit(&out)` runs; `visit` returns
   `false` to stop, and the call returns the records visited. Key order is

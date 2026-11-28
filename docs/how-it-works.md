@@ -514,7 +514,7 @@ flowchart TD
   publication index and overflow regions as matrix storage. `sync()`
   publishes them as one generation; a load larger than the change budget
   (64 MiB by default) or the ring publishes in round-sized atomic steps.
-- **Reading.** `get_user(&key, &mut scratch, &mut out)` reads only the pages on
+- **Reading.** `get_user(&key, &mut out)` reads only the pages on
   the path; `range_user(..)` walks leaves in key order. A reader keeps up to
   512 pages of its generation in memory. The writer raises the ring's mark
   at the end of every round so it can reuse freed pages; a reader whose

@@ -162,9 +162,24 @@ impl VarlitFile {
     }
 
     /// Decodes the record of `key` into `out`; `false` (and `out`
-    /// untouched) when there is none. `scratch` holds the encoded key and
-    /// then the payload: the read allocates nothing else.
-    pub fn get_keyed<T>(&self, key: &T::Key, scratch: &mut Vec<u8>, out: &mut T) -> Result<bool>
+    /// untouched) when there is none.
+    ///
+    /// The key and the payload pass through a buffer the handle reserved at
+    /// open, sized by the declared record limit, so the read allocates
+    /// nothing. A format without a finite `max_record_payload_len` reserves
+    /// nothing there, and the buffer grows to the largest record read.
+    pub fn get_keyed<T>(&self, key: &T::Key, out: &mut T) -> Result<bool>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let mut scratch = self
+            .keyed_scratch
+            .try_borrow_mut()
+            .map_err(|_| Error::KeyedStorageBusy)?;
+        self.get_keyed_in(key, &mut scratch, out)
+    }
+
+    fn get_keyed_in<T>(&self, key: &T::Key, scratch: &mut Vec<u8>, out: &mut T) -> Result<bool>
     where
         T: VarlitKeyedBlock,
     {
@@ -243,12 +258,29 @@ impl VarlitFile {
     /// them) are in numeric order; a signed field orders negative values
     /// after positive ones, and a string field by its length first.
     ///
-    /// `scratch` holds the bounds' keys and then each record; the read
-    /// allocates nothing else. A reader's range is one snapshot: a reader
+    /// The bounds' keys and then each record pass through the buffer
+    /// [`Self::get_keyed`] uses, reserved at open. A reader's range is one snapshot: a reader
     /// the writer's ring moves past during the read gets
     /// [`Error::SnapshotExpired`] and must `follow`. `visit` must not
     /// read this handle's keyed storage ([`Error::KeyedStorageBusy`]).
     pub fn range_keyed<T, R>(
+        &self,
+        range: R,
+        out: &mut T,
+        visit: &mut dyn FnMut(&T) -> Result<bool>,
+    ) -> Result<u64>
+    where
+        T: VarlitKeyedBlock,
+        R: core::ops::RangeBounds<T::Key>,
+    {
+        let mut scratch = self
+            .keyed_scratch
+            .try_borrow_mut()
+            .map_err(|_| Error::KeyedStorageBusy)?;
+        self.range_keyed_in(range, &mut scratch, out, visit)
+    }
+
+    fn range_keyed_in<T, R>(
         &self,
         range: R,
         scratch: &mut Vec<u8>,
@@ -401,6 +433,31 @@ fn encode_keyed_value_after<T: VarlitKeyedBlock>(
     let (output, finished) = encoder.into_buffer_and_result();
     *buffer = output;
     encoded.and(finished)
+}
+
+/// Room the keyed read buffer keeps for an encoded key beside a payload.
+const KEY_RESERVE: u64 = 4096;
+
+/// The keyed read buffer a handle reserves at open: a record of the declared
+/// limit and its key, or nothing for a format without keyed storage or
+/// without a finite record limit.
+pub(super) fn scratch_for_spec(spec: FormatSpec) -> Result<Vec<u8>> {
+    let mut scratch = Vec::new();
+    if spec.keyed_storage.is_none() {
+        return Ok(scratch);
+    }
+    let crate::format::ReadLimit::Finite(limit) = spec.read_limits.max_record_payload_len else {
+        return Ok(scratch);
+    };
+    let bytes = limit.saturating_add(KEY_RESERVE);
+    let len = crate::width::index(bytes)?;
+    scratch
+        .try_reserve_exact(len)
+        .map_err(|_| Error::AllocationFailed {
+            resource: "keyed read buffer",
+            requested: bytes,
+        })?;
+    Ok(scratch)
 }
 
 /// Sizes `scratch` to a payload of `len` bytes and fills it with `read`.

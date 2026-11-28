@@ -3502,14 +3502,13 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
     let get = format_ident!("get_{}", name);
     let get_method = quote! {
         /// Decodes the record of `key` into `out`; `false` when there is
-        /// none. `scratch` holds the encoded key and then the payload.
+        /// none. Reads through a buffer the handle reserved at open.
         pub fn #get(
             &self,
             key: &<#ty as ::varlit::__core::VarlitKeyedBlock>::Key,
-            scratch: &mut ::std::vec::Vec<u8>,
             out: &mut #ty,
         ) -> ::varlit::__core::Result<bool> {
-            self.inner.get_keyed::<#ty>(key, scratch, out)
+            self.inner.get_keyed::<#ty>(key, out)
         }
     };
     let range = format_ident!("range_{}", name);
@@ -3520,14 +3519,13 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
         pub fn #range<R>(
             &self,
             range: R,
-            scratch: &mut ::std::vec::Vec<u8>,
             out: &mut #ty,
             visit: &mut dyn FnMut(&#ty) -> ::varlit::__core::Result<bool>,
         ) -> ::varlit::__core::Result<u64>
         where
             R: ::core::ops::RangeBounds<<#ty as ::varlit::__core::VarlitKeyedBlock>::Key>,
         {
-            self.inner.range_keyed::<#ty, R>(range, scratch, out, visit)
+            self.inner.range_keyed::<#ty, R>(range, out, visit)
         }
     };
     if !writer {

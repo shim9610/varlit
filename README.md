@@ -124,11 +124,10 @@ fn main() -> varlit::Result<()> {
     writer.sync()?; // publishes every change above as one generation
 
     let reader = Accounts::open_reader(path)?;
-    let mut scratch = Vec::new();
     let mut out = Account::empty();
-    assert!(reader.get_account(&7, &mut scratch, &mut out)?);
+    assert!(reader.get_account(&7, &mut out)?);
     assert_eq!(out.balance, 250);
-    assert!(!reader.get_account(&8, &mut scratch, &mut out)?);
+    assert!(!reader.get_account(&8, &mut out)?);
     Ok(())
 }
 ```

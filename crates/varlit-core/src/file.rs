@@ -837,6 +837,9 @@ pub struct VarlitFile {
     keyed: std::cell::OnceCell<keyed_access::KeyedEngine>,
     /// The last chunk a record read checked (`record_read`).
     record_cache: std::cell::RefCell<record_read::ChunkCache>,
+    /// Holds a keyed read's encoded key and then its payload; reserved at
+    /// open for a format with keyed storage (`keyed_access::scratch_for_spec`).
+    keyed_scratch: std::cell::RefCell<Vec<u8>>,
     // O(1) commit-point state for the internal segment chain; must equal
     // `SegmentCursor::from_index(&index)` at all times.
     segment_cursor: SegmentCursor,

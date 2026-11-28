@@ -25,6 +25,19 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Breaking: keyed reads no longer take a scratch buffer:
+  `get_<block>(&key, &mut out)` and `range_<block>(range, &mut out, visit)`
+  (and `get_keyed` / `range_keyed`) read through a buffer the handle reserves
+  at open, sized by the declared `max_record_payload_len`.
+- Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
+  storage reports it too.
+- Added: `close()` on `VarlitFile`, `VarlitWriter` and `VarlitStreamWriter`
+  syncs and releases the writer, reporting every failure. A debug build warns
+  on stderr when a writer is dropped with records appended since its last
+  sync.
+- Added: generated `put_<cell>(key, &value)` writes and commits a matrix cell
+  in one call.
+- Added: `From<BatchAppendError> for Error`, so `?` carries a batch failure.
 - Fixed: dropping a poisoned writer, or one unwound in the middle of a
   mutation, no longer marks the file cleanly closed or publishes its tail;
   the next open runs the recovery pass a crash would get.
