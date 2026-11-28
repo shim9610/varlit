@@ -64,7 +64,7 @@ Supported values include `Vec`, `String`, `PathBuf`, `HashMap`, `VecDeque`, `Box
 shared-owner allocation refusal. Token `TryClone` shares the existing flag;
 it does not reset cancellation. `new` and `default` remain infallible APIs.
 
-`try_box(value) -> Result<Box<T>>` reports storage refusal. It consumes the input
+`try_box(value) -> Result<Box<T>>` (in the hidden `varlit::__private` module since 0.13.0: an implementation helper, not covered by semantic versioning) reports storage refusal. It consumes the input
 and drops it normally on failure; clone the source fallibly first if the source
 must remain available. `try_box_with(|| -> Result<T> { ... })` reserves the Box
 before invoking the initializer. If reservation fails, the initializer is not
@@ -192,9 +192,10 @@ Generated typed methods depend on block names:
 | `with_matrix_spec(dims, commits, blocks)` | manual matrix registry |
 | `with_matrix_aux(aux)` | manual matrix aux registry |
 | `with_block_identities(identities)` | attach the per-block identity table (endian override, keyedness, generated codec fingerprint) hashed by `computed_schema_hash()`; generated `spec()` does this automatically |
+| `with_schema_hash(hash)` | pin the schema hash to a literal; `0` disables the open-time comparison |
 | `validate()` | check static spec consistency, including duplicate/unregistered block identities |
 | `computed_schema_hash()` | deterministic schema fingerprint (algorithm version `FormatSpec::SCHEMA_HASH_ALGORITHM_VERSION`, currently 3) |
-| `effective_layout()` | physical layout plan using header/segment/lead-in/raw/footer vocabulary |
+| `effective_layout()` | physical layout plan using header/segment/lead-in/raw/footer vocabulary; hidden and unstable since 0.13.0 (the `LayoutPlan*` types follow the implementation) |
 | `inspect_layout_file(path)` | validate a native or custom file and return physical layout ranges |
 | `schema_debug_dump()` | human-readable schema dump |
 | `diagnostics()` | structured static diagnostics |
@@ -1910,14 +1911,14 @@ survives.
 | `mmap` | mmap payload/matrix views | stable, `unsafe` entry points |
 | `zero-copy` | raw mmap views; implies `mmap` | stable, `unsafe` entry points |
 | `experimental-matrix-reuse` | the `experimental_matrix` module: explicit opt-in matrix page reuse | **experimental**: own format and compatibility rules, see [experimental matrix reuse](experimental-matrix-reuse.md) |
-| `scalable-fault-injection` | fault-injection counters and hooks for the scalable-path tests | **test infrastructure**: not a production feature; the counters it exposes are `#[doc(hidden)]` |
+| `__test-fault-injection` | fault-injection counters and hooks for the scalable-path tests | **test infrastructure**: not a production feature; the counters it exposes are `#[doc(hidden)]` |
 
 Sync-marker and published-end checksums remain active in every build.
 All optional features are off by default. Resident, matrix, stream and
 scan-control APIs require no Cargo feature, even when using
 `default-features = false`. `high-cardinality-dev` was removed in 0.10.0;
 delete that entry from dependency feature lists.
-`scalable-fault-injection` remains test infrastructure, outside normal API
+`__test-fault-injection` remains test infrastructure, outside normal API
 stability expectations. The storage APIs themselves follow the same pre-1.0
 minor-version policy as the rest of the library.
 

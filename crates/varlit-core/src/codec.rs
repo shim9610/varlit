@@ -7,6 +7,7 @@ use crate::{Endian, Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum WireType {
     Unit = 0,
     Bool = 1,
@@ -229,7 +230,7 @@ impl<A: VarlitEmpty, B: VarlitEmpty, C: VarlitEmpty, D: VarlitEmpty> VarlitEmpty
 ///
 /// Safe downstream code cannot construct evidence or reuse another type's:
 /// ```compile_fail
-/// use varlit_core::BuiltinCodec;
+/// use varlit_core::__private::BuiltinCodec;
 /// let _: BuiltinCodec<()> = BuiltinCodec { invariant: std::marker::PhantomData };
 /// ```
 /// ```compile_fail

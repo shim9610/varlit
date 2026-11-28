@@ -764,21 +764,13 @@ fn custom_layout_writes_file_header_and_segment_footer() -> varlit::Result<()> {
     let path = temp_path("framed_physical_layout");
     cleanup(&path);
 
-    let fields = [LayoutFieldValue {
-        name: "kind",
-        value: LayoutValue::U32(7),
-    }];
+    let fields = [LayoutFieldValue::new("kind", LayoutValue::U32(7))];
     let raw = b"data";
 
     {
         let mut writer = FramedPhysicalFormat::create_layout_writer(&path)?;
-        let info = writer.write_segment(SegmentWrite {
-            name: "DataSegment",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"abc",
-            raw,
-        })?;
+        let info =
+            writer.write_segment(SegmentWrite::new("DataSegment", &fields, &[], b"abc", raw))?;
         assert_eq!(info.segment_start, 6);
         assert_eq!(info.lead_in_len, 24);
         assert_eq!(info.metadata_offset, 30);
@@ -882,32 +874,26 @@ fn custom_layout_report_preserves_complete_prefix_before_truncated_tail() -> var
     let path = temp_path("tdms_physical_report_truncated_tail");
     cleanup(&path);
     let fields = [
-        LayoutFieldValue {
-            name: "toc_mask",
-            value: LayoutValue::U32(0x1108),
-        },
-        LayoutFieldValue {
-            name: "version",
-            value: LayoutValue::U32(4713),
-        },
+        LayoutFieldValue::new("toc_mask", LayoutValue::U32(0x1108)),
+        LayoutFieldValue::new("version", LayoutValue::U32(4713)),
     ];
 
     {
         let mut writer = TdmsPhysicalFormat::create_layout_writer(&path)?;
-        writer.write_segment(SegmentWrite {
-            name: "TdmsSegment",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"complete",
-            raw: &f64_bytes(&[1.0]),
-        })?;
-        writer.write_segment(SegmentWrite {
-            name: "TdmsSegment",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"tail",
-            raw: &f64_bytes(&[2.0, 3.0]),
-        })?;
+        writer.write_segment(SegmentWrite::new(
+            "TdmsSegment",
+            &fields,
+            &[],
+            b"complete",
+            &f64_bytes(&[1.0]),
+        ))?;
+        writer.write_segment(SegmentWrite::new(
+            "TdmsSegment",
+            &fields,
+            &[],
+            b"tail",
+            &f64_bytes(&[2.0, 3.0]),
+        ))?;
         writer.flush()?;
     }
 
@@ -1097,10 +1083,7 @@ fn typed_layout_api_handles_caller_file_header_fields() -> varlit::Result<()> {
     assert_eq!(inspected.file_header_fields.len(), 2);
     assert_eq!(
         inspected.file_header_fields[1],
-        LayoutFieldValue {
-            name: "kind",
-            value: LayoutValue::U16(42),
-        }
+        LayoutFieldValue::new("kind", LayoutValue::U16(42))
     );
 
     cleanup(&path);
@@ -1275,25 +1258,19 @@ fn tdms_style_layout_writes_physical_leadin_offsets_and_raw_region() -> varlit::
     let metadata = b"objects-and-properties";
     let raw = f64_bytes(&[0.25, 0.50, 0.75]);
     let fields = [
-        LayoutFieldValue {
-            name: "toc_mask",
-            value: LayoutValue::U32(0x1110),
-        },
-        LayoutFieldValue {
-            name: "version",
-            value: LayoutValue::U32(4713),
-        },
+        LayoutFieldValue::new("toc_mask", LayoutValue::U32(0x1110)),
+        LayoutFieldValue::new("version", LayoutValue::U32(4713)),
     ];
 
     {
         let mut writer = TdmsPhysicalFormat::create_layout_writer(&path)?;
-        let info = writer.write_segment(SegmentWrite {
-            name: "TdmsSegment",
-            fields: &fields,
-            footer_fields: &[],
+        let info = writer.write_segment(SegmentWrite::new(
+            "TdmsSegment",
+            &fields,
+            &[],
             metadata,
-            raw: &raw,
-        })?;
+            &raw,
+        ))?;
         assert_eq!(info.segment_start, 0);
         assert_eq!(info.lead_in_len, 28);
         assert_eq!(info.metadata_offset, 28);
@@ -1348,37 +1325,31 @@ fn tdms_style_layout_reopens_and_appends_multiple_segments() -> varlit::Result<(
     let path = temp_path("tdms_physical_append");
     cleanup(&path);
     let fields = [
-        LayoutFieldValue {
-            name: "toc_mask",
-            value: LayoutValue::U32(0x1108),
-        },
-        LayoutFieldValue {
-            name: "version",
-            value: LayoutValue::U32(4713),
-        },
+        LayoutFieldValue::new("toc_mask", LayoutValue::U32(0x1108)),
+        LayoutFieldValue::new("version", LayoutValue::U32(4713)),
     ];
 
     {
         let mut writer = TdmsPhysicalFormat::create_layout_writer(&path)?;
-        writer.write_segment(SegmentWrite {
-            name: "TdmsSegment",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"meta-a",
-            raw: &f64_bytes(&[1.0, 2.0]),
-        })?;
+        writer.write_segment(SegmentWrite::new(
+            "TdmsSegment",
+            &fields,
+            &[],
+            b"meta-a",
+            &f64_bytes(&[1.0, 2.0]),
+        ))?;
         writer.flush()?;
     }
 
     {
         let mut writer = TdmsPhysicalFormat::open_layout_writer(&path)?;
-        writer.write_segment(SegmentWrite {
-            name: "TdmsSegment",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"meta-bb",
-            raw: &f64_bytes(&[3.0]),
-        })?;
+        writer.write_segment(SegmentWrite::new(
+            "TdmsSegment",
+            &fields,
+            &[],
+            b"meta-bb",
+            &f64_bytes(&[3.0]),
+        ))?;
         writer.flush()?;
     }
 

@@ -279,14 +279,14 @@ fn mapped_windows_match_owned_reads_across_anchors() -> varlit::Result<()> {
 
 /// Records an open frames, which resuming at an anchor bounds to the last
 /// spacing.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 fn framed_by(open: impl FnOnce() -> varlit::Result<()>) -> varlit::Result<u64> {
     let before = VarlitFile::records_framed();
     open()?;
     Ok(VarlitFile::records_framed() - before)
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn an_open_resumes_at_the_newest_summarized_anchor() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -345,7 +345,7 @@ fn an_open_resumes_at_the_newest_summarized_anchor() -> varlit::Result<()> {
 /// A whole-file rewrite writes its anchors with summaries too, so the first
 /// open after it resumes near the end instead of scanning the new generation,
 /// and lands on the same file a full scan sees.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_rewritten_generation_still_opens_at_its_newest_anchor() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -489,7 +489,7 @@ fn all_blocks_count(file: &VarlitFile) -> varlit::Result<usize> {
 /// Under the default policy an open reads at most about one spacing (4 MiB)
 /// of records, whatever the file's length: a 34 MiB file opens by framing a
 /// small fraction of its records, for a reader and for a writer.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_default_spec_open_reads_about_one_spacing() -> varlit::Result<()> {
     let spec = AnchoredFormat::spec();
@@ -543,7 +543,7 @@ fn a_default_spec_open_reads_about_one_spacing() -> varlit::Result<()> {
 /// a full scan answers, and each costs at most about one spacing of framing.
 /// Checked on a freshly appended file and on a rewritten generation, whose
 /// anchors carry the rewrite's summaries.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

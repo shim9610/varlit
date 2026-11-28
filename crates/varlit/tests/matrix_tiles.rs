@@ -4,7 +4,7 @@
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 use varlit::VarlitFile;
 use varlit::{
     Error, FormatSpec, MatrixCellStatus, MatrixDimensions, MatrixKey, VarlitEmpty, varlit_format,
@@ -309,7 +309,7 @@ fn a_cell_read_is_refused_by_the_materialization_limit() -> varlit::Result<()> {
 
 /// A large matrix file opens from an anchor: its tiles are records like any
 /// other, and the open frames about one anchor spacing of them.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_large_matrix_file_opens_from_an_anchor() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;

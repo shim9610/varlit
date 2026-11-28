@@ -49,34 +49,10 @@ impl Head {
     }
 }
 static BLOCKS: &[BlockDescriptor] = &[
-    BlockDescriptor {
-        id: 1,
-        name: "Metadata",
-        version: 1,
-        kind: BlockKind::Fixed,
-        fields: &[],
-    },
-    BlockDescriptor {
-        id: 2,
-        name: "Frame",
-        version: 1,
-        kind: BlockKind::Variable,
-        fields: &[],
-    },
-    BlockDescriptor {
-        id: 3,
-        name: "Row",
-        version: 1,
-        kind: BlockKind::Fixed,
-        fields: &[],
-    },
-    BlockDescriptor {
-        id: 4,
-        name: "Head",
-        version: 1,
-        kind: BlockKind::Variable,
-        fields: &[],
-    },
+    BlockDescriptor::new(1, "Metadata", 1, BlockKind::Fixed, &[]),
+    BlockDescriptor::new(2, "Frame", 1, BlockKind::Variable, &[]),
+    BlockDescriptor::new(3, "Row", 1, BlockKind::Fixed, &[]),
+    BlockDescriptor::new(4, "Head", 1, BlockKind::Variable, &[]),
 ];
 pub fn spec() -> FormatSpec {
     FormatSpec::new(

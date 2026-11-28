@@ -95,18 +95,9 @@ fn generate_layout(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     let output = corpus.join("layout_arbitrary");
     fs::create_dir_all(&output)?;
     let path = scratch.join("layout.bin");
-    let fields = [LayoutFieldValue {
-        name: "kind",
-        value: LayoutValue::U32(7),
-    }];
+    let fields = [LayoutFieldValue::new("kind", LayoutValue::U32(7))];
     let mut writer = FuzzLayoutFormat::create_layout_writer(&path)?;
-    writer.write_segment(SegmentWrite {
-        name: "Data",
-        fields: &fields,
-        footer_fields: &[],
-        metadata: b"metadata",
-        raw: b"raw-payload",
-    })?;
+    writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"metadata", b"raw-payload"))?;
     writer.flush()?;
     writer.sync()?;
     drop(writer);

@@ -324,10 +324,8 @@ Growing matrix layouts require their own stricter mapping contract. See
 `BatchOptions` bounds transient native buffering:
 
 ```rust
-let batch = BatchOptions {
-    max_records: 16_384,
-    max_bytes: 4 * 1024 * 1024,
-};
+let batch = BatchOptions::new(16_384, 4 * 1024 * 1024);
+// or BatchOptions::default().with_max_records(..).with_max_bytes(..)
 ```
 
 A chunk is encoded in memory and written once with `write_all`. `write_calls`
@@ -448,13 +446,13 @@ use varlit::{
 };
 
 let cancellation = ScanCancellationToken::try_new()?;
-let scan = ScanOptions {
-    progress: ScanProgressOptions {
-        every_records: NonZeroU64::new(100_000),
-        every_bytes: NonZeroU64::new(64 * 1024 * 1024),
-    },
-    cancellation: Some(&cancellation),
-};
+let scan = ScanOptions::default()
+    .with_progress(
+        ScanProgressOptions::default()
+            .with_every_records(NonZeroU64::new(100_000))
+            .with_every_bytes(NonZeroU64::new(64 * 1024 * 1024)),
+    )
+    .with_cancellation(&cancellation);
 
 let records = reader.verify_all_with_progress(scan, |progress| {
     if progress.phase == ScanProgressPhase::Running {
@@ -595,10 +593,8 @@ never read the writer's unsynced tail.
 Choose read checks explicitly when the application controls its input files:
 
 ```rust
-let options = varlit::StreamOptions {
-    limits: varlit::ReadLimits::MISSING.with_read_validation(varlit::ReadValidation::TRUSTED),
-    ..varlit::StreamOptions::default()
-};
+let options = varlit::StreamOptions::default()
+    .with_limits(varlit::ReadLimits::MISSING.with_read_validation(varlit::ReadValidation::TRUSTED));
 // MyFormat::open_stream_reader(path, options)?;
 ```
 

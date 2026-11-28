@@ -57,12 +57,12 @@ fn macro_compile_contracts() {
     // Fault injection re-exports ResidentIndex through enforcement_probe, so
     // rustc names that path in the same !Sync diagnostic. Keep both feature
     // configurations checked; the wrappers include the identical source.
-    #[cfg(not(feature = "scalable-fault-injection"))]
+    #[cfg(not(feature = "__test-fault-injection"))]
     {
         tests.compile_fail("tests/ui/fail_share_matrix_reader.rs");
         tests.compile_fail("tests/ui/fail_share_generated_matrix_reader.rs");
     }
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     {
         tests.compile_fail("tests/ui/fail_share_matrix_reader_fault.rs");
         tests.compile_fail("tests/ui/fail_share_generated_matrix_reader_fault.rs");
@@ -145,11 +145,11 @@ fn high_cardinality_compile_contracts() {
 /// nobody has written yet, and they fail loudly the day someone relaxes a
 /// private field to make an edit easier.
 ///
-/// Gated on `scalable-fault-injection` because the enforcement types are
+/// Gated on `__test-fault-injection` because the enforcement types are
 /// crate-private and are exposed to an external crate only through the
 /// `#[doc(hidden)]` `varlit_core::enforcement_probe`, which that test-only
 /// feature compiles.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn mechanical_enforcement_contracts() {
     if ui_snapshots_skipped() {

@@ -1,6 +1,7 @@
 //! Diagnostic owner workloads with dispatch outside each timed loop.
 use std::{hint::black_box, time::Instant};
-use varlit_core::{ScanCancellationToken, TryClone, try_box};
+use varlit_core::__private::try_box;
+use varlit_core::{ScanCancellationToken, TryClone};
 
 #[inline(never)]
 fn boxes(iterations: usize) -> varlit_core::Result<usize> {

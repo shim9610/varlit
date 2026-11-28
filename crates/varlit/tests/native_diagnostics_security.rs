@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use varlit::{
-    DiagnosticDomain, DiagnosticSeverity, Error, OP_BLOCK_ID, ReadLimits, TOMBSTONE_BLOCK_ID,
-    VarlitBlock, VarlitEmpty, VarlitMerge, diagnose_file, varlit_format,
+    DiagnosticDomain, DiagnosticSeverity, Error, ReadLimits, VarlitBlock, VarlitEmpty, VarlitMerge,
+    diagnose_file, varlit_format,
 };
+
+use varlit::__private::{OP_BLOCK_ID, TOMBSTONE_BLOCK_ID};
 
 /// The header flags byte of a file created with the default anchor policy:
 /// anchored (bit 7), 4 KiB holes (bit 6 clear), spacing 2^(10 + 12) = 4 MiB.

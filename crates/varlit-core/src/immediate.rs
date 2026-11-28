@@ -4,6 +4,7 @@ use crate::{AppendInfo, Error, Result};
 
 /// The logical operation used when evaluating an Immediate condition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImmediateOperation {
     Append,
     Delete,

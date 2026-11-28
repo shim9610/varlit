@@ -19,6 +19,7 @@ use std::fs::File;
 /// file, not part of the schema hash, and two handles of the same file may
 /// differ. It affects only Apple platforms; see the module documentation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DeviceFlush {
     /// Flush the drive's write cache too (`F_FULLFSYNC` on Apple platforms):
     /// a completed sync survives power loss on drives that honour the flush.

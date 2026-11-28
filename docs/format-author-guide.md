@@ -354,14 +354,14 @@ use varlit::{
 
 static BLOCK_COMPRESSION: &[BlockCompressionDescriptor] = &[BlockCompressionDescriptor {
     block_id: LargeBlob::ID,
-    compression: VariableCompression {
-        algorithm: CompressionAlgorithm::Zstd,
-        level: CompressionLevel::Fast,
-        header_mode: CompressionHeaderMode::RecordExplicit,
-        min_uncompressed_len: 1024,
-        only_if_smaller: true,
-        max_uncompressed_len: 64 * 1024 * 1024,
-    },
+    compression: VariableCompression::new(
+        CompressionAlgorithm::Zstd,
+        CompressionLevel::Fast,
+        CompressionHeaderMode::RecordExplicit,
+        1024,             // min_uncompressed_len
+        true,             // only_if_smaller
+        64 * 1024 * 1024, // max_uncompressed_len
+    ),
 }];
 
 let spec = AppFormat::spec().with_block_compression(BLOCK_COMPRESSION);

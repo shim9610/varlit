@@ -91,7 +91,7 @@ help: the trait `VarlitEncode` is not implemented for `PackedBitmap`
              ChunkedBytes
              HashMap<K, V>
            and $N others
-note: required by a bound in `varlit::encode_field_in_place`
+note: required by a bound in `varlit::__private::encode_field_in_place`
   --> $WORKSPACE/crates/varlit-core/src/codec.rs
    |
    | pub fn encode_field_in_place<T: VarlitEncode + ?Sized>(
@@ -213,7 +213,7 @@ help: the trait `VarlitDecode` is not implemented for `PackedBitmap`
              ChunkedBytes
              HashMap<K, V>
            and $N others
-note: required by a bound in `varlit::RecordFields::<'_>::decode_into`
+note: required by a bound in `varlit::__private::RecordFields::<'_>::decode_into`
   --> $WORKSPACE/crates/varlit-core/src/file/record_fields.rs
    |
    |     pub fn decode_into<F: crate::VarlitDecode>(

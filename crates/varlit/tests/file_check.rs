@@ -530,10 +530,7 @@ fn matrix_samples_work_but_uninspected_cell_payloads_are_not_certified() -> varl
 fn schema_warnings_do_not_become_a_strict_pass() {
     let dir = private_tempdir::private_tempdir().unwrap();
     let path = dir.path().join("unbound.varlit");
-    let spec = varlit::FormatSpec {
-        schema_hash: 0,
-        ..CheckedFormat::spec()
-    };
+    let spec = CheckedFormat::spec().with_schema_hash(0);
     let report = spec
         .self_test(&path)
         .with_block(Point { x: 1, y: 2 })
@@ -570,13 +567,13 @@ fn physical_layout_checks_structure_without_claiming_raw_type_coverage() -> varl
     let path = directory.path().join("physical.bin");
     {
         let mut writer = PhysicalChecked::create_layout_writer(&path)?;
-        writer.write_segment(varlit::SegmentWrite {
-            name: "Data",
-            fields: &[],
-            footer_fields: &[],
-            metadata: b"meta",
-            raw: b"data",
-        })?;
+        writer.write_segment(varlit::SegmentWrite::new(
+            "Data",
+            &[],
+            &[],
+            b"meta",
+            b"data",
+        ))?;
         writer.flush()?;
     }
     let report = PhysicalChecked::check_file(&path)?;

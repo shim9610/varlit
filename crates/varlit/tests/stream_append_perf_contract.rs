@@ -89,20 +89,20 @@ fn collect_blocks<T: VarlitBlock + VarlitEmpty + Clone>(
 }
 
 static BLOCKS: &[BlockDescriptor] = &[
-    BlockDescriptor {
-        id: Value::ID,
-        name: "PerfContractValue",
-        version: Value::VERSION,
-        kind: Value::KIND,
-        fields: &[],
-    },
-    BlockDescriptor {
-        id: Extra::ID,
-        name: "PerfContractExtra",
-        version: Extra::VERSION,
-        kind: Extra::KIND,
-        fields: &[],
-    },
+    BlockDescriptor::new(
+        Value::ID,
+        "PerfContractValue",
+        Value::VERSION,
+        Value::KIND,
+        &[],
+    ),
+    BlockDescriptor::new(
+        Extra::ID,
+        "PerfContractExtra",
+        Extra::VERSION,
+        Extra::KIND,
+        &[],
+    ),
 ];
 
 fn chain_spec(integrity: IntegrityPolicy) -> FormatSpec {
@@ -187,10 +187,7 @@ fn interleaved_scalar_and_plural_appends_stay_consistent() -> Result<()> {
         let report = writer
             .push_iter::<Value, _>(
                 (1..=5).map(Value).collect::<Vec<_>>(),
-                BatchOptions {
-                    max_records: 2,
-                    max_bytes: usize::MAX,
-                },
+                BatchOptions::new(2, usize::MAX),
             )
             .map_err(|error| error.source)?;
         assert_eq!(report.records, 5);
@@ -330,7 +327,7 @@ fn crc_typed_scan_skips_foreign_payloads_and_gates_decode() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 mod commit_contract {
     use std::env;
     use std::fs;

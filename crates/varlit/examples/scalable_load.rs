@@ -31,13 +31,13 @@ struct StreamRecord {
     payload: Vec<u8>,
 }
 
-static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-    id: 2,
-    name: "StreamRecord",
-    version: 1,
-    kind: BlockKind::Variable,
-    fields: &[],
-}];
+static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+    2,
+    "StreamRecord",
+    1,
+    BlockKind::Variable,
+    &[],
+)];
 
 #[derive(Clone)]
 struct Config {
@@ -139,10 +139,7 @@ impl Config {
         StreamOptions::default()
     }
     fn batch(&self) -> BatchOptions {
-        BatchOptions {
-            max_bytes: self.batch_bytes,
-            max_records: 16_384,
-        }
+        BatchOptions::new(16_384, self.batch_bytes)
     }
 }
 

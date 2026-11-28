@@ -768,7 +768,7 @@ impl VarlitFile {
     /// Fault-testing hook only: each armed failure makes the next
     /// `replace.parent_sync` boundary return an error after a publication has
     /// already succeeded, which is otherwise hard to reproduce on demand.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn inject_parent_sync_failures(count: u64) {
         INJECTED_PARENT_SYNC_FAILURES.store(count, std::sync::atomic::Ordering::Release);
@@ -781,7 +781,7 @@ impl VarlitFile {
     /// [`Error::ReplacePublicationIndeterminate`] before touching the target,
     /// which models an unreconciled Windows `ReplaceFileW` 1176/1177 outcome
     /// that cannot be produced on demand by a real filesystem.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn inject_replace_indeterminate_failures(count: u64) {
         INJECTED_REPLACE_INDETERMINATE_FAILURES.store(count, std::sync::atomic::Ordering::Release);
@@ -794,7 +794,7 @@ impl VarlitFile {
     /// temp and before the scope that used to be responsible for deleting it.
     /// The observable contract is that no `.rewrite.` artifact survives.
     /// Thread-local.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn inject_rewrite_temp_preparation_failures(count: u64) {
         INJECTED_REWRITE_TEMP_PREPARATION_FAILURES.with(|armed| armed.set(count));
@@ -807,7 +807,7 @@ impl VarlitFile {
     /// [`Error::AllocationFailed`]. The observable contract under this fault is
     /// that the append did **not** happen, which is exactly what the previous
     /// append-then-reserve ordering could not guarantee. Thread-local.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn inject_keyed_tail_reservation_failures(count: u64) {
         INJECTED_KEYED_TAIL_RESERVATION_FAILURES.with(|armed| armed.set(count));
@@ -822,7 +822,7 @@ impl VarlitFile {
     /// map for that block id must be discarded rather than left holding the
     /// superseded predecessor, so the following mutation still links to the
     /// record that succeeded. Thread-local.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn inject_keyed_tail_commit_losses(count: u64) {
         INJECTED_KEYED_TAIL_COMMIT_LOSSES.with(|armed| armed.set(count));
@@ -837,7 +837,7 @@ impl VarlitFile {
     /// rather than a bare `Err`, because the marker bytes are in the file and
     /// re-running the transaction would append a second marker for work that
     /// is already recorded. Thread-local.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn inject_commit_durability_failures(count: u64) {
         INJECTED_COMMIT_DURABILITY_FAILURES.with(|armed| armed.set(count));
@@ -851,7 +851,7 @@ impl VarlitFile {
     /// regression test can delta-measure an append window and assert zero for
     /// any record count; only wholesale index loads (open, recovery, rebind,
     /// rollback) pay one pass.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn block_tail_index_touches() -> u64 {
         BLOCK_TAIL_INDEX_TOUCHES.with(|touches| touches.get())
@@ -864,7 +864,7 @@ impl VarlitFile {
     /// this counter at all: it orders the distinct block ids once instead of
     /// inserting each first-seen id, so a reverse-ordered index no longer pays
     /// the `Theta(B^2)` movement the index-visit counter above cannot see.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn block_tail_entries_moved() -> u64 {
         BLOCK_TAIL_ENTRIES_MOVED.with(|moved| moved.get())
@@ -878,7 +878,7 @@ impl VarlitFile {
     /// chain frames one record per commit point and no data record at all, so a
     /// regression test can delta-measure an open and tell the two apart by the
     /// count rather than by the wall clock.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn records_framed() -> u64 {
         RECORDS_FRAMED.with(|framed| framed.get())
@@ -892,7 +892,7 @@ impl VarlitFile {
     /// front-to-back scan of that growing prefix costs `Theta(N^2)` and the
     /// sorted lookup that replaced it costs `O(N log N)`, which a regression
     /// test tells apart by this count rather than by the clock.
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     #[doc(hidden)]
     pub fn take_replacement_predecessor_probes() -> u64 {
         REPLACEMENT_PREDECESSOR_PROBES.with(|probes| probes.replace(0))
@@ -906,7 +906,7 @@ impl VarlitFile {
     /// from the write that just returned, so an append window must leave this
     /// at zero for any record count. Open still pays one per snapshot bind,
     /// which is what tells a real fix apart from a neutered counter.
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     #[doc(hidden)]
     pub fn take_snapshot_bounds_fstats() -> u64 {
         crate::snapshot::take_snapshot_bounds_fstats()
@@ -917,7 +917,7 @@ impl VarlitFile {
     /// Fault-testing hook only. An open that follows the on-disk segment chain
     /// walks the chain; an open that scans walks the file. This is the number
     /// that tells them apart.
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     #[doc(hidden)]
     pub fn take_open_scan_bytes() -> u64 {
         take_open_scan_bytes()
@@ -929,7 +929,7 @@ impl VarlitFile {
     /// Fault-testing hook only, and a sibling of the counter above rather than
     /// the same one: this is the `AppendSnapshot` end-of-file probe, which the
     /// writer now answers from the snapshot it maintains.
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     #[doc(hidden)]
     pub fn take_record_file_metadata_calls() -> u64 {
         record_file::take_record_file_metadata_calls()
@@ -943,7 +943,7 @@ impl VarlitFile {
     /// `stream_position`, which is an `lseek`, which
     /// `an_append_window_issues_no_metadata_syscall` could not see because it
     /// counts `metadata` only.
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     #[doc(hidden)]
     pub fn take_record_file_seeks() -> u64 {
         record_file::take_record_file_seeks()
@@ -952,7 +952,7 @@ impl VarlitFile {
     /// Reads and clears this thread's count of writes to the file header's
     /// tail region. Positional, so the seek counter above no longer sees
     /// them.
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     #[doc(hidden)]
     pub fn take_header_region_writes() -> u64 {
         record_file::take_header_region_writes()
@@ -967,7 +967,7 @@ impl VarlitFile {
     /// actually costs, which no byte counter does: `take_open_scan_bytes`
     /// measures the open scan, and a directory walk after open is invisible to
     /// it.
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     #[doc(hidden)]
     pub fn take_record_entry_faults() -> u64 {
         take_record_entry_faults()

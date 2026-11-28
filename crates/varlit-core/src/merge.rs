@@ -10,6 +10,7 @@ pub trait VarlitMerge: VarlitKeyedBlock + Clone {
     fn apply_op(&mut self, op: Self::Op) -> Result<()>;
 }
 
+#[non_exhaustive]
 pub enum MergeAction<T>
 where
     T: VarlitMerge,

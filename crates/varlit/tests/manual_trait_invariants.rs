@@ -958,13 +958,13 @@ const CACHE_BLOCK_ID: u32 = 65;
 const AUTHORITATIVE_CACHE_FINGERPRINT: u64 = 0x00AA_00AA_00AA_00AA;
 const PROBE_CACHE_FINGERPRINT: u64 = 0x00BB_00BB_00BB_00BB;
 
-static CACHE_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-    id: CACHE_BLOCK_ID,
-    name: "CacheProbe",
-    version: 1,
-    kind: BlockKind::Variable,
-    fields: &[],
-}];
+static CACHE_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+    CACHE_BLOCK_ID,
+    "CacheProbe",
+    1,
+    BlockKind::Variable,
+    &[],
+)];
 
 /// One static identity array. The reviewer fixture takes an empty view and a
 /// full view of *this* array: both start at the same address, so an
@@ -1085,20 +1085,8 @@ fn missing_identity_is_rejected_and_explicit_identity_is_authoritative() -> varl
 const PREFIX_BLOCK_ID: u32 = 66;
 
 static PREFIX_BLOCKS: &[BlockDescriptor] = &[
-    BlockDescriptor {
-        id: PREFIX_BLOCK_ID,
-        name: "PrefixProbe",
-        version: 1,
-        kind: BlockKind::Variable,
-        fields: &[],
-    },
-    BlockDescriptor {
-        id: 67,
-        name: "PrefixTail",
-        version: 1,
-        kind: BlockKind::Variable,
-        fields: &[],
-    },
+    BlockDescriptor::new(PREFIX_BLOCK_ID, "PrefixProbe", 1, BlockKind::Variable, &[]),
+    BlockDescriptor::new(67, "PrefixTail", 1, BlockKind::Variable, &[]),
 ];
 
 /// Two manual types for the same block id, each legitimately owning that id in

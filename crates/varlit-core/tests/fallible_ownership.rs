@@ -184,20 +184,24 @@ fn boxes_preserve_alignment_drop_once_and_clean_up_partial_clones() {
     }
     #[repr(align(256))]
     struct Aligned([u8; 257]);
-    let aligned = varlit_core::try_box(Aligned([9; 257])).unwrap();
+    let aligned = varlit_core::__private::try_box(Aligned([9; 257])).unwrap();
     assert_eq!((&*aligned as *const Aligned as usize) % 256, 0);
     assert_eq!(aligned.0, [9; 257]);
     let drops = AtomicUsize::new(0);
-    let (result, state) = measure(1, || varlit_core::try_box(Counted(&drops)).map(drop));
+    let (result, state) = measure(1, || {
+        varlit_core::__private::try_box(Counted(&drops)).map(drop)
+    });
     assert!(matches!(result, Err(Error::AllocationFailed { .. })));
     assert_eq!(state.denied, 1);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
-    varlit_core::try_box(Counted(&drops)).map(drop).unwrap();
+    varlit_core::__private::try_box(Counted(&drops))
+        .map(drop)
+        .unwrap();
     assert_eq!(drops.load(Ordering::Relaxed), 2);
     #[repr(align(256))]
     struct Zero;
     let (result, state) = measure(1, || {
-        let zero = varlit_core::try_box(Zero)?;
+        let zero = varlit_core::__private::try_box(Zero)?;
         assert_eq!((&*zero as *const Zero as usize) % 256, 0);
         Ok(())
     });
@@ -233,7 +237,7 @@ fn cancellation_token_refusal_and_retry() {
 fn reserved_boxes_skip_initialization_on_refusal_and_release_failed_initializers() {
     let runs = Cell::new(0);
     let (result, state) = measure(1, || {
-        let _ = varlit_core::try_box_with(|| {
+        let _ = varlit_core::__private::try_box_with(|| {
             runs.set(runs.get() + 1);
             Ok([19u8; 64])
         })?;
@@ -243,7 +247,7 @@ fn reserved_boxes_skip_initialization_on_refusal_and_release_failed_initializers
     assert_eq!(runs.get(), 0);
     assert_eq!(state.live, 0);
     let (result, state) = measure(usize::MAX, || {
-        let _ = varlit_core::try_box_with::<[u8; 64]>(|| {
+        let _ = varlit_core::__private::try_box_with::<[u8; 64]>(|| {
             runs.set(runs.get() + 1);
             Err(Error::InvalidMatrixLayout)
         })?;
@@ -252,7 +256,10 @@ fn reserved_boxes_skip_initialization_on_refusal_and_release_failed_initializers
     assert!(matches!(result, Err(Error::InvalidMatrixLayout)));
     assert_eq!(runs.get(), 1);
     assert_eq!(state.live, 0);
-    assert_eq!(*varlit_core::try_box_with(|| Ok(17u64)).unwrap(), 17);
+    assert_eq!(
+        *varlit_core::__private::try_box_with(|| Ok(17u64)).unwrap(),
+        17
+    );
 }
 
 #[test]
@@ -283,7 +290,7 @@ fn uninitialized_large_box_can_be_filled_on_a_small_stack() {
     std::thread::Builder::new()
         .stack_size(64 * 1024)
         .spawn(|| {
-            let mut storage = varlit_core::try_box_uninit::<[u8; LENGTH]>().unwrap();
+            let mut storage = varlit_core::__private::try_box_uninit::<[u8; LENGTH]>().unwrap();
             // SAFETY: the allocation holds LENGTH bytes; u8 has no invalid bit
             // pattern. Every array element is initialized before assume_init.
             unsafe {
@@ -297,7 +304,7 @@ fn uninitialized_large_box_can_be_filled_on_a_small_stack() {
         .join()
         .unwrap();
     let (result, state) = measure(1, || {
-        let _ = varlit_core::try_box_uninit::<[u8; LENGTH]>()?;
+        let _ = varlit_core::__private::try_box_uninit::<[u8; LENGTH]>()?;
         Ok(())
     });
     assert!(matches!(result, Err(Error::AllocationFailed { .. })));

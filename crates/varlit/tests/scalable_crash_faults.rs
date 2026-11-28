@@ -2,7 +2,7 @@
 #[path = "support/pages.rs"]
 mod pages;
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 mod enabled {
 
     use std::collections::{BTreeMap, BTreeSet};
@@ -96,13 +96,13 @@ mod enabled {
         const IS_KEYED: bool = false;
     }
 
-    static STREAM_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: StreamRecord::ID,
-        name: "ScalableCrashStreamRecord",
-        version: StreamRecord::VERSION,
-        kind: StreamRecord::KIND,
-        fields: &[],
-    }];
+    static STREAM_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        StreamRecord::ID,
+        "ScalableCrashStreamRecord",
+        StreamRecord::VERSION,
+        StreamRecord::KIND,
+        &[],
+    )];
 
     #[test]
     fn scalable_crash_fault_matrix() {
@@ -582,10 +582,7 @@ mod enabled {
     }
 
     const fn batch_options() -> BatchOptions {
-        BatchOptions {
-            max_records: 2,
-            max_bytes: usize::MAX,
-        }
+        BatchOptions::new(2, usize::MAX)
     }
 
     fn base_stream_values() -> Vec<StreamRecord> {

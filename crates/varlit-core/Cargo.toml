@@ -31,7 +31,7 @@ integrity = []
 mmap = ["dep:memmap2"]
 zero-copy = ["mmap", "dep:zerocopy"]
 compression-zstd = ["dep:zstd"]
-scalable-fault-injection = []
+__test-fault-injection = []
 experimental-matrix-reuse = []
 
 [dependencies]

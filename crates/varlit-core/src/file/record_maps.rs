@@ -5,6 +5,7 @@
 /// Summary source used by a lazy open, or the scan taken by an explicit
 /// `*_lazy_or_scan_with_report` call. Strict lazy opens never report `FullScan`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LazyOpenSource {
     /// The tail table in the *file header* was read and the file corroborated
     /// it. A handful of records were framed — the commit marker it names, what
@@ -52,7 +53,9 @@ enum DirectoryRetention {
 /// was nearly shipped: a handle that keeps no directory must not *lose* these
 /// reads, it must *demand the directory from whoever has it*. That is the
 /// difference between a capability with a cost and a capability withdrawn.
-pub trait RecordDirectory {
+// Sealed: the supertrait is crate-private, so only this crate implements it.
+#[allow(private_bounds)]
+pub trait RecordDirectory: crate::sealed::Directory {
     /// How many records this directory describes.
     fn record_count(&self) -> usize;
 
@@ -106,6 +109,7 @@ fn directory_skips<D: RecordDirectory + ?Sized>(dir: &D, position: usize, wanted
     }
 }
 
+impl crate::sealed::Directory for resident_index::Kept<'_> {}
 impl RecordDirectory for resident_index::Kept<'_> {
     fn record_count(&self) -> usize {
         self.len()
@@ -120,6 +124,7 @@ impl RecordDirectory for resident_index::Kept<'_> {
     }
 }
 
+impl crate::sealed::Directory for [RecordIndexEntry] {}
 impl RecordDirectory for [RecordIndexEntry] {
     fn record_count(&self) -> usize {
         self.len()
@@ -134,6 +139,7 @@ impl RecordDirectory for [RecordIndexEntry] {
     }
 }
 
+impl crate::sealed::Directory for Vec<RecordIndexEntry> {}
 impl RecordDirectory for Vec<RecordIndexEntry> {
     fn record_count(&self) -> usize {
         self.len()
@@ -447,6 +453,7 @@ impl<'a> RecordMap<'a> {
     }
 }
 
+impl crate::sealed::Directory for RecordMap<'_> {}
 impl RecordDirectory for RecordMap<'_> {
     fn record_count(&self) -> usize {
         self.entries.len()
@@ -635,6 +642,7 @@ impl WalkedRecords {
     }
 }
 
+impl crate::sealed::Directory for WalkedRecords {}
 impl RecordDirectory for WalkedRecords {
     fn record_count(&self) -> usize {
         self.count
@@ -684,6 +692,7 @@ impl RecordList<'_> {
     }
 }
 
+impl crate::sealed::Directory for RecordList<'_> {}
 impl RecordDirectory for RecordList<'_> {
     fn record_count(&self) -> usize {
         self.len()

@@ -58,13 +58,7 @@ fn readers_open_and_follow_inside_an_active_write_batch() -> varlit::Result<()> 
         Sample { value: 8 }
     });
     writer
-        .push_samples(
-            batch,
-            BatchOptions {
-                max_records: 1,
-                max_bytes: 1,
-            },
-        )
+        .push_samples(batch, BatchOptions::new(1, 1))
         .map_err(|e| e.source)?;
     assert_eq!(retained.follow()?, 0);
     writer.immediate()?;
@@ -169,13 +163,7 @@ fn eight_followers_observe_atomic_generations_during_single_writer_updates() -> 
         let result = (|| -> varlit::Result<()> {
             for value in 1..=EPOCHS {
                 writer
-                    .push_samples(
-                        (0..KEYS).map(|_| Sample { value }),
-                        BatchOptions {
-                            max_records: 1,
-                            max_bytes: 1,
-                        },
-                    )
+                    .push_samples((0..KEYS).map(|_| Sample { value }), BatchOptions::new(1, 1))
                     .map_err(|e| e.source)?;
                 writer.immediate()?;
             }
@@ -254,9 +242,8 @@ fn follow_retains_scan_limits_and_cannot_revive_a_failed_cursor() -> varlit::Res
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("limit.varlit");
     let mut writer = Feed::create_stream_writer(&path, StreamOptions::default())?;
-    let opts = StreamOptions {
-        limits: varlit::ResourceLimits::MISSING.with_max_records(3),
-    };
+    let opts =
+        StreamOptions::default().with_limits(varlit::ResourceLimits::MISSING.with_max_records(3));
     let mut reader = Feed::open_stream_reader(&path, opts)?;
     let mut cursor = reader.events()?;
     let mut seen = cursor.by_ref().collect::<varlit::Result<Vec<_>>>()?.len();

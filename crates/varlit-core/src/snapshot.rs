@@ -501,7 +501,7 @@ impl SnapshotCursor {
     }
 }
 
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 std::thread_local! {
     /// Metadata syscalls this thread has issued from
     /// [`checked_snapshot_bounds`].
@@ -514,15 +514,15 @@ std::thread_local! {
 }
 
 /// Counts one `checked_snapshot_bounds` metadata syscall on this thread. Inert
-/// outside tests and without the `scalable-fault-injection` feature.
+/// outside tests and without the `__test-fault-injection` feature.
 #[inline]
 fn count_snapshot_bounds_fstat() {
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     SNAPSHOT_BOUNDS_FSTATS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
 /// Reads and clears this thread's `checked_snapshot_bounds` syscall count.
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 pub(crate) fn take_snapshot_bounds_fstats() -> u64 {
     SNAPSHOT_BOUNDS_FSTATS.with(|count| count.replace(0))
 }

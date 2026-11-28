@@ -103,7 +103,7 @@ fn write_lines(spec: FormatSpec, path: &Path, lines: u32, per_flush: u32) -> var
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 fn framed<T>(body: impl FnOnce() -> T) -> (T, u64) {
     let before = VarlitFile::records_framed();
     let value = body();
@@ -142,7 +142,7 @@ fn the_option_is_inert_when_it_is_off() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_digest_open_frames_no_record_at_all() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -410,7 +410,7 @@ fn a_digest_requires_the_chain_it_hands_out_entry_points_to() {
 /// a digest, which pushes the cursor again. The commit that introduced the
 /// digest claimed this was fixed and tested only the digest alone; this is the
 /// measurement that claim needed.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn both_tail_records_at_once_do_not_grow_an_idle_file() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -491,7 +491,7 @@ fn a_reopened_writer_does_not_pile_up_digests() -> varlit::Result<()> {
         Ok(
             crate::pages::all_entries!(VarlitFile::open_readonly(spec, path)?)
                 .iter()
-                .filter(|entry| entry.block_id == varlit::OPEN_DIGEST_BLOCK_ID)
+                .filter(|entry| entry.block_id == varlit::__private::OPEN_DIGEST_BLOCK_ID)
                 .count(),
         )
     };
@@ -693,7 +693,7 @@ fn a_reader_that_does_not_declare_the_digest_still_reads_the_file() -> varlit::R
     // The digests are there, and they are invisible to a typed read.
     let digests = crate::pages::all_entries!(unaware)
         .iter()
-        .filter(|entry| entry.block_id == varlit::OPEN_DIGEST_BLOCK_ID)
+        .filter(|entry| entry.block_id == varlit::__private::OPEN_DIGEST_BLOCK_ID)
         .count();
     assert!(digests > 0, "the fixture must actually contain digests");
     assert_eq!(crate::pages::all_blocks!(unaware, Line)?.len(), 120);
@@ -774,7 +774,7 @@ fn a_real_digest_sets_the_sequence_flag_and_carries_its_own_sequence() -> varlit
 }
 
 /// Metadata-only errors must not start the scanner or modify the primary.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn strict_lazy_failure_is_typed_and_scan_is_an_explicit_choice() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -835,7 +835,7 @@ fn strict_lazy_preserves_io_errors_and_releases_writer_lock() -> varlit::Result<
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn strict_lazy_at_open_verification_requests_scan_without_doing_it() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -864,7 +864,7 @@ fn strict_lazy_at_open_verification_requests_scan_without_doing_it() -> varlit::
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn strict_lazy_bad_digest_returns_error_without_scanning() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

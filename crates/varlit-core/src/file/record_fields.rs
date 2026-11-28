@@ -26,7 +26,15 @@ const FIELD_HEADER_LEN: u64 = 16;
 /// How a derived variable block decodes itself from a field walk.
 #[doc(hidden)]
 pub struct FieldsCodec<T> {
-    pub decode_into: fn(&mut T, &mut RecordFields<'_>) -> Result<()>,
+    decode_into: fn(&mut T, &mut RecordFields<'_>) -> Result<()>,
+}
+
+impl<T> FieldsCodec<T> {
+    /// For generated code: the field decoder of a derived variable block.
+    #[doc(hidden)]
+    pub const fn new(decode_into: fn(&mut T, &mut RecordFields<'_>) -> Result<()>) -> Self {
+        Self { decode_into }
+    }
 }
 
 /// One field of the record being walked.

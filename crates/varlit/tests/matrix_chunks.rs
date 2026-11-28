@@ -88,50 +88,44 @@ impl VarlitMatrixBlock for Marker {
 }
 
 static BLOCKS: &[BlockDescriptor] = &[
-    BlockDescriptor {
-        id: Sample::ID,
-        name: "Sample",
-        version: Sample::VERSION,
-        kind: BlockKind::Matrix,
-        fields: &[],
-    },
-    BlockDescriptor {
-        id: Marker::ID,
-        name: "Marker",
-        version: Marker::VERSION,
-        kind: BlockKind::Matrix,
-        fields: &[],
-    },
+    BlockDescriptor::new(
+        Sample::ID,
+        "Sample",
+        Sample::VERSION,
+        BlockKind::Matrix,
+        &[],
+    ),
+    BlockDescriptor::new(
+        Marker::ID,
+        "Marker",
+        Marker::VERSION,
+        BlockKind::Matrix,
+        &[],
+    ),
 ];
 static DIMS: &[MatrixDimensionDescriptor] = &[
-    MatrixDimensionDescriptor { name: "scan" },
-    MatrixDimensionDescriptor { name: "ch" },
+    MatrixDimensionDescriptor::new("scan"),
+    MatrixDimensionDescriptor::new("ch"),
 ];
 static COMMITS: &[MatrixCommitDescriptor] = &[
-    MatrixCommitDescriptor {
-        name: Sample::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    },
-    MatrixCommitDescriptor {
-        name: Marker::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    },
+    MatrixCommitDescriptor::new(Sample::CATEGORY, MatrixCommitKind::Cell),
+    MatrixCommitDescriptor::new(Marker::CATEGORY, MatrixCommitKind::Cell),
 ];
 static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[
-    MatrixBlockDescriptor {
-        block_id: Sample::ID,
-        dimensions: Sample::DIMENSIONS,
-        category: Sample::CATEGORY,
-        slot_stride: Sample::SLOT_STRIDE,
-        tile: [0, 0],
-    },
-    MatrixBlockDescriptor {
-        block_id: Marker::ID,
-        dimensions: Marker::DIMENSIONS,
-        category: Marker::CATEGORY,
-        slot_stride: Marker::SLOT_STRIDE,
-        tile: [0, 0],
-    },
+    MatrixBlockDescriptor::new(
+        Sample::ID,
+        Sample::DIMENSIONS,
+        Sample::CATEGORY,
+        Sample::SLOT_STRIDE,
+        [0, 0],
+    ),
+    MatrixBlockDescriptor::new(
+        Marker::ID,
+        Marker::DIMENSIONS,
+        Marker::CATEGORY,
+        Marker::SLOT_STRIDE,
+        [0, 0],
+    ),
 ];
 
 fn base_spec() -> FormatSpec {
@@ -226,7 +220,7 @@ fn a_format_without_the_declaration_writes_no_chunk_record() -> varlit::Result<(
     assert!(
         !crate::pages::all_entries!(reader)
             .iter()
-            .any(|entry| entry.block_id == varlit::MATRIX_CHUNK_BLOCK_ID),
+            .any(|entry| entry.block_id == varlit::__private::MATRIX_CHUNK_BLOCK_ID),
     );
     Ok(())
 }

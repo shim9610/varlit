@@ -69,17 +69,17 @@ const SLICE: usize = SEGMENTS / 8;
 fn build(path: &std::path::Path) -> varlit::Result<()> {
     let mut writer = OrdinalLayoutFormat::create_layout_writer(path)?;
     for index in 0..SEGMENTS {
-        let fields = [varlit::LayoutFieldValue {
-            name: "kind",
-            value: varlit::LayoutValue::U32(index as u32),
-        }];
-        writer.write_segment(SegmentWrite {
-            name: "DataSegment",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"m",
-            raw: &(index as u32).to_le_bytes(),
-        })?;
+        let fields = [varlit::LayoutFieldValue::new(
+            "kind",
+            varlit::LayoutValue::U32(index as u32),
+        )];
+        writer.write_segment(SegmentWrite::new(
+            "DataSegment",
+            &fields,
+            &[],
+            b"m",
+            &(index as u32).to_le_bytes(),
+        ))?;
     }
     writer.flush()?;
     Ok(())

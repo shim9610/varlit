@@ -47,32 +47,29 @@ impl VarlitMatrixBlock for SharedCell {
 }
 
 fn spec(integrity: varlit::IntegrityPolicy) -> FormatSpec {
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: SharedCell::ID,
-        name: "SharedCell",
-        version: SharedCell::VERSION,
-        kind: BlockKind::Matrix,
-        fields: SharedCell::FIELDS,
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        SharedCell::ID,
+        "SharedCell",
+        SharedCell::VERSION,
+        BlockKind::Matrix,
+        SharedCell::FIELDS,
+    )];
     static DIMENSIONS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
-    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-        name: SharedCell::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    }];
-    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-        block_id: SharedCell::ID,
-        dimensions: SharedCell::DIMENSIONS,
-        category: SharedCell::CATEGORY,
-        slot_stride: SharedCell::SLOT_STRIDE,
-        tile: [0, 0],
-    }];
-    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor {
-        name: "thumbnail",
-        byte_len: 32,
-    }];
+    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+        SharedCell::CATEGORY,
+        MatrixCommitKind::Cell,
+    )];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        SharedCell::ID,
+        SharedCell::DIMENSIONS,
+        SharedCell::CATEGORY,
+        SharedCell::SLOT_STRIDE,
+        [0, 0],
+    )];
+    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor::new("thumbnail", 32)];
 
     FormatSpec::new(
         b"MCON",

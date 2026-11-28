@@ -23,7 +23,7 @@
 //! against the file and requires the records to still be there, which is the
 //! same shape the header-tail slot uses to decide whether to trust a table.
 
-#![cfg(feature = "scalable-fault-injection")]
+#![cfg(feature = "__test-fault-injection")]
 #[path = "support/pages.rs"]
 mod pages;
 

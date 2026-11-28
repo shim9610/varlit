@@ -27,13 +27,13 @@ mmap = ["varlit-core/mmap"]
 zero-copy = ["mmap", "varlit-core/zero-copy"]
 compression-zstd = ["varlit-core/compression-zstd"]
 experimental-matrix-reuse = ["varlit-core/experimental-matrix-reuse"]
-scalable-fault-injection = [
-    "varlit-core/scalable-fault-injection",
+__test-fault-injection = [
+    "varlit-core/__test-fault-injection",
 ]
 
 [dependencies]
-varlit-core = { path = "../varlit-core", version = "0.13.0-alpha.2" }
-varlit-macros = { path = "../varlit-macros", version = "0.13.0-alpha.2" }
+varlit-core = { path = "../varlit-core", version = "=0.13.0-alpha.2" }
+varlit-macros = { path = "../varlit-macros", version = "=0.13.0-alpha.2" }
 
 [dev-dependencies]
 proptest.workspace = true
@@ -75,8 +75,8 @@ required-features = ["integrity"]
 
 [[example]]
 name = "record_mutation_load"
-required-features = ["integrity", "scalable-fault-injection"]
+required-features = ["integrity", "__test-fault-injection"]
 
 [[example]]
 name = "nonresident_boundary_load"
-required-features = ["integrity", "scalable-fault-injection"]
+required-features = ["integrity", "__test-fault-injection"]

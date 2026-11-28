@@ -113,12 +113,22 @@ impl LayoutValue {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutFieldValue {
     pub name: &'static str,
     pub value: LayoutValue,
 }
 
+impl LayoutFieldValue {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, value: LayoutValue) -> Self {
+        Self { name, value }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct SegmentWrite<'a> {
     pub name: &'static str,
     pub fields: &'a [LayoutFieldValue],
@@ -127,13 +137,54 @@ pub struct SegmentWrite<'a> {
     pub raw: &'a [u8],
 }
 
+impl<'a> SegmentWrite<'a> {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        name: &'static str,
+        fields: &'a [LayoutFieldValue],
+        footer_fields: &'a [LayoutFieldValue],
+        metadata: &'a [u8],
+        raw: &'a [u8],
+    ) -> Self {
+        Self {
+            name,
+            fields,
+            footer_fields,
+            metadata,
+            raw,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct SegmentWriteStream<'a, M, R> {
     pub name: &'static str,
     pub fields: &'a [LayoutFieldValue],
     pub footer_fields: &'a [LayoutFieldValue],
     pub write_metadata: M,
     pub write_raw: R,
+}
+
+impl<'a, M, R> SegmentWriteStream<'a, M, R> {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        name: &'static str,
+        fields: &'a [LayoutFieldValue],
+        footer_fields: &'a [LayoutFieldValue],
+        write_metadata: M,
+        write_raw: R,
+    ) -> Self {
+        Self {
+            name,
+            fields,
+            footer_fields,
+            write_metadata,
+            write_raw,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +204,7 @@ pub struct LayoutSegmentInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutFileInfo {
     pub plan: LayoutPlan,
     pub file_header_len: u64,
@@ -161,6 +213,7 @@ pub struct LayoutFileInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutScanReport {
     pub plan: LayoutPlan,
     pub file_header_len: u64,
@@ -183,6 +236,7 @@ pub struct LayoutTailInfo {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutTailKind {
     TruncatedHeader,
     TruncatedLeadIn,

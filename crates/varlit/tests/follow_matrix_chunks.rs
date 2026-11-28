@@ -46,28 +46,28 @@ impl VarlitMatrixBlock for Sample {
     const SLOT_STRIDE: u64 = 4;
 }
 
-static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-    id: Sample::ID,
-    name: "Sample",
-    version: Sample::VERSION,
-    kind: BlockKind::Matrix,
-    fields: &[],
-}];
+static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+    Sample::ID,
+    "Sample",
+    Sample::VERSION,
+    BlockKind::Matrix,
+    &[],
+)];
 static DIMS: &[MatrixDimensionDescriptor] = &[
-    MatrixDimensionDescriptor { name: "scan" },
-    MatrixDimensionDescriptor { name: "ch" },
+    MatrixDimensionDescriptor::new("scan"),
+    MatrixDimensionDescriptor::new("ch"),
 ];
-static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-    name: Sample::CATEGORY,
-    kind: MatrixCommitKind::Cell,
-}];
-static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-    block_id: Sample::ID,
-    dimensions: Sample::DIMENSIONS,
-    category: Sample::CATEGORY,
-    slot_stride: Sample::SLOT_STRIDE,
-    tile: [0, 0],
-}];
+static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+    Sample::CATEGORY,
+    MatrixCommitKind::Cell,
+)];
+static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+    Sample::ID,
+    Sample::DIMENSIONS,
+    Sample::CATEGORY,
+    Sample::SLOT_STRIDE,
+    [0, 0],
+)];
 
 fn spec() -> FormatSpec {
     FormatSpec::new(

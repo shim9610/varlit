@@ -101,12 +101,14 @@ varlit_format! {
 }
 
 fn every_record_scan<'a>(token: Option<&'a ScanCancellationToken>) -> ScanOptions<'a> {
-    ScanOptions {
-        progress: ScanProgressOptions {
-            every_records: NonZeroU64::new(1),
-            every_bytes: None,
-        },
-        cancellation: token,
+    let options = ScanOptions::default().with_progress(
+        ScanProgressOptions::default()
+            .with_every_records(NonZeroU64::new(1))
+            .with_every_bytes(None),
+    );
+    match token {
+        Some(token) => options.with_cancellation(token),
+        None => options,
     }
 }
 
@@ -487,7 +489,7 @@ fn a_generated_keyed_writer_spills_long_keys_and_keeps_tombstone_predecessors() 
         .iter()
         .filter(|r| {
             r.block_id == <Labelled as varlit::VarlitBlock>::ID
-                || r.block_id == varlit::TOMBSTONE_BLOCK_ID
+                || r.block_id == varlit::__private::TOMBSTONE_BLOCK_ID
         })
         .collect();
     assert_eq!(entries.len(), 14);

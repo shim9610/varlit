@@ -57,7 +57,7 @@ mod classification {
     }
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 mod enabled {
     use std::sync::Mutex;
 
@@ -117,13 +117,13 @@ mod enabled {
         }
     }
 
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: PubRecord::ID,
-        name: "ReplacePublicationRecord",
-        version: PubRecord::VERSION,
-        kind: PubRecord::KIND,
-        fields: &[],
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        PubRecord::ID,
+        "ReplacePublicationRecord",
+        PubRecord::VERSION,
+        PubRecord::KIND,
+        &[],
+    )];
 
     fn spec() -> FormatSpec {
         FormatSpec::new(
@@ -365,21 +365,21 @@ mod cross_version_and_keyed_refusals {
     versioned_record!(RecordV1, 1, 0x5856_5231_0000_003F);
     versioned_record!(RecordV2, 2, 0x5856_5232_0000_003F);
 
-    static BLOCKS_V1: &[BlockDescriptor] = &[BlockDescriptor {
-        id: RECORD_ID,
-        name: "CrossVersionRecord",
-        version: 1,
-        kind: BlockKind::Fixed,
-        fields: &[],
-    }];
+    static BLOCKS_V1: &[BlockDescriptor] = &[BlockDescriptor::new(
+        RECORD_ID,
+        "CrossVersionRecord",
+        1,
+        BlockKind::Fixed,
+        &[],
+    )];
 
-    static BLOCKS_V2: &[BlockDescriptor] = &[BlockDescriptor {
-        id: RECORD_ID,
-        name: "CrossVersionRecord",
-        version: 2,
-        kind: BlockKind::Fixed,
-        fields: &[],
-    }];
+    static BLOCKS_V2: &[BlockDescriptor] = &[BlockDescriptor::new(
+        RECORD_ID,
+        "CrossVersionRecord",
+        2,
+        BlockKind::Fixed,
+        &[],
+    )];
 
     /// `schema_hash` is deliberately 0: header-level schema locking is the
     /// gate that normally stops a v2 program from opening a v1 file, and this
@@ -628,13 +628,13 @@ mod cross_version_and_keyed_refusals {
         }
     }
 
-    static KEYED_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: KEYED_ID,
-        name: "KeyedInPlaceRecord",
-        version: 1,
-        kind: BlockKind::Fixed,
-        fields: &[],
-    }];
+    static KEYED_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        KEYED_ID,
+        "KeyedInPlaceRecord",
+        1,
+        BlockKind::Fixed,
+        &[],
+    )];
 
     fn keyed_spec() -> FormatSpec {
         FormatSpec::new(

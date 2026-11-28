@@ -22,6 +22,12 @@ supported version. This release has breaking changes:
   [drive cache flush](durability-model.md#drive-cache-flush-deviceflush)).
   `FileMatrixDurabilityBarrier` is no longer a unit struct: write
   `FileMatrixDurabilityBarrier::default()`.
+- The public surface is narrowed and made extensible (see
+  [API stability](#api-stability)): most public enums and output, option and
+  descriptor structs are `#[non_exhaustive]`, descriptors are built with
+  `new(..)`, internal constants and helpers moved to the hidden
+  `varlit::__private`, three internal traits are sealed, and the facade pins
+  its two implementation crates to the exact same version.
 - The indexed primary is removed (see
   [indexed primary removal](#indexed-primary-removal)). Indexed files are not
   converted: read their data with the release that wrote them and rewrite it
@@ -53,6 +59,52 @@ older reader accepted.
 shared owners now use fallible allocation through a private `triomphe` dependency;
 no dependency-specific owner type is exposed in place of a public std `Arc`.
 
+
+
+### API stability
+
+0.13.0 is the release where the public surface can change, so it is narrowed
+here to let later releases add to it without breaking callers.
+
+- **`#[non_exhaustive]`** on the policy, status and diagnostic enums (for
+  example `CommitPolicy`, `IntegrityPolicy`, `CompressionPolicy`,
+  `RecoveryPolicy`, `DeviceFlush`, `WireType`, `FileCheckStatus`,
+  `MatrixCorruptionKind`) and on the output, option and descriptor structs
+  (for example `RecoveryReport`, `AppendInfo`, `BatchAppendInfo`,
+  `SnapshotStatus`, `FormatSpec`, `BatchOptions`, `StreamOptions`,
+  `ScanOptions`). A `match` on one of these enums needs a `_` arm; fields
+  stay readable. `BlockKind` is not marked: generated code matches on it.
+- **Constructors instead of struct literals.** Descriptor types build with
+  `new(..)` taking every field in declaration order: `BlockDescriptor`,
+  `FieldDescriptor`, `MatrixBlockDescriptor`, `MatrixDimensionDescriptor`,
+  `MatrixCommitDescriptor`, `MatrixAuxDescriptor`, `VariableCompression`, the
+  layout descriptors (`LayoutSpec`, `LayoutPartDescriptor`,
+  `SegmentDescriptor`, `FileHeaderDescriptor`, `LeadInDescriptor`,
+  `FooterDescriptor`, `MetadataDescriptor`, `RawRegionDescriptor`,
+  `LayoutFieldDescriptor`, `LayoutFinalize`) and the layout writer inputs
+  (`SegmentWrite`, `SegmentWriteStream`, `LayoutFieldValue`). In a
+  `&'static [...]` argument, wrap the array in `const { .. }`.
+- **Builders for options:** `BatchOptions::new(max_records, max_bytes)`,
+  `with_max_records`, `with_max_bytes`; `StreamOptions::with_limits`;
+  `ScanOptions::with_progress`, `with_cancellation`;
+  `ScanProgressOptions::with_every_records`, `with_every_bytes`;
+  `FormatSpec::with_schema_hash` replaces `FormatSpec { schema_hash, ..spec }`.
+- **Moved to the hidden `varlit::__private`:** the internal block ids
+  (`COMMIT_BLOCK_ID`, `TOMBSTONE_BLOCK_ID`, `OP_BLOCK_ID`, `SEGMENT_BLOCK_ID`
+  and the rest), `RECORD_MUTABLE_FLAG_DEAD`, `FIELD_INLINE`, `try_box`,
+  `try_box_uninit`, `try_box_with`, and the items generated code uses
+  (`FieldsCodec`, `RecordField(s)`, `RecordValidator`, `BuiltinCodec`,
+  `BulkCodec`, `BulkField`, `encode_field_in_place`, `view_set`,
+  `view_wire_mismatch`). Nothing in `__private` is covered by semantic
+  versioning.
+- **Hidden and unstable:** `FormatSpec::effective_layout()` and the
+  `LayoutPlan*` types.
+- **Sealed:** `RecordDirectory`, `MatrixNumeric` and `LengthPrefix` can no
+  longer be implemented outside the crate.
+- **Feature renamed:** `scalable-fault-injection` is now
+  `__test-fault-injection`, test infrastructure only.
+- **Exact pins:** `varlit` depends on `varlit-core` and `varlit-macros` with
+  `=` requirements, because generated code relies on the matching core.
 
 ### Caller-owned decoding
 

@@ -15,7 +15,9 @@ mod pages;
 use std::fs::remove_file;
 use std::path::{Path, PathBuf};
 
-use varlit::{INDEX_BLOCK_ID, VarlitBlock, varlit_format};
+use varlit::{VarlitBlock, varlit_format};
+
+use varlit::__private::INDEX_BLOCK_ID;
 
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]
 #[varlit(id = 40, version = 1, kind = "fixed")]

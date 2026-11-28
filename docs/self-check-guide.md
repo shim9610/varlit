@@ -438,7 +438,7 @@ With `experimental-matrix-reuse` enabled, run its bounded model, reader/writer,
 space-growth, page-boundary, bounded-cache and cross-process regressions:
 
 ```sh
-cargo test -p varlit --features experimental-matrix-reuse,scalable-fault-injection --test experimental_matrix_reuse
+cargo test -p varlit --features experimental-matrix-reuse,__test-fault-injection --test experimental_matrix_reuse
 ```
 
 An explicitly requested longer local load check uses 4,096-row chunks, eight

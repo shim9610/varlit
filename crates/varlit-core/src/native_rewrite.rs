@@ -178,6 +178,7 @@ impl RewriteDirectory {
         Ok(())
     }
 }
+impl crate::sealed::Directory for RewriteDirectory {}
 impl RecordDirectory for RewriteDirectory {
     fn record_count(&self) -> usize {
         self.len()

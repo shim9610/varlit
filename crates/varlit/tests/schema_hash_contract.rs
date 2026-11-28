@@ -18,38 +18,30 @@ use varlit::{
     WireType, encode_to_vec, varlit_format,
 };
 
-const FIELD_ALPHA: FieldDescriptor = FieldDescriptor {
-    id: 1,
-    name: "alpha",
-    wire_type: WireType::U32,
-    presence: FieldPresence::Required,
-};
+const FIELD_ALPHA: FieldDescriptor =
+    FieldDescriptor::new(1, "alpha", WireType::U32, FieldPresence::Required);
 
-const FIELD_BETA: FieldDescriptor = FieldDescriptor {
-    id: 2,
-    name: "beta",
-    wire_type: WireType::U64,
-    presence: FieldPresence::Required,
-};
+const FIELD_BETA: FieldDescriptor =
+    FieldDescriptor::new(2, "beta", WireType::U64, FieldPresence::Required);
 
 /// Fields declared alpha-then-beta: canonical fixed bytes are u32 then u64.
-static BLOCKS_ALPHA_BETA: &[BlockDescriptor] = &[BlockDescriptor {
-    id: 7,
-    name: "Sample",
-    version: 1,
-    kind: BlockKind::Fixed,
-    fields: &[FIELD_ALPHA, FIELD_BETA],
-}];
+static BLOCKS_ALPHA_BETA: &[BlockDescriptor] = &[BlockDescriptor::new(
+    7,
+    "Sample",
+    1,
+    BlockKind::Fixed,
+    &[FIELD_ALPHA, FIELD_BETA],
+)];
 
 /// Same field id/name/type set declared beta-then-alpha: canonical fixed
 /// bytes are u64 then u32, so the wire layout differs.
-static BLOCKS_BETA_ALPHA: &[BlockDescriptor] = &[BlockDescriptor {
-    id: 7,
-    name: "Sample",
-    version: 1,
-    kind: BlockKind::Fixed,
-    fields: &[FIELD_BETA, FIELD_ALPHA],
-}];
+static BLOCKS_BETA_ALPHA: &[BlockDescriptor] = &[BlockDescriptor::new(
+    7,
+    "Sample",
+    1,
+    BlockKind::Fixed,
+    &[FIELD_BETA, FIELD_ALPHA],
+)];
 
 fn spec_with_blocks(blocks: &'static [BlockDescriptor]) -> FormatSpec {
     FormatSpec::new(
@@ -80,13 +72,13 @@ fn reordered_field_declarations_change_computed_schema_hash() {
 /// Identical, independently constructed specs still hash identically.
 #[test]
 fn identical_schemas_still_match() {
-    static BLOCKS_ALPHA_BETA_AGAIN: &[BlockDescriptor] = &[BlockDescriptor {
-        id: 7,
-        name: "Sample",
-        version: 1,
-        kind: BlockKind::Fixed,
-        fields: &[FIELD_ALPHA, FIELD_BETA],
-    }];
+    static BLOCKS_ALPHA_BETA_AGAIN: &[BlockDescriptor] = &[BlockDescriptor::new(
+        7,
+        "Sample",
+        1,
+        BlockKind::Fixed,
+        &[FIELD_ALPHA, FIELD_BETA],
+    )];
 
     assert_eq!(
         spec_with_blocks(BLOCKS_ALPHA_BETA).computed_schema_hash(),

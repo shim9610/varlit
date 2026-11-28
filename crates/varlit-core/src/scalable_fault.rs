@@ -1,10 +1,10 @@
 //! Test-only crash fault injection for scalable persistence paths.
 //!
-//! The module is compiled only with `scalable-fault-injection`. Setting the
+//! The module is compiled only with `__test-fault-injection`. Setting the
 //! environment variables below does nothing until [`arm_from_env`] is called
 //! explicitly by a subprocess dedicated to fault testing.
 
-#![cfg(feature = "scalable-fault-injection")]
+#![cfg(feature = "__test-fault-injection")]
 
 use std::collections::BTreeMap;
 use std::env;

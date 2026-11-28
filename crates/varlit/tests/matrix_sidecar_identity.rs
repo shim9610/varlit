@@ -66,28 +66,28 @@ impl VarlitMatrixBlock for IdentityCell {
 }
 
 fn identity_spec() -> FormatSpec {
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: IdentityCell::ID,
-        name: "IdentityCell",
-        version: IdentityCell::VERSION,
-        kind: BlockKind::Matrix,
-        fields: &[],
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        IdentityCell::ID,
+        "IdentityCell",
+        IdentityCell::VERSION,
+        BlockKind::Matrix,
+        &[],
+    )];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
-    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-        name: "analysis",
-        kind: MatrixCommitKind::Cell,
-    }];
-    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-        block_id: IdentityCell::ID,
-        dimensions: IdentityCell::DIMENSIONS,
-        category: IdentityCell::CATEGORY,
-        slot_stride: IdentityCell::SLOT_STRIDE,
-        tile: [0, 0],
-    }];
+    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+        "analysis",
+        MatrixCommitKind::Cell,
+    )];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        IdentityCell::ID,
+        IdentityCell::DIMENSIONS,
+        IdentityCell::CATEGORY,
+        IdentityCell::SLOT_STRIDE,
+        [0, 0],
+    )];
     FormatSpec::new(
         b"MID",
         1,

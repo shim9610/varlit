@@ -1,6 +1,6 @@
 #![cfg(all(
     feature = "experimental-matrix-reuse",
-    feature = "scalable-fault-injection"
+    feature = "__test-fault-injection"
 ))]
 #[path = "support/matrix_reuse_model.rs"]
 mod model;

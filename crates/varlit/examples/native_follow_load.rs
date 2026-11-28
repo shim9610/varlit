@@ -36,11 +36,11 @@ struct Reply {
     follow_seconds: f64,
 }
 fn frames() -> u64 {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     {
         VarlitFile::records_framed()
     }
-    #[cfg(not(feature = "scalable-fault-injection"))]
+    #[cfg(not(feature = "__test-fault-injection"))]
     {
         0
     }

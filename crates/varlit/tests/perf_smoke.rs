@@ -131,10 +131,7 @@ fn perf_matrix_spec() -> FormatSpec {
 }
 
 fn perf_matrix_aux_spec() -> FormatSpec {
-    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor {
-        name: "scratch",
-        byte_len: 64 * 1024,
-    }];
+    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor::new("scratch", 64 * 1024)];
     perf_matrix_spec().with_matrix_aux(AUX)
 }
 
@@ -144,28 +141,28 @@ fn perf_matrix_crc_spec() -> FormatSpec {
 }
 
 fn perf_matrix_spec_with_integrity(integrity: varlit::IntegrityPolicy) -> FormatSpec {
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: PerfMatrixCell::ID,
-        name: "PerfMatrixCell",
-        version: PerfMatrixCell::VERSION,
-        kind: BlockKind::Matrix,
-        fields: &[],
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        PerfMatrixCell::ID,
+        "PerfMatrixCell",
+        PerfMatrixCell::VERSION,
+        BlockKind::Matrix,
+        &[],
+    )];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
-    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-        name: PerfMatrixCell::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    }];
-    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-        block_id: PerfMatrixCell::ID,
-        dimensions: PerfMatrixCell::DIMENSIONS,
-        category: PerfMatrixCell::CATEGORY,
-        slot_stride: PerfMatrixCell::SLOT_STRIDE,
-        tile: [0, 0],
-    }];
+    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+        PerfMatrixCell::CATEGORY,
+        MatrixCommitKind::Cell,
+    )];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        PerfMatrixCell::ID,
+        PerfMatrixCell::DIMENSIONS,
+        PerfMatrixCell::CATEGORY,
+        PerfMatrixCell::SLOT_STRIDE,
+        [0, 0],
+    )];
     FormatSpec::new(
         b"PERFMTX",
         1,
@@ -444,10 +441,10 @@ fn adapter_toolkit_paths(case: PerfCase) -> varlit::Result<()> {
 fn physical_layout_segments(case: PerfCase) -> varlit::Result<()> {
     let path = temp_path(&format!("{}_physical_layout", case.name));
     cleanup(&path);
-    let fields = [varlit::LayoutFieldValue {
-        name: "toc_mask",
-        value: varlit::LayoutValue::U32(0x1110),
-    }];
+    let fields = [varlit::LayoutFieldValue::new(
+        "toc_mask",
+        varlit::LayoutValue::U32(0x1110),
+    )];
 
     let elapsed = timed(|| {
         let mut writer = PerfPhysicalLayoutFormat::create_layout_writer(&path)?;
@@ -457,13 +454,13 @@ fn physical_layout_segments(case: PerfCase) -> varlit::Result<()> {
             let mut raw = [0u8; 16];
             raw[..8].copy_from_slice(&(index as u64).to_le_bytes());
             raw[8..].copy_from_slice(&((index as u64).wrapping_mul(3)).to_le_bytes());
-            writer.write_segment(SegmentWrite {
-                name: "PhysicalSegment",
-                fields: &fields,
-                footer_fields: &[],
-                metadata: &metadata,
-                raw: &raw,
-            })?;
+            writer.write_segment(SegmentWrite::new(
+                "PhysicalSegment",
+                &fields,
+                &[],
+                &metadata,
+                &raw,
+            ))?;
         }
         writer.flush()?;
 
@@ -474,13 +471,13 @@ fn physical_layout_segments(case: PerfCase) -> varlit::Result<()> {
             let mut raw = [0u8; 16];
             raw[..8].copy_from_slice(&(index as u64).to_le_bytes());
             raw[8..].copy_from_slice(&((index as u64).wrapping_mul(3)).to_le_bytes());
-            writer.write_segment(SegmentWrite {
-                name: "PhysicalSegment",
-                fields: &fields,
-                footer_fields: &[],
-                metadata: &metadata,
-                raw: &raw,
-            })?;
+            writer.write_segment(SegmentWrite::new(
+                "PhysicalSegment",
+                &fields,
+                &[],
+                &metadata,
+                &raw,
+            ))?;
         }
         writer.flush()?;
         Ok(())

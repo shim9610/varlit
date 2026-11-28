@@ -475,7 +475,7 @@ fn successful_keyed_compact_leaves_no_marker_for_its_internal_temp() -> varlit::
     // path, whose indeterminate-failure injection counter is process-wide, so
     // it holds the same gate as the fault-injection tests below rather than
     // consuming a count they armed.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     let _gate = fault_gate();
 
     varlit::compact_keyed_file::<StorageKeyedValue, _>(
@@ -602,13 +602,13 @@ fn create_and_sync_reports_pathname_durability() -> varlit::Result<()> {
 // copy of the new generation.
 
 /// Serialises tests that depend on the process-wide replacement fault counter.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 fn fault_gate() -> std::sync::MutexGuard<'static, ()> {
     static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 fn write_keyed_merge_input(path: &std::path::Path, keys: u64) -> varlit::Result<()> {
     let mut file = StorageKeyedFormat::create(path)?;
     for key in 0..keys {
@@ -623,7 +623,7 @@ fn write_keyed_merge_input(path: &std::path::Path, keys: u64) -> varlit::Result<
 
 /// STO4-P2: a failure after the temp exists but before the publication scope
 /// must leave no rewrite artifact behind.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn rewrite_temp_is_removed_when_preparation_fails_after_creation() -> varlit::Result<()> {
     let _gate = fault_gate();
@@ -679,7 +679,7 @@ fn rewrite_temp_is_removed_when_preparation_fails_after_creation() -> varlit::Re
 
 /// STO4-P2: the guard must not touch the one temp whose retention is the
 /// documented contract.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn indeterminate_merge_publication_still_retains_its_rewrite_temp() -> varlit::Result<()> {
     let _gate = fault_gate();

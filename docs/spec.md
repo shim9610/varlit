@@ -679,7 +679,7 @@ and `keyed_offset_chain`.
   the custom physical-layout entry points. They do not write or expect the
   Varlit-native container header.
 - Custom layout files use `LayoutWriter::write_segment` with
-  `SegmentWrite { fields, footer_fields, metadata, raw }`; incomplete
+  `SegmentWrite::new(name, fields, footer_fields, metadata, raw)`; incomplete
   backpatch windows are treated as corrupt physical data by strict open in the
   first slice.
 - `open_layout_writer` validates the existing file header, segment literals,

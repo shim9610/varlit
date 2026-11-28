@@ -499,7 +499,7 @@ fn the_digest_route_and_the_scan_route_agree_on_the_next_sequence() -> Result<()
 /// append seeks `SEEK_END`, every rewrite seeks its own offset, every read
 /// is positional — so the restored offset is a tidiness property, and the
 /// end of file is the tidier of the two.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn an_append_window_issues_no_seek_per_record() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -528,7 +528,7 @@ fn an_append_window_issues_no_seek_per_record() -> Result<()> {
 /// it frames every record in the file — at any size. The framing count is
 /// the assertion because it is the cost: `records_framed` counts what the
 /// scan does and the digest route does not.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_lazy_writer_open_frames_no_record_and_still_appends() -> Result<()> {
     let spec = digest_test_spec();
@@ -2191,10 +2191,10 @@ fn an_anchored_writer_open_keeps_the_segment_chain_exact() -> Result<()> {
     };
     // Opened at an anchor (the file spans many 8 KiB spacings), then appended.
     {
-        #[cfg(feature = "scalable-fault-injection")]
+        #[cfg(feature = "__test-fault-injection")]
         let framed_before = VarlitFile::records_framed();
         let mut file = VarlitFile::open(spec, &path)?;
-        #[cfg(feature = "scalable-fault-injection")]
+        #[cfg(feature = "__test-fault-injection")]
         assert!(
             VarlitFile::records_framed() - framed_before < records_before as u64 / 4,
             "the writer open did not resume at an anchor"

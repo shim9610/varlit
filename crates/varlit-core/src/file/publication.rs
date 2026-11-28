@@ -250,7 +250,7 @@ impl Drop for RewriteTemp {
     }
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 std::thread_local! {
     /// Armed post-creation rewrite-temp preparation failures (STO4-P2).
     pub(super) static INJECTED_REWRITE_TEMP_PREPARATION_FAILURES: std::cell::Cell<u64> = const {
@@ -263,10 +263,10 @@ std::thread_local! {
 /// Models the permission copy that sits between the temp's creation and the
 /// publication scope: a real `set_permissions` error cannot be produced on
 /// demand on every host, and it was exactly the step whose `?` used to leave an
-/// empty temp behind. Inert without the `scalable-fault-injection` feature.
+/// empty temp behind. Inert without the `__test-fault-injection` feature.
 #[inline]
 pub(super) fn take_injected_rewrite_temp_preparation_failure() -> Result<()> {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     {
         let armed = INJECTED_REWRITE_TEMP_PREPARATION_FAILURES.with(|count| {
             let current = count.get();
@@ -328,6 +328,7 @@ pub(crate) fn create_rewrite_temp_file(
 /// names, streams and attributes partially moved (the target pathname may
 /// already have changed), and every other error occurs before any mutation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReplacePublicationFailure {
     /// `ERROR_UNABLE_TO_REMOVE_REPLACED` (1175): the replaced file is intact
     /// under its original name; nothing was mutated.
@@ -388,7 +389,7 @@ pub(crate) fn replace_path_atomically(
     target: &Path,
     flush: crate::DeviceFlush,
 ) -> Result<ReplaceDurability> {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     take_injected_replace_indeterminate(replacement, target)?;
     crate::scalable_fault_point("replace.atomic");
     let replace = std::fs::rename(replacement, target);
@@ -410,7 +411,7 @@ pub(crate) fn replace_path_atomically(
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     take_injected_replace_indeterminate(replacement, target)?;
 
     if !target.exists() {
@@ -520,7 +521,7 @@ pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> R
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     crate::scalable_fault_point("replace.parent_sync");
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     take_injected_parent_sync_failure()?;
     let sync =
         File::open(parent).and_then(|directory| crate::durability::sync_all(&directory, flush));
@@ -560,7 +561,7 @@ pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> R
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(parent)?;
     crate::scalable_fault_point("replace.parent_sync");
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     take_injected_parent_sync_failure()?;
     let sync = crate::durability::sync_all(&directory, flush);
     crate::scalable_fault_point("replace.parent_sync");
@@ -568,11 +569,11 @@ pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> R
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 pub(super) static INJECTED_PARENT_SYNC_FAILURES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 pub(super) fn take_injected_parent_sync_failure() -> Result<()> {
     use std::sync::atomic::Ordering;
 
@@ -593,11 +594,11 @@ pub(super) fn take_injected_parent_sync_failure() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 pub(super) static INJECTED_REPLACE_INDETERMINATE_FAILURES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 pub(super) fn take_injected_replace_indeterminate(replacement: &Path, target: &Path) -> Result<()> {
     use std::sync::atomic::Ordering;
 

@@ -2214,7 +2214,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "encode_chunked(_1: &[u8], _2: Option<(format::CompressionAlgorithm, format::CompressionLevel)>) -> std::result::Result<Vec<u8>, error::Error> [body:a5cd817a0bf5f771]",
+            "caller": "encode_chunked(_1: &[u8], _2: Option<(format::CompressionAlgorithm, format::CompressionLevel)>) -> std::result::Result<Vec<u8>, error::Error> [body:0058b44f6ede6655]",
             "target": "ChunkHeader::data_at",
             "result": "model/caller-specific"
           },
@@ -2234,12 +2234,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "read_chunk(_1: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>, _2: &ChunkHeader, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: &mut Vec<u8>, _8: &mut Option<Decompressor>) -> std::result::Result<(), error::Error> [body:c549ec2498b99544]",
+            "caller": "read_chunk(_1: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>, _2: &ChunkHeader, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: &mut Vec<u8>, _8: &mut Option<Decompressor>) -> std::result::Result<(), error::Error> [body:afbdc419ec653101]",
             "target": "ChunkHeader::chunk_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "read_chunk(_1: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>, _2: &ChunkHeader, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: &mut Vec<u8>, _8: &mut Option<Decompressor>) -> std::result::Result<(), error::Error> [body:c549ec2498b99544]",
+            "caller": "read_chunk(_1: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>, _2: &ChunkHeader, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: &mut Vec<u8>, _8: &mut Option<Decompressor>) -> std::result::Result<(), error::Error> [body:afbdc419ec653101]",
             "target": "chunk_extent",
             "result": "checked"
           }
@@ -2271,7 +2271,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "encode_chunked(_1: &[u8], _2: Option<(format::CompressionAlgorithm, format::CompressionLevel)>) -> std::result::Result<Vec<u8>, error::Error> [body:93cf50833b52ae95]",
+            "caller": "encode_chunked(_1: &[u8], _2: Option<(format::CompressionAlgorithm, format::CompressionLevel)>) -> std::result::Result<Vec<u8>, error::Error> [body:9a340770fea4b391]",
             "target": "ChunkHeader::data_at",
             "result": "model/caller-specific"
           },
@@ -2291,12 +2291,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "read_chunk(_1: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>, _2: &ChunkHeader, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: &mut Vec<u8>, _8: &mut Option<compression_buffers::Decompressor>) -> std::result::Result<(), error::Error> [body:405604d873728951]",
+            "caller": "read_chunk(_1: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>, _2: &ChunkHeader, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: &mut Vec<u8>, _8: &mut Option<compression_buffers::Decompressor>) -> std::result::Result<(), error::Error> [body:07042a693953906c]",
             "target": "ChunkHeader::chunk_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "read_chunk(_1: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>, _2: &ChunkHeader, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: &mut Vec<u8>, _8: &mut Option<compression_buffers::Decompressor>) -> std::result::Result<(), error::Error> [body:405604d873728951]",
+            "caller": "read_chunk(_1: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>, _2: &ChunkHeader, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: &mut Vec<u8>, _8: &mut Option<compression_buffers::Decompressor>) -> std::result::Result<(), error::Error> [body:07042a693953906c]",
             "target": "chunk_extent",
             "result": "checked"
           }
