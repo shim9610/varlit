@@ -59,6 +59,7 @@ impl MatrixKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MatrixCellStatus {
     Committed,
     NotCommitted,
@@ -184,6 +185,7 @@ impl crate::VarlitDecode for PackedBitmap {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MatrixCorruptionSeverity {
     Fatal,
     Recoverable,
@@ -191,6 +193,7 @@ pub enum MatrixCorruptionSeverity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MatrixCorruptionKind {
     Header,
     Layout,
@@ -200,6 +203,7 @@ pub enum MatrixCorruptionKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MatrixRecoveryFinding {
     pub kind: MatrixCorruptionKind,
     pub severity: MatrixCorruptionSeverity,
@@ -207,6 +211,7 @@ pub struct MatrixRecoveryFinding {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MatrixRecoveryAction {
     ClearCell { category: String, key: MatrixKey },
     ClearCategory { category: String },
@@ -217,6 +222,7 @@ pub enum MatrixRecoveryAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MatrixRecoveryReport {
     pub findings: Vec<MatrixRecoveryFinding>,
     pub recommended_actions: Vec<MatrixRecoveryAction>,
@@ -310,6 +316,7 @@ pub struct MatrixPage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MatrixResumeSignal {
     Clean,
     Partial { committed: u64, total: u64 },

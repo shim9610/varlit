@@ -1,4 +1,4 @@
-use varlit::{Decoder, Result, VarlitDecode, WireType, __core::BuiltinCodec};
+use varlit::{Decoder, Result, VarlitDecode, WireType, __core::__private::BuiltinCodec};
 
 struct Custom;
 impl VarlitDecode for Custom {

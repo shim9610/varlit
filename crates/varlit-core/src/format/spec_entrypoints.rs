@@ -435,6 +435,9 @@ impl FormatSpec {
         self.blocks.iter().copied().find(|block| block.id == id)
     }
 
+    /// The resolved physical layout. Unstable introspection: [`LayoutPlan`]
+    /// follows the implementation and may change in any release.
+    #[doc(hidden)]
     pub fn effective_layout(&self) -> LayoutPlan {
         if self.layout.is_varlit_native_default() {
             native_layout_plan(*self)

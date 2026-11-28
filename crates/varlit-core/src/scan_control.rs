@@ -15,6 +15,7 @@ const DEFAULT_PROGRESS_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Identifies the point in a scan at which progress was observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScanProgressPhase {
     /// The scan has not completed a record yet.
     Started,
@@ -26,6 +27,7 @@ pub enum ScanProgressPhase {
 
 /// A synchronous snapshot of an explicit scan's progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScanProgress {
     pub phase: ScanProgressPhase,
     pub records: u64,
@@ -70,6 +72,7 @@ impl crate::TryClone for ScanCancellationToken {
 
 /// Configures the cadence of running progress notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScanProgressOptions {
     pub every_records: Option<NonZeroU64>,
     pub every_bytes: Option<NonZeroU64>,
@@ -84,11 +87,44 @@ impl Default for ScanProgressOptions {
     }
 }
 
+impl ScanProgressOptions {
+    /// Notifies every `records` records, or never with `None`.
+    #[must_use]
+    pub const fn with_every_records(mut self, records: Option<NonZeroU64>) -> Self {
+        self.every_records = records;
+        self
+    }
+
+    /// Notifies every `bytes` scanned bytes, or never with `None`.
+    #[must_use]
+    pub const fn with_every_bytes(mut self, bytes: Option<NonZeroU64>) -> Self {
+        self.every_bytes = bytes;
+        self
+    }
+}
+
 /// Configures progress reporting and cancellation for an explicit scan.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct ScanOptions<'a> {
     pub progress: ScanProgressOptions,
     pub cancellation: Option<&'a ScanCancellationToken>,
+}
+
+impl<'a> ScanOptions<'a> {
+    /// Sets the progress cadence.
+    #[must_use]
+    pub const fn with_progress(mut self, progress: ScanProgressOptions) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// Sets the token that cancels the scan.
+    #[must_use]
+    pub const fn with_cancellation(mut self, token: &'a ScanCancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
+    }
 }
 
 /// Internal cancellation result mapped to the public error by scan entry points.

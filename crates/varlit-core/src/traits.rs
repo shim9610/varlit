@@ -27,7 +27,7 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
     /// storage. Set by the derive; a manual implementation leaves it unset
     /// and is decoded from its whole payload.
     #[doc(hidden)]
-    const __VARLIT_FIELDS: Option<crate::FieldsCodec<Self>> = None;
+    const __VARLIT_FIELDS: Option<crate::__private::FieldsCodec<Self>> = None;
     /// Process-local identity of this block's declared schema.
     ///
     /// `#[derive(VarlitBlock)]` computes this deterministically (FNV-1a 64 over
@@ -52,7 +52,8 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
 
     /// Typed dispatch used only by the explicit file-check utility.
     #[doc(hidden)]
-    const __VARLIT_RECORD_VALIDATOR: crate::RecordValidator = crate::RecordValidator::of::<Self>();
+    const __VARLIT_RECORD_VALIDATOR: crate::__private::RecordValidator =
+        crate::__private::RecordValidator::of::<Self>();
 }
 
 /// Compile-time proof that a keyed implementation agrees with its declared

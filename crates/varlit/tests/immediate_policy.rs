@@ -104,13 +104,7 @@ fn value_conditions_cut_batches_at_the_record_and_recovery_keeps_the_boundary() 
             Sample { value }
         });
         let info = writer
-            .push_samples(
-                values,
-                BatchOptions {
-                    max_records: 64,
-                    max_bytes: chunk_bytes,
-                },
-            )
+            .push_samples(values, BatchOptions::new(64, chunk_bytes))
             .map_err(|e| e.source)?;
         assert_eq!(info.records, 8);
         assert_eq!(visible_samples(&path)?, 6);
@@ -266,10 +260,7 @@ fn immediate_crash_child() -> varlit::Result<()> {
     writer
         .push_samples(
             (20..26).map(|value| Sample { value }),
-            BatchOptions {
-                max_records: 1,
-                max_bytes: 1,
-            },
+            BatchOptions::new(1, 1),
         )
         .map_err(|e| e.source)?;
     writer.flush()?;

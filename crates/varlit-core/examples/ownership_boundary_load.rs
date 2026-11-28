@@ -1,6 +1,7 @@
 //! Equal-work owner allocation and cloning at the public API boundary.
 use std::{hint::black_box, time::Instant};
-use varlit_core::{ScanCancellationToken, TryClone, try_box};
+use varlit_core::__private::try_box;
+use varlit_core::{ScanCancellationToken, TryClone};
 fn main() -> varlit_core::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let mode = &args[1];

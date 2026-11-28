@@ -27,7 +27,7 @@
 //! granularity is varlit's decision, not a declaration's — so the fixture is
 //! built rather than declared, exactly as `index_segments.rs` builds its own.
 
-#![cfg(all(feature = "integrity", feature = "scalable-fault-injection"))]
+#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
 
 use varlit::{
     Error, FormatSpec, LazyOpenSource, VarlitBlock, VarlitEmpty, VarlitFile, varlit_format,
@@ -236,10 +236,10 @@ fn a_segment_is_what_sits_between_the_marker_and_the_end_of_the_file() -> varlit
     assert_eq!(source, LazyOpenSource::HeaderTails);
 
     let marker = lazy
-        .block_tail_offset(varlit::COMMIT_BLOCK_ID)
+        .block_tail_offset(varlit::__private::COMMIT_BLOCK_ID)
         .expect("a transaction_marker format that flushed has a marker");
     let segment = lazy
-        .block_tail_offset(varlit::SEGMENT_BLOCK_ID)
+        .block_tail_offset(varlit::__private::SEGMENT_BLOCK_ID)
         .expect("segment_on_flush writes one at each commit point");
     assert!(
         segment > marker,
@@ -327,13 +327,13 @@ fn the_slot_names_the_segment_from_its_own_commit_point() -> varlit::Result<()> 
     let slot_segment = slot
         .tails
         .iter()
-        .find(|(block_id, _)| *block_id == varlit::SEGMENT_BLOCK_ID)
+        .find(|(block_id, _)| *block_id == varlit::__private::SEGMENT_BLOCK_ID)
         .map(|(_, offset)| *offset)
         .expect("segment_on_flush wrote a segment before the slot");
 
     // The truth, from the handle that did the appending.
     let live_segment = file
-        .block_tail_offset(varlit::SEGMENT_BLOCK_ID)
+        .block_tail_offset(varlit::__private::SEGMENT_BLOCK_ID)
         .expect("the writer tracked the segment it just appended");
     assert_eq!(
         slot_segment, live_segment,

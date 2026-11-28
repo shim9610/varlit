@@ -323,7 +323,7 @@ fn independent_threads_observe_whole_generations() {
         assert!(joins.into_iter().map(|j| j.join().unwrap()).sum::<usize>() > 0);
     });
 }
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 mod fault_tests {
     use super::*;
     use varlit::experimental_matrix::set_test_hook;
@@ -617,7 +617,7 @@ fn separately_opened_process_reader_follows_reused_slots() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn retry_budget_is_bounded_and_writer_keeps_publishing() {
     use varlit::experimental_matrix::set_test_hook;
@@ -791,7 +791,7 @@ fn writer_factory_does_not_rebind_to_a_replaced_path() {
     fill(&mut replacement, 12, 2);
     assert!(w.reader().is_err());
 }
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn publication_errors_distinguish_durable_and_indeterminate() {
     use varlit::experimental_matrix::set_test_hook;
@@ -936,7 +936,7 @@ fn old_experimental_format_and_invalid_page_geometry_are_refused() {
     assert!(MatrixWriter::open(spec(), &path, dims(), opts()).is_err());
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn sparse_updates_write_one_page_and_bulk_reads_coalesce_pages() {
     use varlit::experimental_matrix::take_test_io;
@@ -985,7 +985,7 @@ fn sparse_updates_write_one_page_and_bulk_reads_coalesce_pages() {
     assert_eq!(take_test_io().write_bytes, 0);
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn restarting_a_scan_does_not_evict_its_own_active_page() {
     use varlit::experimental_matrix::take_test_io;
@@ -1016,7 +1016,7 @@ fn restarting_a_scan_does_not_evict_its_own_active_page() {
     }
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn one_page_writer_does_not_stage_a_full_data_page_for_each_bitmap_lookup() {
     use varlit::experimental_matrix::take_test_io;
@@ -1096,7 +1096,7 @@ fn one_page_writer_does_not_stage_a_full_data_page_for_each_bitmap_lookup() {
     }
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 #[ignore = "paired writer-cache I/O benchmark; run release with --ignored --nocapture"]
 fn one_page_cache_io_benchmark() {

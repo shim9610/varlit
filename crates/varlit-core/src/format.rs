@@ -387,6 +387,8 @@ impl Endian {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Not `#[non_exhaustive]`: generated code matches on it in the user's crate,
+// and a new block kind is a format change the macros ship in lockstep with.
 pub enum BlockKind {
     Fixed,
     Variable,
@@ -395,11 +397,21 @@ pub enum BlockKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MatrixDimensionDescriptor {
     pub name: &'static str,
 }
 
+impl MatrixDimensionDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str) -> Self {
+        Self { name }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MatrixCommitKind {
     Cell,
     Single,
@@ -407,12 +419,22 @@ pub enum MatrixCommitKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MatrixCommitDescriptor {
     pub name: &'static str,
     pub kind: MatrixCommitKind,
 }
 
+impl MatrixCommitDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, kind: MatrixCommitKind) -> Self {
+        Self { name, kind }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MatrixBlockDescriptor {
     pub block_id: u32,
     pub dimensions: [&'static str; 2],
@@ -422,6 +444,26 @@ pub struct MatrixBlockDescriptor {
     /// a cell lives in, is allocated with, and is read back with. `[0, 0]`
     /// asks for [`matrix_default_tile`] of the slot stride.
     pub tile: [u64; 2],
+}
+
+impl MatrixBlockDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        block_id: u32,
+        dimensions: [&'static str; 2],
+        category: &'static str,
+        slot_stride: u64,
+        tile: [u64; 2],
+    ) -> Self {
+        Self {
+            block_id,
+            dimensions,
+            category,
+            slot_stride,
+            tile,
+        }
+    }
 }
 
 impl MatrixBlockDescriptor {
@@ -462,12 +504,22 @@ pub const fn matrix_default_tile(slot_stride: u64) -> [u64; 2] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MatrixAuxDescriptor {
     pub name: &'static str,
     pub byte_len: u64,
 }
 
+impl MatrixAuxDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, byte_len: u64) -> Self {
+        Self { name, byte_len }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IntegrityPolicy {
     None,
     Crc32,
@@ -513,6 +565,7 @@ pub enum IntegrityPolicy {
 /// Requires a record footer, for the obvious reason that there is nowhere to
 /// put the word without one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LivenessPolicy {
     /// The trailing footer word stays reserved, is written as zero, and is
     /// refused if it is not zero. Byte-identical to every file written before
@@ -532,6 +585,7 @@ pub enum LivenessPolicy {
 /// write has no such luxury --- it overwrites the only copy, in place, at a
 /// fixed offset. This is the knob that decides what that costs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HeaderSlotIntegrity {
     /// No checksum, no verification, editable for the life of the file.
     ///
@@ -801,6 +855,7 @@ pub struct IndexPolicy {
 include!("format/index_policy.rs");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransactionMarkerMode {
     OnFlush,
     Explicit,
@@ -813,6 +868,7 @@ pub enum TransactionMarkerMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommitPolicy {
     None,
     RecordFooter,
@@ -862,6 +918,7 @@ impl CommitPolicy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RecoveryPolicy {
     Strict,
     TruncateTail,
@@ -875,7 +932,7 @@ pub enum RecoveryPolicy {
     ///
     /// This keeps them. On a read-write open of a file whose liveness block
     /// says the previous writer never released, the tail is walked, every
-    /// record in it is marked [`crate::RECORD_MUTABLE_FLAG_DEAD`], and a commit marker
+    /// record in it is marked dead (`RECORD_MUTABLE_FLAG_DEAD`), and a commit marker
     /// is appended so the file ends at a commit point again.
     ///
     /// **The appended marker is not optional.** Without it the file ends past
@@ -895,17 +952,20 @@ pub enum RecoveryPolicy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ManifestPolicy {
     None,
     Embedded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompressionAlgorithm {
     Zstd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompressionLevel {
     Fast,
     Default,
@@ -925,6 +985,7 @@ impl CompressionLevel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompressionHeaderMode {
     RecordExplicit,
     FileExplicit,
@@ -932,6 +993,7 @@ pub enum CompressionHeaderMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VariableCompression {
     pub algorithm: CompressionAlgorithm,
     pub level: CompressionLevel,
@@ -939,6 +1001,28 @@ pub struct VariableCompression {
     pub min_uncompressed_len: u64,
     pub only_if_smaller: bool,
     pub max_uncompressed_len: u64,
+}
+
+impl VariableCompression {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        algorithm: CompressionAlgorithm,
+        level: CompressionLevel,
+        header_mode: CompressionHeaderMode,
+        min_uncompressed_len: u64,
+        only_if_smaller: bool,
+        max_uncompressed_len: u64,
+    ) -> Self {
+        Self {
+            algorithm,
+            level,
+            header_mode,
+            min_uncompressed_len,
+            only_if_smaller,
+            max_uncompressed_len,
+        }
+    }
 }
 
 impl VariableCompression {
@@ -957,6 +1041,7 @@ impl VariableCompression {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompressionPolicy {
     None,
     VariableBlocks(VariableCompression),
@@ -1010,12 +1095,14 @@ pub struct GrowingMatrixDimension {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FieldPresence {
     Required,
     Defaulted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FieldDescriptor {
     pub id: u32,
     pub name: &'static str,
@@ -1023,13 +1110,52 @@ pub struct FieldDescriptor {
     pub presence: FieldPresence,
 }
 
+impl FieldDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        id: u32,
+        name: &'static str,
+        wire_type: WireType,
+        presence: FieldPresence,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            wire_type,
+            presence,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct BlockDescriptor {
     pub id: u32,
     pub name: &'static str,
     pub version: u16,
     pub kind: BlockKind,
     pub fields: &'static [FieldDescriptor],
+}
+
+impl BlockDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        id: u32,
+        name: &'static str,
+        version: u16,
+        kind: BlockKind,
+        fields: &'static [FieldDescriptor],
+    ) -> Self {
+        Self {
+            id,
+            name,
+            version,
+            kind,
+            fields,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1056,18 +1182,37 @@ pub enum LayoutPartKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutPartDescriptor {
     pub name: &'static str,
     pub kind: LayoutPartKind,
 }
 
+impl LayoutPartDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, kind: LayoutPartKind) -> Self {
+        Self { name, kind }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FileHeaderDescriptor {
     pub name: &'static str,
     pub fields: &'static [LayoutFieldDescriptor],
 }
 
+impl FileHeaderDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, fields: &'static [LayoutFieldDescriptor]) -> Self {
+        Self { name, fields }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SegmentDescriptor {
     pub name: &'static str,
     pub repeat: SegmentRepeat,
@@ -1077,28 +1222,86 @@ pub struct SegmentDescriptor {
     pub footer: Option<FooterDescriptor>,
 }
 
+impl SegmentDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        name: &'static str,
+        repeat: SegmentRepeat,
+        lead_in: LeadInDescriptor,
+        metadata: MetadataDescriptor,
+        raw_region: RawRegionDescriptor,
+        footer: Option<FooterDescriptor>,
+    ) -> Self {
+        Self {
+            name,
+            repeat,
+            lead_in,
+            metadata,
+            raw_region,
+            footer,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LeadInDescriptor {
     pub name: &'static str,
     pub fields: &'static [LayoutFieldDescriptor],
 }
 
+impl LeadInDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, fields: &'static [LayoutFieldDescriptor]) -> Self {
+        Self { name, fields }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MetadataDescriptor {
     pub name: &'static str,
     pub source: LayoutBytesSource,
 }
 
+impl MetadataDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, source: LayoutBytesSource) -> Self {
+        Self { name, source }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RawRegionDescriptor {
     pub name: &'static str,
     pub source: LayoutBytesSource,
 }
 
+impl RawRegionDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, source: LayoutBytesSource) -> Self {
+        Self { name, source }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FooterDescriptor {
     pub name: &'static str,
     pub fields: &'static [LayoutFieldDescriptor],
+}
+
+impl FooterDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(name: &'static str, fields: &'static [LayoutFieldDescriptor]) -> Self {
+        Self { name, fields }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1107,11 +1310,30 @@ pub enum LayoutBytesSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutFieldDescriptor {
     pub name: &'static str,
     pub ty: LayoutFieldType,
     pub source: LayoutFieldSource,
     pub endian: Option<Endian>,
+}
+
+impl LayoutFieldDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        name: &'static str,
+        ty: LayoutFieldType,
+        source: LayoutFieldSource,
+        endian: Option<Endian>,
+    ) -> Self {
+        Self {
+            name,
+            ty,
+            source,
+            endian,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1146,9 +1368,21 @@ pub enum LayoutFieldSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutFinalize {
     pub target: LayoutAnchor,
     pub relative_to: LayoutAnchor,
+}
+
+impl LayoutFinalize {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(target: LayoutAnchor, relative_to: LayoutAnchor) -> Self {
+        Self {
+            target,
+            relative_to,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1163,9 +1397,18 @@ pub enum LayoutAnchor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutSpec {
     pub preset: LayoutPreset,
     pub parts: &'static [LayoutPartDescriptor],
+}
+
+impl LayoutSpec {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(preset: LayoutPreset, parts: &'static [LayoutPartDescriptor]) -> Self {
+        Self { preset, parts }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1301,6 +1544,7 @@ impl LayoutSpec {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct FormatSpec {
     pub magic: &'static [u8],
     pub version: u16,

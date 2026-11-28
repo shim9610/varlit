@@ -28,6 +28,14 @@ mod durability;
 mod error;
 mod fallible;
 mod file;
+
+/// Supertrait of the public traits only this crate implements, so new
+/// methods on them are not breaking changes.
+mod sealed {
+    pub(crate) trait Directory {}
+    pub(crate) trait Numeric {}
+    pub(crate) trait LengthPrefix {}
+}
 mod format;
 mod immediate;
 mod keyed_heap;
@@ -44,7 +52,7 @@ mod native_layout;
 #[allow(unsafe_code, reason = "a test-only probe of platform I/O calls")]
 mod pib_probe;
 mod scalable_extent;
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[doc(hidden)]
 pub mod scalable_fault;
 
@@ -79,7 +87,7 @@ mod writer_permit;
 /// `ReservedIndexSlot::reserve`, `ReplacementTarget::resolve` and
 /// `RecordOverwrite::prepare`) stay crate-private, which is precisely the
 /// property the fixtures assert.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[doc(hidden)]
 pub mod enforcement_probe {
     pub use crate::file::replacement_target::{RecordOverwrite, ReplacementTarget};
@@ -105,12 +113,9 @@ pub use adapter::{
 pub use chunks::ChunkedBytes;
 pub use codec::{
     Decoder, Encoder, FieldHeader, VarlitDecode, VarlitEmpty, VarlitEncode, WireType,
-    decode_from_slice, decode_from_slice_into, encode_field_in_place, encode_to_vec,
-    read_field_header, write_field,
+    decode_from_slice, decode_from_slice_into, encode_to_vec, read_field_header, write_field,
 };
 pub use collections::{BlockCursor, BlockVec, KeyedBlockVec};
-#[doc(hidden)]
-pub use conformance::RecordValidator;
 pub use conformance::{FileCheck, FileCheckReport, FileCheckStatus, check_file};
 pub use diagnostics::{
     Diagnostic, DiagnosticDomain, DiagnosticSeverity, FormatDiagnostics, FormatSelfTest,
@@ -121,23 +126,19 @@ pub use diagnostics::{
 pub use anchor::{Anchor, AnchorLayout, AnchorPolicy};
 pub use durability::DeviceFlush;
 pub use error::{AllocationFailureContext, Error, Result};
-pub use fallible::{TryClone, try_box};
-pub use fallible::{try_box_uninit, try_box_with};
+pub use fallible::TryClone;
 #[cfg(feature = "zero-copy")]
 pub use file::RawView;
 pub use file::{
-    AppendInfo, BlockChain, BlockEvent, COMMIT_BLOCK_ID, CREATION_NONCE_BLOCK_ID, DefragmentReport,
-    DirectoryRead, FIELD_INLINE, FieldSpan, FieldWalk, FileMatrixDurabilityBarrier, INDEX_BLOCK_ID,
-    KeyedChain, KeyedMergeEstimate, LazyOpenSource, MANIFEST_BLOCK_ID, MATRIX_CHUNK_BLOCK_ID,
-    MATRIX_TILE_BLOCK_ID, METADATA_BLOCK_ID, MatrixDurabilityBarrier, MatrixNumeric,
-    MatrixSidecarManifest, OP_BLOCK_ID, OPEN_DIGEST_BLOCK_ID, OpenMode, Page, PageCursor,
-    RECORD_MUTABLE_FLAG_DEAD, RecordCursor, RecordDirectory, RecordIndexEntry, RecordMap,
-    RecordPage, RecoveryReport, ReplacePublicationFailure, ReplacementInfo, SEGMENT_BLOCK_ID,
-    SchemaBlockDescriptor, SchemaFieldDescriptor, SchemaManifest, TOMBSTONE_BLOCK_ID, VarlitFile,
-    VarlitReader, VarlitView, VarlitWriter, WriterLockBreakPolicy, WriterLockInfo,
-    classify_replace_publication_error, clear_stale_writer_lock, compact_keyed_files,
-    compact_keyed_files_with_key_limit, estimate_keyed_merge, merge_keyed_files,
-    merge_keyed_files_with_key_limit, view_set, view_wire_mismatch,
+    AppendInfo, BlockChain, BlockEvent, DefragmentReport, DirectoryRead, FieldSpan, FieldWalk,
+    FileMatrixDurabilityBarrier, KeyedChain, KeyedMergeEstimate, LazyOpenSource,
+    MatrixDurabilityBarrier, MatrixNumeric, MatrixSidecarManifest, OpenMode, Page, PageCursor,
+    RecordCursor, RecordDirectory, RecordIndexEntry, RecordMap, RecordPage, RecoveryReport,
+    ReplacePublicationFailure, ReplacementInfo, SchemaBlockDescriptor, SchemaFieldDescriptor,
+    SchemaManifest, VarlitFile, VarlitReader, VarlitView, VarlitWriter, WriterLockBreakPolicy,
+    WriterLockInfo, classify_replace_publication_error, clear_stale_writer_lock,
+    compact_keyed_files, compact_keyed_files_with_key_limit, estimate_keyed_merge,
+    merge_keyed_files, merge_keyed_files_with_key_limit,
 };
 #[cfg(feature = "mmap")]
 pub use file::{MmapMatrix, MmapPayloadWindow, MmapPayloads};
@@ -148,18 +149,22 @@ pub use format::{
     FormatSpecBuilder, GrowingMatrixDimension, HeaderSlotIntegrity, HeaderSlots, IndexPolicy,
     IntegrityPolicy, IntegrityVerification, KeyedStorage, KeyedStorageStats, LayoutAnchor,
     LayoutBytesSource, LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType, LayoutFinalize,
-    LayoutPartDescriptor, LayoutPartKind, LayoutPlan, LayoutPlanField, LayoutPlanFieldGroup,
-    LayoutPlanFieldSource, LayoutPlanFieldType, LayoutPlanLen, LayoutPlanPartDescriptor,
-    LayoutPlanPartKind, LayoutPlanRegion, LayoutPlanRegionSource, LayoutPlanSegment, LayoutPreset,
-    LayoutSpec, LeadInDescriptor, LivenessPolicy, MATRIX_DEFAULT_TILE_BYTES, MATRIX_MAX_TILE_BYTES,
-    MATRIX_MAX_TILE_CELLS, ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor,
-    MatrixCommitDescriptor, MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor,
-    RawRegionDescriptor, ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits,
-    SegmentDescriptor, SegmentRepeat, TransactionMarkerMode, VariableCompression,
-    matrix_default_tile,
+    LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec, LeadInDescriptor,
+    LivenessPolicy, MATRIX_DEFAULT_TILE_BYTES, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS,
+    ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor,
+    MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor, RawRegionDescriptor,
+    ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits, SegmentDescriptor,
+    SegmentRepeat, TransactionMarkerMode, VariableCompression, matrix_default_tile,
+};
+/// Introspection of a format's resolved physical layout. Unstable: these
+/// types follow the implementation and may change in any release.
+#[doc(hidden)]
+pub use format::{
+    LayoutPlan, LayoutPlanField, LayoutPlanFieldGroup, LayoutPlanFieldSource, LayoutPlanFieldType,
+    LayoutPlanLen, LayoutPlanPartDescriptor, LayoutPlanPartKind, LayoutPlanRegion,
+    LayoutPlanRegionSource, LayoutPlanSegment,
 };
 pub use immediate::{ImmediateEvent, ImmediateOperation, ImmediatePolicy};
-pub use sync_marker::SYNC_BLOCK_ID;
 
 pub use layout::{
     LayoutFieldValue, LayoutFileInfo, LayoutReader, LayoutScanReport, LayoutSegmentInfo,
@@ -197,15 +202,25 @@ pub use zerocopy;
 
 #[inline(always)]
 pub(crate) fn scalable_fault_point(point: &'static str) {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     scalable_fault::fault_point(point);
-    #[cfg(not(feature = "scalable-fault-injection"))]
+    #[cfg(not(feature = "__test-fault-injection"))]
     let _ = point;
 }
 
+/// Items that generated code, this repository's tests and tools reach, kept
+/// out of the public API. Nothing here is covered by semantic versioning: it
+/// changes whenever the implementation does. Do not use it directly.
 #[doc(hidden)]
-pub use codec::BuiltinCodec;
-#[doc(hidden)]
-pub use codec::{BulkCodec, BulkField};
-#[doc(hidden)]
-pub use file::{FieldsCodec, RecordField, RecordFields};
+pub mod __private {
+    pub use crate::codec::{BuiltinCodec, BulkCodec, BulkField, encode_field_in_place};
+    pub use crate::conformance::RecordValidator;
+    pub use crate::fallible::{try_box, try_box_uninit, try_box_with};
+    pub use crate::file::{
+        COMMIT_BLOCK_ID, CREATION_NONCE_BLOCK_ID, FIELD_INLINE, FieldsCodec, INDEX_BLOCK_ID,
+        MANIFEST_BLOCK_ID, MATRIX_CHUNK_BLOCK_ID, MATRIX_TILE_BLOCK_ID, METADATA_BLOCK_ID,
+        OP_BLOCK_ID, OPEN_DIGEST_BLOCK_ID, RECORD_MUTABLE_FLAG_DEAD, RecordField, RecordFields,
+        SEGMENT_BLOCK_ID, TOMBSTONE_BLOCK_ID, view_set, view_wire_mismatch,
+    };
+    pub use crate::sync_marker::SYNC_BLOCK_ID;
+}

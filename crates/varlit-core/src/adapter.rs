@@ -364,7 +364,9 @@ impl BinaryWriter {
     }
 }
 
-pub trait LengthPrefix: Sized {
+// Sealed: the supertrait is crate-private, so only this crate implements it.
+#[allow(private_bounds)]
+pub trait LengthPrefix: Sized + crate::sealed::LengthPrefix {
     fn read(cursor: &mut BinaryCursor<'_>) -> Result<usize>;
     fn write(writer: &mut BinaryWriter, len: usize) -> Result<()>;
 }
@@ -386,6 +388,10 @@ macro_rules! impl_length_prefix {
     };
 }
 
+impl crate::sealed::LengthPrefix for u8 {}
+impl crate::sealed::LengthPrefix for u16 {}
+impl crate::sealed::LengthPrefix for u32 {}
+impl crate::sealed::LengthPrefix for u64 {}
 impl_length_prefix!(u8, u8, u8);
 impl_length_prefix!(u16, u16, u16);
 impl_length_prefix!(u32, u32, u32);
@@ -535,6 +541,7 @@ pub trait SegmentReducer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SegmentReductionReport<S> {
     pub state: S,
     pub segments_applied: usize,
@@ -575,6 +582,7 @@ where
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SidecarMode {
     Required,
     Optional,
@@ -784,6 +792,7 @@ impl SidecarIdentity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SidecarReport {
     pub path: PathBuf,
     pub present: bool,
@@ -792,6 +801,7 @@ pub struct SidecarReport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AdapterCheckStatus {
     Passed,
     Warning,
@@ -806,6 +816,7 @@ pub struct AdapterDiagnostic {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AdapterDiagnosticDomain {
     Declaration,
     PhysicalLayout,
@@ -817,6 +828,7 @@ pub enum AdapterDiagnosticDomain {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AdapterCheckReport {
     pub diagnostics: Vec<AdapterDiagnostic>,
     pub physical_tail: Option<LayoutTailInfo>,

@@ -138,6 +138,7 @@ impl BufferedScan {
         index.insert(sequence)
     }
 }
+impl crate::sealed::Directory for BufferedScan {}
 impl RecordDirectory for BufferedScan {
     fn record_count(&self) -> usize {
         self.rows.len()

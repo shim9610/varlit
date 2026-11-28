@@ -13,6 +13,7 @@ pub struct BlockEvent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AppendInfo {
     pub sequence: u64,
     pub record_offset: u64,
@@ -26,6 +27,7 @@ pub struct AppendInfo {
 
 /// What a [`VarlitFile::defragment`] actually did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DefragmentReport {
     /// Records marked dead that the new generation does not contain.
     pub records_dropped: usize,
@@ -34,6 +36,7 @@ pub struct DefragmentReport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReplacementInfo {
     pub sequence: u64,
     pub record_offset: u64,
@@ -76,6 +79,7 @@ impl From<&RecordIndexEntry> for BlockEvent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RecoveryReport {
     pub original_len: u64,
     pub recovered_len: u64,
@@ -83,6 +87,7 @@ pub struct RecoveryReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WriterLockInfo {
     pub path: PathBuf,
     pub target_path: PathBuf,
@@ -91,6 +96,7 @@ pub struct WriterLockInfo {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WriterLockBreakPolicy {
     Refuse,
     BreakIfProcessAbsent,

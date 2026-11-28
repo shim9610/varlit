@@ -20,7 +20,7 @@ mod pages;
 use varlit::{RecordDirectory, VarlitBlock, VarlitFile, varlit_format};
 // Only the frame-counted tests below name this type; `records_framed` is behind
 // the same feature, so the import has to move with them.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 use varlit::RecordIndexEntry;
 
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]
@@ -65,7 +65,7 @@ fn build(path: &std::path::Path, ticks: u64) -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 fn framed<T>(body: impl FnOnce() -> T) -> (T, u64) {
     let before = VarlitFile::records_framed();
     let value = body();
@@ -92,7 +92,7 @@ fn a_completed_map_is_the_open_scans_index() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn find_stops_at_the_answer_instead_of_at_the_end() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -133,7 +133,7 @@ fn find_stops_at_the_answer_instead_of_at_the_end() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_second_question_resumes_and_a_repeat_reads_nothing() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -212,7 +212,7 @@ fn the_map_is_a_directory_every_read_already_understands() -> varlit::Result<()>
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn clear_rewinds_and_release_keeps_the_ground_covered() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -263,7 +263,7 @@ fn clear_rewinds_and_release_keeps_the_ground_covered() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn the_map_never_allocates_a_buffer_of_its_own() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

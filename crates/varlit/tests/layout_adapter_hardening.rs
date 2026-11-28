@@ -66,19 +66,19 @@ fn returned_stream_error_rolls_back_and_writer_is_reusable() -> varlit::Result<(
     let original_len = fs::metadata(&path)?.len();
 
     let error = writer
-        .write_segment_streamed(SegmentWriteStream {
-            name: "Data",
-            fields: &fields,
-            footer_fields: &[],
-            write_metadata: |out: &mut dyn Write| {
+        .write_segment_streamed(SegmentWriteStream::new(
+            "Data",
+            &fields,
+            &[],
+            |out: &mut dyn Write| {
                 out.write_all(b"partial metadata")?;
                 Ok(())
             },
-            write_raw: |out: &mut dyn Write| {
+            |out: &mut dyn Write| {
                 out.write_all(b"partial raw")?;
                 Err(Error::AdapterDiagnostic("injected stream error"))
             },
-        })
+        ))
         .expect_err("injected stream error should be returned");
     assert!(matches!(
         error,
@@ -86,22 +86,17 @@ fn returned_stream_error_rolls_back_and_writer_is_reusable() -> varlit::Result<(
     ));
     assert_eq!(fs::metadata(&path)?.len(), original_len);
 
-    let info = writer.write_segment(SegmentWrite {
-        name: "Data",
-        fields: &fields,
-        footer_fields: &[],
-        metadata: b"metadata",
-        raw: b"raw",
-    })?;
+    let info =
+        writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"metadata", b"raw"))?;
     assert_eq!(info.segment_start, original_len);
     assert!(matches!(
-        writer.write_segment(SegmentWrite {
-            name: "Data",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"second",
-            raw: b"segment",
-        }),
+        writer.write_segment(SegmentWrite::new(
+            "Data",
+            &fields,
+            &[],
+            b"second",
+            b"segment"
+        )),
         Err(Error::LayoutRepeatedOnceSegment { .. })
     ));
     writer.flush()?;
@@ -120,28 +115,28 @@ fn returned_stream_error_rolls_back_and_writer_is_reusable() -> varlit::Result<(
 fn caller_field_prevalidation_runs_before_callbacks_or_poison() -> varlit::Result<()> {
     let path = temp_path("prevalidation", "hard");
     cleanup(&path);
-    let invalid_fields = [LayoutFieldValue {
-        name: "kind",
-        value: LayoutValue::Bytes(vec![1, 2, 3, 4]),
-    }];
+    let invalid_fields = [LayoutFieldValue::new(
+        "kind",
+        LayoutValue::Bytes(vec![1, 2, 3, 4]),
+    )];
     let metadata_called = Cell::new(false);
     let raw_called = Cell::new(false);
     let mut writer = LayoutHardeningFormat::create_layout_writer(&path)?;
     let original_len = fs::metadata(&path)?.len();
 
-    let result = writer.write_segment_streamed(SegmentWriteStream {
-        name: "Data",
-        fields: &invalid_fields,
-        footer_fields: &[],
-        write_metadata: |_out: &mut dyn Write| {
+    let result = writer.write_segment_streamed(SegmentWriteStream::new(
+        "Data",
+        &invalid_fields,
+        &[],
+        |_out: &mut dyn Write| {
             metadata_called.set(true);
             Ok(())
         },
-        write_raw: |_out: &mut dyn Write| {
+        |_out: &mut dyn Write| {
             raw_called.set(true);
             Ok(())
         },
-    });
+    ));
     assert!(matches!(
         result,
         Err(Error::LayoutFieldTypeMismatch("kind"))
@@ -151,13 +146,7 @@ fn caller_field_prevalidation_runs_before_callbacks_or_poison() -> varlit::Resul
     assert_eq!(fs::metadata(&path)?.len(), original_len);
 
     let fields = data_fields(9);
-    writer.write_segment(SegmentWrite {
-        name: "Data",
-        fields: &fields,
-        footer_fields: &[],
-        metadata: b"",
-        raw: b"",
-    })?;
+    writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"", b""))?;
     writer.flush()?;
     drop(writer);
     cleanup(&path);
@@ -172,26 +161,26 @@ fn callback_panic_leaves_layout_writer_poisoned() -> varlit::Result<()> {
     let mut writer = LayoutHardeningFormat::create_layout_writer(&path)?;
 
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        let _ = writer.write_segment_streamed(SegmentWriteStream {
-            name: "Data",
-            fields: &fields,
-            footer_fields: &[],
-            write_metadata: |out: &mut dyn Write| -> varlit::Result<()> {
+        let _ = writer.write_segment_streamed(SegmentWriteStream::new(
+            "Data",
+            &fields,
+            &[],
+            |out: &mut dyn Write| -> varlit::Result<()> {
                 out.write_all(b"partial")?;
                 panic!("injected callback panic");
             },
-            write_raw: |_out: &mut dyn Write| Ok(()),
-        });
+            |_out: &mut dyn Write| Ok(()),
+        ));
     }));
     assert!(panic.is_err());
 
-    assert_layout_poisoned(writer.write_segment(SegmentWrite {
-        name: "Data",
-        fields: &fields,
-        footer_fields: &[],
-        metadata: b"metadata",
-        raw: b"raw",
-    }));
+    assert_layout_poisoned(writer.write_segment(SegmentWrite::new(
+        "Data",
+        &fields,
+        &[],
+        b"metadata",
+        b"raw",
+    )));
     assert_layout_poisoned(writer.flush());
     assert_layout_poisoned(writer.sync());
     drop(writer);
@@ -306,23 +295,11 @@ fn layout_writer_limits_fail_before_unbounded_growth_and_roll_back() -> varlit::
         ReadLimits::missing().with_max_record_payload_len(4),
     )?;
     assert_limit(
-        payload_writer.write_segment(SegmentWrite {
-            name: "Data",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"12345",
-            raw: b"",
-        }),
+        payload_writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"12345", b"")),
         "record payload length",
     );
     assert_eq!(fs::metadata(&payload_path)?.len(), 0);
-    payload_writer.write_segment(SegmentWrite {
-        name: "Data",
-        fields: &fields,
-        footer_fields: &[],
-        metadata: b"1234",
-        raw: b"5678",
-    })?;
+    payload_writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"1234", b"5678"))?;
     drop(payload_writer);
 
     // The `max_file_len(35)` write-refusal case is gone with the ceiling. A
@@ -337,13 +314,7 @@ fn layout_writer_limits_fail_before_unbounded_growth_and_roll_back() -> varlit::
         ReadLimits::missing().with_max_scan_bytes(35),
     )?;
     assert_limit(
-        scan_writer.write_segment(SegmentWrite {
-            name: "Data",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"",
-            raw: b"",
-        }),
+        scan_writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"", b"")),
         "scan bytes",
     );
     assert_eq!(fs::metadata(&scan_path)?.len(), 0);
@@ -353,13 +324,7 @@ fn layout_writer_limits_fail_before_unbounded_growth_and_roll_back() -> varlit::
         &index_path,
         ReadLimits::missing().with_max_index_bytes(0),
     )?;
-    index_writer.write_segment(SegmentWrite {
-        name: "Data",
-        fields: &fields,
-        footer_fields: &[],
-        metadata: b"",
-        raw: b"",
-    })?;
+    index_writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"", b""))?;
     index_writer.flush()?;
     assert!(fs::metadata(&index_path)?.len() > 0);
     drop(index_writer);
@@ -369,13 +334,7 @@ fn layout_writer_limits_fail_before_unbounded_growth_and_roll_back() -> varlit::
         ReadLimits::missing().with_max_segments(0),
     )?;
     assert_limit(
-        segment_writer.write_segment(SegmentWrite {
-            name: "Data",
-            fields: &fields,
-            footer_fields: &[],
-            metadata: b"",
-            raw: b"",
-        }),
+        segment_writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"", b"")),
         "segment count",
     );
     assert_eq!(fs::metadata(&segment_path)?.len(), 0);
@@ -606,22 +565,13 @@ fn adapter_caller_path_is_never_removed() -> varlit::Result<()> {
 }
 
 fn data_fields(kind: u32) -> [LayoutFieldValue; 1] {
-    [LayoutFieldValue {
-        name: "kind",
-        value: LayoutValue::U32(kind),
-    }]
+    [LayoutFieldValue::new("kind", LayoutValue::U32(kind))]
 }
 
 fn write_layout_data(path: &Path, metadata: &[u8], raw: &[u8]) -> varlit::Result<()> {
     let fields = data_fields(7);
     let mut writer = LayoutHardeningFormat::create_layout_writer(path)?;
-    writer.write_segment(SegmentWrite {
-        name: "Data",
-        fields: &fields,
-        footer_fields: &[],
-        metadata,
-        raw,
-    })?;
+    writer.write_segment(SegmentWrite::new("Data", &fields, &[], metadata, raw))?;
     writer.flush()?;
     Ok(())
 }

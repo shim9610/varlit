@@ -292,36 +292,33 @@ fn matrix_spec() -> FormatSpec {
 }
 
 fn matrix_aux_spec() -> FormatSpec {
-    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor {
-        name: "thumbnail",
-        byte_len: 16,
-    }];
+    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor::new("thumbnail", 16)];
     matrix_spec().with_matrix_aux(AUX)
 }
 
 fn other_matrix_spec() -> FormatSpec {
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: OtherMatrixCell::ID,
-        name: "OtherMatrixCell",
-        version: OtherMatrixCell::VERSION,
-        kind: BlockKind::Matrix,
-        fields: &[],
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        OtherMatrixCell::ID,
+        "OtherMatrixCell",
+        OtherMatrixCell::VERSION,
+        BlockKind::Matrix,
+        &[],
+    )];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
-    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-        name: OtherMatrixCell::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    }];
-    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-        block_id: OtherMatrixCell::ID,
-        dimensions: OtherMatrixCell::DIMENSIONS,
-        category: OtherMatrixCell::CATEGORY,
-        slot_stride: OtherMatrixCell::SLOT_STRIDE,
-        tile: [0, 0],
-    }];
+    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+        OtherMatrixCell::CATEGORY,
+        MatrixCommitKind::Cell,
+    )];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        OtherMatrixCell::ID,
+        OtherMatrixCell::DIMENSIONS,
+        OtherMatrixCell::CATEGORY,
+        OtherMatrixCell::SLOT_STRIDE,
+        [0, 0],
+    )];
     FormatSpec::new(
         b"OMTX",
         1,
@@ -341,24 +338,12 @@ fn other_matrix_spec() -> FormatSpec {
 #[test]
 fn matrix_aux_declaration_order_changes_schema_hash() {
     static AUX_AB: &[MatrixAuxDescriptor] = &[
-        MatrixAuxDescriptor {
-            name: "a",
-            byte_len: 8,
-        },
-        MatrixAuxDescriptor {
-            name: "b",
-            byte_len: 16,
-        },
+        MatrixAuxDescriptor::new("a", 8),
+        MatrixAuxDescriptor::new("b", 16),
     ];
     static AUX_BA: &[MatrixAuxDescriptor] = &[
-        MatrixAuxDescriptor {
-            name: "b",
-            byte_len: 16,
-        },
-        MatrixAuxDescriptor {
-            name: "a",
-            byte_len: 8,
-        },
+        MatrixAuxDescriptor::new("b", 16),
+        MatrixAuxDescriptor::new("a", 8),
     ];
 
     assert_ne!(
@@ -369,46 +354,37 @@ fn matrix_aux_declaration_order_changes_schema_hash() {
 
 fn matrix_spec_with_integrity(integrity: varlit::IntegrityPolicy) -> FormatSpec {
     static BLOCKS: &[BlockDescriptor] = &[
-        BlockDescriptor {
-            id: MatrixCell::ID,
-            name: "MatrixCell",
-            version: MatrixCell::VERSION,
-            kind: BlockKind::Matrix,
-            fields: &[],
-        },
-        BlockDescriptor {
-            id: LogPoint::ID,
-            name: "LogPoint",
-            version: LogPoint::VERSION,
-            kind: BlockKind::Fixed,
-            fields: LogPoint::FIELDS,
-        },
+        BlockDescriptor::new(
+            MatrixCell::ID,
+            "MatrixCell",
+            MatrixCell::VERSION,
+            BlockKind::Matrix,
+            &[],
+        ),
+        BlockDescriptor::new(
+            LogPoint::ID,
+            "LogPoint",
+            LogPoint::VERSION,
+            BlockKind::Fixed,
+            LogPoint::FIELDS,
+        ),
     ];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
     static COMMITS: &[MatrixCommitDescriptor] = &[
-        MatrixCommitDescriptor {
-            name: "analysis",
-            kind: MatrixCommitKind::Cell,
-        },
-        MatrixCommitDescriptor {
-            name: "master_grid",
-            kind: MatrixCommitKind::Single,
-        },
-        MatrixCommitDescriptor {
-            name: "threshold",
-            kind: MatrixCommitKind::PerChannel,
-        },
+        MatrixCommitDescriptor::new("analysis", MatrixCommitKind::Cell),
+        MatrixCommitDescriptor::new("master_grid", MatrixCommitKind::Single),
+        MatrixCommitDescriptor::new("threshold", MatrixCommitKind::PerChannel),
     ];
-    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-        block_id: MatrixCell::ID,
-        dimensions: MatrixCell::DIMENSIONS,
-        category: MatrixCell::CATEGORY,
-        slot_stride: MatrixCell::SLOT_STRIDE,
-        tile: [0, 0],
-    }];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        MatrixCell::ID,
+        MatrixCell::DIMENSIONS,
+        MatrixCell::CATEGORY,
+        MatrixCell::SLOT_STRIDE,
+        [0, 0],
+    )];
     FormatSpec::new(
         b"MTX",
         1,
@@ -427,28 +403,28 @@ fn matrix_spec_with_integrity(integrity: varlit::IntegrityPolicy) -> FormatSpec 
 
 #[cfg(feature = "zero-copy")]
 fn raw_matrix_spec() -> FormatSpec {
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: RawMatrixCell::ID,
-        name: "RawMatrixCell",
-        version: RawMatrixCell::VERSION,
-        kind: BlockKind::Matrix,
-        fields: RawMatrixCell::FIELDS,
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        RawMatrixCell::ID,
+        "RawMatrixCell",
+        RawMatrixCell::VERSION,
+        BlockKind::Matrix,
+        RawMatrixCell::FIELDS,
+    )];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
-    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-        name: RawMatrixCell::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    }];
-    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-        block_id: RawMatrixCell::ID,
-        dimensions: RawMatrixCell::DIMENSIONS,
-        category: RawMatrixCell::CATEGORY,
-        slot_stride: RawMatrixCell::SLOT_STRIDE,
-        tile: [0, 0],
-    }];
+    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+        RawMatrixCell::CATEGORY,
+        MatrixCommitKind::Cell,
+    )];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        RawMatrixCell::ID,
+        RawMatrixCell::DIMENSIONS,
+        RawMatrixCell::CATEGORY,
+        RawMatrixCell::SLOT_STRIDE,
+        [0, 0],
+    )];
     FormatSpec::new(
         b"RMTX",
         1,
@@ -566,68 +542,59 @@ unsafe impl varlit::VarlitRawMatrixBlock for ByteorderWordCell {
 #[cfg(feature = "zero-copy")]
 fn word_matrix_spec() -> FormatSpec {
     static BLOCKS: &[BlockDescriptor] = &[
-        BlockDescriptor {
-            id: NativeWordCell::ID,
-            name: "NativeWordCell",
-            version: NativeWordCell::VERSION,
-            kind: BlockKind::Matrix,
-            fields: NativeWordCell::FIELDS,
-        },
-        BlockDescriptor {
-            id: ForeignWordCell::ID,
-            name: "ForeignWordCell",
-            version: ForeignWordCell::VERSION,
-            kind: BlockKind::Matrix,
-            fields: ForeignWordCell::FIELDS,
-        },
-        BlockDescriptor {
-            id: ByteorderWordCell::ID,
-            name: "ByteorderWordCell",
-            version: ByteorderWordCell::VERSION,
-            kind: BlockKind::Matrix,
-            fields: ByteorderWordCell::FIELDS,
-        },
+        BlockDescriptor::new(
+            NativeWordCell::ID,
+            "NativeWordCell",
+            NativeWordCell::VERSION,
+            BlockKind::Matrix,
+            NativeWordCell::FIELDS,
+        ),
+        BlockDescriptor::new(
+            ForeignWordCell::ID,
+            "ForeignWordCell",
+            ForeignWordCell::VERSION,
+            BlockKind::Matrix,
+            ForeignWordCell::FIELDS,
+        ),
+        BlockDescriptor::new(
+            ByteorderWordCell::ID,
+            "ByteorderWordCell",
+            ByteorderWordCell::VERSION,
+            BlockKind::Matrix,
+            ByteorderWordCell::FIELDS,
+        ),
     ];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
     static COMMITS: &[MatrixCommitDescriptor] = &[
-        MatrixCommitDescriptor {
-            name: NativeWordCell::CATEGORY,
-            kind: MatrixCommitKind::Cell,
-        },
-        MatrixCommitDescriptor {
-            name: ForeignWordCell::CATEGORY,
-            kind: MatrixCommitKind::Cell,
-        },
-        MatrixCommitDescriptor {
-            name: ByteorderWordCell::CATEGORY,
-            kind: MatrixCommitKind::Cell,
-        },
+        MatrixCommitDescriptor::new(NativeWordCell::CATEGORY, MatrixCommitKind::Cell),
+        MatrixCommitDescriptor::new(ForeignWordCell::CATEGORY, MatrixCommitKind::Cell),
+        MatrixCommitDescriptor::new(ByteorderWordCell::CATEGORY, MatrixCommitKind::Cell),
     ];
     static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[
-        MatrixBlockDescriptor {
-            block_id: NativeWordCell::ID,
-            dimensions: NativeWordCell::DIMENSIONS,
-            category: NativeWordCell::CATEGORY,
-            slot_stride: NativeWordCell::SLOT_STRIDE,
-            tile: [0, 0],
-        },
-        MatrixBlockDescriptor {
-            block_id: ForeignWordCell::ID,
-            dimensions: ForeignWordCell::DIMENSIONS,
-            category: ForeignWordCell::CATEGORY,
-            slot_stride: ForeignWordCell::SLOT_STRIDE,
-            tile: [0, 0],
-        },
-        MatrixBlockDescriptor {
-            block_id: ByteorderWordCell::ID,
-            dimensions: ByteorderWordCell::DIMENSIONS,
-            category: ByteorderWordCell::CATEGORY,
-            slot_stride: ByteorderWordCell::SLOT_STRIDE,
-            tile: [0, 0],
-        },
+        MatrixBlockDescriptor::new(
+            NativeWordCell::ID,
+            NativeWordCell::DIMENSIONS,
+            NativeWordCell::CATEGORY,
+            NativeWordCell::SLOT_STRIDE,
+            [0, 0],
+        ),
+        MatrixBlockDescriptor::new(
+            ForeignWordCell::ID,
+            ForeignWordCell::DIMENSIONS,
+            ForeignWordCell::CATEGORY,
+            ForeignWordCell::SLOT_STRIDE,
+            [0, 0],
+        ),
+        MatrixBlockDescriptor::new(
+            ByteorderWordCell::ID,
+            ByteorderWordCell::DIMENSIONS,
+            ByteorderWordCell::CATEGORY,
+            ByteorderWordCell::SLOT_STRIDE,
+            [0, 0],
+        ),
     ];
     FormatSpec::new(
         b"WMTX",
@@ -834,44 +801,44 @@ fn matrix_write_cell_bounds_hostile_encode_at_the_slot_stride() -> varlit::Resul
 #[test]
 fn matrix_spec_rejects_duplicate_cell_categories() {
     static BLOCKS: &[BlockDescriptor] = &[
-        BlockDescriptor {
-            id: MatrixCell::ID,
-            name: "MatrixCell",
-            version: MatrixCell::VERSION,
-            kind: BlockKind::Matrix,
-            fields: &[],
-        },
-        BlockDescriptor {
-            id: OtherMatrixCell::ID,
-            name: "OtherMatrixCell",
-            version: OtherMatrixCell::VERSION,
-            kind: BlockKind::Matrix,
-            fields: &[],
-        },
+        BlockDescriptor::new(
+            MatrixCell::ID,
+            "MatrixCell",
+            MatrixCell::VERSION,
+            BlockKind::Matrix,
+            &[],
+        ),
+        BlockDescriptor::new(
+            OtherMatrixCell::ID,
+            "OtherMatrixCell",
+            OtherMatrixCell::VERSION,
+            BlockKind::Matrix,
+            &[],
+        ),
     ];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
-    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-        name: MatrixCell::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    }];
+    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+        MatrixCell::CATEGORY,
+        MatrixCommitKind::Cell,
+    )];
     static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[
-        MatrixBlockDescriptor {
-            block_id: MatrixCell::ID,
-            dimensions: MatrixCell::DIMENSIONS,
-            category: MatrixCell::CATEGORY,
-            slot_stride: MatrixCell::SLOT_STRIDE,
-            tile: [0, 0],
-        },
-        MatrixBlockDescriptor {
-            block_id: OtherMatrixCell::ID,
-            dimensions: OtherMatrixCell::DIMENSIONS,
-            category: OtherMatrixCell::CATEGORY,
-            slot_stride: OtherMatrixCell::SLOT_STRIDE,
-            tile: [0, 0],
-        },
+        MatrixBlockDescriptor::new(
+            MatrixCell::ID,
+            MatrixCell::DIMENSIONS,
+            MatrixCell::CATEGORY,
+            MatrixCell::SLOT_STRIDE,
+            [0, 0],
+        ),
+        MatrixBlockDescriptor::new(
+            OtherMatrixCell::ID,
+            OtherMatrixCell::DIMENSIONS,
+            OtherMatrixCell::CATEGORY,
+            OtherMatrixCell::SLOT_STRIDE,
+            [0, 0],
+        ),
     ];
     let spec = FormatSpec::new(
         b"DUPM",
@@ -1351,10 +1318,7 @@ fn matrix_sidecar_identity_uses_computed_schema_hash() -> varlit::Result<()> {
     let sidecar = path.with_extension("sidecar");
     cleanup(&path);
     let _ = remove_file(&sidecar);
-    let spec = FormatSpec {
-        schema_hash: 0xCAFE_BABE,
-        ..matrix_crc_spec()
-    };
+    let spec = matrix_crc_spec().with_schema_hash(0xCAFE_BABE);
     let computed = spec.computed_schema_hash();
     assert_ne!(spec.schema_hash, computed);
 

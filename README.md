@@ -218,7 +218,7 @@ the selected policy; [the durability model](https://github.com/shim9610/varlit/b
 | `mmap` | Mapped byte views with stable backing-file requirements |
 | `zero-copy` | Typed raw views; includes `mmap` |
 | `experimental-matrix-reuse` | Explicit opt-in experimental matrix page reuse |
-| `scalable-fault-injection` | Failure hooks for development and qualification |
+| `__test-fault-injection` | Failure hooks for development and qualification |
 
 Default features are empty. Stream APIs and finite keys are available without
 extra feature flags. The experimental page-reuse format has its own

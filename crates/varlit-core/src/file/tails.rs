@@ -357,7 +357,7 @@ impl BlockTails {
     }
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 std::thread_local! {
     static BLOCK_TAIL_INDEX_TOUCHES: std::cell::Cell<u64> = const {
         std::cell::Cell::new(0)
@@ -367,16 +367,16 @@ std::thread_local! {
 /// Counts resident index entries examined by the block-offset-chain
 /// predecessor machinery on this thread ( regression evidence). The
 /// append path must never advance this counter. Inert without the
-/// `scalable-fault-injection` feature.
+/// `__test-fault-injection` feature.
 #[inline]
 fn note_block_tail_index_touches(count: u64) {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     BLOCK_TAIL_INDEX_TOUCHES.with(|touches| touches.set(touches.get().saturating_add(count)));
-    #[cfg(not(feature = "scalable-fault-injection"))]
+    #[cfg(not(feature = "__test-fault-injection"))]
     let _ = count;
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 std::thread_local! {
     static BLOCK_TAIL_ENTRIES_MOVED: std::cell::Cell<u64> = const {
         std::cell::Cell::new(0)
@@ -386,12 +386,12 @@ std::thread_local! {
 /// Counts tuples displaced by sorted-vector insertion in the block-tail table
 /// on this thread ( regression evidence). Index *visits* cannot see
 /// this cost, which is why the quadratic construction term survived the
-/// previous review. Inert without the `scalable-fault-injection` feature.
+/// previous review. Inert without the `__test-fault-injection` feature.
 #[inline]
 fn note_block_tail_entries_moved(count: u64) {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     BLOCK_TAIL_ENTRIES_MOVED.with(|moved| moved.set(moved.get().saturating_add(count)));
-    #[cfg(not(feature = "scalable-fault-injection"))]
+    #[cfg(not(feature = "__test-fault-injection"))]
     let _ = count;
 }
 
@@ -528,7 +528,7 @@ impl KeyedTails {
     }
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 std::thread_local! {
     /// Armed pre-append keyed-tail reservation failures (API3-01).
     static INJECTED_KEYED_TAIL_RESERVATION_FAILURES: std::cell::Cell<u64> = const {
@@ -546,11 +546,11 @@ std::thread_local! {
 
 /// Consumes one armed keyed-tail reservation failure.
 ///
-/// Inert without the `scalable-fault-injection` feature. Thread-local so
+/// Inert without the `__test-fault-injection` feature. Thread-local so
 /// concurrently running tests cannot arm each other's writers.
 #[inline]
 fn take_injected_keyed_tail_reservation_failure(requested: u64) -> Result<()> {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     {
         let armed = INJECTED_KEYED_TAIL_RESERVATION_FAILURES.with(|count| {
             let current = count.get();
@@ -566,7 +566,7 @@ fn take_injected_keyed_tail_reservation_failure(requested: u64) -> Result<()> {
             });
         }
     }
-    #[cfg(not(feature = "scalable-fault-injection"))]
+    #[cfg(not(feature = "__test-fault-injection"))]
     let _ = requested;
     Ok(())
 }
@@ -576,10 +576,10 @@ fn take_injected_keyed_tail_reservation_failure(requested: u64) -> Result<()> {
 /// Models the otherwise unreachable state in which the slot reserved before
 /// the append is no longer usable afterwards, so the infallible commit's
 /// discard-the-cache fallback can be exercised deterministically. Inert
-/// without the `scalable-fault-injection` feature.
+/// without the `__test-fault-injection` feature.
 #[inline]
 fn take_injected_keyed_tail_commit_loss() -> bool {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     {
         INJECTED_KEYED_TAIL_COMMIT_LOSSES.with(|count| {
             let current = count.get();
@@ -589,7 +589,7 @@ fn take_injected_keyed_tail_commit_loss() -> bool {
             current != 0
         })
     }
-    #[cfg(not(feature = "scalable-fault-injection"))]
+    #[cfg(not(feature = "__test-fault-injection"))]
     {
         false
     }
@@ -599,10 +599,10 @@ fn take_injected_keyed_tail_commit_loss() -> bool {
 ///
 /// Models a `flush`/`fsync` that fails *after* the commit marker has been
 /// appended, which a real filesystem will not produce on demand. Inert without
-/// the `scalable-fault-injection` feature.
+/// the `__test-fault-injection` feature.
 #[inline]
 fn take_injected_commit_durability_failure() -> Result<()> {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     {
         let armed = INJECTED_COMMIT_DURABILITY_FAILURES.with(|count| {
             let current = count.get();

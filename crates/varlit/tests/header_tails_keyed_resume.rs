@@ -21,7 +21,7 @@
 //! the scanning handle answers, from a starting point the header supplied, at a
 //! cost that does not move when the file grows.
 
-#![cfg(all(feature = "integrity", feature = "scalable-fault-injection"))]
+#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
 
 use std::collections::HashMap;
 
@@ -239,10 +239,12 @@ fn a_deleted_key_points_at_its_tombstone_through_the_header_route() -> Result<()
     let (lazy, source) =
         VarlitFile::open_readonly_lazy_with_report(KeyedResumeFormat::spec(), &path)?;
     assert_eq!(source, LazyOpenSource::HeaderTails);
-    let tombstone_tail = lazy.block_tail_offset(varlit::TOMBSTONE_BLOCK_ID).expect(
-        "the region must hand out the tombstone chain's entry point, or the \
+    let tombstone_tail = lazy
+        .block_tail_offset(varlit::__private::TOMBSTONE_BLOCK_ID)
+        .expect(
+            "the region must hand out the tombstone chain's entry point, or the \
              keyed rebuild has no way to learn a key was deleted",
-    );
+        );
 
     let scanned = VarlitFile::open_readonly(KeyedResumeFormat::spec(), &path)?;
     let (lazy_channels, lazy_partitions) = keyed_maps(&lazy)?;

@@ -6,9 +6,11 @@ use std::fs::{read_dir, remove_file};
 use std::path::PathBuf;
 
 use varlit::{
-    OP_BLOCK_ID, ReadLimits, TOMBSTONE_BLOCK_ID, VarlitBlock, VarlitFile, VarlitMerge,
-    compact_keyed_file, compact_keyed_files, merge_keyed_files, varlit_format,
+    ReadLimits, VarlitBlock, VarlitFile, VarlitMerge, compact_keyed_file, compact_keyed_files,
+    merge_keyed_files, varlit_format,
 };
+
+use varlit::__private::{OP_BLOCK_ID, TOMBSTONE_BLOCK_ID};
 
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]
 #[varlit(id = 1, version = 1, kind = "fixed")]

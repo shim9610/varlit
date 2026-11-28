@@ -98,32 +98,29 @@ impl varlit::VarlitMatrixBlock for MatrixCell {
 }
 
 fn matrix_spec() -> FormatSpec {
-    static BLOCKS: &[varlit::BlockDescriptor] = &[varlit::BlockDescriptor {
-        id: MatrixCell::ID,
-        name: "MatrixCell",
-        version: MatrixCell::VERSION,
-        kind: varlit::BlockKind::Matrix,
-        fields: MatrixCell::FIELDS,
-    }];
+    static BLOCKS: &[varlit::BlockDescriptor] = &[varlit::BlockDescriptor::new(
+        MatrixCell::ID,
+        "MatrixCell",
+        MatrixCell::VERSION,
+        varlit::BlockKind::Matrix,
+        MatrixCell::FIELDS,
+    )];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
-    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-        name: MatrixCell::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    }];
-    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-        block_id: MatrixCell::ID,
-        dimensions: MatrixCell::DIMENSIONS,
-        category: MatrixCell::CATEGORY,
-        slot_stride: MatrixCell::SLOT_STRIDE,
-        tile: [0, 0],
-    }];
-    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor {
-        name: "scratch",
-        byte_len: 16,
-    }];
+    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+        MatrixCell::CATEGORY,
+        MatrixCommitKind::Cell,
+    )];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        MatrixCell::ID,
+        MatrixCell::DIMENSIONS,
+        MatrixCell::CATEGORY,
+        MatrixCell::SLOT_STRIDE,
+        [0, 0],
+    )];
+    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor::new("scratch", 16)];
     FormatSpec::new(
         b"MSCHK",
         1,
@@ -340,20 +337,8 @@ fn diagnostics_classify_file_mismatch_and_bad_format_spec() {
     }));
 
     static DUP_BLOCKS: &[varlit::BlockDescriptor] = &[
-        varlit::BlockDescriptor {
-            id: 1,
-            name: "A",
-            version: 1,
-            kind: varlit::BlockKind::Fixed,
-            fields: &[],
-        },
-        varlit::BlockDescriptor {
-            id: 1,
-            name: "B",
-            version: 1,
-            kind: varlit::BlockKind::Fixed,
-            fields: &[],
-        },
+        varlit::BlockDescriptor::new(1, "A", 1, varlit::BlockKind::Fixed, &[]),
+        varlit::BlockDescriptor::new(1, "B", 1, varlit::BlockKind::Fixed, &[]),
     ];
     let bad_spec = FormatSpec::new(
         b"BAD",
@@ -428,13 +413,13 @@ impl VarlitBlock for SwapProbe {
 }
 
 fn swap_spec() -> FormatSpec {
-    static BLOCKS: &[varlit::BlockDescriptor] = &[varlit::BlockDescriptor {
-        id: SwapProbe::ID,
-        name: "SwapProbe",
-        version: SwapProbe::VERSION,
-        kind: varlit::BlockKind::Fixed,
-        fields: SwapProbe::FIELDS,
-    }];
+    static BLOCKS: &[varlit::BlockDescriptor] = &[varlit::BlockDescriptor::new(
+        SwapProbe::ID,
+        "SwapProbe",
+        SwapProbe::VERSION,
+        varlit::BlockKind::Fixed,
+        SwapProbe::FIELDS,
+    )];
     FormatSpec::new(
         b"SWPCK",
         1,
@@ -518,13 +503,13 @@ impl VarlitBlock for BigBlob {
 }
 
 fn blob_spec() -> FormatSpec {
-    static BLOCKS: &[varlit::BlockDescriptor] = &[varlit::BlockDescriptor {
-        id: BigBlob::ID,
-        name: "BigBlob",
-        version: BigBlob::VERSION,
-        kind: varlit::BlockKind::Fixed,
-        fields: BigBlob::FIELDS,
-    }];
+    static BLOCKS: &[varlit::BlockDescriptor] = &[varlit::BlockDescriptor::new(
+        BigBlob::ID,
+        "BigBlob",
+        BigBlob::VERSION,
+        varlit::BlockKind::Fixed,
+        BigBlob::FIELDS,
+    )];
     FormatSpec::new(
         b"BLOBC",
         1,

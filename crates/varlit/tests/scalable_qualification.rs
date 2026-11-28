@@ -171,13 +171,7 @@ fn history(seed: u64, epochs: u64) -> varlit::Result<()> {
                         })
                         .collect();
                     let report = writer
-                        .push_items(
-                            &items,
-                            BatchOptions {
-                                max_records: 3,
-                                max_bytes: 512,
-                            },
-                        )
+                        .push_items(&items, BatchOptions::new(3, 512))
                         .map_err(|error| error.source)?;
                     assert_eq!(report.records, items.len() as u64);
                     pending.items.extend(items);

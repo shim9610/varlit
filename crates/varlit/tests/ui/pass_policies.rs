@@ -105,7 +105,7 @@ fn main() {
             assert!(compression.only_if_smaller);
             assert_eq!(compression.max_uncompressed_len, 1048576);
         }
-        CompressionPolicy::None => panic!("missing compression policy"),
+        other => panic!("missing compression policy: {other:?}"),
     }
     let _ = PolicyFormat::open_recover_with_report("missing.varlit");
 }

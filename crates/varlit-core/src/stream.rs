@@ -4,6 +4,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
+use crate::__private::{CREATION_NONCE_BLOCK_ID, MANIFEST_BLOCK_ID, TOMBSTONE_BLOCK_ID};
 use crate::collections::{MaterializationBudget, ensure_registered_block};
 use crate::file::{
     NativeStreamScanner, PreparedStreamRecord, WriterLock, fresh_stream_creation_nonce,
@@ -16,10 +17,9 @@ use crate::scan_control::{ScanCancelled, ScanProgressDriver};
 use crate::snapshot::WrittenThrough;
 use crate::traits::KeyedBlockContract;
 use crate::{
-    AppendInfo, BlockEvent, BlockKind, CREATION_NONCE_BLOCK_ID, CommitPolicy, Error, FormatSpec,
-    LayoutPreset, MANIFEST_BLOCK_ID, ManifestPolicy, ResourceLimits, Result, ScanOptions,
-    ScanProgress, ScanProgressOptions, SnapshotFile, TOMBSTONE_BLOCK_ID, VarlitBlock,
-    VarlitKeyedBlock,
+    AppendInfo, BlockEvent, BlockKind, CommitPolicy, Error, FormatSpec, LayoutPreset,
+    ManifestPolicy, ResourceLimits, Result, ScanOptions, ScanProgress, ScanProgressOptions,
+    SnapshotFile, VarlitBlock, VarlitKeyedBlock,
 };
 
 const STREAM_WRITER_POISON_CONTEXT: &str = "stream";
@@ -65,11 +65,11 @@ thread_local! {
 /// write leaves behind; only the writer's own state is driven onto the
 /// poisoned path.
 ///
-/// Inert without the `scalable-fault-injection` feature. Thread-local so
+/// Inert without the `__test-fault-injection` feature. Thread-local so
 /// concurrently running tests cannot arm each other's writers.
 #[inline]
 fn take_injected_append_rollback_failure() -> bool {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     {
         let armed = INJECTED_APPEND_ROLLBACK_FAILURES.with(|count| {
             let current = count.get();
@@ -86,6 +86,7 @@ fn take_injected_append_rollback_failure() -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StreamOptions {
     pub limits: ResourceLimits,
 }
@@ -98,13 +99,45 @@ impl Default for StreamOptions {
     }
 }
 
+impl StreamOptions {
+    /// Sets the resource limits the handle enforces.
+    #[must_use]
+    pub const fn with_limits(mut self, limits: ResourceLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BatchOptions {
     pub max_records: usize,
     pub max_bytes: usize,
 }
 
 impl BatchOptions {
+    /// Builds options with both bounds; [`Default`] gives the standard ones.
+    pub const fn new(max_records: usize, max_bytes: usize) -> Self {
+        Self {
+            max_records,
+            max_bytes,
+        }
+    }
+
+    /// Sets the most records one batch write carries.
+    #[must_use]
+    pub const fn with_max_records(mut self, max_records: usize) -> Self {
+        self.max_records = max_records;
+        self
+    }
+
+    /// Sets the most encoded bytes one batch write carries.
+    #[must_use]
+    pub const fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+
     pub(crate) const fn validate(self) -> Result<Self> {
         if self.max_records == 0 {
             return Err(Error::InvalidBatchOptions {
@@ -128,6 +161,7 @@ impl Default for BatchOptions {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BatchAppendInfo {
     pub records: u64,
     pub first_sequence: Option<u64>,
@@ -160,6 +194,7 @@ impl std::error::Error for BatchAppendError {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StreamResidentState {
     pub declared_block_tails: usize,
     pub retained_record_entries: usize,
@@ -170,6 +205,7 @@ pub struct StreamResidentState {
 /// How far a reader trails its file's confirmed prefix: what
 /// [`VarlitStreamReader::follow`] would adopt now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SnapshotStatus {
     /// The end of the prefix this reader holds.
     pub committed_len: u64,
@@ -656,7 +692,7 @@ impl GuardedWriter for VarlitStreamWriter {
 impl VarlitStreamWriter {
     /// A permit through the stream's one poison flag, for the compile-fail
     /// instance-binding probes.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     pub(crate) fn mutation_permit(
         &mut self,
         context: &'static str,
@@ -1224,7 +1260,7 @@ impl VarlitStreamWriter {
     /// refused with `Error::WriterPoisoned`. Nothing is written and nothing is
     /// truncated, so the file is left exactly as a real rolled-back write
     /// leaves it. Thread-local.
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     #[doc(hidden)]
     pub fn inject_append_rollback_failures(count: u64) {
         INJECTED_APPEND_ROLLBACK_FAILURES.with(|armed| armed.set(count));
@@ -2590,7 +2626,7 @@ mod tests {
             // record. Sequences and record offsets then line up exactly and the
             // user-record region must still match byte for byte.
             resident.write_record(
-                crate::CREATION_NONCE_BLOCK_ID,
+                crate::__private::CREATION_NONCE_BLOCK_ID,
                 1,
                 crate::file::RECORD_FLAG_INTERNAL,
                 &[0u8; 16],

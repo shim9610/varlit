@@ -35,7 +35,7 @@ impl AppendPayload<'_> {
     }
 }
 
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 std::thread_local! {
     /// `fstat`s this thread has issued through [`RecordFile::metadata`].
     ///
@@ -49,15 +49,15 @@ std::thread_local! {
 }
 
 /// Counts one [`RecordFile::overwrite_header_region`] write on this thread.
-/// Inert outside tests and without the `scalable-fault-injection` feature.
+/// Inert outside tests and without the `__test-fault-injection` feature.
 #[inline]
 fn count_header_region_write() {
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     HEADER_REGION_WRITES.with(|count| count.set(count.get().saturating_add(1)));
 }
 
 /// Reads and clears this thread's header-region write count.
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 pub(super) fn take_header_region_writes() -> u64 {
     HEADER_REGION_WRITES.with(|count| count.replace(0))
 }
@@ -70,26 +70,26 @@ pub(super) fn take_header_region_writes() -> u64 {
 /// test could not see.
 #[inline]
 fn count_record_file_seek() {
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     RECORD_FILE_SEEKS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
 /// Reads and clears this thread's `RecordFile` seek count.
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 pub(super) fn take_record_file_seeks() -> u64 {
     RECORD_FILE_SEEKS.with(|count| count.replace(0))
 }
 
 /// Counts one `RecordFile::metadata` syscall on this thread. Inert outside
-/// tests and without the `scalable-fault-injection` feature.
+/// tests and without the `__test-fault-injection` feature.
 #[inline]
 fn count_metadata_call() {
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     RECORD_FILE_METADATA_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
 /// Reads and clears this thread's `RecordFile::metadata` syscall count.
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 pub(super) fn take_record_file_metadata_calls() -> u64 {
     RECORD_FILE_METADATA_CALLS.with(|count| count.replace(0))
 }

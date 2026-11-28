@@ -45,9 +45,7 @@ fn runtime(verification: IntegrityVerification) -> ResourceLimits {
 fn stream_case(spec: FormatSpec) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("stream.varlit");
-    let options = StreamOptions {
-        limits: runtime(IntegrityVerification::AtOpen),
-    };
+    let options = StreamOptions::default().with_limits(runtime(IntegrityVerification::AtOpen));
     let mut writer = VarlitStreamWriter::create(spec, &path, options)?;
     writer.push_info(&item(1, 41))?;
     writer.sync()?;
@@ -84,9 +82,8 @@ fn stream_case(spec: FormatSpec) -> TestResult {
         [item(1, 41), item(2, 42), item(3, 43)]
     );
     assert_eq!(reader.verify_all()?, expected);
-    let tight = StreamOptions {
-        limits: ResourceLimits::MISSING.with_max_logical_payload_len(32),
-    };
+    let tight = StreamOptions::default()
+        .with_limits(ResourceLimits::MISSING.with_max_logical_payload_len(32));
     let limited = VarlitStreamReader::open(spec, &path, tight)?;
     assert!(matches!(
         collect_rest(&mut limited.blocks::<Item>()?),

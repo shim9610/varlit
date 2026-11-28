@@ -93,6 +93,13 @@ impl FormatSpec {
         self
     }
 
+    /// Pins [`FormatSpec::schema_hash`] to `hash`; `0` disables the
+    /// open-time comparison.
+    pub const fn with_schema_hash(mut self, hash: u64) -> Self {
+        self.schema_hash = hash;
+        self
+    }
+
     /// Pins [`FormatSpec::schema_hash`] to the computed hash, opting this
     /// format into the open-time schema-hash equality check. Without this
     /// (or an explicit non-zero literal), `schema_hash` stays `0` and the

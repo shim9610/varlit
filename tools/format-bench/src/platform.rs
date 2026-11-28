@@ -463,6 +463,7 @@ pub fn caveats() -> serde_json::Value {
         "device_flush": match device_flush() {
             varlit::DeviceFlush::Full => "full",
             varlit::DeviceFlush::Os => "os",
+            _ => "other",
         },
         "sqlite_fullfsync": sqlite_fullfsync(),
     })

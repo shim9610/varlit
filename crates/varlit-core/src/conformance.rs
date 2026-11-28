@@ -9,6 +9,7 @@ use crate::{
 
 /// Outcome of one required conformance check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FileCheckStatus {
     Passed,
     Violated,
@@ -18,6 +19,7 @@ pub enum FileCheckStatus {
 
 /// A stable condition identifier, its location, and any underlying refusal.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct FileCheck {
     pub code: &'static str,
     pub status: FileCheckStatus,
@@ -70,6 +72,7 @@ impl FileCheck {
 /// a proof of a custom codec on inputs that were not inspected. No check is
 /// installed in the application's ordinary I/O path.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct FileCheckReport {
     checks: Vec<FileCheck>,
     preconditions: &'static [&'static str],

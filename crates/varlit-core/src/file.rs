@@ -454,6 +454,7 @@ const LOGICAL_PAYLOAD_RESOURCE: &str = "logical payload";
 const WRITER_POISON_CONTEXT: &str = "file";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SchemaManifest {
     pub payload_version: u16,
     pub format_version: u16,
@@ -521,7 +522,9 @@ pub(crate) struct MatrixNativeIdentity {
     creation_nonce: [u8; MATRIX_CREATION_NONCE_LEN],
 }
 
-pub trait MatrixNumeric: Copy {
+// Sealed: the supertrait is crate-private, so only this crate implements it.
+#[allow(private_bounds)]
+pub trait MatrixNumeric: Copy + crate::sealed::Numeric {
     const BYTE_LEN: usize;
 
     fn read_matrix_numeric(bytes: &[u8], endian: Endian) -> Self;
@@ -543,6 +546,7 @@ macro_rules! impl_matrix_integer {
     };
 }
 
+impl crate::sealed::Numeric for u8 {}
 impl MatrixNumeric for u8 {
     const BYTE_LEN: usize = 1;
 
@@ -551,6 +555,7 @@ impl MatrixNumeric for u8 {
     }
 }
 
+impl crate::sealed::Numeric for i8 {}
 impl MatrixNumeric for i8 {
     const BYTE_LEN: usize = 1;
 
@@ -559,6 +564,14 @@ impl MatrixNumeric for i8 {
     }
 }
 
+impl crate::sealed::Numeric for u16 {}
+impl crate::sealed::Numeric for i16 {}
+impl crate::sealed::Numeric for u32 {}
+impl crate::sealed::Numeric for i32 {}
+impl crate::sealed::Numeric for u64 {}
+impl crate::sealed::Numeric for i64 {}
+impl crate::sealed::Numeric for u128 {}
+impl crate::sealed::Numeric for i128 {}
 impl_matrix_integer!(u16, 2);
 impl_matrix_integer!(i16, 2);
 impl_matrix_integer!(u32, 4);
@@ -568,6 +581,7 @@ impl_matrix_integer!(i64, 8);
 impl_matrix_integer!(u128, 16);
 impl_matrix_integer!(i128, 16);
 
+impl crate::sealed::Numeric for f32 {}
 impl MatrixNumeric for f32 {
     const BYTE_LEN: usize = 4;
 
@@ -577,6 +591,7 @@ impl MatrixNumeric for f32 {
     }
 }
 
+impl crate::sealed::Numeric for f64 {}
 impl MatrixNumeric for f64 {
     const BYTE_LEN: usize = 8;
 
@@ -622,6 +637,7 @@ impl MatrixDurabilityBarrier for FileMatrixDurabilityBarrier {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OpenMode {
     ReadOnly,
     ReadWrite,
@@ -1703,9 +1719,9 @@ use record_checksum::*;
 
 #[path = "file/scan.rs"]
 mod scan;
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 pub(crate) use scan::take_open_scan_bytes;
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 pub(crate) use scan::take_record_entry_faults;
 use scan::*;
 

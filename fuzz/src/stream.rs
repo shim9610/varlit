@@ -384,8 +384,5 @@ fn stream_options() -> StreamOptions {
 }
 
 const fn batch_options() -> BatchOptions {
-    BatchOptions {
-        max_records: 2,
-        max_bytes: 64 * 1024,
-    }
+    BatchOptions::new(2, 64 * 1024)
 }

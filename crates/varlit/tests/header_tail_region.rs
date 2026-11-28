@@ -1050,7 +1050,7 @@ fn a_header_tails_file_can_still_be_mapped() -> varlit::Result<()> {
 /// The number that matters is that it does not move with the file. A scan
 /// frames every record; this frames the commit marker, whatever follows it, and
 /// one record per distinct block id — all three bounded by the *declaration*.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn the_open_cost_does_not_move_with_the_file() -> varlit::Result<()> {
     fn framed<T>(body: impl FnOnce() -> T) -> (T, u64) {
@@ -1545,7 +1545,7 @@ mod both_extension_blocks {
 /// performs, so the assertion is a difference between two runs that differ only
 /// in record count — a per-record cost would show up as the difference, and a
 /// constant one cancels.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn the_region_write_is_one_write_per_commit_point() -> varlit::Result<()> {
     fn writes(
@@ -2024,7 +2024,7 @@ mod crc32_with_header {
         // being adopted rather than hand out an offset it could not verify.
         let mut bytes = std::fs::read(&path)?;
         let marker = scanned
-            .block_tail_offset(varlit::COMMIT_BLOCK_ID)
+            .block_tail_offset(varlit::__private::COMMIT_BLOCK_ID)
             .expect("a flushed marker") as usize;
         drop(scanned);
         bytes[marker + 4] ^= 0xFF;
@@ -2114,7 +2114,7 @@ fn a_file_with_an_uncommitted_tail_is_truncated_by_the_scan() -> varlit::Result<
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn strict_cold_header_returns_its_source_without_scanning() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

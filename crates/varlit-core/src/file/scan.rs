@@ -45,33 +45,33 @@ std::thread_local! {
 
 #[inline]
 pub(super) fn count_open_scan_bytes(bytes: u64) {
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     OPEN_SCAN_BYTES.with(|total| total.set(total.get().saturating_add(bytes)));
-    #[cfg(not(any(test, feature = "scalable-fault-injection")))]
+    #[cfg(not(any(test, feature = "__test-fault-injection")))]
     let _ = bytes;
 }
 
 /// Reads and clears this thread's scanned-record byte total.
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 pub(crate) fn take_open_scan_bytes() -> u64 {
     OPEN_SCAN_BYTES.with(|total| total.replace(0))
 }
 
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 thread_local! {
     static RECORD_ENTRY_FAULTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts one entry rebuilt from its record header. Inert outside tests and
-/// without the `scalable-fault-injection` feature.
+/// without the `__test-fault-injection` feature.
 #[inline]
 pub(super) fn count_record_entry_fault() {
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     RECORD_ENTRY_FAULTS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
 /// Reads and clears this thread's count of entries faulted in from the file.
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 pub(crate) fn take_record_entry_faults() -> u64 {
     RECORD_ENTRY_FAULTS.with(|count| count.replace(0))
 }
@@ -116,20 +116,20 @@ pub(super) struct ScanChecks {
     pub(super) verify_checksums: bool,
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 std::thread_local! {
     pub(super) static RECORDS_FRAMED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts records framed while building an index on this thread. Inert without
-/// the `scalable-fault-injection` feature.
+/// the `__test-fault-injection` feature.
 #[inline]
 pub(super) fn note_record_framed() {
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     RECORDS_FRAMED.with(|framed| framed.set(framed.get().saturating_add(1)));
 }
 
-#[cfg(any(test, feature = "scalable-fault-injection"))]
+#[cfg(any(test, feature = "__test-fault-injection"))]
 std::thread_local! {
     /// Entry comparisons this thread has made looking up a rewritten record's
     /// chain predecessor (`find_rewritten_by_offset`).
@@ -142,10 +142,10 @@ std::thread_local! {
 }
 
 /// Counts one predecessor-lookup comparison on this thread. Inert outside tests
-/// and without the `scalable-fault-injection` feature.
+/// and without the `__test-fault-injection` feature.
 #[inline]
 pub(super) fn note_replacement_predecessor_probe() {
-    #[cfg(any(test, feature = "scalable-fault-injection"))]
+    #[cfg(any(test, feature = "__test-fault-injection"))]
     REPLACEMENT_PREDECESSOR_PROBES.with(|probes| probes.set(probes.get().saturating_add(1)));
 }
 

@@ -17,7 +17,7 @@
 //! rebuilds. `take_open_scan_bytes` cannot see this: it charges the open scan,
 //! and the priming happens after the scan has finished.
 
-#![cfg(feature = "scalable-fault-injection")]
+#![cfg(feature = "__test-fault-injection")]
 
 use varlit::{Result, varlit_format};
 

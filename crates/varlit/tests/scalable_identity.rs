@@ -59,13 +59,13 @@ impl VarlitKeyedBlock for Item {
     }
 }
 
-static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-    id: Item::ID,
-    name: "IdentityItem",
-    version: Item::VERSION,
-    kind: Item::KIND,
-    fields: &[],
-}];
+static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+    Item::ID,
+    "IdentityItem",
+    Item::VERSION,
+    Item::KIND,
+    &[],
+)];
 
 static IDENTITIES: &[(u32, Option<Endian>, bool, u64)] = &[(
     Item::ID,

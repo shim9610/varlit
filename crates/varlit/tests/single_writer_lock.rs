@@ -49,13 +49,13 @@ impl VarlitBlock for LockRecord {
     const SCHEMA_FINGERPRINT: u64 = 0x4C4F_434B_0000_003D;
 }
 
-static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-    id: LockRecord::ID,
-    name: "SingleWriterLockRecord",
-    version: LockRecord::VERSION,
-    kind: LockRecord::KIND,
-    fields: &[],
-}];
+static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+    LockRecord::ID,
+    "SingleWriterLockRecord",
+    LockRecord::VERSION,
+    LockRecord::KIND,
+    &[],
+)];
 
 fn spec() -> FormatSpec {
     FormatSpec::new(
@@ -379,16 +379,13 @@ varlit_format! {
 }
 
 fn write_lock_layout_segment(writer: &mut LockLayoutFormatLayoutWriter, kind: u32) -> Result<()> {
-    writer.write_segment(SegmentWrite {
-        name: "LockSegment",
-        fields: &[LayoutFieldValue {
-            name: "kind",
-            value: LayoutValue::U32(kind),
-        }],
-        footer_fields: &[],
-        metadata: b"meta",
-        raw: b"raw!",
-    })?;
+    writer.write_segment(SegmentWrite::new(
+        "LockSegment",
+        &[LayoutFieldValue::new("kind", LayoutValue::U32(kind))],
+        &[],
+        b"meta",
+        b"raw!",
+    ))?;
     writer.flush()
 }
 

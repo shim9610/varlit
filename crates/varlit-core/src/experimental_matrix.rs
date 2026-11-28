@@ -31,7 +31,7 @@ const INTENT_MAGIC: &[u8; 8] = b"STRINTN2";
 /// Thread-local I/O accounting for contract tests; counts positional calls, not
 /// filesystem/device traffic. Absent from builds without fault instrumentation.
 #[doc(hidden)]
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct TestIo {
     pub read_calls: u64,
@@ -39,27 +39,27 @@ pub struct TestIo {
     pub write_calls: u64,
     pub write_bytes: u64,
 }
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 thread_local! {static TEST_IO: Cell<TestIo> = Cell::new(TestIo::default());}
 #[doc(hidden)]
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 pub fn take_test_io() -> TestIo {
     TEST_IO.with(|s| s.replace(TestIo::default()))
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 type TestHook = Box<dyn FnMut(&'static str) -> io::Result<()>>;
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 thread_local! {static TEST_HOOK: RefCell<Option<TestHook>> = RefCell::new(None);}
 /// Thread-local deterministic interleaving/failure hook for dedicated tests only.
 #[doc(hidden)]
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 pub fn set_test_hook(hook: Option<TestHook>) {
     TEST_HOOK.with(|slot| *slot.borrow_mut() = hook);
 }
 fn fault(point: &'static str) -> Result<()> {
     crate::scalable_fault_point(point);
-    #[cfg(feature = "scalable-fault-injection")]
+    #[cfg(feature = "__test-fault-injection")]
     TEST_HOOK.with(|slot| {
         let mut hook = slot.borrow_mut().take();
         let result = match hook.as_mut() {
@@ -173,7 +173,7 @@ fn read_at(f: &File, mut at: u64, mut out: &mut [u8]) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             r => r?,
         };
-        #[cfg(feature = "scalable-fault-injection")]
+        #[cfg(feature = "__test-fault-injection")]
         TEST_IO.with(|s| {
             let mut v = s.get();
             v.read_calls += 1;
@@ -200,7 +200,7 @@ fn write_at(f: &File, mut at: u64, mut bytes: &[u8]) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             r => r?,
         };
-        #[cfg(feature = "scalable-fault-injection")]
+        #[cfg(feature = "__test-fault-injection")]
         TEST_IO.with(|s| {
             let mut v = s.get();
             v.write_calls += 1;
@@ -1583,7 +1583,7 @@ impl ReuseReader {
             // Test-only cut inside the copy, after releasing the private cache borrow.
             // This allows a publisher to reuse both slots before the range completes.
             drop(cache);
-            #[cfg(feature = "scalable-fault-injection")]
+            #[cfg(feature = "__test-fault-injection")]
             fault("matrix_reuse.page_copied")?;
             at += take as u64;
             out = &mut out[take..];

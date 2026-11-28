@@ -115,13 +115,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
 
     let descriptors = blocks.iter().map(|block| {
         quote! {
-            ::varlit::__core::BlockDescriptor {
-                id: <#block as ::varlit::__core::VarlitBlock>::ID,
-                name: stringify!(#block),
-                version: <#block as ::varlit::__core::VarlitBlock>::VERSION,
-                kind: <#block as ::varlit::__core::VarlitBlock>::KIND,
-                fields: <#block as ::varlit::__core::VarlitBlock>::FIELDS,
-            }
+            ::varlit::__core::BlockDescriptor::new(<#block as ::varlit::__core::VarlitBlock>::ID, stringify!(#block), <#block as ::varlit::__core::VarlitBlock>::VERSION, <#block as ::varlit::__core::VarlitBlock>::KIND, <#block as ::varlit::__core::VarlitBlock>::FIELDS)
         }
     });
     // Per-block schema identities folded into the computed schema hash:
@@ -1037,15 +1031,9 @@ pub(super) fn layout_tokens(
         .map(|header| {
             let name = &header.name;
             quote! {
-                ::varlit::__core::LayoutPartDescriptor {
-                    name: stringify!(#name),
-                    kind: ::varlit::__core::LayoutPartKind::FileHeader(
-                        ::varlit::__core::FileHeaderDescriptor {
-                            name: stringify!(#name),
-                            fields: #header_fields_const,
-                        }
-                    ),
-                },
+                ::varlit::__core::LayoutPartDescriptor::new(stringify!(#name), ::varlit::__core::LayoutPartKind::FileHeader(
+                        ::varlit::__core::FileHeaderDescriptor::new(stringify!(#name), #header_fields_const)
+                    )),
             }
         })
         .unwrap_or_else(|| quote!());
@@ -1097,36 +1085,14 @@ pub(super) fn layout_tokens(
                 .map(|footer| {
                     let footer_name = &footer.name;
                     quote! {
-                        ::core::option::Option::Some(::varlit::__core::FooterDescriptor {
-                            name: stringify!(#footer_name),
-                            fields: #footer_fields,
-                        })
+                        ::core::option::Option::Some(::varlit::__core::FooterDescriptor::new(stringify!(#footer_name), #footer_fields))
                     }
                 })
                 .unwrap_or_else(|| quote!(::core::option::Option::None));
             quote! {
-                ::varlit::__core::LayoutPartDescriptor {
-                    name: stringify!(#name),
-                    kind: ::varlit::__core::LayoutPartKind::Segment(
-                        ::varlit::__core::SegmentDescriptor {
-                            name: stringify!(#name),
-                            repeat: #repeat,
-                            lead_in: ::varlit::__core::LeadInDescriptor {
-                                name: stringify!(#lead_in),
-                                fields: #fields,
-                            },
-                            metadata: ::varlit::__core::MetadataDescriptor {
-                                name: stringify!(#metadata),
-                                source: ::varlit::__core::LayoutBytesSource::Caller,
-                            },
-                            raw_region: ::varlit::__core::RawRegionDescriptor {
-                                name: stringify!(#raw_region),
-                                source: ::varlit::__core::LayoutBytesSource::Caller,
-                            },
-                            footer: #footer,
-                        }
-                    ),
-                }
+                ::varlit::__core::LayoutPartDescriptor::new(stringify!(#name), ::varlit::__core::LayoutPartKind::Segment(
+                        ::varlit::__core::SegmentDescriptor::new(stringify!(#name), #repeat, ::varlit::__core::LeadInDescriptor::new(stringify!(#lead_in), #fields), ::varlit::__core::MetadataDescriptor::new(stringify!(#metadata), ::varlit::__core::LayoutBytesSource::Caller), ::varlit::__core::RawRegionDescriptor::new(stringify!(#raw_region), ::varlit::__core::LayoutBytesSource::Caller), #footer)
+                    ))
             }
         });
 
@@ -1139,10 +1105,7 @@ pub(super) fn layout_tokens(
                 #header_part
                 #(#parts,)*
             ];
-            ::varlit::__core::LayoutSpec {
-                preset: #preset_tokens,
-                parts: __VARLIT_LAYOUT_PARTS,
-            }
+            ::varlit::__core::LayoutSpec::new(#preset_tokens, __VARLIT_LAYOUT_PARTS)
         }
     }
 }
@@ -1152,12 +1115,7 @@ pub(super) fn layout_field_tokens(field: &LayoutField) -> TokenStream2 {
     let ty = layout_field_type_tokens(&field.ty);
     let source = layout_field_source_tokens(&field.source);
     quote! {
-        ::varlit::__core::LayoutFieldDescriptor {
-            name: stringify!(#name),
-            ty: #ty,
-            source: #source,
-            endian: None,
-        }
+        ::varlit::__core::LayoutFieldDescriptor::new(stringify!(#name), #ty, #source, None)
     }
 }
 
@@ -1210,10 +1168,7 @@ pub(super) fn layout_field_source_tokens(source: &LayoutFieldSourceChoice) -> To
             let relative_to = layout_anchor_tokens(finalize.relative_to);
             quote! {
                 ::varlit::__core::LayoutFieldSource::Finalize(
-                    ::varlit::__core::LayoutFinalize {
-                        target: #target,
-                        relative_to: #relative_to,
-                    }
+                    ::varlit::__core::LayoutFinalize::new(#target, #relative_to)
                 )
             }
         }
@@ -1365,33 +1320,24 @@ pub(super) fn matrix_spec_tokens(
     };
     let dimensions = dims.iter().map(|dim| {
         let name = dim.name.to_string();
-        quote!(::varlit::__core::MatrixDimensionDescriptor { name: #name })
+        quote!(::varlit::__core::MatrixDimensionDescriptor::new(#name))
     });
     let cell_commits = commit.categories.iter().map(|ident| {
         let name = ident.to_string();
         quote! {
-            ::varlit::__core::MatrixCommitDescriptor {
-                name: #name,
-                kind: ::varlit::__core::MatrixCommitKind::Cell,
-            }
+            ::varlit::__core::MatrixCommitDescriptor::new(#name, ::varlit::__core::MatrixCommitKind::Cell)
         }
     });
     let single_commits = commit.singles.iter().map(|ident| {
         let name = ident.to_string();
         quote! {
-            ::varlit::__core::MatrixCommitDescriptor {
-                name: #name,
-                kind: ::varlit::__core::MatrixCommitKind::Single,
-            }
+            ::varlit::__core::MatrixCommitDescriptor::new(#name, ::varlit::__core::MatrixCommitKind::Single)
         }
     });
     let channel_commits = commit.per_channel.iter().map(|ident| {
         let name = ident.to_string();
         quote! {
-            ::varlit::__core::MatrixCommitDescriptor {
-                name: #name,
-                kind: ::varlit::__core::MatrixCommitKind::PerChannel,
-            }
+            ::varlit::__core::MatrixCommitDescriptor::new(#name, ::varlit::__core::MatrixCommitKind::PerChannel)
         }
     });
     let block_specs = matrix_blocks.iter().map(|(block, meta)| {
@@ -1402,13 +1348,7 @@ pub(super) fn matrix_spec_tokens(
         let second = matrix_storage_dimension_name(&meta.dims[1], dims)
             .unwrap_or_else(|| meta.dims[1].to_string());
         quote! {
-            ::varlit::__core::MatrixBlockDescriptor {
-                block_id: <#ty as ::varlit::__core::VarlitBlock>::ID,
-                dimensions: [#first, #second],
-                category: #category,
-                slot_stride: <#ty as ::varlit::__core::VarlitMatrixBlock>::SLOT_STRIDE,
-                tile: <#ty as ::varlit::__core::VarlitMatrixBlock>::TILE,
-            }
+            ::varlit::__core::MatrixBlockDescriptor::new(<#ty as ::varlit::__core::VarlitBlock>::ID, [#first, #second], #category, <#ty as ::varlit::__core::VarlitMatrixBlock>::SLOT_STRIDE, <#ty as ::varlit::__core::VarlitMatrixBlock>::TILE)
         }
     });
     let aux_step = if aux.is_empty() {
@@ -1418,31 +1358,36 @@ pub(super) fn matrix_spec_tokens(
             let name = aux.name.to_string();
             let byte_len = aux.byte_len;
             quote! {
-                ::varlit::__core::MatrixAuxDescriptor {
-                    name: #name,
-                    byte_len: #byte_len,
-                }
+                ::varlit::__core::MatrixAuxDescriptor::new(#name, #byte_len)
             }
         });
         quote! {
-            .with_matrix_aux(&[
-                #(#aux_specs,)*
-            ])
+            .with_matrix_aux(const {
+                &[
+                    #(#aux_specs,)*
+                ]
+            })
         }
     };
     quote! {
         .with_matrix_spec(
-            &[
-                #(#dimensions,)*
-            ],
-            &[
-                #(#cell_commits,)*
-                #(#single_commits,)*
-                #(#channel_commits,)*
-            ],
-            &[
-                #(#block_specs,)*
-            ],
+            const {
+                &[
+                    #(#dimensions,)*
+                ]
+            },
+            const {
+                &[
+                    #(#cell_commits,)*
+                    #(#single_commits,)*
+                    #(#channel_commits,)*
+                ]
+            },
+            const {
+                &[
+                    #(#block_specs,)*
+                ]
+            },
         )
         #aux_step
     }
@@ -2029,13 +1974,7 @@ pub(super) fn layout_writer_segment_method_tokens(
         ) -> ::varlit::__core::Result<#info_type> {
             let fields = segment.fields.__varlit_layout_values()?;
             let footer_fields = segment.footer_fields.__varlit_layout_values()?;
-            let info = self.inner.write_segment(::varlit::__core::SegmentWrite {
-                name: #segment_name,
-                fields: &fields,
-                footer_fields: &footer_fields,
-                metadata: segment.metadata,
-                raw: segment.raw,
-            })?;
+            let info = self.inner.write_segment(::varlit::__core::SegmentWrite::new(#segment_name, &fields, &footer_fields, segment.metadata, segment.raw))?;
             ::core::result::Result::Ok(#info_type::from_inner(info))
         }
 
@@ -2052,13 +1991,7 @@ pub(super) fn layout_writer_segment_method_tokens(
         {
             let fields = fields.__varlit_layout_values()?;
             let footer_fields = footer_fields.__varlit_layout_values()?;
-            let info = self.inner.write_segment_streamed(::varlit::__core::SegmentWriteStream {
-                name: #segment_name,
-                fields: &fields,
-                footer_fields: &footer_fields,
-                write_metadata,
-                write_raw,
-            })?;
+            let info = self.inner.write_segment_streamed(::varlit::__core::SegmentWriteStream::new(#segment_name, &fields, &footer_fields, write_metadata, write_raw))?;
             ::core::result::Result::Ok(#info_type::from_inner(info))
         }
     }
@@ -2181,10 +2114,7 @@ pub(super) fn layout_field_struct_tokens(
         let field_name_string = field.name.to_string();
         let value = layout_field_to_value_tokens(field, quote!(self.#field_name));
         quote! {
-            ::varlit::__core::LayoutFieldValue {
-                name: #field_name_string,
-                value: #value,
-            }
+            ::varlit::__core::LayoutFieldValue::new(#field_name_string, #value)
         }
     });
 
@@ -3818,14 +3748,7 @@ pub(super) fn compression_tokens(choice: CompressionChoice) -> TokenStream2 {
             let max_len = compression.max_len;
             quote! {
                 ::varlit::__core::CompressionPolicy::VariableBlocks(
-                    ::varlit::__core::VariableCompression {
-                        algorithm: #algorithm,
-                        level: #level,
-                        header_mode: #header,
-                        min_uncompressed_len: #min_len,
-                        only_if_smaller: #only_if_smaller,
-                        max_uncompressed_len: #max_len,
-                    }
+                    ::varlit::__core::VariableCompression::new(#algorithm, #level, #header, #min_len, #only_if_smaller, #max_len)
                 )
             }
         }

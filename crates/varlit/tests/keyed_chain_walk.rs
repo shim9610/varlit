@@ -365,7 +365,7 @@ fn an_op_record_is_not_on_the_chain() {
     file.index_entries_into(&mut all).expect("index");
     let op_entries: Vec<_> = all
         .iter()
-        .filter(|entry| entry.block_id == varlit::OP_BLOCK_ID)
+        .filter(|entry| entry.block_id == varlit::__private::OP_BLOCK_ID)
         .collect();
     assert_eq!(op_entries.len(), 1, "exactly one op record was written");
     let op = op_entries[0];

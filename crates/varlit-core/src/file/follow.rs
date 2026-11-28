@@ -229,7 +229,7 @@ impl VarlitFile {
         let modified = file.raw().metadata()?.modified().ok();
         let mut pending = match self.follow_scan.take() {
             Some(pending) => pending,
-            None => crate::try_box(FollowScan::new(self.spec, from, &self.path)?)?,
+            None => crate::__private::try_box(FollowScan::new(self.spec, from, &self.path)?)?,
         };
         let mut progress = pending.progress.take().expect("pending scan owns progress");
         let cached = progress.next > from;

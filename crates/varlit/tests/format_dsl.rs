@@ -7,9 +7,10 @@ use std::io::Write;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use varlit::__private::COMMIT_BLOCK_ID;
 #[cfg(feature = "integrity")]
 use varlit::Error;
-use varlit::{COMMIT_BLOCK_ID, CommitPolicy, IndexPolicy, VarlitBlock, varlit_format};
+use varlit::{CommitPolicy, IndexPolicy, VarlitBlock, varlit_format};
 // Named only by the verification contracts, which are `integrity`-gated.
 #[cfg(feature = "integrity")]
 use varlit::{IntegrityVerification, ReadLimits, VarlitFile};

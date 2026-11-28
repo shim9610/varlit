@@ -72,6 +72,7 @@ pub fn commits() -> Vec<CommitPolicy> {
                 .copied()
                 .map(CommitPolicy::TransactionMarker)
                 .collect(),
+            other => panic!("commit policy {other:?} has no validation shape"),
         })
         .collect()
 }
@@ -85,17 +86,16 @@ pub fn compression() -> Vec<CompressionPolicy> {
                 for &algorithm in ALGORITHMS {
                     for &header_mode in HEADERS {
                         for &level in LEVELS {
-                            cases.push(CompressionPolicy::VariableBlocks(VariableCompression {
-                                algorithm,
-                                header_mode,
-                                level,
-                                only_if_smaller: false,
-                                ..VariableCompression::zstd(header_mode)
-                            }));
+                            let mut compression = VariableCompression::zstd(header_mode);
+                            compression.algorithm = algorithm;
+                            compression.level = level;
+                            compression.only_if_smaller = false;
+                            cases.push(CompressionPolicy::VariableBlocks(compression));
                         }
                     }
                 }
             }
+            other => panic!("compression policy {other:?} has no validation shape"),
         }
     }
     cases
@@ -105,5 +105,6 @@ pub fn checksum_policies() -> impl Iterator<Item = IntegrityPolicy> {
     INTEGRITY.iter().copied().filter(|policy| match policy {
         IntegrityPolicy::None => false, // Healthy/no-CRC behaviour is covered by the lifecycle runner.
         IntegrityPolicy::Crc32 | IntegrityPolicy::Crc32WithHeader => true,
+        other => panic!("integrity policy {other:?} has no validation shape"),
     })
 }

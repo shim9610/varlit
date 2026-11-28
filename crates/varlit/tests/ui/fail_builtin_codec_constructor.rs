@@ -1,4 +1,4 @@
-use varlit::__core::BuiltinCodec;
+use varlit::__core::__private::BuiltinCodec;
 
 fn main() {
     let _evidence = BuiltinCodec::<()> {

@@ -216,12 +216,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             quote!(::varlit::__core::FieldPresence::Required)
         };
         quote! {
-            ::varlit::__core::FieldDescriptor {
-                id: #field_id,
-                name: #name,
-                wire_type: <#ty as ::varlit::__core::VarlitEncode>::WIRE_TYPE,
-                presence: #presence,
-            }
+            ::varlit::__core::FieldDescriptor::new(#field_id, #name, <#ty as ::varlit::__core::VarlitEncode>::WIRE_TYPE, #presence)
         }
     });
     let fixed_decode = descriptors.iter().map(|field| {
@@ -237,7 +232,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         quote! {
             // Encoded straight into the parent buffer (length patched after),
             // bounded by the parent encoder's own limit: no per-field buffer.
-            ::varlit::__core::encode_field_in_place::<#ty>(encoder, #field_id, &self.#name)?;
+            ::varlit::__core::__private::encode_field_in_place::<#ty>(encoder, #field_id, &self.#name)?;
         }
     });
 
@@ -474,7 +469,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             let name = &field.name;
             let ty = &field.ty;
             let field_id = field.field_id;
-            quote!(::varlit::__core::encode_field_in_place::<#ty>(encoder, #field_id, &self.#name)?;)
+            quote!(::varlit::__core::__private::encode_field_in_place::<#ty>(encoder, #field_id, &self.#name)?;)
         });
         let key_assign = key_fields.iter().enumerate().map(|(position, name)| {
             if key_fields.len() == 1 {
@@ -654,9 +649,9 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     };
 
     let record_validator = if is_keyed {
-        quote!(::varlit::__core::RecordValidator::keyed::<Self>())
+        quote!(::varlit::__core::__private::RecordValidator::keyed::<Self>())
     } else {
-        quote!(::varlit::__core::RecordValidator::of::<Self>())
+        quote!(::varlit::__core::__private::RecordValidator::of::<Self>())
     };
 
     // The field view of a variable block: one span per field, the value
@@ -686,10 +681,10 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                     let expected = <#ty as ::varlit::__core::VarlitDecode>::WIRE_TYPE;
                     if span.wire_type() != expected {
                         return ::core::result::Result::Err(
-                            ::varlit::__core::view_wire_mismatch(#field_name, expected, span.wire_type()),
+                            ::varlit::__core::__private::view_wire_mismatch(#field_name, expected, span.wire_type()),
                         );
                     }
-                    ::varlit::__core::view_set(&mut #var, span)?;
+                    ::varlit::__core::__private::view_set(&mut #var, span)?;
                 }
             }
         });
@@ -789,18 +784,16 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             const FIELDS: &'static [::varlit::__core::FieldDescriptor] = &[
                 #(#field_descriptors,)*
             ];
-            const __VARLIT_RECORD_VALIDATOR: ::varlit::__core::RecordValidator = #record_validator;
-            const __VARLIT_FIELDS: ::core::option::Option<::varlit::__core::FieldsCodec<Self>> =
-                ::core::option::Option::Some(::varlit::__core::FieldsCodec {
-                    decode_into: Self::__varlit_decode_fields,
-                });
+            const __VARLIT_RECORD_VALIDATOR: ::varlit::__core::__private::RecordValidator = #record_validator;
+            const __VARLIT_FIELDS: ::core::option::Option<::varlit::__core::__private::FieldsCodec<Self>> =
+                ::core::option::Option::Some(::varlit::__core::__private::FieldsCodec::new(Self::__varlit_decode_fields));
         }
 
         impl #ident {
             #[doc(hidden)]
             fn __varlit_decode_fields(
                 out: &mut Self,
-                fields: &mut ::varlit::__core::RecordFields<'_>,
+                fields: &mut ::varlit::__core::__private::RecordFields<'_>,
             ) -> ::varlit::__core::Result<()> {
                 #(#seen_vars_fields)*
                 while let ::core::option::Option::Some(field) = fields.next()? {

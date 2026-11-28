@@ -667,7 +667,7 @@ fn filled<T: varlit::VarlitEmpty>(
 /// other: the anchor's summary names the non-resident block's tail, so the
 /// chain still reaches every record, and a writer opened there continues the
 /// sequence without re-issuing one written before the anchor.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_non_resident_format_opens_at_its_newest_anchor() -> varlit::Result<()> {
     let anchored = lean_spec().with_anchors(varlit::AnchorPolicy::every(13, true));

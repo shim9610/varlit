@@ -16,11 +16,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use varlit::{
     BlockDescriptor, BlockKind, CommitPolicy, CompressionHeaderMode, CompressionPolicy, Decoder,
-    Encoder, Endian, Error, FieldDescriptor, FieldPresence, FormatSpec, INDEX_BLOCK_ID,
-    IndexPolicy, IntegrityPolicy, MANIFEST_BLOCK_ID, ManifestPolicy, RecoveryPolicy,
-    VariableCompression, VarlitBlock, VarlitDecode, VarlitEncode, VarlitMerge, VarlitMigration,
-    WireType, WriterLockBreakPolicy, decode_from_slice, encode_to_vec, varlit_format,
+    Encoder, Endian, Error, FieldDescriptor, FieldPresence, FormatSpec, IndexPolicy,
+    IntegrityPolicy, ManifestPolicy, RecoveryPolicy, VariableCompression, VarlitBlock,
+    VarlitDecode, VarlitEncode, VarlitMerge, VarlitMigration, WireType, WriterLockBreakPolicy,
+    decode_from_slice, encode_to_vec, varlit_format,
 };
+
+use varlit::__private::{INDEX_BLOCK_ID, MANIFEST_BLOCK_ID};
 
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]
 #[varlit(id = 20, version = 1, kind = "fixed")]
@@ -749,33 +751,23 @@ fn crc_integrity_detects_payload_tampering() -> varlit::Result<()> {
 #[test]
 fn format_spec_validation_rejects_bad_specs() {
     static DUPLICATE_FIELDS: &[FieldDescriptor] = &[
-        FieldDescriptor {
-            id: 1,
-            name: "a",
-            wire_type: WireType::U32,
-            presence: FieldPresence::Required,
-        },
-        FieldDescriptor {
-            id: 1,
-            name: "b",
-            wire_type: WireType::U64,
-            presence: FieldPresence::Required,
-        },
+        FieldDescriptor::new(1, "a", WireType::U32, FieldPresence::Required),
+        FieldDescriptor::new(1, "b", WireType::U64, FieldPresence::Required),
     ];
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: 0xFFFF_FF00,
-        name: "bad",
-        version: 1,
-        kind: BlockKind::Fixed,
-        fields: &[],
-    }];
-    static FIELD_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: 30,
-        name: "bad-fields",
-        version: 1,
-        kind: BlockKind::Variable,
-        fields: DUPLICATE_FIELDS,
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        0xFFFF_FF00,
+        "bad",
+        1,
+        BlockKind::Fixed,
+        &[],
+    )];
+    static FIELD_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        30,
+        "bad-fields",
+        1,
+        BlockKind::Variable,
+        DUPLICATE_FIELDS,
+    )];
 
     assert!(matches!(
         FormatSpec::new(
@@ -866,13 +858,13 @@ fn format_spec_validation_rejects_bad_specs() {
 
 #[test]
 fn format_spec_builder_matches_direct_spec_construction() -> varlit::Result<()> {
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: ContractBlock::ID,
-        name: "ContractBlock",
-        version: ContractBlock::VERSION,
-        kind: BlockKind::Fixed,
-        fields: ContractBlock::FIELDS,
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        ContractBlock::ID,
+        "ContractBlock",
+        ContractBlock::VERSION,
+        BlockKind::Fixed,
+        ContractBlock::FIELDS,
+    )];
 
     let spec = FormatSpec::builder()
         .magic(b"BUILDER")

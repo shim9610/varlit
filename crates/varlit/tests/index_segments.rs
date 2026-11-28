@@ -24,13 +24,15 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use varlit::{
-    BlockDescriptor, BlockKind, COMMIT_BLOCK_ID, CommitPolicy, Endian, FormatSpec, IndexPolicy,
-    IntegrityPolicy, MatrixBlockDescriptor, MatrixCommitDescriptor, MatrixCommitKind,
-    MatrixDimensionDescriptor, MatrixDimensions, MatrixKey, RecordIndexEntry, SEGMENT_BLOCK_ID,
-    TransactionMarkerMode, VarlitBlock, VarlitEmpty, VarlitMatrixBlock, varlit_format,
+    BlockDescriptor, BlockKind, CommitPolicy, Endian, FormatSpec, IndexPolicy, IntegrityPolicy,
+    MatrixBlockDescriptor, MatrixCommitDescriptor, MatrixCommitKind, MatrixDimensionDescriptor,
+    MatrixDimensions, MatrixKey, RecordIndexEntry, TransactionMarkerMode, VarlitBlock, VarlitEmpty,
+    VarlitMatrixBlock, varlit_format,
 };
+
+use varlit::__private::{COMMIT_BLOCK_ID, SEGMENT_BLOCK_ID};
 // Only the frame-counted tests below open a file through this type directly.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 use varlit::VarlitFile;
 
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]
@@ -224,8 +226,8 @@ fn a_flush_that_added_nothing_writes_no_segment() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn open_frames_commit_points_not_records() -> varlit::Result<()> {
     let lines = 512u32;
@@ -687,36 +689,30 @@ impl VarlitMatrixBlock for Cell {
 /// builder and so is `with_segment_on_flush` — so it is spelled out here.
 fn matrix_segment_spec() -> FormatSpec {
     static BLOCKS: &[BlockDescriptor] = &[
-        BlockDescriptor {
-            id: Cell::ID,
-            name: "Cell",
-            version: Cell::VERSION,
-            kind: BlockKind::Matrix,
-            fields: &[],
-        },
-        BlockDescriptor {
-            id: Line::ID,
-            name: "Line",
-            version: Line::VERSION,
-            kind: BlockKind::Fixed,
-            fields: Line::FIELDS,
-        },
+        BlockDescriptor::new(Cell::ID, "Cell", Cell::VERSION, BlockKind::Matrix, &[]),
+        BlockDescriptor::new(
+            Line::ID,
+            "Line",
+            Line::VERSION,
+            BlockKind::Fixed,
+            Line::FIELDS,
+        ),
     ];
     static DIMS: &[MatrixDimensionDescriptor] = &[
-        MatrixDimensionDescriptor { name: "scan" },
-        MatrixDimensionDescriptor { name: "ch" },
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
     ];
-    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor {
-        name: Cell::CATEGORY,
-        kind: MatrixCommitKind::Cell,
-    }];
-    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor {
-        block_id: Cell::ID,
-        dimensions: Cell::DIMENSIONS,
-        category: Cell::CATEGORY,
-        slot_stride: Cell::SLOT_STRIDE,
-        tile: [0, 0],
-    }];
+    static COMMITS: &[MatrixCommitDescriptor] = &[MatrixCommitDescriptor::new(
+        Cell::CATEGORY,
+        MatrixCommitKind::Cell,
+    )];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        Cell::ID,
+        Cell::DIMENSIONS,
+        Cell::CATEGORY,
+        Cell::SLOT_STRIDE,
+        [0, 0],
+    )];
     FormatSpec::new(
         b"SEGMTX00",
         1,
@@ -782,7 +778,7 @@ fn a_matrix_file_begins_its_log_with_its_matrix_records() -> varlit::Result<()> 
         .expect("the file holds records")
         .record_offset;
 
-    assert_eq!(first.block_id, varlit::MATRIX_TILE_BLOCK_ID);
+    assert_eq!(first.block_id, varlit::__private::MATRIX_TILE_BLOCK_ID);
     assert_eq!(
         first.record_offset, plain_first,
         "a matrix file's log starts where any file's does: there is no region before it",
@@ -825,7 +821,7 @@ fn a_matrix_file_builds_and_walks_a_segment_chain() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_matrix_file_open_frames_commit_points_not_records() -> varlit::Result<()> {
     // The one that discriminates. The assertion above would still hold if the
@@ -919,7 +915,7 @@ fn flush_survives_a_checkpoint_that_cannot_fit() -> varlit::Result<()> {
     assert!(
         !crate::pages::all_entries!(file)
             .iter()
-            .any(|entry| entry.block_id == varlit::INDEX_BLOCK_ID),
+            .any(|entry| entry.block_id == varlit::__private::INDEX_BLOCK_ID),
     );
     Ok(())
 }
@@ -1167,7 +1163,7 @@ fn a_checkpoint_and_a_segment_chain_cannot_both_be_declared() {
 /// the index and what the scan walks follows the data. The assertion is
 /// therefore strict inequality and not a factor — a factor here would be a
 /// number invented from one fixture.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_chained_file_opens_without_scanning_it_whatever_the_reader_declared() -> varlit::Result<()> {
     let path = temp_path("chain_decided_by_the_file");

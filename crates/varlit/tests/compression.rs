@@ -47,31 +47,31 @@ struct FixedBlock {
 }
 
 #[cfg(feature = "compression-zstd")]
-const BLOCK_COMPRESSION_POLICY: VariableCompression = VariableCompression {
-    algorithm: CompressionAlgorithm::Zstd,
-    level: CompressionLevel::Fast,
-    header_mode: CompressionHeaderMode::RecordExplicit,
-    min_uncompressed_len: 32,
-    only_if_smaller: true,
-    max_uncompressed_len: 1024 * 1024,
-};
+const BLOCK_COMPRESSION_POLICY: VariableCompression = VariableCompression::new(
+    CompressionAlgorithm::Zstd,
+    CompressionLevel::Fast,
+    CompressionHeaderMode::RecordExplicit,
+    32,
+    true,
+    1024 * 1024,
+);
 
 #[cfg(feature = "compression-zstd")]
 static MANUAL_COMPRESSION_BLOCKS: &[BlockDescriptor] = &[
-    BlockDescriptor {
-        id: CompressibleBlock::ID,
-        name: "CompressibleBlock",
-        version: 1,
-        kind: BlockKind::Variable,
-        fields: CompressibleBlock::FIELDS,
-    },
-    BlockDescriptor {
-        id: FixedBlock::ID,
-        name: "FixedBlock",
-        version: 1,
-        kind: BlockKind::Fixed,
-        fields: FixedBlock::FIELDS,
-    },
+    BlockDescriptor::new(
+        CompressibleBlock::ID,
+        "CompressibleBlock",
+        1,
+        BlockKind::Variable,
+        CompressibleBlock::FIELDS,
+    ),
+    BlockDescriptor::new(
+        FixedBlock::ID,
+        "FixedBlock",
+        1,
+        BlockKind::Fixed,
+        FixedBlock::FIELDS,
+    ),
 ];
 
 varlit_format! {
@@ -558,9 +558,10 @@ fn block_specific_compression_rejects_invalid_descriptors() {
     static FILE_EXPLICIT_BLOCK_COMPRESSION: &[BlockCompressionDescriptor] =
         &[BlockCompressionDescriptor {
             block_id: CompressibleBlock::ID,
-            compression: VariableCompression {
-                header_mode: CompressionHeaderMode::FileExplicit,
-                ..BLOCK_COMPRESSION_POLICY
+            compression: {
+                let mut compression = BLOCK_COMPRESSION_POLICY;
+                compression.header_mode = CompressionHeaderMode::FileExplicit;
+                compression
             },
         }];
 

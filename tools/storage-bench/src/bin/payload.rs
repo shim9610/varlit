@@ -9,13 +9,7 @@ struct Blob {
     ordinal: u64,
     bytes: Vec<u8>,
 }
-static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-    id: 1,
-    name: "Blob",
-    version: 1,
-    kind: BlockKind::Variable,
-    fields: Blob::FIELDS,
-}];
+static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(1, "Blob", 1, BlockKind::Variable, Blob::FIELDS)];
 fn spec() -> FormatSpec {
     FormatSpec::new(
         b"RDAPIB01",

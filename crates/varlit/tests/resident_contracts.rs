@@ -19,7 +19,7 @@ mod pages;
 
 use std::path::Path;
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 use varlit::VarlitFile;
 use varlit::{Error, varlit_format};
 
@@ -261,7 +261,7 @@ fn keyed_delete_links_the_predecessor_chain() -> varlit::Result<()> {
     let entries = crate::pages::all_entries!(opened);
     let tombstone = entries
         .iter()
-        .find(|entry| entry.block_id == varlit::TOMBSTONE_BLOCK_ID)
+        .find(|entry| entry.block_id == varlit::__private::TOMBSTONE_BLOCK_ID)
         .expect("tombstone record");
     assert_eq!(
         tombstone.prev_same_key_offset,
@@ -396,7 +396,7 @@ fn interleaved_block_ids_chain_correctly_across_reopen() -> varlit::Result<()> {
 /// block-tail machinery; wholesale index loads pay one pass, appends must pay
 /// nothing at all, so the delta over an append window is zero for any record
 /// count.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn append_time_predecessor_lookup_never_reads_the_resident_index() -> varlit::Result<()> {
     /// Returns `(index entries examined while appending, entries examined by
@@ -519,7 +519,7 @@ varlit_format! {
 /// wholesale block-tail construction must move no tuples at all, in
 /// the exact worst case that used to be quadratic. This counter observes
 /// vector movement, which is the cost the index-visit counter cannot see.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn block_tail_construction_has_no_quadratic_term() -> varlit::Result<()> {
     /// Appends `rounds` descending sweeps over all 16 block ids and reopens the
@@ -710,7 +710,7 @@ fn resident_merge_estimate_includes_the_open_time_transient() -> varlit::Result<
 
 /// Arming helper: the hooks are thread-local, and the test harness gives every
 /// test its own thread, so this cannot leak into a sibling test.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 fn assert_tail_allocation_failure(error: &Error) {
     assert!(
         matches!(
@@ -726,7 +726,7 @@ fn assert_tail_allocation_failure(error: &Error) {
 
 /// A failed tail reservation on the push path must mean the record was never
 /// appended, and must leave the cache able to link the next mutation.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn keyed_push_tail_reservation_fails_before_the_append() -> varlit::Result<()> {
     let item_id = <Item as varlit::VarlitBlock>::ID;
@@ -771,7 +771,7 @@ fn keyed_push_tail_reservation_fails_before_the_append() -> varlit::Result<()> {
 }
 
 /// The same contract on the tombstone path.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn keyed_delete_tail_reservation_fails_before_the_append() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -792,7 +792,7 @@ fn keyed_delete_tail_reservation_fails_before_the_append() -> varlit::Result<()>
     file.flush()?;
     drop(file);
 
-    let tombstones = chain(&path, varlit::TOMBSTONE_BLOCK_ID)?;
+    let tombstones = chain(&path, varlit::__private::TOMBSTONE_BLOCK_ID)?;
     assert_eq!(
         tombstones.len(),
         1,
@@ -809,7 +809,7 @@ fn keyed_delete_tail_reservation_fails_before_the_append() -> varlit::Result<()>
 /// If the reserved slot is somehow unusable after the append, the cached map
 /// must be discarded, never left holding the superseded predecessor: the next
 /// mutation has to link to the record that succeeded, not around it.
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn keyed_tail_commit_loss_never_links_around_the_committed_record() -> varlit::Result<()> {
     let item_id = <Item as varlit::VarlitBlock>::ID;
@@ -844,7 +844,7 @@ fn keyed_tail_commit_loss_never_links_around_the_committed_record() -> varlit::R
          record that succeeded"
     );
 
-    let tombstones = chain(&path, varlit::TOMBSTONE_BLOCK_ID)?;
+    let tombstones = chain(&path, varlit::__private::TOMBSTONE_BLOCK_ID)?;
     assert_eq!(tombstones.len(), 1);
     assert_eq!(
         tombstones[0].2,

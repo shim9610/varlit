@@ -210,7 +210,7 @@ Run the regression cases with the workspace runner:
 
 ```sh
 cargo run -p varlit-test-runner -- test -p varlit \
-  --features experimental-matrix-reuse,scalable-fault-injection \
+  --features experimental-matrix-reuse,__test-fault-injection \
   --test matrix_reuse_model
 ```
 

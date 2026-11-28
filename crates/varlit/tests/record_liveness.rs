@@ -406,7 +406,7 @@ fn an_internal_record_cannot_be_marked() -> varlit::Result<()> {
     let mut walk = file.record_map(&mut buffer)?;
     let mut marker = None;
     while let Some(entry) = walk.advance()? {
-        if entry.block_id == varlit::COMMIT_BLOCK_ID {
+        if entry.block_id == varlit::__private::COMMIT_BLOCK_ID {
             marker = Some(entry.record_offset);
         }
     }
@@ -437,7 +437,7 @@ fn defragment_refuses_dead_commit_without_publishing() -> varlit::Result<()> {
     let mut walk = reader.record_map(&mut buffer)?;
     let mut marker = None;
     while let Some(entry) = walk.advance()? {
-        if entry.block_id == varlit::COMMIT_BLOCK_ID {
+        if entry.block_id == varlit::__private::COMMIT_BLOCK_ID {
             marker = entry.footer_offset;
         }
     }
@@ -821,7 +821,7 @@ fn commit_records_require_the_internal_flag_and_supported_version() -> varlit::R
         let mut walk = writer.record_map(&mut buffer)?;
         let mut marker = None;
         while let Some(entry) = walk.advance()? {
-            if entry.block_id == varlit::COMMIT_BLOCK_ID {
+            if entry.block_id == varlit::__private::COMMIT_BLOCK_ID {
                 marker = Some(entry.record_offset);
             }
         }
@@ -890,7 +890,7 @@ fn marking_refuses_a_damaged_internal_identity_without_writing() -> varlit::Resu
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn boundary_proof_reuses_reverse_random_repeated_and_failed_requests() -> varlit::Result<()> {
     use varlit::{IndexPolicy, ReadLimits, VarlitFile};
@@ -962,7 +962,7 @@ fn boundary_proof_reuses_reverse_random_repeated_and_failed_requests() -> varlit
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn marked_tail_recovery_frames_linearly_at_two_cardinalities() -> varlit::Result<()> {
     for count in [256, 4096] {
@@ -1007,7 +1007,7 @@ fn marked_tail_recovery_frames_linearly_at_two_cardinalities() -> varlit::Result
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn boundary_proof_stops_on_corrupt_lengths_and_reuses_the_valid_prefix() -> varlit::Result<()> {
     use std::io::{Seek, SeekFrom, Write};
@@ -1039,7 +1039,7 @@ fn boundary_proof_stops_on_corrupt_lengths_and_reuses_the_valid_prefix() -> varl
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_lazy_writers_own_append_needs_no_historical_boundary_scan() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -1061,7 +1061,7 @@ fn a_lazy_writers_own_append_needs_no_historical_boundary_scan() -> varlit::Resu
     Ok(())
 }
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn rewritten_boundaries_preserve_exact_membership_across_small_pages() -> varlit::Result<()> {
     for budget in [0, 4096, 32768] {

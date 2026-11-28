@@ -14,7 +14,7 @@
 #[path = "support/pages.rs"]
 mod pages;
 
-#[cfg(feature = "scalable-fault-injection")]
+#[cfg(feature = "__test-fault-injection")]
 mod enabled {
     use std::cell::Cell;
     use std::path::Path;
@@ -116,13 +116,13 @@ mod enabled {
         }
     }
 
-    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor {
-        id: FaultRecord::ID,
-        name: "PublicationFailureRecord",
-        version: FaultRecord::VERSION,
-        kind: FaultRecord::KIND,
-        fields: &[],
-    }];
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        FaultRecord::ID,
+        "PublicationFailureRecord",
+        FaultRecord::VERSION,
+        FaultRecord::KIND,
+        &[],
+    )];
 
     fn stream_spec() -> FormatSpec {
         spec(b"VPFSTR", IndexPolicy::BlockOffsetChain)
@@ -151,10 +151,7 @@ mod enabled {
     /// One record per chunk, so every record before the poisoned one is
     /// physically committed before the batch stops.
     const fn one_record_chunks() -> BatchOptions {
-        BatchOptions {
-            max_records: 1,
-            max_bytes: usize::MAX,
-        }
+        BatchOptions::new(1, usize::MAX)
     }
 
     fn read_stream(path: &Path) -> Result<Vec<FaultRecord>> {

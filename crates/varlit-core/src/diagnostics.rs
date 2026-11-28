@@ -10,6 +10,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiagnosticSeverity {
     Info,
     Warning,
@@ -17,6 +18,7 @@ pub enum DiagnosticSeverity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiagnosticDomain {
     FormatDefinition,
     CallerUsage,
@@ -117,6 +119,7 @@ impl FormatDiagnostics {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SelfTestStepStatus {
     Passed,
     Failed,
@@ -124,6 +127,7 @@ pub enum SelfTestStepStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SelfTestStepReport {
     pub name: String,
     pub status: SelfTestStepStatus,
@@ -170,6 +174,7 @@ impl SelfTestStepReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FormatSelfTestReport {
     pub diagnostics: FormatDiagnostics,
     pub steps: Vec<SelfTestStepReport>,

@@ -58,13 +58,7 @@ fn spec(footer: bool) -> FormatSpec {
         },
         RecoveryPolicy::Strict,
         ManifestPolicy::None,
-        &[BlockDescriptor {
-            id: 1,
-            name: "Record",
-            version: 1,
-            kind: BlockKind::Fixed,
-            fields: &[],
-        }],
+        const { &[BlockDescriptor::new(1, "Record", 1, BlockKind::Fixed, &[])] },
     )
     .with_block_identities(&[Record::IDENTITY])
     .with_commit_policy(if footer {
@@ -319,14 +313,14 @@ fn kernel_failure_child() -> Result<()> {
         let (mut writer, source) = VarlitFile::open_lazy_with_report(spec, &path)?;
         assert_eq!(source, LazyOpenSource::Digest);
         let before = fs::read(&path)?;
-        #[cfg(feature = "scalable-fault-injection")]
+        #[cfg(feature = "__test-fault-injection")]
         VarlitFile::take_record_entry_faults();
         let failed = {
             let _limit = FileLimit::set(cut);
             writer.mark_record_dead(offsets[31])
         };
         assert!(matches!(failed, Err(Error::Io(ref e)) if e.raw_os_error() == Some(libc::EFBIG)));
-        #[cfg(feature = "scalable-fault-injection")]
+        #[cfg(feature = "__test-fault-injection")]
         assert!(
             VarlitFile::take_record_entry_faults() < 32,
             "failure must precede the source mutation"

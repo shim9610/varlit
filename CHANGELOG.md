@@ -15,6 +15,16 @@ This release has breaking API and format changes; see the
 [upgrade notes](docs/api-changes.md#0130). Update the Cargo dependency
 requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
 
+- Breaking: the public API is narrowed for stability: `#[non_exhaustive]` on
+  policy, status, output, option and descriptor types; descriptors are built
+  with `new(..)`; option builders (`BatchOptions::new`, `with_*`) and
+  `FormatSpec::with_schema_hash`; internal block ids, `try_box*` and items
+  for generated code moved to the hidden `varlit::__private`;
+  `effective_layout()`/`LayoutPlan*` hidden as unstable; `RecordDirectory`,
+  `MatrixNumeric` and `LengthPrefix` sealed; `scalable-fault-injection`
+  renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
+  `varlit-macros` with `=`. See the
+  [upgrade notes](docs/api-changes.md#api-stability).
 - Breaking: typed reads decode into a value the caller owns (`out: &mut T`)
   instead of returning one.
 - Breaking: `blocks::<T>()` on `VarlitFile` and `VarlitReader`, and the
