@@ -22,7 +22,13 @@ struct Chunk {
 }
 varlit_format! {pub format Matrix64{magic:b"OPTMA64";version:1;integrity:crc32_with_header;dims{chunk:u32,slot:u32,}commit:cell_bitmap{keyspace=[chunk,slot];categories=[data];};blocks{matrix Cell64(id=11,dims=[chunk,slot],category=data){data:[u8;65536]}}}}
 varlit_format! {pub format Matrix1m{magic:b"OPTMA1M";version:1;integrity:crc32_with_header;dims{chunk:u32,slot:u32,}commit:cell_bitmap{keyspace=[chunk,slot];categories=[data];};blocks{matrix Cell1m(id=12,dims=[chunk,slot],category=data){data:[u8;1048576]}}}}
-static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(1, "Chunk", 1, BlockKind::Variable, &[])];
+static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+    1,
+    "Chunk",
+    1,
+    BlockKind::Variable,
+    &[],
+)];
 fn spec(native: bool) -> FormatSpec {
     let s = FormatSpec::new(
         b"SAMPLE16",
