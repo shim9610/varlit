@@ -656,6 +656,42 @@ impl<T: VarlitBlock> Iterator for StreamingBlocks<T> {
     }
 }
 
+/// The most encoded bytes one staged chunk carries: the default
+/// [`BatchOptions::max_bytes`]. A larger bound splits the batch instead.
+pub(crate) const STAGING_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+/// The most records one staged chunk carries: the default
+/// [`BatchOptions::max_records`].
+pub(crate) const STAGING_RECORDS: usize = 16_384;
+/// What a writer's staging buffer holds: a full chunk, plus headroom for the
+/// record that closes it, which is encoded before the chunk is cut. A record
+/// longer than the headroom still encodes, by growing the buffer; that is the
+/// one growth left, bounded by the declared record limits.
+pub(crate) const STAGING_CAPACITY: usize = STAGING_CHUNK_BYTES + 1024 * 1024;
+
+/// The writer's byte staging buffer, allocated once at create or open.
+fn staging_bytes() -> Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(STAGING_CAPACITY)
+        .map_err(|_| Error::AllocationFailed {
+            resource: "stream staging buffer",
+            requested: STAGING_CAPACITY as u64,
+        })?;
+    Ok(buffer)
+}
+
+/// The writer's staged-record descriptors, allocated once at create or open.
+fn staging_records() -> Result<Vec<(u32, AppendInfo)>> {
+    let mut records = Vec::new();
+    records
+        .try_reserve_exact(STAGING_RECORDS)
+        .map_err(|_| Error::AllocationFailed {
+            resource: "stream staged records",
+            requested: (STAGING_RECORDS * std::mem::size_of::<(u32, AppendInfo)>()) as u64,
+        })?;
+    Ok(records)
+}
+
 pub struct VarlitStreamWriter {
     spec: FormatSpec,
     file: PrimaryFile,
@@ -664,14 +700,18 @@ pub struct VarlitStreamWriter {
     record_count: u64,
     block_tails: Vec<(u32, Option<StreamTail>)>,
     poison: PoisonFlag,
-    /// Staging buffer for the single-record append path, reused for the life of
-    /// the writer.
+    /// Staging buffer for every append, allocated once when the writer is
+    /// created or opened ([`STAGING_CAPACITY`]) and reused for its life.
     ///
-    /// The record is built here and written from here, so continuous append
-    /// takes one allocation in total rather than one per record. It is cleared
-    /// at the start of each record and never read across calls, so nothing
-    /// depends on what it last held; it is a buffer, not state.
-    record_buffer: Vec<u8>,
+    /// Records are encoded here and written from here. A batch larger than
+    /// [`STAGING_CHUNK_BYTES`] is split into chunks that each pass through it,
+    /// so a batch is never refused for its size and never grows the buffer.
+    /// It is cleared at the start of each use and never read across calls; it
+    /// is a buffer, not state.
+    staging: Vec<u8>,
+    /// Descriptors of the records staged in [`Self::staging`], allocated once
+    /// with room for [`STAGING_RECORDS`] entries.
+    staged_records: Vec<(u32, AppendInfo)>,
     immediate_state: crate::immediate::ImmediateState,
     /// The open link of this writer's sync-marker chain; `Some` once the
     /// writer is created or opened.
@@ -780,7 +820,8 @@ impl VarlitStreamWriter {
             record_count: 0,
             block_tails: initial_block_tails(spec),
             poison: PoisonFlag::healthy(),
-            record_buffer: Vec::new(),
+            staging: staging_bytes()?,
+            staged_records: staging_records()?,
             immediate_state: Default::default(),
             sync_chain: None,
             _lock: lock,
@@ -920,7 +961,8 @@ impl VarlitStreamWriter {
             record_count: position.record_count,
             block_tails: position.block_tails,
             poison: PoisonFlag::healthy(),
-            record_buffer: Vec::new(),
+            staging: staging_bytes()?,
+            staged_records: staging_records()?,
             immediate_state: Default::default(),
             sync_chain: None,
             _lock: lock,
@@ -989,7 +1031,7 @@ impl VarlitStreamWriter {
         let sequence = self.next_sequence()?;
         let offset = self.snapshot.len();
         let previous_block = self.previous_block(T::ID);
-        let mut buffer = std::mem::take(&mut self.record_buffer);
+        let mut buffer = std::mem::take(&mut self.staging);
         buffer.clear();
         let prepared = prepare_stream_user_record_into(
             self.spec,
@@ -1011,7 +1053,7 @@ impl VarlitStreamWriter {
             }
             Err(err) => Err(err),
         };
-        self.record_buffer = buffer;
+        self.staging = buffer;
         let info = result?;
         self.apply_immediate::<T>(info, crate::ImmediateOperation::Append, mandatory)?;
         Ok(info)
@@ -1149,9 +1191,39 @@ impl VarlitStreamWriter {
             return Err(Error::StreamingUnsupported);
         }
 
-        let max_records = options.max_records;
-        let mut bytes = Vec::new();
-        let mut records: Vec<(u32, AppendInfo)> = Vec::new();
+        // Both buffers belong to the writer: taken out here and put back on
+        // every path before this returns.
+        let mut bytes = std::mem::take(&mut self.staging);
+        let mut records = std::mem::take(&mut self.staged_records);
+        bytes.clear();
+        records.clear();
+        let result =
+            self.push_iter_staged::<T, I>(values, options, written, &mut bytes, &mut records);
+        self.staging = bytes;
+        self.staged_records = records;
+        result
+    }
+
+    fn push_iter_staged<T, I>(
+        &mut self,
+        values: I,
+        options: BatchOptions,
+        written: &mut BatchAppendInfo,
+        bytes: &mut Vec<u8>,
+        records: &mut Vec<(u32, AppendInfo)>,
+    ) -> Result<()>
+    where
+        T: VarlitBlock,
+        I: IntoIterator,
+        I::Item: Borrow<T>,
+    {
+        // A chunk never outgrows the buffers allocated at open: a caller's
+        // larger bounds split the batch into more chunks instead.
+        let max_records = options.max_records.min(STAGING_RECORDS);
+        let options = BatchOptions {
+            max_records,
+            max_bytes: options.max_bytes.min(STAGING_CHUNK_BYTES),
+        };
         let mut next_sequence = self.sequence;
         let mut next_offset = self.snapshot.len();
         let mut previous_block = self.previous_block(T::ID);
@@ -1171,7 +1243,7 @@ impl VarlitStreamWriter {
                 next_offset,
                 previous_block,
                 None,
-                &mut bytes,
+                bytes,
             )?;
             let exceeds_records = records.len() >= max_records;
             let exceeds_bytes = before != 0 && bytes.len() > options.max_bytes;
@@ -1188,7 +1260,7 @@ impl VarlitStreamWriter {
                 self.check_mutation(STREAM_WRITER_POISON_CONTEXT)?;
                 self.ensure_writable()?.append_prepared_chunk_summarized(
                     &bytes[..before],
-                    &records,
+                    records,
                     written,
                 )?;
                 records.clear();
@@ -1223,7 +1295,7 @@ impl VarlitStreamWriter {
             if immediate || bytes.len() >= options.max_bytes || records.len() >= max_records {
                 self.check_mutation(STREAM_WRITER_POISON_CONTEXT)?;
                 self.ensure_writable()?
-                    .append_prepared_chunk_summarized(&bytes, &records, written)?;
+                    .append_prepared_chunk_summarized(bytes, records, written)?;
                 bytes.clear();
                 records.clear();
                 if immediate {
@@ -1239,7 +1311,7 @@ impl VarlitStreamWriter {
         if !records.is_empty() {
             self.check_mutation(STREAM_WRITER_POISON_CONTEXT)?;
             self.ensure_writable()?
-                .append_prepared_chunk_summarized(&bytes, &records, written)?;
+                .append_prepared_chunk_summarized(bytes, records, written)?;
         }
         Ok(())
     }
@@ -2720,6 +2792,40 @@ mod tests {
         assert_eq!(info.first_sequence, Some(1));
         assert_eq!(info.last_sequence, Some(100));
         assert_eq!(info.write_calls, 7);
+        assert_stream_bodies_match(spec, &single_path, &batch_path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_unbounded_batch_streams_through_the_buffers_allocated_at_open() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let single_path = directory.path().join("single.varlit");
+        let batch_path = directory.path().join("batch.varlit");
+        let spec = spec(IndexPolicy::ScanOnOpen, CommitPolicy::None);
+        let count = STAGING_RECORDS * 2 + 7;
+        let values: Vec<_> = (0..count as u64).map(TestBlock).collect();
+
+        let mut single = VarlitStreamWriter::create(spec, &single_path, StreamOptions::default())?;
+        for value in &values {
+            single.push_info(value)?;
+        }
+        single.sync()?;
+
+        let mut batch = VarlitStreamWriter::create(spec, &batch_path, StreamOptions::default())?;
+        let (bytes_at, records_at) = (batch.staging.as_ptr(), batch.staged_records.as_ptr());
+        let info = batch
+            .push_iter::<TestBlock, _>(&values, BatchOptions::new(usize::MAX, usize::MAX))
+            .map_err(|error| error.source)?;
+        batch.sync()?;
+
+        // Not refused for its size, and split into chunks no larger than
+        // the buffers allocated at open, which neither grew nor moved.
+        assert_eq!(info.records, count as u64);
+        assert_eq!(info.write_calls, 3);
+        assert_eq!(batch.staging.capacity(), STAGING_CAPACITY);
+        assert_eq!(batch.staged_records.capacity(), STAGING_RECORDS);
+        assert_eq!(batch.staging.as_ptr(), bytes_at);
+        assert_eq!(batch.staged_records.as_ptr(), records_at);
         assert_stream_bodies_match(spec, &single_path, &batch_path)?;
         Ok(())
     }

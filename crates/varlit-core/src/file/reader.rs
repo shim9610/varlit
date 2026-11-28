@@ -590,25 +590,8 @@ impl VarlitReader {
     ///
     /// # Safety
     ///
-    /// The caller must prevent mutation, truncation, replacement, backing-file
-    /// invalidation, and any other modification through every handle, thread,
-    /// and process for the full lifetime of the returned mapping.
-    ///
-    /// Once that condition holds, Varlit keeps safe accessors sound by cloning
-    /// the existing backing handle, creating a read-only mapping, validating
-    /// every indexed extent with checked arithmetic, rejecting entries outside
-    /// the copied snapshot, and tying every returned slice to the mapping owner.
-    /// Use owned reads instead when external immutability cannot be guaranteed.
-    ///
-    /// **The file header is not mapped.** The mapping begins at the start of
-    /// the append log, so the bytes a commit can rewrite — the
-    /// `IndexPolicy::header_tails` region among them — are outside every
-    /// reference this type constructs. Current growing chunks append immutable
-    /// record versions rather than rewriting an existing chunk record. This
-    /// does not waive the safety condition: exclusive in-place replacement,
-    /// liveness updates, truncation and external writes can still change the
-    /// mapped backing object. Use owned reads when those operations cannot be
-    /// excluded for the mapping's lifetime.
+    /// The same contract as [`VarlitFile::mmap_payloads`], which lists what
+    /// may continue while the mapping is alive and what must be excluded.
     #[allow(
         unsafe_code,
         reason = "an `unsafe fn` the caller accepts the mapping or exclusivity contract of"
@@ -649,7 +632,7 @@ impl VarlitReader {
     ///
     /// # Safety
     ///
-    /// The backing object must remain immutable and valid for the mapping's lifetime.
+    /// The same contract as [`VarlitFile::mmap_matrix_cell`].
     #[allow(
         unsafe_code,
         reason = "an `unsafe fn` the caller accepts the mapping or exclusivity contract of"
@@ -667,22 +650,9 @@ impl VarlitReader {
     ///
     /// # Safety
     ///
-    /// The caller must prevent mutation, truncation, replacement, backing-file
-    /// invalidation, and any other modification through every handle, thread,
-    /// and process for the full lifetime of the returned mapping.
-    ///
-    /// Once that condition holds, Varlit keeps safe accessors sound by cloning
-    /// the existing backing handle, creating a read-only mapping, validating
-    /// the complete matrix extent, checking every requested slot, and tying
-    /// every returned slice to the mapping owner. Use owned reads instead when
-    /// external immutability cannot be guaranteed.
-    ///
-    /// Unlike [`Self::mmap_payloads`] this mapping *does* start at byte 0 and so
-    /// covers the file header: the matrix region it exists to serve sits between
-    /// the header and the append log, so there is no base to move it to. That is
-    /// sound because the one option that rewrites header bytes,
-    /// `IndexPolicy::header_tails`, is refused for a format declaring matrix
-    /// blocks — the two cannot meet.
+    /// The same contract as [`VarlitFile::mmap_matrix`]: no modification of
+    /// the file at all while the mapping is alive, because it covers the
+    /// header that every publication rewrites.
     #[allow(
         unsafe_code,
         reason = "an `unsafe fn` the caller accepts the mapping or exclusivity contract of"

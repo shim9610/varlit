@@ -787,7 +787,11 @@ impl Drop for VarlitFile {
         // a clear that fails leaves the bit set, so the next open runs a
         // recovery pass it did not strictly need, which is the direction to
         // fail in. The opposite arrangement would let a crash read as clean.
-        if self.mode == OpenMode::ReadWrite {
+        // A poisoned writer, or one unwound in the middle of a mutation, is
+        // not a clean release: its tail may hold a half-written record. It
+        // publishes nothing and leaves the dirty bit set, so the next open
+        // runs the recovery pass a crash would get.
+        if self.mode == OpenMode::ReadWrite && !self.poison.is_refusing() {
             // A release promises no durability, as `flush` does not: what
             // this writer appended becomes visible, as it was before the
             // published end existed.

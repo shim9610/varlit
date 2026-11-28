@@ -2224,3 +2224,27 @@ fn an_anchored_writer_open_keeps_the_segment_chain_exact() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_poisoned_writer_does_not_release_as_clean() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let spec = test_spec()
+        .with_index_policy(IndexPolicy::BlockOffsetChain)
+        .with_liveness_policy(LivenessPolicy::FooterFlags);
+    let path = directory.path().join("poisoned");
+    let mut writer = VarlitFile::create(spec, &path)?;
+    let _ = writer.push_info_for_test(10, b"value")?;
+    writer.flush()?;
+    writer.poison.poison();
+    drop(writer);
+    let reopened = VarlitFile::open(spec, &path)?;
+    assert!(
+        reopened.opened_after_crash(),
+        "a poisoned writer must leave the dirty bit for the next open",
+    );
+    drop(reopened);
+    // The healthy writer that recovered it released cleanly.
+    let clean = VarlitFile::open(spec, &path)?;
+    assert!(!clean.opened_after_crash());
+    Ok(())
+}
