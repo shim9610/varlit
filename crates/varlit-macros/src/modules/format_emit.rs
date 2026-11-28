@@ -3074,6 +3074,7 @@ pub(super) fn matrix_writer_methods(
         let key_ty = format_ident!("{}Key", ty);
         let name = singular_method_name(ty);
         let write = format_ident!("write_{}", name);
+        let put = format_ident!("put_{}", name);
         let commit_method = format_ident!("commit_{}", name);
         let clear = format_ident!("clear_{}", name);
         let rebuild = format_ident!("rebuild_{}_commit_from_crc", name);
@@ -3089,6 +3090,18 @@ pub(super) fn matrix_writer_methods(
                 }
 
                 pub fn #commit_method(&mut self, key: #key_ty) -> ::varlit::__core::Result<()> {
+                    self.inner.commit_matrix_cell::<#ty>(key.into())
+                }
+
+                /// Writes the cell and commits it in one call: the same as the
+                /// write and commit methods back to back. Use those separately
+                /// to commit many cells at once. Durable at the next `sync`.
+                pub fn #put(
+                    &mut self,
+                    key: #key_ty,
+                    value: &#ty,
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.write_matrix_cell::<#ty>(key.into(), value)?;
                     self.inner.commit_matrix_cell::<#ty>(key.into())
                 }
 
@@ -3116,6 +3129,13 @@ pub(super) fn matrix_writer_methods(
 
                 fn #commit_method(&mut self, key: #key_ty) -> ::varlit::__core::Result<()>;
 
+                /// Writes the cell and commits it in one call.
+                fn #put(
+                    &mut self,
+                    key: #key_ty,
+                    value: &#ty,
+                ) -> ::varlit::__core::Result<()>;
+
                 fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()>;
 
                 fn #rebuild(&mut self) -> ::varlit::__core::Result<u64>;
@@ -3135,6 +3155,15 @@ pub(super) fn matrix_writer_methods(
                 }
 
                 fn #commit_method(&mut self, key: #key_ty) -> ::varlit::__core::Result<()> {
+                    self.inner.commit_matrix_cell::<#ty>(key.into())
+                }
+
+                fn #put(
+                    &mut self,
+                    key: #key_ty,
+                    value: &#ty,
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.write_matrix_cell::<#ty>(key.into(), value)?;
                     self.inner.commit_matrix_cell::<#ty>(key.into())
                 }
 
