@@ -19,7 +19,7 @@
 //!   holds anything newer than the oldest generation the ring still keeps, so
 //!   a reader whose snapshot is still in the ring reads exactly its snapshot.
 //!   One that fell further behind than the ring holds gets
-//!   [`Error::MatrixSnapshotExpired`](crate::Error::MatrixSnapshotExpired)
+//!   [`Error::SnapshotExpired`](crate::Error::SnapshotExpired)
 //!   instead of a mixed answer. Nothing is locked.
 //!
 //! A publication too large for the ring streams its bytes to overflow space

@@ -193,6 +193,16 @@ impl std::error::Error for BatchAppendError {
     }
 }
 
+/// Keeps the cause, so `?` works in a function returning [`crate::Result`].
+///
+/// The conversion drops [`BatchAppendError::written`]: read it first when the
+/// caller needs to know how much of the batch reached the file.
+impl From<BatchAppendError> for Error {
+    fn from(error: BatchAppendError) -> Self {
+        error.source
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StreamResidentState {
@@ -2793,6 +2803,24 @@ mod tests {
         assert_eq!(info.last_sequence, Some(100));
         assert_eq!(info.write_calls, 7);
         assert_stream_bodies_match(spec, &single_path, &batch_path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_batch_error_converts_into_its_cause() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("batch-error.varlit");
+        let spec = spec(IndexPolicy::ScanOnOpen, CommitPolicy::None);
+        let mut writer = VarlitStreamWriter::create(spec, &path, StreamOptions::default())?;
+        let mut push = || -> Result<BatchAppendInfo> {
+            Ok(writer.push_iter::<TestBlock, _>([TestBlock(1)], BatchOptions::new(0, 1))?)
+        };
+        assert!(matches!(
+            push(),
+            Err(Error::InvalidBatchOptions {
+                field: "max_records"
+            })
+        ));
         Ok(())
     }
 

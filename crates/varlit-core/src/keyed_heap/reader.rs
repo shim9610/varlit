@@ -1,6 +1,6 @@
 //! A reader of keyed storage: one published generation, kept until it
 //! follows. Every read is checked against the ring: a reader the ring has
-//! moved past gets `MatrixSnapshotExpired` and must follow, never a mixed
+//! moved past gets `SnapshotExpired` and must follow, never a mixed
 //! answer.
 
 use super::cache::{Cached, PageCache};
@@ -74,7 +74,7 @@ impl KeyedReader {
     /// Positions a scan of `block_id`'s records (see
     /// [`super::heap::KeyedHeap::seek`]). Its reads, and the scan's, are
     /// checked against the ring one by one: a reader the ring moves past
-    /// gets `MatrixSnapshotExpired`.
+    /// gets `SnapshotExpired`.
     pub(crate) fn seek(
         &mut self,
         source: &dyn TileSource,
@@ -170,7 +170,7 @@ impl KeyedReader {
             // moved under them.
             self.cache.clear();
         }
-        Err(Error::MatrixSnapshotExpired {
+        Err(Error::SnapshotExpired {
             snapshot: self.reader.snapshot(),
             checkpointed: 0,
         })

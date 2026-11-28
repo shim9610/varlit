@@ -187,7 +187,7 @@ impl VarlitFile {
     /// the matrix's write-ahead ring and adopts the publications it holds,
     /// rebuilding from the tiles when the ring has already dropped frames this
     /// handle had not seen. Reads on a handle that does not follow get
-    /// [`crate::Error::MatrixSnapshotExpired`] once its generation has left the
+    /// [`crate::Error::SnapshotExpired`] once its generation has left the
     /// ring, instead of a mixed answer. A matrix-only
     /// publication returns zero appended bytes; inspect `matrix_generation()`
     /// to distinguish it.

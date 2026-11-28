@@ -63,7 +63,7 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   matrix files written by 0.12.x are refused (with `SchemaHashMismatch` when the
   format declares a schema hash); recreate them, or convert them by reading
   with 0.12.1 and writing with 0.13 (see the migration guide). A reader that falls behind the
-  ring gets `MatrixSnapshotExpired` and must `follow()`.
+  ring gets `SnapshotExpired` and must `follow()`.
 - Breaking: remove matrix APIs that tiled storage never used:
   `MatrixMetadataResidency`, `MatrixMetadataVerification` and the `ReadLimits`
   fields, setters and accessors for matrix metadata residency, verification,

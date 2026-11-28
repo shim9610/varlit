@@ -1157,7 +1157,7 @@ if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
   staged up to and including it. Each publication is atomic; a writer dropped
   without `sync` publishes nothing past the last round it ended.
   A reader keeps its generation until `follow`; one the ring has moved past
-  gets `MatrixSnapshotExpired` and must `follow`.
+  gets `SnapshotExpired` and must `follow`.
 - **Space.** Records live in a B-tree of 4 KiB pages, one tree per keyed
   block type: a record keeps its key fields once (in the key) and its other
   fields as the value, whole in its leaf up to 1 KiB, else its first bytes
@@ -1279,7 +1279,7 @@ Reader handles are `Send + !Sync`: each reading thread owns a reader and its
 private caches, and creates its cursors there. Each query reads the reader's
 snapshot; `follow(&mut self)` adopts later publications explicitly. A reader
 does not hold back the writer: one that falls further behind than the
-write-ahead ring holds gets `MatrixSnapshotExpired` instead of a mixed answer.
+write-ahead ring holds gets `SnapshotExpired` instead of a mixed answer.
 
 `crates/varlit/tests/matrix_concurrent_reads.rs` checks the shared-borrow entry
 points, `Send` handle bounds and correct cell values through independent readers.
@@ -1468,7 +1468,7 @@ with `InvalidMatrixLayout`; cells of other tiles stay readable.
 
 An overwrite stages the new slot in the writer; published bytes change only
 through the write-ahead ring and its checkpoints, so readers keep their
-snapshot until they follow or the ring passes them (`MatrixSnapshotExpired`).
+snapshot until they follow or the ring passes them (`SnapshotExpired`).
 An I/O error during a matrix mutation poisons the writer. `sync()` and explicit
 Immediate publish the staged changes; `flush()` or dropping the writer does
 not. Readers may overlap writes to the same cells, using a separate reader per
@@ -1933,7 +1933,7 @@ minor-version policy as the rest of the library.
 | `IntegrityFeatureDisabled` | enable `integrity` or disable CRC policy |
 | `MatrixDimensionsRequired` | matrix file creation needs runtime dimensions |
 | `MatrixNotCommitted` | slot bytes exist but commit bit is clear |
-| `MatrixSnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
+| `SnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
 | `MatrixChecksumMismatch { offset, expected, actual }` | a cell's slot bytes do not match their stored CRC32 |
 | `MatrixCellNotWritten` | `commit_matrix_cell` on a cell whose slot was never written |
 | `MatrixSidecarMismatch(reason)` | matrix sidecar rejected: wrong native identity, matrix metadata offset (reported as `"matrix layout generation"`), creation nonce, or sidecar version; regenerate the sidecar |

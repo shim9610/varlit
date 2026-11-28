@@ -466,7 +466,7 @@ byte ranges to the ring and syncs, and a checkpoint copies them into place only
 when the ring needs room. A reader keeps an overlay of the ranges published
 after the last checkpoint it saw, so it reads one generation until it calls
 `follow()`. A reader that falls further behind than the ring holds gets
-`MatrixSnapshotExpired` instead of a mix of generations. Overwrites do not grow
+`SnapshotExpired` instead of a mix of generations. Overwrites do not grow
 the file (`overwrites_keep_the_file_size_and_new_tiles_add_one_tile`).
 
 Readers trust commit bits. If the commit bit is clear, Varlit returns
@@ -518,7 +518,7 @@ flowchart TD
   the path; `range_user(..)` walks leaves in key order. A reader keeps up to
   512 pages of its generation in memory. The writer raises the ring's mark
   at the end of every round so it can reuse freed pages; a reader whose
-  snapshot is older gets `MatrixSnapshotExpired` and calls `follow()`.
+  snapshot is older gets `SnapshotExpired` and calls `follow()`.
 - **Space.** Freed pages are reused once no reader can still see them. The file
   is never shrunk; rebuild it to reclaim space.
 

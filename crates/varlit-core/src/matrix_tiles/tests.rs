@@ -167,7 +167,7 @@ fn a_reader_keeps_its_snapshot_across_publications_and_checkpoints() {
                 assert!(!expired, "an expired snapshot came back");
                 assert_eq!(value, Some(1), "the old snapshot moved");
             }
-            Err(Error::MatrixSnapshotExpired { .. }) => expired = true,
+            Err(Error::SnapshotExpired { .. }) => expired = true,
             Err(other) => panic!("{other}"),
         }
     }
@@ -919,7 +919,7 @@ fn overflow_regions_are_reused_once_no_reader_can_need_them() {
     for key in wide_keys().step_by(53) {
         match wide_seen(&mut held, &store, key) {
             Ok(value) => assert_eq!(value, Some(2), "{key:?}"),
-            Err(Error::MatrixSnapshotExpired { .. }) => {}
+            Err(Error::SnapshotExpired { .. }) => {}
             Err(error) => panic!("{error}"),
         }
     }

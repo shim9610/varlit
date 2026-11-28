@@ -394,7 +394,7 @@ fn a_reader_never_sees_pages_taken_again() {
     for key in 0..500u64 {
         match read(&mut reader, &store, &key.to_le_bytes()) {
             Ok(Some(found)) => assert_eq!(found, value(5000, key), "key {key}"),
-            Err(crate::Error::MatrixSnapshotExpired { .. }) => expired = true,
+            Err(crate::Error::SnapshotExpired { .. }) => expired = true,
             other => panic!("key {key}: {other:?}"),
         }
     }

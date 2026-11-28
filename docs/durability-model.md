@@ -374,7 +374,7 @@ published generation in place, so the overflow space earlier indexes used is
 free again: repeating a large rewrite reuses the same regions instead of
 growing the file. Overflow data is written over only after its generation is
 checkpointed and the ring header records that no reader may still read it
-(`reclaimed`); a reader that was behind gets `MatrixSnapshotExpired`, never
+(`reclaimed`); a reader that was behind gets `SnapshotExpired`, never
 the newer bytes. Regions are whole mebibytes, each at least as long as what
 its publication put in overflow space before it (so a long publication takes
 a few regions of doubling size) and at most the record payload limit. The
@@ -427,7 +427,7 @@ nothing.
 A checkpoint writes in place only generations up to its target, and it records
 that target in the ring header before it writes. A reader whose snapshot is
 older than that target can no longer read its snapshot from the file and the
-ring, so its next read returns `MatrixSnapshotExpired { snapshot, checkpointed }`
+ring, so its next read returns `SnapshotExpired { snapshot, checkpointed }`
 instead of a mix of generations. `follow()` (or a reopen) moves it to the
 newest generation. A reader expires only once a newer generation has been
 published after its snapshot and the writer needs the ring space: for later
@@ -437,12 +437,12 @@ overflow publication, which first puts the published generations in place
 `a_reader_keeps_its_snapshot_across_publications_and_checkpoints`). A reader
 on the newest published generation does not expire however much is staged. An open or
 `follow()` whose scan of the ring is overtaken by checkpoints 32 times in a row
-also returns `MatrixSnapshotExpired`.
+also returns `SnapshotExpired`.
 
 A read re-checks the ring header after it has read, and reads again (up to
 eight times) if a checkpoint moved under it. A region page or a key batch does
 this once for the whole call. A read returns values of the reader's snapshot
-or `MatrixSnapshotExpired`, never a mix
+or `SnapshotExpired`, never a mix
 (`a_page_never_mixes_generations`, `a_key_batch_never_mixes_generations`).
 
 ### Crash and reopen
@@ -518,7 +518,7 @@ once and to readers once it is published:
   one pass, a checkpoint with two more barriers.
 - To reuse freed pages, the writer raises the ring's mark at the end of every
   round and when freed pages have waited past the free-space ratio. A reader
-  whose snapshot is older than the mark gets `MatrixSnapshotExpired` and must
+  whose snapshot is older than the mark gets `SnapshotExpired` and must
   `follow()`.
 
 A crash before a publication's commit frame leaves readers and the next open

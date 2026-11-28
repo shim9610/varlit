@@ -246,7 +246,7 @@ impl VarlitFile {
     /// `scratch` holds the bounds' keys and then each record; the read
     /// allocates nothing else. A reader's range is one snapshot: a reader
     /// the writer's ring moves past during the read gets
-    /// [`Error::MatrixSnapshotExpired`] and must `follow`. `visit` must not
+    /// [`Error::SnapshotExpired`] and must `follow`. `visit` must not
     /// read this handle's keyed storage ([`Error::KeyedStorageBusy`]).
     pub fn range_keyed<T, R>(
         &self,

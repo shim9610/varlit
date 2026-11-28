@@ -22,7 +22,7 @@ then overwritten in place. Each publication goes through a write-ahead ring in
 the same file and syncs the file once (twice when it appended tiles) before it
 is visible; a publication that needs ring space also runs a checkpoint, which
 syncs twice more. A reader that falls further behind than the ring holds gets
-`MatrixSnapshotExpired` and must `follow()`. `verify_matrix_metadata()` visits the tiles that exist; its cost is
+`SnapshotExpired` and must `follow()`. `verify_matrix_metadata()` visits the tiles that exist; its cost is
 proportional to written tiles, not to the cells a reader intends to access.
 
 `ReadLimits` has no matrix residency, verification or cache-size settings; they
@@ -40,7 +40,7 @@ reopened writer included, and their free space takes new tiles and directory
 pages; nothing returns them to the filesystem (`compact_matrix()` was
 removed in 0.13.0). Starting such a publication first puts every published
 generation in place, so a reader behind the newest published generation gets
-`MatrixSnapshotExpired` and must `follow()`. Staging alone can start one:
+`SnapshotExpired` and must `follow()`. Staging alone can start one:
 overwriting one cell many times without a `sync` restages it each time, so a
 reader one publication behind can expire before the writer publishes again. A tiled matrix does not rely on
 sparse files, allocation maps or hole punching.
@@ -89,7 +89,7 @@ flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
 - **Readers expire more often.** To reuse freed pages without putting the
   ring in place, the writer raises the ring's mark to its last publication
   once freed pages wait past the ratio, and at the end of every round: a
-  reader older than that gets `MatrixSnapshotExpired` and must `follow`.
+  reader older than that gets `SnapshotExpired` and must `follow`.
 - **Deletes leave pages in the file.** Freed pages wait in a free list that
   new keys take from before the file grows; the file itself does not
   shrink. To reclaim it, copy the keys into a new file with `range_*` and
@@ -153,7 +153,7 @@ can return `WouldBlock` for a retry. The writer does not wait for reader retries
 Large missed changes may exceed staging limits and require reopening or a caller
 budget decision. A matrix reader keeps its snapshot only while the write-ahead
 ring holds the publications after it; once a checkpoint writes a newer
-generation in place, its reads return `MatrixSnapshotExpired` until it
+generation in place, its reads return `SnapshotExpired` until it
 follows.
 
 A primary replaced at its pathname leaves existing readers on the old file

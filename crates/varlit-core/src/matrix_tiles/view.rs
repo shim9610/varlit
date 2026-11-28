@@ -513,7 +513,7 @@ impl RingReader {
                 return Ok(());
             }
         }
-        Err(Error::MatrixSnapshotExpired {
+        Err(Error::SnapshotExpired {
             snapshot: self.snapshot,
             checkpointed: self.seen.checkpointed,
         })
@@ -577,7 +577,7 @@ impl RingReader {
             let after = self.ring.read_header(source)?;
             self.seen = after;
             if after.mark > self.snapshot {
-                return Err(Error::MatrixSnapshotExpired {
+                return Err(Error::SnapshotExpired {
                     snapshot: self.snapshot,
                     checkpointed: after.mark,
                 });
@@ -591,7 +591,7 @@ impl RingReader {
                 Err(error) => return Err(error),
             }
         }
-        Err(Error::MatrixSnapshotExpired {
+        Err(Error::SnapshotExpired {
             snapshot: self.snapshot,
             checkpointed: self.seen.checkpointed,
         })
@@ -647,7 +647,7 @@ impl RingReader {
         let before = self.seen;
         self.seen = after;
         if after.mark > self.snapshot {
-            return Err(Error::MatrixSnapshotExpired {
+            return Err(Error::SnapshotExpired {
                 snapshot: self.snapshot,
                 checkpointed: after.mark,
             });
