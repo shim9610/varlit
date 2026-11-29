@@ -479,6 +479,7 @@ pub fn io_calls() -> [u64; 4] {
     if std::env::var_os("FB_PHASE_MARK").is_some() {
         let _ = std::fs::metadata("/fb-phase-mark");
     }
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut out = [0u64; 4];
     #[cfg(target_os = "linux")]
     {

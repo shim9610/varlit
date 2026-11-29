@@ -491,8 +491,8 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
     // anyone deciding to widen it. So count them: five today, and a sixth has
     // to be argued for here before it can exist.
     //
-    // The fifth is `overwrite_matrix_bytes`. Matrix storage records (tiles,
-    // their directory pages, the metadata record and the write-ahead ring)
+    // The fifth is `overwrite_matrix_bytes`. Matrix storage records (tile
+    // regions, the metadata record and the write-ahead ring)
     // are appended through `append_record_at_end` like every record, with
     // `RECORD_FLAG_IN_PLACE`, which keeps their payload out of the record
     // checksum; their framing never changes afterwards, so anchors and their

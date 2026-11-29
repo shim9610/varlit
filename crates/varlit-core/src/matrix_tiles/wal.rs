@@ -691,8 +691,8 @@ fn replay<S: TileSource + ?Sized>(
 
 /// Encodes a frame header in place; the caller appends entries and the CRC.
 /// A frame's header. `requires` is the logical length the file had when the
-/// frame was written: everything the frame's entries point into (tiles,
-/// directory pages appended for it) lies before it.
+/// frame was written: everything the frame's entries point into (region
+/// chunks and heap pages appended for it) lies before it.
 pub(crate) fn frame_header(
     flags: u32,
     generation: u64,

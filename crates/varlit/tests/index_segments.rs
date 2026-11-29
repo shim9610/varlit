@@ -848,10 +848,11 @@ fn a_matrix_file_open_frames_commit_points_not_records() -> varlit::Result<()> {
     );
     // And it must not have got there by indexing less: the data records, the
     // commit markers and the segment records.
-    // The matrix's metadata, ring, directory page and tile are records too.
+    // The matrix's metadata, ring and its block's one region record are
+    // records too.
     assert_eq!(
         indexed,
-        lines as usize + 2 * commit_points as usize + 4,
+        lines as usize + 2 * commit_points as usize + 3,
         "the chain must still account for every record",
     );
     Ok(())

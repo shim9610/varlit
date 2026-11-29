@@ -402,7 +402,7 @@ impl RingStore {
         self.stats.overflow_appended = self.space.appended;
         self.stats.overflow_reused = self.space.reused;
     }
-    /// Writes a new tile or directory page of `len` bytes, `prefix` and then
+    /// Writes a new keyed heap page of `len` bytes, `prefix` and then
     /// zeros: into free overflow space when a region has room, else as a new
     /// record. Either way nothing published points at it yet, so it is
     /// fresh until the next publication.
