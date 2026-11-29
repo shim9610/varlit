@@ -802,6 +802,56 @@ fn header_tails_and_header_slots_combine_with_a_matrix() -> varlit::Result<()> {
     Ok(())
 }
 
+/// Records and a growing matrix appended in turn, many times: each new chunk
+/// of the matrix is appended between records, wherever the file ends, and
+/// its offset is found again after a reopen. Cells of every chunk and every
+/// record read back, and a writer reopened in the middle carries on.
+#[test]
+fn records_appended_between_the_chunks_of_a_growing_matrix() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("interleaved");
+    let spec = TiledWithTails::spec().with_growing_matrix_dimension("row", 4);
+    // Tile rows are 4 cells high and chunk 0 holds one tile row: rows up to
+    // 4096 take chunks 0 to 10, each appended after the records before it.
+    let rows = 4096u64;
+    let write = |writer: &mut varlit::VarlitWriter, from: u64, to: u64| {
+        for row in from..to {
+            let key = MatrixKey::new(row, row % 10);
+            writer.put_matrix_cell(key, &TCell { value: row * 7 })?;
+            writer.push(&Note { seq: row })?;
+            if row % 64 == 63 {
+                writer.flush()?;
+                writer.sync()?;
+            }
+        }
+        writer.flush()?;
+        writer.sync()
+    };
+    {
+        let mut writer = spec.create_writer_with_dims(&path, dims(4, 10))?;
+        write(&mut writer, 0, rows / 2)?;
+    }
+    {
+        let mut writer = spec.open_writer(&path)?;
+        write(&mut writer, rows / 2, rows)?;
+    }
+    let reader = spec.open_reader(&path)?;
+    let mut cell = TCell::empty();
+    for row in 0..rows {
+        reader.read_matrix_cell::<TCell>(MatrixKey::new(row, row % 10), &mut cell)?;
+        assert_eq!(cell.value, row * 7, "row {row}");
+    }
+    assert!(matches!(
+        reader.read_matrix_cell::<TCell>(MatrixKey::new(5, 0), &mut cell),
+        Err(Error::MatrixNotCommitted)
+    ));
+    let mut notes = Vec::new();
+    reader.decode_blocks_into::<Note>(&mut notes)?;
+    assert_eq!(notes.len() as u64, rows);
+    assert!(notes.iter().enumerate().all(|(i, n)| n.seq == i as u64));
+    Ok(())
+}
+
 #[test]
 fn diagnosing_a_tiled_matrix_file_reports_no_storage_warnings() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
