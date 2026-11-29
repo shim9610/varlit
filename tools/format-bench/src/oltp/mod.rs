@@ -357,9 +357,12 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
 }
 
 /// Read and write calls and major faults per operation since `from`.
-fn io_per(m: &mut Metrics, what: &str, from: [u64; 3], ops: usize) {
+fn io_per(m: &mut Metrics, what: &str, from: [u64; 4], ops: usize) {
     let now = crate::platform::io_calls();
-    for (i, name) in ["reads", "writes", "majflt"].iter().enumerate() {
+    for (i, name) in ["reads", "writes", "majflt", "disk_bytes"]
+        .iter()
+        .enumerate()
+    {
         let per = now[i].saturating_sub(from[i]) as f64 / ops as f64;
         m.set(&format!("{what}_{name}"), per);
     }

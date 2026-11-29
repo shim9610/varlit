@@ -472,13 +472,14 @@ pub fn caveats() -> serde_json::Value {
 /// This process's read and write system calls so far (`syscr`, `syscw` of
 /// `/proc/self/io`) and major page faults: what an engine asked the kernel
 /// for, whatever the page cache then did. Zeros where Linux's counters are
-/// missing.
-pub fn io_calls() -> [u64; 3] {
+/// missing. The fourth value is the bytes this process caused to be read
+/// from the storage device (`read_bytes`), what the page cache did not hold.
+pub fn io_calls() -> [u64; 4] {
     // A marker a syscall trace can split phases on.
     if std::env::var_os("FB_PHASE_MARK").is_some() {
         let _ = std::fs::metadata("/fb-phase-mark");
     }
-    let mut out = [0u64; 3];
+    let mut out = [0u64; 4];
     #[cfg(target_os = "linux")]
     {
         if let Ok(io) = std::fs::read_to_string("/proc/self/io") {
@@ -487,6 +488,8 @@ pub fn io_calls() -> [u64; 3] {
                     out[0] = v.trim().parse().unwrap_or(0);
                 } else if let Some(v) = line.strip_prefix("syscw: ") {
                     out[1] = v.trim().parse().unwrap_or(0);
+                } else if let Some(v) = line.strip_prefix("read_bytes: ") {
+                    out[3] = v.trim().parse().unwrap_or(0);
                 }
             }
         }
