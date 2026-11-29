@@ -17,6 +17,12 @@ most 2^20 cells and 64 MiB of slots, stride at least 1) and every 64-bit key:
 - `row_run(key)` cells starting at `key`'s slot stay inside the tile;
 - two cells of one tile share a slot only when they are the same cell
   (`lemma_slot_index_injective`);
+- `tile_offset(base, stride, tile_bytes, record, within)` is exactly
+  `base + record * stride + within * tile_bytes` when that tile ends within
+  `i64::MAX`, and `None` otherwise; and in a region whose stride is at least
+  as long as a record's tiles (which opening checks), a tile ends at or
+  before any later tile starts, for every base, record and place in a record
+  (`lemma_tiles_never_overlap`);
 - none of `cells`, `slot_len`, `bitmap_len`, `bitmap_unit_len`, `slots_at`,
   `tile_bytes`, `slot_at`, `slot_index`, `locate`, `row_run` overflows `u64`.
 
@@ -35,7 +41,10 @@ Verus also checks every call between these functions against the callee's
   their documented behaviour (`assume_specification`); Verus does not check
   that against the standard library. The slot byte-range results depend on
   it; the slot index results do not.
-- Everything else in the file (tile headers, checksums, the tile cache,
+- **That callers split a tile index into its record and place.** `tile_at`
+  passes `index / per_record` and `index % per_record`, which keeps the place
+  below `per_record`; Verus does not verify `tile_at`.
+- Everything else in the file (tile headers, checksums, region entries,
   metadata encoding) is outside verification.
 
 ## How the annotations stay out of normal builds

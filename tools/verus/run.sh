@@ -8,7 +8,7 @@ VERUS_TOOLCHAIN="1.99.1"
 # The number of items Verus must report verified. A run that verifies fewer
 # (an annotation dropped, a function made external) fails instead of passing
 # with less proved.
-EXPECTED_VERIFIED=29
+EXPECTED_VERIFIED=34
 
 here="$(cd "$(dirname "$0")" && pwd)"
 verus="${VERUS:-$HOME/.verus/$VERUS_VERSION/verus-x86-linux/verus}"

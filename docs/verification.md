@@ -402,7 +402,9 @@ Verus verifies the matrix tile arithmetic in the production file
 key, where the Kani harnesses above are bounded: `locate` returns a slot
 below the tile's cell count, a slot's bytes lie inside the tile record, a run
 of `row_run` cells stays inside the tile, distinct cells get distinct slots,
-and none of this arithmetic overflows. Verus also checks the calls between
+two tiles of a region never share a byte (for every base, record and place in
+a record, where the Kani harnesses cover the first 256 records), and none of
+this arithmetic overflows. Verus also checks the calls between
 these functions against each callee's precondition.
 
 The specifications are attributes behind `cfg(verus_keep_ghost)`, which only
@@ -414,8 +416,8 @@ and fails unless exactly the expected number of items verifies. The
 requires (1.99.1), separate from the 1.95 toolchain the crates build with.
 
 Not covered: callers in `api.rs`, `writer.rs` and `view.rs` are not verified,
-so that they pass slots obtained from `locate` is by inspection and native
-tests; the admitted-shape predicate restates `FormatSpec::validate` without a
+so that they pass slots obtained from `locate`, and that `tile_at` splits a
+tile index into its record and place, is by inspection and native tests; the admitted-shape predicate restates `FormatSpec::validate` without a
 checked link to it; and `u64::div_ceil` and `u64::next_multiple_of` are
 assumed to behave as documented. See the [driver's README](../tools/verus/README.md).
 

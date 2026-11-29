@@ -60,6 +60,16 @@ pub(crate) const fn after_pages(at: u64, bytes: u64, page: u64) -> Option<u64> {
 /// payload to the next and `tile_bytes` to a tile; `None` when the tile would
 /// end past `i64::MAX` (no file offset does). The caller splits a tile index
 /// into its record and its place in the record.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (if spec_tile_offset(base, stride, tile_bytes, record, within) + tile_bytes
+            <= i64::MAX as int {
+            Some(spec_tile_offset(base, stride, tile_bytes, record, within) as u64)
+        } else {
+            None
+        }),
+))]
 pub(crate) const fn tile_offset(
     base: u64,
     stride: u64,
@@ -697,6 +707,62 @@ impl BlockGeom {
             requires
                 0 <= slot < cells,
                 len >= 0,
+        ;
+    }
+}
+
+/// Where `tile_offset` puts tile `within` of record `record`, unbounded.
+pub open spec fn spec_tile_offset(base: u64, stride: u64, tile_bytes: u64, record: u64, within: u64) -> int {
+    base + record * stride + within * tile_bytes
+}
+
+/// Two tiles of a region never share a byte: in a region whose records are
+/// `stride` bytes apart and hold `per_record` tiles of `tile_bytes` each, with
+/// the stride at least as long as a record's tiles, a tile ends at or before
+/// any later tile (later in its record, or in any later record) starts. For
+/// every base, record and place, not only small ones.
+pub proof fn lemma_tiles_never_overlap(
+    base: u64,
+    stride: u64,
+    tile_bytes: u64,
+    per_record: u64,
+    record: u64,
+    within: u64,
+    later_record: u64,
+    later_within: u64,
+)
+    requires
+        per_record * tile_bytes <= stride,
+        within < per_record,
+        later_within < per_record,
+        record < later_record || (record == later_record && within < later_within),
+    ensures
+        spec_tile_offset(base, stride, tile_bytes, record, within) + tile_bytes
+            <= spec_tile_offset(base, stride, tile_bytes, later_record, later_within),
+{
+    let (r, w, r2, w2, s, t, p) = (
+        record as int,
+        within as int,
+        later_record as int,
+        later_within as int,
+        stride as int,
+        tile_bytes as int,
+        per_record as int,
+    );
+    if r == r2 {
+        assert(w * t + t <= w2 * t) by (nonlinear_arith)
+            requires
+                0 <= w < w2,
+                t >= 0,
+        ;
+    } else {
+        assert(r * s + w * t + t <= r2 * s + w2 * t) by (nonlinear_arith)
+            requires
+                0 <= r < r2,
+                0 <= w < p,
+                0 <= w2,
+                t >= 0,
+                p * t <= s,
         ;
     }
 }

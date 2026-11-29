@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "86900c100850c41b",
+    "catalogue": "dcd2e12848bca617",
     "count": 3502
   },
   "schema": 1,
@@ -451,7 +451,7 @@
     "crates/varlit-core/src/matrix_tiles/api/write.rs": "0e31ecf4629c3fe1",
     "crates/varlit-core/src/matrix_tiles/arena.rs": "b9cb4762859d403c",
     "crates/varlit-core/src/matrix_tiles/fresh.rs": "be801fe7c46234f7",
-    "crates/varlit-core/src/matrix_tiles/geometry.rs": "c96e524eef512ed4",
+    "crates/varlit-core/src/matrix_tiles/geometry.rs": "d425675761f0c033",
     "crates/varlit-core/src/matrix_tiles/host.rs": "9145ae6000d3c2d2",
     "crates/varlit-core/src/matrix_tiles/index.rs": "ce4fdebf390e0466",
     "crates/varlit-core/src/matrix_tiles/mod.rs": "4aab330cdee0c09b",
