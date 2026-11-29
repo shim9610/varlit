@@ -45,7 +45,8 @@ def fingerprint(manifest):
                   'scripts/tests/test_proof_bindings.py',
                   'crates/varlit/tests/proof_coverage.rs',
                   'crates/varlit/tests/support/source_audit.rs',
-                  '.github/workflows/verification.yml', '.github/workflows/ci.yml'])
+                  '.github/workflows/verification.yml', '.github/workflows/ci.yml',
+                  '.github/workflows/proof-build.yml'])
     paths = sorted(paths)
     return dict(source_sha256={p: hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in paths},
                 manifest_sha256=hashlib.sha256(MANIFEST.read_bytes()).hexdigest())

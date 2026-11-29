@@ -77,6 +77,12 @@ jobs:
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
     uses: ./.github/workflows/verification.yml
 
+  # Verus and the Kani harness build, also run on every push by itself.
+  proof-build:
+    needs: changes
+    if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
+    uses: ./.github/workflows/proof-build.yml
+
   storage-contracts:
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
@@ -966,6 +972,7 @@ jobs:
     needs:
       - changes
       - verification
+      - proof-build
       - codeql
       - fmt
       - feature-config

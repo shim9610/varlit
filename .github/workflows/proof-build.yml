@@ -1,0 +1,75 @@
+name: Proof build
+
+# Fails fast when a proof no longer builds: every push to any branch, before a
+# pull request exists, and again from CI (`proof-build` there), whose required
+# gate needs it. Verus runs its whole check here (about a minute); the Kani
+# harnesses are compiled, not run: running them takes the `verification`
+# workflow's Kani job most of an hour, which CI runs on pull requests.
+
+on:
+  push:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 4
+  KANI_VERSION: 0.68.0
+
+jobs:
+  verus:
+    if: github.repository == 'shim9610/varlit' && !github.event.repository.private
+    name: verus (build and verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERUS_VERSION: 0.2026.11.02.8bf68ee
+      VERUS_SHA256: f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: '1.99.1'
+      - name: Install the pinned Verus release
+        run: |
+          curl --proto '=https' --tlsv1.2 --retry 5 --location --silent --show-error --fail \
+            --output verus.zip \
+            "https://github.com/verus-lang/verus/releases/download/release/${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          echo "${VERUS_SHA256}  verus.zip" | sha256sum --check
+          mkdir -p "$HOME/.verus/${VERUS_VERSION}"
+          unzip -q verus.zip -d "$HOME/.verus/${VERUS_VERSION}"
+      - name: Verify the production matrix tile arithmetic
+        run: tools/verus/run.sh
+
+  kani-build:
+    if: github.repository == 'shim9610/varlit' && !github.event.repository.private
+    name: kani harnesses compile (${{ matrix.features }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default, all]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: '1.95.0'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: kani-build-${{ matrix.features }}
+      - run: cargo install kani-verifier --locked --version "$KANI_VERSION"
+      - run: cargo kani setup
+      - name: Compile every Kani harness
+        run: |
+          features=()
+          if [[ '${{ matrix.features }}' == all ]]; then features+=(--all-features); fi
+          cargo kani -p varlit-core "${features[@]}" --only-codegen -Z stubbing -Z unstable-options -Z function-contracts
