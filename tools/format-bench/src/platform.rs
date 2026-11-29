@@ -468,3 +468,34 @@ pub fn caveats() -> serde_json::Value {
         "sqlite_fullfsync": sqlite_fullfsync(),
     })
 }
+
+/// This process's read and write system calls so far (`syscr`, `syscw` of
+/// `/proc/self/io`) and major page faults: what an engine asked the kernel
+/// for, whatever the page cache then did. Zeros where Linux's counters are
+/// missing.
+pub fn io_calls() -> [u64; 3] {
+    let mut out = [0u64; 3];
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(io) = std::fs::read_to_string("/proc/self/io") {
+            for line in io.lines() {
+                if let Some(v) = line.strip_prefix("syscr: ") {
+                    out[0] = v.trim().parse().unwrap_or(0);
+                } else if let Some(v) = line.strip_prefix("syscw: ") {
+                    out[1] = v.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        if let Ok(stat) = std::fs::read_to_string("/proc/self/stat") {
+            // Field 12 (majflt), counted after the parenthesised command.
+            if let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) {
+                out[2] = rest
+                    .split_whitespace()
+                    .nth(9)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+            }
+        }
+    }
+    out
+}
