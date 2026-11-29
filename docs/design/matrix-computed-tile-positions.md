@@ -35,9 +35,11 @@ is never written takes no disk space on a file system with sparse files.
 
 - `per_record`: tiles per region record, `min(limit, 1 GiB) / tile_bytes`
   (at least 1; a tile larger than the limit is refused at create, as before).
-- `stride`: bytes from one region record's payload to the next. The records
-  are appended one after another with nothing between them, which creation
-  checks.
+- `stride`: bytes from one region record's payload to the next: a full
+  record, its tiles and its header and footer, even when there is only one
+  record, because every chunk of a growing matrix uses it. The records are
+  appended one after another with nothing between them, which creation and
+  every chunk append check.
 - Tile `i` of the region is at
   `base + (i / per_record) * stride + (i % per_record) * tile_bytes`.
 
@@ -145,9 +147,10 @@ space. Overflow regions still carry spilled publications.
   footers per block, and one anchor in each. A block declared over the whole
   keyspace takes its whole region as a hole, written or not: its apparent
   size, not its disk use.
-- A file system without sparse files (FAT, or NTFS without the sparse flag)
-  allocates the whole region at create. A copy that does not keep holes does
-  too.
+- A file system without sparse files (FAT) allocates the whole region at
+  create; on Windows the file is marked sparse before the first region is
+  appended, so NTFS keeps the holes. A copy that does not keep holes
+  allocates them too.
 - Walks over a block's tiles (category clear, commit rebuild, progress,
   metadata verification) read every tile header of the region, or of its
   allocated chunks, to find present ones; a matrix written sparsely pays for

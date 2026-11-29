@@ -852,6 +852,72 @@ fn records_appended_between_the_chunks_of_a_growing_matrix() -> varlit::Result<(
     Ok(())
 }
 
+varlit_format! {
+    pub format SmallRecords {
+        magic: b"SMALLREC";
+        version: 1;
+        limits {
+            record_payload: 131_072;
+        }
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        dims { row: u32, col: u32, }
+        commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+        blocks {
+            matrix Kib4(id = 1, dims = [row, col], category = data, tile = [1, 8]) {
+                v: [u64; 512],
+            }
+        }
+    }
+}
+
+/// A growing matrix whose chunk 0 fits one region record and whose later
+/// chunks take several: every chunk's records are a full record apart, the
+/// stride chunk 0 was given although it had no second record to measure it
+/// by. (A stride of 0 put a chunk's second record on its first, and runs read
+/// other cells' bytes.)
+#[test]
+fn later_chunks_of_several_records_keep_their_tiles_apart() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("small-records");
+    // Tiles of 8 cells of 4 KiB: 3 to a 128 KiB record. Chunk 0 holds 2 tile
+    // rows (one record); chunk 2 holds 4 (two records), chunk 5 32 (eleven).
+    let spec = SmallRecords::spec().with_growing_matrix_dimension("row", 2);
+    let rows = 64u64;
+    let value = |row: u64, col: u64| Kib4 {
+        v: [row * 8 + col; 512],
+    };
+    {
+        let mut writer = spec.create_writer_with_dims(&path, dims(2, 8))?;
+        for row in 0..rows {
+            for col in 0..8 {
+                writer.put_matrix_cell(MatrixKey::new(row, col), &value(row, col))?;
+            }
+            if row % 8 == 7 {
+                writer.sync()?;
+            }
+        }
+    }
+    let reader = spec.open_reader(&path)?;
+    let mut cell = Kib4::empty();
+    for row in 0..rows {
+        for col in 0..8 {
+            reader.read_matrix_cell(MatrixKey::new(row, col), &mut cell)?;
+            assert_eq!(cell.v, value(row, col).v, "cell ({row}, {col})");
+        }
+    }
+    let mut run = vec![0u8; 8 * 512 * 8];
+    for row in 0..rows {
+        reader.read_matrix_run_bytes_into::<Kib4>(MatrixKey::new(row, 0), &mut run)?;
+        for (col, bytes) in run.as_chunks::<{ 512 * 8 }>().0.iter().enumerate() {
+            let first = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+            assert_eq!(first, row * 8 + col as u64, "run of row {row}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn diagnosing_a_tiled_matrix_file_reports_no_storage_warnings() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;

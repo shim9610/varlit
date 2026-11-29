@@ -64,7 +64,9 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   session that first wrote it, and the metadata record's fresh-tile area
   keeps a crashed session's tiles from appearing. Files written with layout
   version 2 (0.13 pre-releases) are refused with `InvalidMatrixLayout`. See
-  [the design](docs/design/matrix-computed-tile-positions.md).
+  [the design](docs/design/matrix-computed-tile-positions.md). On Windows a
+  file is marked sparse before its first region is appended, so NTFS keeps
+  the region's unwritten tiles as holes instead of allocating them.
 - Added: each matrix block has extents of its own: a block's
   `dims = [rows, cols]` may name any two of the format's `dims`, and its
   region is sized by them, so a format can hold matrices of different shapes

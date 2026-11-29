@@ -354,7 +354,11 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   number `r * C + c`. The region is split into consecutive records of block
   version 4, each holding `per_record = min(record limit, 1 GiB) /
   tile_bytes` tiles (the last one fewer), with nothing between them: record
-  `j`'s payload is at `base + j * stride`. Tile `i` is at
+  `j`'s payload is at `base + j * stride`, where `stride` is a full record
+  (`per_record * tile_bytes` and the record's header and footer) even when
+  the region has one record, so the chunks of a growing matrix share it. A
+  region entry whose `stride` is less than `per_record * tile_bytes` is
+  `InvalidMatrixLayout`. Tile `i` is at
   `base + (i / per_record) * stride + (i % per_record) * tile_bytes`. A tile
   offset whose end would pass `i64::MAX` is `InvalidMatrixLayout`.
 - With no growing dimension the region holds every tile of the extents at

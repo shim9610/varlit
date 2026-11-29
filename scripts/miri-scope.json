@@ -50,7 +50,7 @@
     },
     {
       "source": "crates/varlit-core/src/primary_file.rs",
-      "reason": "One posix_fadvise call, a foreign function Miri does not support.",
+      "reason": "One posix_fadvise call and, on Windows, one DeviceIoControl call marking the file sparse: foreign functions Miri does not support.",
       "covered_by": "native tests and ASan"
     },
     {

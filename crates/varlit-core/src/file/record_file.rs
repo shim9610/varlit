@@ -364,6 +364,9 @@ impl RecordFile {
                 }
             }
             AppendPayload::Hole { len } => {
+                // Before the first byte past the hole is written, or NTFS
+                // fills the hole.
+                self.file.mark_sparse();
                 self.file.write_all_at(offset, header_bytes, &mut anchors)?;
                 after_header()?;
                 // Only the anchors the range reaches: the footer below

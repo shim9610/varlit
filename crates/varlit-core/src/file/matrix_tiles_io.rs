@@ -51,13 +51,21 @@ impl TileStore for FileTiles<'_> {
         Ok(info.payload_offset)
     }
 
-    fn append_hole(&mut self, kind: RecordKind, len: u64) -> Result<u64> {
+    fn append_hole(&mut self, kind: RecordKind, len: u64) -> Result<(u64, u64)> {
         let info = self
             .file
             .ensure_write()?
             .append_hole_matrix_record(kind.version(), len)?;
         self.appended = true;
-        Ok(info.payload_offset)
+        let footer = if info.footer_offset.is_some() {
+            crate::file::RECORD_FOOTER_LEN
+        } else {
+            0
+        };
+        Ok((
+            info.payload_offset,
+            info.payload_offset - info.record_offset + footer,
+        ))
     }
 
     fn record_limit(&self) -> u64 {

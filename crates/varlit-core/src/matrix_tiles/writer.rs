@@ -57,7 +57,7 @@ impl TileWriter {
             let per_record = geom.per_record(block, store.record_limit())?;
             let tiles = geom.chunk_tiles(block, 0)?;
             let (base, stride) =
-                append_region(&mut engine, store, &geom, block, per_record, tiles)?;
+                append_region(&mut engine, store, &geom, block, per_record, tiles, None)?;
             let region = Region {
                 per_record,
                 stride,
@@ -226,6 +226,7 @@ impl TileWriter {
                         block,
                         region.per_record,
                         tiles,
+                        Some(region.stride),
                     )?;
                     self.engine.stage(store, at, &base.to_le_bytes())?;
                     base
@@ -296,10 +297,13 @@ impl TileWriter {
     }
 }
 
-/// Appends `tiles` tiles of `block` as consecutive hole records of at most
-/// `per_record` tiles each, and returns the first record's payload offset and
-/// the stride between records' payloads. Nothing may be appended between
-/// them; that is checked.
+/// Appends `tiles` tiles of `block` as hole records of `per_record` tiles
+/// each, one after another, and returns the first record's payload offset
+/// and the stride: the bytes from one record's payload to the next, which is
+/// a full record (`per_record` tiles and the record's header and footer)
+/// whatever the number of records, so every chunk of a growing matrix has the
+/// same stride as chunk 0. `expected` is the block's stride when it is
+/// already known; a chunk laid out otherwise is refused.
 fn append_region(
     engine: &mut RingStore,
     store: &mut dyn TileStore,
@@ -307,23 +311,30 @@ fn append_region(
     block: usize,
     per_record: u64,
     tiles: u64,
+    expected: Option<u64>,
 ) -> Result<(u64, u64)> {
     let tile = geom.blocks[block].tile_bytes();
+    let full = per_record
+        .checked_mul(tile)
+        .ok_or(Error::InvalidMatrixLayout)?;
     let records = tiles.div_ceil(per_record);
     let mut base = 0;
-    let mut stride = 0;
+    let mut stride = expected;
     for j in 0..records {
         let count = per_record.min(tiles - j * per_record);
         let len = count.checked_mul(tile).ok_or(Error::InvalidMatrixLayout)?;
-        let at = engine.append_hole_record(store, RecordKind::Tile, len)?;
-        match j {
-            0 => base = at,
-            1 => stride = at - base,
-            _ => {}
+        let (at, framing) = engine.append_hole_record(store, RecordKind::Tile, len)?;
+        let this = full
+            .checked_add(framing)
+            .ok_or(Error::InvalidMatrixLayout)?;
+        if *stride.get_or_insert(this) != this {
+            return Err(Error::InvalidMatrixLayout);
         }
-        if j > 0 && Some(at) != j.checked_mul(stride).and_then(|off| off.checked_add(base)) {
+        if j == 0 {
+            base = at;
+        } else if Some(at) != j.checked_mul(this).and_then(|off| off.checked_add(base)) {
             return Err(Error::InvalidMatrixLayout);
         }
     }
-    Ok((base, stride))
+    Ok((base, stride.ok_or(Error::InvalidMatrixLayout)?))
 }

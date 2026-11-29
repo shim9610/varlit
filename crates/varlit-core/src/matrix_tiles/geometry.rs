@@ -532,17 +532,14 @@ impl Geometry {
         };
         self.blocks[block].extent = [read(16), read(24)];
         let tile = self.blocks[block].tile_bytes();
-        let records = self
-            .chunk_tiles(block, 0)?
-            .div_ceil(region.per_record.max(1));
-        // Records hold whole tiles and lie one after another.
+        // Records hold whole tiles and lie one after another, a full record
+        // apart, in every chunk.
         if region.per_record == 0
             || region.base == 0
-            || (records > 1
-                && region
-                    .per_record
-                    .checked_mul(tile)
-                    .is_none_or(|bytes| region.stride < bytes))
+            || region
+                .per_record
+                .checked_mul(tile)
+                .is_none_or(|bytes| region.stride < bytes)
         {
             return Err(Error::InvalidMatrixLayout);
         }

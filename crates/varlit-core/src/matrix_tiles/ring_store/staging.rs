@@ -464,20 +464,21 @@ impl RingStore {
     }
 
     /// Appends a record of `kind` whose `len` payload bytes are a hole (a
-    /// matrix region's tiles), for the next publication to require.
+    /// matrix region's tiles), for the next publication to require. Returns
+    /// its payload offset and the bytes its header and footer take.
     pub(crate) fn append_hole_record(
         &mut self,
         store: &mut dyn TileStore,
         kind: RecordKind,
         len: u64,
-    ) -> Result<u64> {
-        let at = store.append_hole(kind, len)?;
+    ) -> Result<(u64, u64)> {
+        let (at, framing) = store.append_hole(kind, len)?;
         self.space.requires = self.space.requires.max(
             at.checked_add(len)
                 .ok_or(crate::Error::InvalidMatrixLayout)?,
         );
         self.appended = true;
-        Ok(at)
+        Ok((at, framing))
     }
     /// Calls `visit` with every published range not yet in place, in the
     /// order they are laid.
