@@ -76,8 +76,10 @@ flowchart TD
 | Keyed storage | `keyed_storage: in_place` | puts and removes records by key | one published generation | [Keyed Storage](#keyed-storage) |
 | Custom layout | `preset: none` | the declared segments | the validated segments | [Custom Physical Layouts](#custom-physical-layouts) |
 
-A format cannot declare both keyed storage and matrix blocks, and the stream
-handles refuse a format that declares keyed storage.
+A format may declare keyed storage and matrix blocks together: they then
+share the matrix's ring and every `sync` publishes both as one generation
+(see [Keyed Storage](#keyed-storage)). The stream handles refuse a format that
+declares keyed storage.
 
 ## File Header
 
@@ -525,6 +527,10 @@ flowchart TD
   snapshot is older gets `SnapshotExpired` and calls `follow()`.
 - **Space.** Freed pages are reused once no reader can still see them. The file
   is never shrunk; rebuild it to reclaim space.
+- **With a matrix.** In a format that also declares matrix blocks, keyed
+  storage publishes through the matrix's ring and only `sync` publishes:
+  rounds do not end on their own, so a step that changes the matrix and keyed
+  records together is seen whole or not at all, by readers and after a crash.
 
 The byte layout is in the
 [keyed storage wire contract](spec.md#keyed-storage-wire-contract).

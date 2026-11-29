@@ -147,7 +147,10 @@ impl VarlitFile {
             return Ok(());
         }
         if self.mode == OpenMode::ReadWrite {
-            self.ensure_tiles_writer()
+            self.ensure_tiles_writer()?;
+            // Keyed storage on the matrix's ring is opened with it: a
+            // writer's keyed reads go through the ring it shares.
+            self.ensure_keyed_writer_on_matrix()
         } else {
             self.tiles_read().map(drop)
         }

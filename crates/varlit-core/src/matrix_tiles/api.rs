@@ -12,6 +12,7 @@
 //!   writes of overlapping ranges never leave overlapping units in the ring.
 
 use super::reader_lock::ReaderLock;
+use super::ring_store::RingStore;
 
 use super::geometry::{BlockGeom, Geometry, TileCoord, after_pages, checked_bitmap, seal_bitmap};
 use super::store::{TileSource, TileStore};
@@ -47,6 +48,10 @@ pub(crate) struct Names {
     per_channel: Vec<(&'static str, u64, u64)>,
     /// `(name, offset, byte_len)`.
     aux: Vec<(&'static str, u64, u64)>,
+    /// Where in the metadata record the keyed storage's metadata offset is,
+    /// for a format that also declares keyed storage (which then shares the
+    /// matrix's ring).
+    pub(crate) keyed: Option<u64>,
 }
 
 /// The two ways a handle holds the engine.
@@ -213,6 +218,7 @@ pub(crate) fn plan(
         singles: Vec::new(),
         per_channel: Vec::new(),
         aux: Vec::new(),
+        keyed: None,
     };
     // A block's extents are its own two dimensions; an open reads the
     // stored ones from the block's region entry.
@@ -281,6 +287,10 @@ pub(crate) fn plan(
     for aux in spec.matrix_aux {
         push_fallible(&mut names.aux, (aux.name, at, aux.byte_len), "matrix plan")?;
         at = after_pages(at, aux.byte_len, EXTRA_PAGE).ok_or(Error::InvalidMatrixLayout)?;
+    }
+    if spec.keyed_storage.is_some() {
+        names.keyed = Some(at);
+        at = after_pages(at, 8, EXTRA_PAGE).ok_or(Error::InvalidMatrixLayout)?;
     }
     geom.extra_len = at - geom.extra_at();
     Ok((geom, names))
@@ -369,6 +379,16 @@ impl TiledMatrix {
                 .saturating_mul(2)
                 .clamp(MIN_DEFAULT_RING_BYTES, DEFAULT_RING_BYTES)
                 .min(payload_limit),
+        };
+        // Keyed storage in the same format publishes through this ring: it
+        // gets at least the ring keyed storage would have had.
+        let ring = match spec.keyed_storage {
+            Some(keyed) => ring.max(
+                keyed
+                    .ring_bytes
+                    .unwrap_or(crate::keyed_heap::DEFAULT_RING_BYTES),
+            ),
+            None => ring,
         };
         if ring > super::wal::MAX_RING_BYTES {
             return Err(Error::LimitExceeded {
@@ -539,6 +559,37 @@ impl TiledMatrix {
 
     pub(crate) fn is_dirty(&self) -> bool {
         matches!(&self.engine, Engine::Writer(writer) if writer.engine.is_dirty())
+    }
+
+    /// The writer's ring, for keyed storage that shares it.
+    pub(crate) fn ring(&self) -> Result<&RingStore> {
+        Ok(&self.writer_ref()?.engine)
+    }
+
+    /// The writer's ring, for keyed storage that shares it.
+    pub(crate) fn ring_mut(&mut self) -> Result<&mut RingStore> {
+        Ok(&mut self.writer()?.engine)
+    }
+
+    /// Runs `op` with the reader's ring reader, for keyed storage that
+    /// shares the ring: both then read one generation.
+    pub(crate) fn with_ring_reader<R>(
+        &self,
+        op: impl FnOnce(&mut super::view::RingReader) -> Result<R>,
+    ) -> Result<R> {
+        match &self.engine {
+            Engine::Reader(reader) => op(&mut reader
+                .lock()
+                .map_err(|_| Error::InvalidMatrixLayout)?
+                .reader),
+            Engine::Writer(_) => Err(Error::InvalidMatrixLayout),
+        }
+    }
+
+    /// Where the keyed storage's metadata offset is kept in the metadata
+    /// record, when the format declares keyed storage.
+    pub(crate) const fn keyed_meta_field(&self) -> Option<u64> {
+        self.names.keyed
     }
 
     // ---- publication ----

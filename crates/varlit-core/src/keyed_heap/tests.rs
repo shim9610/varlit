@@ -1,8 +1,128 @@
 use std::collections::BTreeMap;
 
-use super::heap::{KeyedHeap, Tuning};
+use super::heap::{KeyedHeap as Heap, Tuning};
 use super::{MAX_BUDGET, MIN_BUDGET, PAGE_BYTES, State};
+use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::memory::MemStore;
+use crate::matrix_tiles::store::{TileSource, TileStore};
+use crate::matrix_tiles::view::RingReader;
+
+/// The heap with the ring it owns, called as a keyed-only file calls it.
+struct KeyedHeap {
+    heap: Heap,
+    ring: RingStore,
+}
+
+impl core::ops::Deref for KeyedHeap {
+    type Target = Heap;
+    fn deref(&self) -> &Heap {
+        &self.heap
+    }
+}
+
+impl KeyedHeap {
+    fn create(
+        store: &mut dyn TileStore,
+        ring: u64,
+        ratio: u16,
+        budget: u64,
+        tuning: Tuning,
+    ) -> crate::Result<Self> {
+        let (heap, ring) = Heap::create(store, ring, ratio, budget, tuning)?;
+        Ok(Self { heap, ring })
+    }
+    fn open(store: &mut dyn TileStore, meta: u64, tuning: Tuning) -> crate::Result<Self> {
+        let (heap, ring) = Heap::open(store, meta, tuning)?;
+        Ok(Self { heap, ring })
+    }
+    fn put(
+        &mut self,
+        store: &mut dyn TileStore,
+        block: u32,
+        key: &[u8],
+        value: &[u8],
+    ) -> crate::Result<()> {
+        self.heap.put(store, &mut self.ring, block, key, value)
+    }
+    fn delete(&mut self, store: &mut dyn TileStore, block: u32, key: &[u8]) -> crate::Result<bool> {
+        self.heap.delete(store, &mut self.ring, block, key)
+    }
+    fn publish(&mut self, store: &mut dyn TileStore) -> crate::Result<u64> {
+        self.heap.publish(store, &mut self.ring)
+    }
+    fn find(
+        &self,
+        store: &dyn TileSource,
+        block: u32,
+        key: &[u8],
+    ) -> crate::Result<Option<super::heap::Found>> {
+        self.heap.find(store, &self.ring, block, key)
+    }
+    fn read_payload(
+        &self,
+        store: &dyn TileSource,
+        found: &super::heap::Found,
+        out: &mut [u8],
+    ) -> crate::Result<()> {
+        self.heap.read_payload(store, &self.ring, found, out)
+    }
+    fn seek(
+        &self,
+        store: &dyn TileSource,
+        block: u32,
+        from: Option<(&[u8], bool)>,
+    ) -> crate::Result<Option<super::tree::Cursor>> {
+        self.heap.seek(store, &self.ring, block, from)
+    }
+    fn scan(
+        &self,
+        store: &dyn TileSource,
+        cursor: super::tree::Cursor,
+        visit: &mut super::tree::Visit<'_>,
+    ) -> crate::Result<()> {
+        self.heap.scan(store, &self.ring, cursor, visit)
+    }
+    fn check_consistency(&self, store: &dyn TileSource) -> Result<(), String> {
+        self.heap.check_consistency(store, &self.ring)
+    }
+}
+
+/// A keyed reader with its own ring reader.
+struct KeyedReader {
+    keyed: super::reader::KeyedReader,
+    ring: RingReader,
+}
+
+impl KeyedReader {
+    fn open(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
+        let (keyed, ring) = super::reader::KeyedReader::open(store, meta)?;
+        Ok(Self { keyed, ring })
+    }
+    fn follow(&mut self, store: &dyn TileSource) -> crate::Result<bool> {
+        self.keyed.follow(store, &mut self.ring)
+    }
+    fn get(
+        &mut self,
+        store: &dyn TileSource,
+        block: u32,
+        buf: &mut Vec<u8>,
+        key_at: usize,
+        max: u64,
+        encode: &mut dyn FnMut(&mut Vec<u8>) -> crate::Result<()>,
+    ) -> crate::Result<bool> {
+        self.keyed.get(
+            store,
+            &mut self.ring,
+            super::reader::Lookup {
+                block_id: block,
+                key_at,
+                max_payload: max,
+            },
+            buf,
+            encode,
+        )
+    }
+}
 
 const RING: u64 = 1 << 20;
 const BUDGET: u64 = super::DEFAULT_BUDGET;
@@ -319,11 +439,7 @@ fn a_crash_after_any_write_keeps_a_publication_whole() {
     }
 }
 
-fn read(
-    reader: &mut super::reader::KeyedReader,
-    store: &MemStore,
-    key: &[u8],
-) -> crate::Result<Option<Vec<u8>>> {
+fn read(reader: &mut KeyedReader, store: &MemStore, key: &[u8]) -> crate::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     let found = reader.get(store, 1, &mut out, 0, u64::MAX, &mut |buf| {
         buf.clear();
@@ -339,7 +455,7 @@ fn a_reader_keeps_its_generation_until_it_follows() {
     let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
     heap.put(&mut store, 1, b"k", b"one").unwrap();
     heap.publish(&mut store).unwrap();
-    let mut reader = super::reader::KeyedReader::open(&store, heap.meta).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
     heap.put(&mut store, 1, b"k", b"two, longer").unwrap();
     heap.put(&mut store, 1, b"new", b"x").unwrap();
     assert_eq!(
@@ -376,7 +492,7 @@ fn a_reader_never_sees_pages_taken_again() {
             .unwrap();
     }
     heap.publish(&mut store).unwrap();
-    let mut reader = super::reader::KeyedReader::open(&store, heap.meta).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
     for round in 1..6u64 {
         for key in 0..500u64 {
             heap.put(
@@ -683,4 +799,22 @@ fn rounds_are_charged_the_pages_they_write() {
         get(&heap, &store, 1, &77_777u64.to_be_bytes()),
         Some(value(44, 77_777))
     );
+}
+
+/// Keyed storage opened on a ring its metadata does not name (in a file
+/// with a matrix, another ring than the matrix's) is refused, not read.
+#[test]
+fn keyed_storage_on_another_ring_is_refused() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    heap.put(&mut store, 1, b"k", b"v").unwrap();
+    heap.publish(&mut store).unwrap();
+    let head = store
+        .append_zeroed(crate::matrix_tiles::RecordKind::Meta, &[], 8)
+        .unwrap();
+    let mut other = RingStore::create(&mut store, RING, head).unwrap();
+    assert!(Heap::open_on(&mut store, &mut other, heap.meta, Tuning::DEFAULT).is_err());
+    let mut own =
+        RingStore::open(&mut store, (heap.ring.ring.base, heap.ring.ring.len), head).unwrap();
+    assert!(Heap::open_on(&mut store, &mut own, heap.meta, Tuning::DEFAULT).is_ok());
 }

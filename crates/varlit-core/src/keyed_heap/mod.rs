@@ -63,6 +63,11 @@ pub(crate) const FIRST_BLOCK_PAGES: u64 = 16;
 pub(crate) const NEW_BLOCK_PAGES: u64 = 256;
 pub(crate) const MAX_BLOCK_PAGES: u64 = 4096;
 /// The change budget's bounds and default.
+/// The write-ahead ring of a new file's keyed storage when the format
+/// declares none. The ring is a fixed part of the file; the writer ends a
+/// round before a publication outgrows it, so a small ring costs more
+/// publications during bulk loads, not file space.
+pub(crate) const DEFAULT_RING_BYTES: u64 = 2 << 20;
 pub(crate) const MIN_BUDGET: u64 = 1 << 20;
 pub(crate) const MAX_BUDGET: u64 = 1 << 40;
 pub(crate) const DEFAULT_BUDGET: u64 = 64 << 20;
@@ -86,6 +91,25 @@ pub(crate) struct Fixed {
 }
 
 impl Fixed {
+    /// A fixed part for a new keyed storage, its ring not yet known.
+    pub(crate) fn new(ratio_permille: u16, budget: u64) -> crate::Result<Self> {
+        if !(10..=50).contains(&ratio_permille) {
+            return Err(crate::Error::InvalidFormatSpec(
+                "keyed storage free-space ratio must be 1 to 5 %",
+            ));
+        }
+        if !(MIN_BUDGET..=MAX_BUDGET).contains(&budget) {
+            return Err(crate::Error::InvalidFormatSpec(
+                "keyed storage change budget must be 1 MiB to 1 TiB",
+            ));
+        }
+        Ok(Self {
+            ratio_permille,
+            ring: (0, 0),
+            budget,
+        })
+    }
+
     pub(crate) fn encode(&self) -> [u8; crate::width::small(META_FIXED_LEN)] {
         let mut out = [0u8; crate::width::small(META_FIXED_LEN)];
         out[0..4].copy_from_slice(META_MAGIC);

@@ -247,11 +247,6 @@ impl FormatSpec {
                     "keyed storage keeps one version per key: it cannot keep a keyed_offset_chain",
                 ));
             }
-            if self.has_matrix_blocks() {
-                return Err(Error::InvalidFormatSpec(
-                    "keyed storage and matrix blocks in one format are not supported yet",
-                ));
-            }
         }
         for (index, block) in self.blocks.iter().enumerate() {
             if block.id >= RESERVED_BLOCK_ID_START {

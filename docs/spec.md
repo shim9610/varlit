@@ -276,7 +276,11 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
     commit category in declaration order, `ceil(channels / 8)` bytes rounded
     up to a multiple of 256; channel `c` is bit `c % 8` of byte `c / 8`;
   - then one region per declared aux, `byte_len` rounded up to a multiple of
-    256, in declaration order.
+    256, in declaration order;
+  - then, when the format also declares keyed storage, one 256-byte page
+    whose first 8 bytes are the payload offset of the keyed storage's
+    metadata record (see Keyed Storage With A Matrix), written once at
+    create.
 - Per-channel bitmaps and aux regions are staged in whole 256-byte pages
   counted from the start of the extra area. The extra area has no checksum of
   its own.
@@ -608,8 +612,33 @@ Regions, Publication Indexes and Snapshots And Overlay applies unchanged. All
 integers are little-endian. Its records have block id `0xFFFF_FFF3` and block
 versions 6 and 7 (see the table under Records): the metadata and blocks of
 pages. The schema hash folds `keyed-storage-v1` and the free-space ratio. A
-format cannot declare both keyed storage and matrix blocks, nor keyed storage
-and `keyed_offset_chain`.
+format cannot declare both keyed storage and `keyed_offset_chain`; with
+matrix blocks, see Keyed Storage With A Matrix.
+
+### Keyed Storage With A Matrix
+
+A format that declares keyed storage and matrix blocks has one write-ahead
+ring, the matrix's, and both engines publish through it as one generation.
+
+- The matrix's metadata record is the first record of the log, as for any
+  matrix. Keyed storage's metadata record is appended after the matrix's
+  regions at create; its offset is in the matrix metadata's extra area (see
+  Metadata Record (`VMTA`)), and its ring field names the matrix's ring. An
+  open that finds the two rings different is refused. The overflow region
+  list is the matrix metadata's; keyed storage's overflow head stays `0`.
+- The ring is the matrix's ring size or keyed storage's (its declared size,
+  else 2 MiB), whichever is larger.
+- Only `sync` publishes: a put or remove never ends a round, because a round's
+  publication would publish the matrix's staged changes with it. A `sync`
+  that stages more than the ring holds streams past it into a publication
+  index, as a large matrix publication does. Pages freed during the changes
+  of one `sync` are reused only after it.
+- A reader reads both engines through one ring reader, so a matrix cell and a
+  keyed record always come from the same generation. The checkpoints keyed
+  storage runs after a publication that fills half the ring apply to the
+  matrix's ranges too; a reader they move past gets `SnapshotExpired` and
+  follows.
+- A file whose format declares only one of them is laid out as before.
 
 ### Metadata Record (`VKMT`)
 
@@ -719,8 +748,9 @@ and `keyed_offset_chain`.
   pages all come from there does not read the ring header: its answer is
   its generation's.
 - `sync` publishes the changes staged since the last publication as one
-  generation. A writer that stops without one publishes nothing past the last
-  round it ended: a put or remove that ends a round publishes everything
+  generation (with a matrix in the format, rounds do not end: see Keyed
+  Storage With A Matrix). A writer that stops without one publishes nothing
+  past the last round it ended: a put or remove that ends a round publishes everything
   staged up to and including it, so changes larger than a round reach readers
   (and survive a reopen) in round-sized atomic steps before the `sync`.
 - Pages freed by deleting most keys stay in the file for new keys to take;

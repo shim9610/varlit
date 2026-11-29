@@ -9,6 +9,7 @@ impl KeyedHeap {
     pub(crate) fn check_consistency(
         &self,
         store: &dyn TileSource,
+        ring: &RingStore,
     ) -> std::result::Result<(), String> {
         type Bound = Option<Vec<u8>>;
         let text = |error: Error| format!("{error}");
@@ -17,7 +18,7 @@ impl KeyedHeap {
             (0u64, 0u64, 0u64, 0u64, 0u64);
         let mut page_bytes = vec![0u8; PAGE];
         let full_key = |loc: KeyLoc| -> std::result::Result<Vec<u8>, String> {
-            let mut view = self.view();
+            let mut view = self.view(ring);
             let mut ctx = self.ctx(&mut view, store);
             let mut key = vec![0u8; usize::try_from(loc.len).map_err(|e| e.to_string())?];
             KeySrc::Loc(loc).read(&mut ctx, 0, &mut key).map_err(text)?;
@@ -34,7 +35,8 @@ impl KeyedHeap {
                     return Err(format!("overflow page {page} reached twice"));
                 }
                 let mut header = [0u8; 16];
-                self.read(store, page + 16, &mut header).map_err(text)?;
+                self.read(store, ring, page + 16, &mut header)
+                    .map_err(text)?;
                 if &header[..4] != tree::OVERFLOW_MAGIC {
                     return Err(format!("page {page} is not an overflow page"));
                 }
@@ -58,7 +60,8 @@ impl KeyedHeap {
             if !seen.insert(page) {
                 return Err(format!("tree page {page} reached twice"));
             }
-            self.read(store, page, &mut page_bytes).map_err(text)?;
+            self.read(store, ring, page, &mut page_bytes)
+                .map_err(text)?;
             let kind = node::kind(&page_bytes).map_err(|error| text(error.into()))?;
             let interior = level > 0;
             if (kind == node::Kind::Interior) != interior {
@@ -125,9 +128,9 @@ impl KeyedHeap {
                 return Err("free list longer than counted".into());
             }
             let mut link = [0u8; 16];
-            self.read(store, page, &mut link).map_err(text)?;
+            self.read(store, ring, page, &mut link).map_err(text)?;
             let by = u64::from_le_bytes(link[8..].try_into().expect("eight"));
-            if by > self.ring.published() + 1 {
+            if by > ring.published() + 1 {
                 return Err(format!("free page {page} freed by generation {by}"));
             }
             page = u64::from_le_bytes(link[..8].try_into().expect("eight"));

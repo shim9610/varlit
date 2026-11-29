@@ -616,9 +616,16 @@ impl VarlitFile {
         Ok(())
     }
 
-    /// Publishes this writer's staged matrix or keyed storage changes, if
-    /// any. A format has one or the other.
+    /// Publishes this writer's staged matrix and keyed storage changes, if
+    /// any. A format with both publishes them through one ring, as one
+    /// generation: keyed storage stages its part and publishes the ring.
     fn publish_matrix_generation(&mut self) -> Result<()> {
+        if self.spec.keyed_storage.is_some() && self.spec.has_matrix_blocks() {
+            if self.keyed.get().is_some() {
+                self.publish_keyed()?;
+            }
+            return self.publish_tiles();
+        }
         self.publish_tiles()?;
         self.publish_keyed().map(drop)
     }
@@ -626,11 +633,7 @@ impl VarlitFile {
     /// Whether this writer holds matrix or keyed storage changes not yet
     /// published.
     fn in_place_is_dirty(&self) -> bool {
-        self.matrix_is_dirty()
-            || matches!(
-                self.keyed.get(),
-                Some(keyed_access::KeyedEngine::Writer(heap)) if heap.is_dirty()
-            )
+        self.matrix_is_dirty() || self.keyed_is_dirty()
     }
 
     /// Requests durable persistence of everything written so far.

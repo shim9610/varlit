@@ -523,6 +523,11 @@ once and to readers once it is published:
 A crash before a publication's commit frame leaves readers and the next open
 at the previous publication.
 
+With matrix blocks in the same format, keyed storage and the matrix share one
+ring: `sync` publishes both as one generation, and no put or remove ends a
+round (it would publish the matrix's staged changes). A `sync` larger than the
+ring streams past it into a publication index, still one generation.
+
 ## Append-Log Transaction Markers
 
 Append-log transaction markers follow the same explicit durability principle.

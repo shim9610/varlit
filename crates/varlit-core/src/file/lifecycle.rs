@@ -254,6 +254,8 @@ impl VarlitFile {
             _lock: None,
         };
         file.create_tiles(&dims, creation_nonce)?;
+        // Keyed storage in the same format shares the matrix's ring.
+        file.create_keyed_storage_on_matrix()?;
         file.write_embedded_manifest_if_needed()?;
         file.mark_writer_open()?;
         file.open_published_end()?;
@@ -421,6 +423,11 @@ impl VarlitFile {
         opened.mark_writer_open()?;
         if let Some(from) = pending_mark {
             opened.recover_marked_tail(from)?;
+        }
+        // Keyed storage on the matrix's ring reads through the matrix
+        // writer's ring: both open now.
+        if opened.spec.keyed_storage.is_some() && opened.spec.has_matrix_blocks() {
+            opened.open_tiles_now()?;
         }
         opened.open_published_end()?;
         Ok(opened)

@@ -67,6 +67,13 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   [the design](docs/design/matrix-computed-tile-positions.md). On Windows a
   file is marked sparse before its first region is appended, so NTFS keeps
   the region's unwritten tiles as holes instead of allocating them.
+- Added: a format may declare keyed storage and matrix blocks together.
+  Keyed storage then publishes through the matrix's write-ahead ring, and
+  every `sync` publishes both as one generation: a step that changes matrix
+  cells and keyed records is seen whole or not at all, by readers and after a
+  crash, and a reader reads both at one generation. In such a format no put or
+  remove ends a round on its own; a `sync` larger than the ring streams past
+  it. Formats that declare only one of them are unchanged.
 - Added: each matrix block has extents of its own: a block's
   `dims = [rows, cols]` may name any two of the format's `dims`, and its
   region is sized by them, so a format can hold matrices of different shapes

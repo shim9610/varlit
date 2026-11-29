@@ -11,6 +11,7 @@ impl KeyedHeap {
     pub(super) fn rec_read(
         &self,
         store: &dyn TileSource,
+        ring: &RingStore,
         src: &RecSrc<'_>,
         at: u64,
         buf: &mut [u8],
@@ -21,7 +22,7 @@ impl KeyedHeap {
                 let mut done = 0usize;
                 if at < key_len {
                     let n = crate::width::bounded(key_len - at, buf.len());
-                    let mut view = self.view();
+                    let mut view = self.view(ring);
                     let mut ctx = self.ctx(&mut view, store);
                     KeySrc::Parts(key).read(&mut ctx, at, &mut buf[..n])?;
                     done = n;
@@ -34,7 +35,7 @@ impl KeyedHeap {
                 Ok(())
             }
             RecSrc::Key(key) => {
-                let mut view = self.view();
+                let mut view = self.view(ring);
                 let mut ctx = self.ctx(&mut view, store);
                 key.read(&mut ctx, at, buf)
             }
@@ -46,17 +47,18 @@ impl KeyedHeap {
     pub(super) fn write_chain(
         &mut self,
         store: &mut dyn TileStore,
+        ring: &mut RingStore,
         src: &RecSrc<'_>,
         from: u64,
         to: u64,
     ) -> Result<u64> {
-        let (head, mut in_place) = self.alloc_page_placed(store, Use::Overflow)?;
+        let (head, mut in_place) = self.alloc_page_placed(store, ring, Use::Overflow)?;
         let mut page_at = head;
         let mut at = from;
         loop {
             let n = (to - at).min(tree::OVERFLOW_DATA);
             let (next, next_in_place) = if at + n < to {
-                self.alloc_page_placed(store, Use::Overflow)?
+                self.alloc_page_placed(store, ring, Use::Overflow)?
             } else {
                 (NO_PAGE, false)
             };
@@ -68,6 +70,7 @@ impl KeyedHeap {
             let bytes = crate::width::index(n)?;
             self.rec_read(
                 &*store,
+                ring,
                 src,
                 at,
                 &mut page[tree::OVERFLOW_AT..tree::OVERFLOW_AT + bytes],
@@ -77,12 +80,8 @@ impl KeyedHeap {
             // past its link: its bytes past the link go straight to the
             // file. The link, which the published free list may still
             // follow, is left as it is.
-            if !(in_place
-                && self
-                    .ring
-                    .write_unreferenced(store, page_at + 16, &page[16..])?)
-            {
-                self.ring.stage(store, page_at, &page)?;
+            if !(in_place && ring.write_unreferenced(store, page_at + 16, &page[16..])?) {
+                ring.stage(store, page_at, &page)?;
             }
             self.round_bytes += PAGE_BYTES;
             at += n;
@@ -95,17 +94,22 @@ impl KeyedHeap {
     }
 
     /// Frees every page of the overflow chain from `head`.
-    pub(super) fn free_chain(&mut self, store: &mut dyn TileStore, head: u64) -> Result<()> {
+    pub(super) fn free_chain(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        head: u64,
+    ) -> Result<()> {
         let mut page = head;
         // The chain is as long as its record: bounded.
         while page != NO_PAGE {
             let mut header = [0u8; 16];
-            self.read(store, page + 16, &mut header)?;
+            self.read(store, ring, page + 16, &mut header)?;
             if &header[..4] != tree::OVERFLOW_MAGIC {
                 return Err(corrupt("keyed overflow page"));
             }
             let next = u64::from_le_bytes(header[8..16].try_into().expect("eight"));
-            self.free_page(store, page, Use::Overflow)?;
+            self.free_page(store, ring, page, Use::Overflow)?;
             page = next;
         }
         Ok(())
@@ -116,8 +120,13 @@ impl KeyedHeap {
     /// A page for the tree or an overflow chain: the free list's oldest once
     /// the mark has reached the generation that freed it, else one carved
     /// from the last block, else from a new block.
-    pub(super) fn alloc_page(&mut self, store: &mut dyn TileStore, use_: Use) -> Result<u64> {
-        Ok(self.alloc_page_placed(store, use_)?.0)
+    pub(super) fn alloc_page(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        use_: Use,
+    ) -> Result<u64> {
+        Ok(self.alloc_page_placed(store, ring, use_)?.0)
     }
 
     /// [`Self::alloc_page`], and whether the page's bytes past its link may
@@ -126,11 +135,12 @@ impl KeyedHeap {
     pub(super) fn alloc_page_placed(
         &mut self,
         store: &mut dyn TileStore,
+        ring: &mut RingStore,
         use_: Use,
     ) -> Result<(u64, bool)> {
-        let (page, in_place) = match self.take_free(store)? {
-            Some((page, freed_by)) => (page, freed_by <= self.ring.checkpointed()),
-            None => (self.carve(store)?, true),
+        let (page, in_place) = match self.take_free(store, ring)? {
+            Some((page, freed_by)) => (page, freed_by <= ring.checkpointed()),
+            None => (self.carve(store, ring)?, true),
         };
         match use_ {
             Use::Leaf => self.state.leaves += 1,
@@ -140,20 +150,24 @@ impl KeyedHeap {
         Ok((page, in_place))
     }
 
-    pub(super) fn take_free(&mut self, store: &mut dyn TileStore) -> Result<Option<(u64, u64)>> {
+    pub(super) fn take_free(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+    ) -> Result<Option<(u64, u64)>> {
         let head = self.state.free_head;
         if head == NO_PAGE {
             return Ok(None);
         }
         let mut link = [0u8; 16];
-        self.read(store, head, &mut link)?;
+        self.read(store, ring, head, &mut link)?;
         let next = u64::from_le_bytes(link[..8].try_into().expect("eight"));
         let freed_by = u64::from_le_bytes(link[8..].try_into().expect("eight"));
-        if freed_by > self.ring.mark() {
+        if freed_by > ring.mark() {
             // Waiting for the mark: raise it when the free pages are worth
             // more than the patience and their generation is published.
-            if freed_by <= self.ring.published() && self.state.free * PAGE_BYTES > self.patience() {
-                self.raise(store)?;
+            if freed_by <= ring.published() && self.state.free * PAGE_BYTES > self.patience() {
+                self.raise(store, ring)?;
             } else {
                 return Ok(None);
             }
@@ -168,16 +182,14 @@ impl KeyedHeap {
     }
 
     /// A page carved from the last block, or from a new one.
-    pub(super) fn carve(&mut self, store: &mut dyn TileStore) -> Result<u64> {
+    pub(super) fn carve(&mut self, store: &mut dyn TileStore, ring: &mut RingStore) -> Result<u64> {
         if self.state.block_used == self.state.block_pages {
             let pages = if self.state.block_pages == 0 {
                 FIRST_BLOCK_PAGES
             } else {
                 (self.state.block_pages * 2).min(NEW_BLOCK_PAGES)
             };
-            let at = self
-                .ring
-                .place_record(store, RecordKind::Heap, &[], pages * PAGE_BYTES)?;
+            let at = ring.place_record(store, RecordKind::Heap, &[], pages * PAGE_BYTES)?;
             self.state.block_at = at;
             self.state.block_pages = pages;
             self.state.block_used = 0;
@@ -196,6 +208,7 @@ impl KeyedHeap {
     pub(super) fn free_page(
         &mut self,
         store: &mut dyn TileStore,
+        ring: &mut RingStore,
         page: u64,
         use_: Use,
     ) -> Result<()> {
@@ -205,10 +218,10 @@ impl KeyedHeap {
             Use::Interior => self.state.interiors -= 1,
             Use::Overflow => self.state.overflow -= 1,
         }
-        let freeing = self.ring.published() + 1;
+        let freeing = ring.published() + 1;
         let mut link = [0u8; 16];
         link[8..].copy_from_slice(&freeing.to_le_bytes());
-        self.ring.stage(store, page, &link)?;
+        ring.stage(store, page, &link)?;
         self.round_bytes += 32;
         let tail = self.state.free_tail;
         if tail == NO_PAGE {
@@ -219,7 +232,7 @@ impl KeyedHeap {
             let mut old = [0u8; 16];
             old[..8].copy_from_slice(&page.to_le_bytes());
             old[8..].copy_from_slice(&freeing.to_le_bytes());
-            self.ring.stage(store, tail, &old)?;
+            ring.stage(store, tail, &old)?;
         }
         self.state.free_tail = page;
         self.state.free += 1;
@@ -231,6 +244,7 @@ impl KeyedHeap {
     pub(super) fn new_node(
         &mut self,
         store: &mut dyn TileStore,
+        ring: &mut RingStore,
         kind: node::Kind,
         keep: &[usize],
     ) -> Result<(u64, usize)> {
@@ -238,8 +252,8 @@ impl KeyedHeap {
             node::Kind::Leaf => Use::Leaf,
             node::Kind::Interior => Use::Interior,
         };
-        let at = self.alloc_page(store, use_)?;
-        let slot = self.nodes.create(&mut self.ring, store, at, keep)?;
+        let at = self.alloc_page(store, ring, use_)?;
+        let slot = self.nodes.create(ring, store, at, keep)?;
         node::init(self.nodes.page_mut(slot), kind);
         Ok((at, slot))
     }
@@ -247,6 +261,7 @@ impl KeyedHeap {
     pub(super) fn free_node(
         &mut self,
         store: &mut dyn TileStore,
+        ring: &mut RingStore,
         at: u64,
         kind: node::Kind,
     ) -> Result<()> {
@@ -254,6 +269,6 @@ impl KeyedHeap {
             node::Kind::Leaf => Use::Leaf,
             node::Kind::Interior => Use::Interior,
         };
-        self.free_page(store, at, use_)
+        self.free_page(store, ring, at, use_)
     }
 }
