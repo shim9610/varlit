@@ -3101,8 +3101,7 @@ pub(super) fn matrix_writer_methods(
                     key: #key_ty,
                     value: &#ty,
                 ) -> ::varlit::__core::Result<()> {
-                    self.inner.write_matrix_cell::<#ty>(key.into(), value)?;
-                    self.inner.commit_matrix_cell::<#ty>(key.into())
+                    self.inner.put_matrix_cell::<#ty>(key.into(), value)
                 }
 
                 pub fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()> {
@@ -3163,8 +3162,7 @@ pub(super) fn matrix_writer_methods(
                     key: #key_ty,
                     value: &#ty,
                 ) -> ::varlit::__core::Result<()> {
-                    self.inner.write_matrix_cell::<#ty>(key.into(), value)?;
-                    self.inner.commit_matrix_cell::<#ty>(key.into())
+                    self.inner.put_matrix_cell::<#ty>(key.into(), value)
                 }
 
                 fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()> {

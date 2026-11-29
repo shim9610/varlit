@@ -61,6 +61,25 @@ impl VarlitFile {
         result
     }
 
+    /// Writes `key`'s cell and commits it in one step: the same result as
+    /// [`Self::write_matrix_cell`] then [`Self::commit_matrix_cell`], with
+    /// one tile lookup and no read-back. Updating a cell that is already
+    /// committed stages only its slot. Durable at the next `sync`.
+    pub fn put_matrix_cell<T: VarlitMatrixBlock>(
+        &mut self,
+        key: MatrixKey,
+        value: &T,
+    ) -> Result<()> {
+        crate::matrix::ensure_matrix_block::<T>(self.spec)?;
+        self.check_write()?;
+        let mut encoded = std::mem::take(&mut self.record_buffer);
+        let result = self.encode_matrix_slot(value, &mut encoded).and_then(|()| {
+            self.matrix_mutation(|tiles, store| tiles.put_cell(store, T::ID, key, &encoded))
+        });
+        self.record_buffer = encoded;
+        result
+    }
+
     pub fn write_matrix_cell_payload<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,

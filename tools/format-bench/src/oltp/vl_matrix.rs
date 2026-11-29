@@ -3,7 +3,7 @@
 //! is `COLS` cells wide so the default tile (32 x 32 cells of 48 bytes)
 //! fills; account `id` is row `id / COLS`, column `id % COLS`, and runs
 //! cross rows in that order. A transaction reads each touched account,
-//! writes its cell back and `sync()`s. The branch index is CSR in two more
+//! puts its cell back (write and commit in one step) and `sync()`s. The branch index is CSR in two more
 //! matrix blocks (ids and offsets, 1024 per cell).
 //! app-built: CSR branch index in matrix cells (csr.rs)
 use super::*;
@@ -112,8 +112,7 @@ impl Oltp for W {
                 ids.ids[ni] = id;
                 ni += 1;
                 if ni == IDS {
-                    f.write_matrix_cell(k(cell_i), &ids)?;
-                    f.commit_matrix_cell::<BrIds>(k(cell_i))?;
+                    f.put_matrix_cell(k(cell_i), &ids)?;
                     cell_i += 1;
                     ni = 0;
                 }
@@ -122,20 +121,17 @@ impl Oltp for W {
             offs.off[no] = pos;
             no += 1;
             if no == IDS {
-                f.write_matrix_cell(k(cell_o), &offs)?;
-                f.commit_matrix_cell::<BrOffs>(k(cell_o))?;
+                f.put_matrix_cell(k(cell_o), &offs)?;
                 cell_o += 1;
                 no = 0;
             }
             Ok(())
         })?;
         if ni > 0 {
-            f.write_matrix_cell(k(cell_i), &ids)?;
-            f.commit_matrix_cell::<BrIds>(k(cell_i))?;
+            f.put_matrix_cell(k(cell_i), &ids)?;
         }
         if no > 0 {
-            f.write_matrix_cell(k(cell_o), &offs)?;
-            f.commit_matrix_cell::<BrOffs>(k(cell_o))?;
+            f.put_matrix_cell(k(cell_o), &offs)?;
         }
         self.f.sync()?;
         Ok(())
@@ -144,8 +140,9 @@ impl Oltp for W {
         for &(id, d) in deltas {
             self.f.read_matrix_cell(k(id), &mut self.a)?;
             self.a.balance += d;
-            self.f.write_matrix_cell(k(id), &self.a)?;
-            self.f.commit_matrix_cell::<Acct>(k(id))?;
+            // Write and commit in one step: the cell is already committed,
+            // so only its slot is staged.
+            self.f.put_matrix_cell(k(id), &self.a)?;
         }
         self.f.sync()?;
         Ok(())

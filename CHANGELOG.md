@@ -48,8 +48,12 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   syncs and releases the writer, reporting every failure. A debug build warns
   on stderr when a writer is dropped with records appended since its last
   sync.
-- Added: generated `put_<cell>(key, &value)` writes and commits a matrix cell
-  in one call.
+- Added: `put_matrix_cell` on `VarlitFile` and `VarlitWriter`, and the
+  generated `put_<cell>(key, &value)` built on it, write and commit a matrix
+  cell in one step: one tile lookup, no read-back, and an update of a cell
+  that is already committed stages only its slot. `write_matrix_cell` then
+  `commit_matrix_cell` cleared and set the commit bit, staging the bitmap
+  twice and finding the tile three times.
 - Added: `From<BatchAppendError> for Error`, so `?` carries a batch failure.
 - Fixed: dropping a poisoned writer, or one unwound in the middle of a
   mutation, no longer marks the file cleanly closed or publishes its tail;

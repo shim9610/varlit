@@ -1116,3 +1116,53 @@ fn a_sync_larger_than_the_ring_publishes_whole_and_reuses_its_overflow() -> varl
     assert!(out.bytes.iter().all(|b| *b == 6));
     Ok(())
 }
+
+/// `put_matrix_cell` is `write_matrix_cell` then `commit_matrix_cell`: two
+/// files written each way read back the same cells, statuses included, for a
+/// new cell, an update of a committed one and one cleared before.
+#[test]
+fn put_is_write_then_commit() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let keys = [
+        MatrixKey::new(0, 0),
+        MatrixKey::new(5, 9),
+        MatrixKey::new(31, 63),
+    ];
+    let mut files = Vec::new();
+    for (name, one_step) in [("split", false), ("put", true)] {
+        let path = dir.path().join(name);
+        let mut writer = spec().create_writer_with_dims(&path, dims(32, 64))?;
+        let store = |writer: &mut varlit::VarlitWriter, key, value| {
+            if one_step {
+                writer.put_matrix_cell(key, &Cell { value })
+            } else {
+                put(writer, key, value)
+            }
+        };
+        for (i, key) in keys.iter().enumerate() {
+            store(&mut writer, *key, i as u64)?;
+        }
+        writer.sync()?;
+        // Updates of committed cells, and a cleared cell written again.
+        store(&mut writer, keys[0], 100)?;
+        writer.clear_matrix_cell::<Cell>(keys[1])?;
+        writer.sync()?;
+        store(&mut writer, keys[1], 101)?;
+        writer.sync()?;
+        drop(writer);
+        files.push(path);
+    }
+    let split = varlit::VarlitReader::open(spec(), &files[0])?;
+    let one = varlit::VarlitReader::open(spec(), &files[1])?;
+    for key in keys {
+        assert_eq!(value(&split, key)?, value(&one, key)?, "{key:?}");
+        assert_eq!(
+            split.matrix_cell_status::<Cell>(key)?,
+            one.matrix_cell_status::<Cell>(key)?,
+            "{key:?}"
+        );
+    }
+    assert_eq!(value(&one, keys[0])?, 100);
+    assert_eq!(value(&one, keys[1])?, 101);
+    Ok(())
+}

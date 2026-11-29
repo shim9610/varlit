@@ -39,6 +39,47 @@ impl TiledMatrix {
         })
     }
 
+    /// Writes `key`'s cell and commits it: [`Self::write_cell`] then
+    /// [`Self::commit_cell`] in one step.
+    ///
+    /// The tile is found once, the slot is staged once, and nothing is read
+    /// back: the value is the one just encoded, so the checksum the commit
+    /// would verify is the one computed here. The commit bitmap is read once
+    /// and staged only when the bit changes, so updating a committed cell
+    /// stages its slot and nothing else.
+    pub(crate) fn put_cell(
+        &mut self,
+        store: &mut dyn TileStore,
+        block_id: u32,
+        key: MatrixKey,
+        payload: &[u8],
+    ) -> Result<()> {
+        self.geom.check_key(key)?;
+        let block = self.block_index(block_id)?;
+        let geom = self.geom.blocks[block];
+        if payload.len() as u64 != geom.stride {
+            return Err(Error::MatrixSizeMismatch {
+                expected: geom.stride,
+                actual: payload.len() as u64,
+            });
+        }
+        let (coord, slot) = geom.locate(key);
+        let tile = self
+            .writer()?
+            .tile(store, block, coord, true)?
+            .ok_or(Error::InvalidMatrixLayout)?;
+        self.with_scratch(|this, scratch| {
+            let bytes = sized(&mut scratch.slot, geom.slot_len())?;
+            bytes[..payload.len()].copy_from_slice(payload);
+            let crc = crc32fast::hash(payload);
+            bytes[payload.len()..].copy_from_slice(&crc.to_le_bytes());
+            this.writer()?
+                .engine
+                .stage(store, tile + geom.slot_at(slot), bytes)?;
+            this.set_bit(store, geom, tile, slot, true, &mut scratch.bitmap)
+        })
+    }
+
     /// Writes and commits a run of cells: `payloads` holds consecutive
     /// cells' payloads in storage order (row after row of the keyspace) from
     /// `start`. Equivalent to [`Self::write_cell`] then [`Self::commit_cell`]
