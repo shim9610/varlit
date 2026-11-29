@@ -561,11 +561,18 @@ impl RegionAccess for WriterAccess<'_> {
     }
 }
 
+/// Tiles a reader pass looked up through the directory and caches once
+/// the pass settles; lookups past these are not cached.
+const PENDING_TILES: usize = 8;
+
 struct ReaderAccess<'a> {
     reader: &'a mut TileReader,
     source: &'a dyn TileSource,
     block: usize,
     oldest: u64,
+    /// Directory lookups of this pass, cached only after it settles.
+    pending: [(TileCoord, u64); PENDING_TILES],
+    pending_len: usize,
 }
 
 impl RegionAccess for ReaderAccess<'_> {
@@ -573,7 +580,17 @@ impl RegionAccess for ReaderAccess<'_> {
         if let Some(found) = self.reader.cached_tile(self.block, coord)? {
             return Ok(Some(found));
         }
-        self.reader.tile(self.source, self.block, coord)
+        // Read like the cells, validated once when the pass settles.
+        let found = self
+            .reader
+            .tile_unsettled(self.source, self.block, coord, &mut self.oldest)?;
+        if let Some(offset) = found
+            && self.pending_len < PENDING_TILES
+        {
+            self.pending[self.pending_len] = (coord, offset);
+            self.pending_len += 1;
+        }
+        Ok(found)
     }
     fn read(&mut self, at: u64, buf: &mut [u8]) -> Result<()> {
         let laid = self.reader.reader.read_unsettled(self.source, at, buf)?;

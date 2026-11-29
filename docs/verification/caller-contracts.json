@@ -2515,7 +2515,17 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::remember(_1: &mut TileReader, _2: usize, _3: TileCoord, _4: u64) -> std::result::Result<(), error::Error> [body:4ca0c818e05036f5]",
+            "target": "TileCoord::morton",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::tile(_1: &mut TileReader, _2: &dyn store::TileSource, _3: usize, _4: TileCoord) -> std::result::Result<Option<u64>, error::Error> [body:ae76bf65576ebbaa]",
+            "target": "TileCoord::morton",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::tile_unsettled(_1: &mut TileReader, _2: &dyn store::TileSource, _3: usize, _4: TileCoord, _5: &mut u64) -> std::result::Result<Option<u64>, error::Error> [body:3273c55225c65182]",
             "target": "TileCoord::morton",
             "result": "model/caller-specific"
           },
@@ -2562,7 +2572,17 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::remember(_1: &mut TileReader, _2: usize, _3: TileCoord, _4: u64) -> std::result::Result<(), error::Error> [body:4ca0c818e05036f5]",
+            "target": "TileCoord::morton",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::tile(_1: &mut TileReader, _2: &dyn store::TileSource, _3: usize, _4: TileCoord) -> std::result::Result<Option<u64>, error::Error> [body:c5eaf5495680f964]",
+            "target": "TileCoord::morton",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::tile_unsettled(_1: &mut TileReader, _2: &dyn store::TileSource, _3: usize, _4: TileCoord, _5: &mut u64) -> std::result::Result<Option<u64>, error::Error> [body:335d037956ba4e77]",
             "target": "TileCoord::morton",
             "result": "model/caller-specific"
           },

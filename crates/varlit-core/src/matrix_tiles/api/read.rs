@@ -317,12 +317,18 @@ impl TiledMatrix {
                         source,
                         block,
                         oldest: u64::MAX,
+                        pending: [(TileCoord { row: 0, col: 0 }, 0); PENDING_TILES],
+                        pending_len: 0,
                     };
                     let result = pass(&mut access);
-                    let oldest = access.oldest;
+                    let (oldest, pending, pending_len) =
+                        (access.oldest, access.pending, access.pending_len);
                     // Settle even after an error: a damaged-looking cell read
                     // while the ring moved is read again, not reported.
                     if reader.reader.settle(source, oldest)? {
+                        for (coord, offset) in &pending[..pending_len] {
+                            reader.remember(block, *coord, *offset)?;
+                        }
                         return result;
                     }
                 }

@@ -54,6 +54,11 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   that is already committed stages only its slot. `write_matrix_cell` then
   `commit_matrix_cell` cleared and set the commit bit, staging the bitmap
   twice and finding the tile three times.
+- Changed: a matrix reader's cell lookup reads the tile directory without
+  validating each level and validates its snapshot once for the call, as
+  batch reads already did; a tile it finds is cached only once that
+  validation passes. A lookup that walked the directory read the ring header
+  once per directory level and once more at the end.
 - Added: `From<BatchAppendError> for Error`, so `?` carries a batch failure.
 - Fixed: dropping a poisoned writer, or one unwound in the middle of a
   mutation, no longer marks the file cleanly closed or publishes its tail;

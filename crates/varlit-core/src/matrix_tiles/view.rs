@@ -709,6 +709,36 @@ impl TileReader {
         Ok(found)
     }
 
+    /// The payload offset of `block`'s tile `coord`, read without
+    /// validating: the caller settles the pass ([`RingReader::settle`]) with
+    /// `oldest`, lowered here to the oldest generation the walk laid, and
+    /// only then [`Self::remember`]s what it found. Nothing is cached here,
+    /// so a walk the ring moved under never leaves a wrong offset behind.
+    pub(crate) fn tile_unsettled(
+        &mut self,
+        source: &dyn TileSource,
+        block: usize,
+        coord: TileCoord,
+        oldest: &mut u64,
+    ) -> Result<Option<u64>> {
+        if let Some(found) = self.tiles.get(block, coord.morton()?) {
+            return Ok(Some(found));
+        }
+        let root_at = self.meta + self.geom.root_at(block);
+        find_tile(root_at, coord, &mut |at, buf| {
+            let laid = self.reader.read_unsettled(source, at, buf)?;
+            *oldest = (*oldest).min(laid);
+            Ok(())
+        })
+    }
+
+    /// Caches a tile found by [`Self::tile_unsettled`] once its pass has
+    /// settled.
+    pub(crate) fn remember(&mut self, block: usize, coord: TileCoord, offset: u64) -> Result<()> {
+        self.tiles.insert(block, coord.morton()?, offset);
+        Ok(())
+    }
+
     /// Calls `visit` with every allocated tile of `block`.
     pub(crate) fn for_each_tile(
         &mut self,
