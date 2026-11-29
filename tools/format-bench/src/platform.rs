@@ -474,6 +474,10 @@ pub fn caveats() -> serde_json::Value {
 /// for, whatever the page cache then did. Zeros where Linux's counters are
 /// missing.
 pub fn io_calls() -> [u64; 3] {
+    // A marker a syscall trace can split phases on.
+    if std::env::var_os("FB_PHASE_MARK").is_some() {
+        let _ = std::fs::metadata("/fb-phase-mark");
+    }
     let mut out = [0u64; 3];
     #[cfg(target_os = "linux")]
     {
