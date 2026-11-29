@@ -61,8 +61,8 @@ fn put(writer: &mut varlit::VarlitWriter, key: MatrixKey, value: u64) -> varlit:
 }
 
 /// Overwriting cells in place never grows the file: the write-ahead ring is
-/// a fixed size and every cell keeps its place. Only a tile written for the
-/// first time adds bytes.
+/// a fixed size and every cell keeps its place. Neither does a tile written
+/// for the first time: its place was laid out when the matrix was created.
 #[test]
 fn overwrites_keep_the_file_size_and_new_tiles_add_one_tile() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -85,13 +85,15 @@ fn overwrites_keep_the_file_size_and_new_tiles_add_one_tile() -> varlit::Result<
         len,
         "overwrites grew the file"
     );
-    // A cell in a tile nothing has touched allocates that tile, and only it.
+    // A cell in a tile nothing has touched fills that tile's place in the
+    // region laid out at create: the file does not grow.
     put(&mut writer, MatrixKey::new(40, 40), 1)?;
     writer.sync()?;
-    let grown = std::fs::metadata(&path)?.len() - len;
-    // 32 cells of 8 bytes plus checksums, the tile header and bitmap, its
-    // record framing, and a directory page.
-    assert!(grown < 8 * 1024, "one new tile grew the file by {grown}");
+    assert_eq!(
+        std::fs::metadata(&path)?.len(),
+        len,
+        "a new tile grew the file"
+    );
     let reader = spec().open_reader(&path)?;
     assert_eq!(value(&reader, MatrixKey::new(0, 0))?, 299);
     assert_eq!(value(&reader, MatrixKey::new(40, 40))?, 1);
@@ -121,8 +123,15 @@ fn a_growing_matrix_writes_far_past_its_extent() -> varlit::Result<()> {
         reader.matrix_cell_status::<Cell>(MatrixKey::new(999_999, 999))?,
         MatrixCellStatus::NotCommitted
     );
-    // Three tiles were written; the file holds three tiles, not a million rows.
-    assert!(std::fs::metadata(&path)?.len() < 1 << 20);
+    // Three tiles were written. The chunk that reached row 1,000,000 spans
+    // half a million rows, but as a hole: on disk the file holds the tiles
+    // written, the region records' frames and the anchors inside them.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let on_disk = std::fs::metadata(&path)?.blocks() * 512;
+        assert!(on_disk < 16 << 20, "{on_disk} bytes on disk");
+    }
     Ok(())
 }
 
@@ -215,17 +224,30 @@ fn damage_in_place_is_reported_and_a_category_clear_recovers() -> varlit::Result
     let path = dir.path().join("damage");
     let marker = 0x5eed_5eed_5eed_5eedu64;
     {
-        let mut writer = spec().create_writer_with_dims(&path, dims(8, 8))?;
+        // The smallest ring, cycled through another tile until the first
+        // tile's frames are checkpointed and overwritten: its bytes are then
+        // only in place.
+        let small = spec().with_matrix_ring_bytes(69_632);
+        let mut writer = small.create_writer_with_dims(&path, dims(128, 8))?;
         put(&mut writer, MatrixKey::new(0, 0), marker)?;
         put(&mut writer, MatrixKey::new(0, 1), 7)?;
         writer.sync()?;
+        for round in 0..600 {
+            put(&mut writer, MatrixKey::new(100, 0), round)?;
+            writer.sync()?;
+        }
     }
     let mut bytes = Vec::new();
     std::fs::File::open(&path)?.read_to_end(&mut bytes)?;
+    let copies = bytes
+        .windows(8)
+        .filter(|window| *window == marker.to_le_bytes())
+        .count();
+    assert_eq!(copies, 1, "the marker is in its tile and nowhere else");
     let at = bytes
         .windows(8)
         .position(|window| window == marker.to_le_bytes())
-        .expect("the cell is in place: a fresh tile is written directly");
+        .expect("the cell is in place");
     let flip = |offset: usize| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .read(true)
@@ -264,7 +286,8 @@ fn damage_in_place_is_reported_and_a_category_clear_recovers() -> varlit::Result
     // per-cell checksums then commits every cell whose bytes are intact.
     let mut writer = spec().open_writer(&path)?;
     writer.clear_matrix_category("data")?;
-    assert_eq!(writer.rebuild_matrix_commit_from_crc::<Cell>()?, 2);
+    // The two intact cells of the damaged tile, and the other tile's one.
+    assert_eq!(writer.rebuild_matrix_commit_from_crc::<Cell>()?, 3);
     writer.sync()?;
     drop(writer);
     let reader = spec().open_reader(&path)?;
@@ -976,13 +999,14 @@ fn a_killed_writer_leaves_whole_publications() -> varlit::Result<()> {
     Ok(())
 }
 
-/// A directory entry rewritten to an offset no file has is refused when the
-/// tile is looked up; it is not added to. (Found by the `matrix_arbitrary`
-/// fuzz target as an overflow in the read path.)
+/// A region entry rewritten to describe no region is refused when the
+/// matrix is opened, and a chunk-0 offset no tile can be at is refused when a
+/// tile is looked up; neither is added to. (The `matrix_arbitrary` fuzz
+/// target found an overflow in the read path of the earlier layout.)
 #[test]
-fn a_tile_offset_that_is_not_a_file_offset_is_refused() -> varlit::Result<()> {
+fn a_region_entry_that_cannot_be_a_region_is_refused() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("hostile-directory");
+    let path = dir.path().join("hostile-region");
     let key = MatrixKey::new(1, 2);
     {
         let mut writer = spec().create_writer_with_dims(&path, dims(16, 16))?;
@@ -990,21 +1014,29 @@ fn a_tile_offset_that_is_not_a_file_offset_is_refused() -> varlit::Result<()> {
         writer.sync()?;
     }
     assert_eq!(value(&spec().open_reader(&path)?, key)?, 7);
-
-    // The one tile's payload starts at its magic, and its directory entry is
-    // the only place in the file holding that offset.
-    let mut bytes = std::fs::read(&path)?;
-    let tile = bytes
+    let original = std::fs::read(&path)?;
+    // The metadata record's payload starts at its magic; block 0's region
+    // entry (tiles per record, stride, chunk 0 offset) follows its 80 fixed
+    // bytes and the 288-byte fresh-tile area.
+    let meta = original
         .windows(4)
-        .position(|window| window == b"VTIL")
-        .expect("the tile record") as u64;
-    let entries: Vec<usize> = (0..bytes.len() - 8)
-        .filter(|at| bytes[*at..*at + 8] == tile.to_le_bytes())
-        .collect();
-    assert_eq!(entries.len(), 1, "the tile's directory entry: {entries:?}");
-    bytes[entries[0]..entries[0] + 8].copy_from_slice(&(u64::MAX - 8).to_le_bytes());
-    std::fs::write(&path, &bytes)?;
-
+        .position(|window| window == b"VMTA")
+        .expect("the metadata record");
+    let entry = meta + 80 + 288;
+    let hostile = |field: usize, raw: u64| -> varlit::Result<()> {
+        let mut bytes = original.clone();
+        bytes[entry + field..entry + field + 8].copy_from_slice(&raw.to_le_bytes());
+        std::fs::write(&path, &bytes)?;
+        Ok(())
+    };
+    for (field, raw) in [(0, 0), (16, 0)] {
+        hostile(field, raw)?;
+        assert!(matches!(
+            spec().open_reader(&path),
+            Err(Error::InvalidMatrixLayout)
+        ));
+    }
+    hostile(16, u64::MAX - 8)?;
     let reader = spec().open_reader(&path)?;
     let mut out = Cell::empty();
     assert!(matches!(
@@ -1164,5 +1196,123 @@ fn put_is_write_then_commit() -> varlit::Result<()> {
     }
     assert_eq!(value(&one, keys[0])?, 100);
     assert_eq!(value(&one, keys[1])?, 101);
+    Ok(())
+}
+
+/// Tiles a session wrote in place and never published (it died before its
+/// sync) are not there for the next session, which publishes the same
+/// generation number, nor for that session's readers; a write into one
+/// starts it anew, and a rebuild from the slots' checksums brings none of
+/// its old cells back.
+#[test]
+fn tiles_a_crashed_session_wrote_in_place_never_appear() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("crashed-fresh");
+    let status = |reader: &dyn Fn(MatrixKey) -> varlit::Result<MatrixCellStatus>,
+                  key: MatrixKey| reader(key);
+    {
+        let mut writer = spec().create_writer_with_dims(&path, dims(256, 256))?;
+        put(&mut writer, MatrixKey::new(0, 0), 1)?;
+        writer.sync()?;
+        // Two new tiles, written in place for the next generation: dropped
+        // without a sync, as a crash before the commit would leave them.
+        put(&mut writer, MatrixKey::new(200, 0), 2)?;
+        put(&mut writer, MatrixKey::new(200, 200), 3)?;
+        drop(writer);
+    }
+    {
+        let reader = spec().open_reader(&path)?;
+        let read = |key| reader.matrix_cell_status::<Cell>(key);
+        assert_eq!(value(&reader, MatrixKey::new(0, 0))?, 1);
+        for key in [MatrixKey::new(200, 0), MatrixKey::new(200, 200)] {
+            assert_eq!(status(&read, key)?, MatrixCellStatus::NotCommitted);
+        }
+    }
+    {
+        // The next session publishes the same generation number.
+        let mut writer = spec().open_writer(&path)?;
+        assert_eq!(
+            writer.matrix_cell_status::<Cell>(MatrixKey::new(200, 0))?,
+            MatrixCellStatus::NotCommitted
+        );
+        put(&mut writer, MatrixKey::new(200, 201), 4)?;
+        writer.sync()?;
+    }
+    let check = || -> varlit::Result<()> {
+        let reader = spec().open_reader(&path)?;
+        let read = |key| reader.matrix_cell_status::<Cell>(key);
+        assert_eq!(value(&reader, MatrixKey::new(0, 0))?, 1);
+        assert_eq!(value(&reader, MatrixKey::new(200, 201))?, 4);
+        for key in [MatrixKey::new(200, 0), MatrixKey::new(200, 200)] {
+            assert_eq!(
+                status(&read, key)?,
+                MatrixCellStatus::NotCommitted,
+                "{key:?}"
+            );
+        }
+        assert!(reader.verify_matrix_metadata()?.findings.is_empty());
+        Ok(())
+    };
+    check()?;
+    // A rebuild commits every cell whose checksum holds: the crashed
+    // session's cells are not among them.
+    {
+        let mut writer = spec().open_writer(&path)?;
+        assert_eq!(writer.rebuild_matrix_commit_from_crc::<Cell>()?, 2);
+        writer.sync()?;
+    }
+    check()
+}
+
+/// More crashed sessions than the fresh-tile area can name: the writer that
+/// finds the list full clears every tile they left and starts it over, and
+/// none of their cells appears, before or after.
+#[test]
+fn more_crashed_sessions_than_the_area_names_leave_nothing_behind() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("many-crashes");
+    {
+        let mut writer = spec().create_writer_with_dims(&path, dims(1024, 256))?;
+        put(&mut writer, MatrixKey::new(0, 0), 1)?;
+        writer.sync()?;
+    }
+    // Each session publishes a generation, then writes one new tile (a
+    // different one each time) in place for the next and dies before its
+    // sync: twenty generations to name, more than the area holds.
+    let crashed: Vec<MatrixKey> = (0..20)
+        .map(|i| MatrixKey::new(64 * (1 + i / 4), 64 * (i % 4)))
+        .collect();
+    for (i, key) in crashed.iter().enumerate() {
+        let mut writer = spec().open_writer(&path)?;
+        put(&mut writer, MatrixKey::new(0, 0), 1)?;
+        writer.sync()?;
+        put(&mut writer, *key, 100 + i as u64)?;
+        drop(writer);
+        let reader = spec().open_reader(&path)?;
+        for earlier in &crashed[..=i] {
+            assert_eq!(
+                reader.matrix_cell_status::<Cell>(*earlier)?,
+                MatrixCellStatus::NotCommitted,
+                "after crash {i}: {earlier:?}"
+            );
+        }
+    }
+    {
+        let mut writer = spec().open_writer(&path)?;
+        put(&mut writer, MatrixKey::new(1023, 255), 7)?;
+        writer.sync()?;
+        assert_eq!(writer.rebuild_matrix_commit_from_crc::<Cell>()?, 2);
+        writer.sync()?;
+    }
+    let reader = spec().open_reader(&path)?;
+    assert_eq!(value(&reader, MatrixKey::new(0, 0))?, 1);
+    assert_eq!(value(&reader, MatrixKey::new(1023, 255))?, 7);
+    for key in &crashed {
+        assert_eq!(
+            reader.matrix_cell_status::<Cell>(*key)?,
+            MatrixCellStatus::NotCommitted,
+            "{key:?}"
+        );
+    }
     Ok(())
 }

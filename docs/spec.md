@@ -186,8 +186,8 @@ and compile-time schema validation.
 ## Tiled Matrix Wire Contract
 
 All integers below are little-endian. "CRC32" is the IEEE CRC32 computed by
-`crc32fast`. Offsets inside matrix structures (ring position, directory
-entries, frame targets, the metadata record's ring offset) are logical offsets
+`crc32fast`. Offsets inside matrix structures (ring position, region and
+chunk offsets, frame targets, the metadata record's ring offset) are logical offsets
 of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 (engine) and `crates/varlit-core/src/file/matrix_tiles_io.rs` (native host).
 
@@ -204,8 +204,8 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   | --- | --- | --- |
   | 1 | metadata | the `VMTA` record below, one per matrix |
   | 2 | ring | the write-ahead ring, one per matrix |
-  | 3 | directory | one 4096-byte directory page |
-  | 4 | tile | one `VTIL` tile |
+  | 3 | directory | layout version 2 only; never appended by version 3 |
+  | 4 | tile | a run of one block's tiles: a region record (see Tile Regions) |
   | 5 | overflow | one `VOVF` overflow region (see Overflow Regions) |
   | 6 | keyed metadata | the `VKMT` record (see Keyed Storage Wire Contract) |
   | 7 | keyed block | 4 KiB pages of keyed storage: tree, overflow or free pages |
@@ -219,15 +219,13 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   missing on `0xFFFF_FFF3`, with `InvalidCanonicalEncoding("in-place record
   flag disagrees with block id")`, and a block version outside `1..=7` with
   `InvalidCanonicalEncoding("unsupported internal record version")`.
-- Creation appends the metadata record, then the ring record, and syncs. In a
-  native file the metadata record is the first record of the append log: its
-  payload is read at `append_log_start + 32`. Tiles and directory pages are
-  appended later, the first time a cell in them is written, so a tile that was
-  never written does not exist in the file. A new tile or directory page is
-  placed in the free space of an overflow region instead of a record of its
-  own when one has room (see Overflow Regions); directory entries and roots
-  hold payload offsets either way.
-- The matrix tile layout version is **2** (`LAYOUT_VERSION` in
+- Creation appends the metadata record, then the ring record, then each
+  block's region records (see Tile Regions), and syncs. In a native file the
+  metadata record is the first record of the append log: its payload is read
+  at `append_log_start + 32`. Region records are appended as holes: their
+  headers, footers and the last anchor inside each are written, and a tile
+  never written takes no disk space on a file system with sparse files.
+- The matrix tile layout version is **3** (`LAYOUT_VERSION` in
   `matrix_tiles/geometry.rs`). It is stored in the metadata record and in
   every tile header. The schema hash of a matrix block folds `matrix-tile-v1`
   and the block's effective tile shape. A 0.12.x file stores its matrix in a
@@ -254,12 +252,22 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 | 68..72 | zero |
 | 72..80 | payload offset of the newest overflow region, `u64`; `0` for none |
 
-- Bytes 72..80 are outside the CRC32: like the roots, they change through the
-  ring.
-- From byte 80, one 16-byte directory root per matrix block in spec order:
-  root page offset `u64`, then directory height `u64`. Offset `0` means the
-  block has no tile yet.
-- After the roots comes the extra area, at offsets relative to the start of
+- Bytes 72..80 are outside the CRC32: like the chunk offsets, they change
+  through the ring.
+- Bytes 80..368 are the fresh-tile area (see Tiles Written Before Their
+  Publication): `started` generation `u64` and session `u64` (80..96), entry
+  count `u32` (96..100, at most 16), zero (100..104), 16 entries of
+  generation `u64` and session `u64` (104..360), CRC32 of bytes 80..360
+  (360..364), zero (364..368). All zero is an empty area. It is written in
+  place and synced, never through the ring; a reader that finds its CRC32
+  wrong reads it again, up to eight times, then refuses with
+  `InvalidMatrixLayout`.
+- From byte 368, one region entry per matrix block in spec order:
+  `per_record` `u64`, `stride` `u64`, then the chunk offsets `u64`: one for a
+  format with no growing dimension, 64 for one with. `per_record` and chunk
+  0's offset are never `0` (`InvalidMatrixLayout`). Chunk offsets past chunk 0
+  change through the ring; the rest of the entry is written once, at create.
+- After the region entries comes the extra area, at offsets relative to the start of
   the metadata payload:
   - one 8-byte unit per `single` commit category, in declaration order; byte 0
     non-zero means committed;
@@ -301,16 +309,20 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   | 24..32 | tile column `u64` |
   | 32..36 | CRC32 of bytes 0..32 |
   | 36..40 | zero |
-  | 40.. | commit bitmap: `ceil(cells / 8)` bytes, then its CRC32 |
+  | 40..48 | generation that first wrote the tile `u64` |
+  | 48..56 | writer session that first wrote the tile `u64` |
+  | 56.. | commit bitmap: `ceil(cells / 8)` bytes, then its CRC32 |
   | next multiple of 8 | `cells` slots of `slot_stride + 4` bytes |
 
 - Slot `s` is committed when bit `s % 8` of bitmap byte `s / 8` is set. The
-  bitmap and its CRC32 are one unit, rewritten whole and resealed on every
-  change. There is one commit bitmap per tile per block, and a block's
+  header and the bitmap with its CRC32 are one unit, rewritten whole and
+  resealed on every change: every range staged at a tile's start is that
+  unit. A tile that was never written is all zero; an all-zero bitmap unit
+  holds no bit. There is one commit bitmap per tile per block, and a block's
   `category` is the commit category its bits belong to.
 - A slot holds the encoded payload (`slot_stride` bytes) followed by the CRC32
-  of the payload. A slot that was never written is all zero. A new tile is
-  appended with zeroed slots and an empty, sealed bitmap.
+  of the payload. A slot that was never written is all zero. Slots are staged
+  one at a time: every range staged at a slot is that slot.
 - Writing a cell stores payload and CRC32 in its slot and clears its commit
   bit. Committing a cell checks the slot CRC first: a slot whose tile does not
   exist, or which is all zero, is `MatrixCellNotWritten`; any other mismatch is
@@ -318,7 +330,8 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   so committing it again without a write publishes the value it held.
 - Reading a cell: a key outside the extents is `MatrixKeyOutOfBounds`
   (dimension 0 is unbounded when the format declares a growing dimension); a
-  missing tile or a clear bit is `MatrixNotCommitted`; a bitmap whose CRC32 does
+  tile not there (see Tiles Written Before Their Publication), a chunk not
+  allocated, or a clear bit is `MatrixNotCommitted`; a bitmap whose CRC32 does
   not match is `InvalidMatrixLayout`; a slot whose CRC32 does not match is
   `MatrixChecksumMismatch` when the read-validation policy's `data_crc` is on.
   Slot bytes are not read when the bit is clear.
@@ -329,22 +342,51 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   `rebuild_matrix_commit_from_crc` sets the bit of every slot whose CRC32
   holds (`damage_in_place_is_reported_and_a_category_clear_recovers`).
 
-### Tile Directory
+### Tile Regions
 
-- Each block's tiles are found through a radix directory keyed by the Morton
-  code of the tile coordinates: bit `i` of the tile row goes to key bit `2i`,
-  bit `i` of the tile column to key bit `2i + 1`. A tile row or column above
-  `u32::MAX` is `InvalidMatrixLayout`.
-- A directory page is `DIR_FANOUT = 512` `u64` offsets (4096 bytes); each level
-  resolves 9 key bits. From the root, level `height - 1` down to level 0, the
-  entry index is `(key >> (9 * level)) & 511`. A level-0 entry is the tile's
-  payload offset; a higher entry is the next page's offset; `0` is absent.
-- A height of 0 or above 8 under a non-zero root is `InvalidMatrixLayout`. A
-  key wider than the height resolves is an absent tile.
-- When a key needs more levels, the writer appends a new root page whose entry
-  0 is the old root, so existing keys keep their paths
-  (`every_direction_grows_without_moving_a_tile`). Tiles and pages never move
-  once appended.
+- A block's tiles lie back to back in its **region**, in row-major tile order:
+  tile `(r, c)` of a block `C = ceil(cols_extent / cols)` tiles wide is tile
+  number `r * C + c`. The region is split into consecutive records of block
+  version 4, each holding `per_record = min(record limit, 1 GiB) /
+  tile_bytes` tiles (the last one fewer), with nothing between them: record
+  `j`'s payload is at `base + j * stride`. Tile `i` is at
+  `base + (i / per_record) * stride + (i % per_record) * tile_bytes`. A tile
+  offset whose end would pass `i64::MAX` is `InvalidMatrixLayout`.
+- With no growing dimension the region holds every tile of the extents at
+  create, at chunk 0's offset. With a growing dimension it is split into
+  chunks: chunk 0 holds tile rows `[0, T0)`, where `T0 =
+  max(1, ceil(rows_extent_at_create / rows))`, and chunk `k >= 1` holds tile
+  rows `[T0 * 2^(k-1), T0 * 2^k)`, numbered from the chunk's first row. A chunk
+  is appended, as holes, by the first write that reaches it, and its offset
+  is staged with that write's publication; a chunk whose offset is `0` holds
+  no tile. A tile row past chunk 63 is `InvalidMatrixLayout`.
+- Tiles never move once their region or chunk is appended
+  (`a_growing_matrix_adds_chunks_without_moving_a_tile`).
+
+### Tiles Written Before Their Publication
+
+- A tile is **there** for a reader of snapshot `S` when its header has the
+  magic, its generation (bytes 40..48) is at most `S`, and the fresh-tile area
+  admits it: no entry names its generation, or the entry for its generation
+  names its session. A tile that is not there reads as all zero bits.
+- A writer writes a tile that is not there for it (no magic, or a generation
+  the area does not admit) in place, outside the ring: its header (naming the
+  open generation and the writer's session), bitmap and slots. Before the
+  first such write in a generation, it stores `(open generation, session)` as
+  the area's `started` and syncs. A tile so written goes on being written in
+  place for the rest of the generation; once published, it changes through
+  the ring like any other.
+- A writer that opens and finds `started`'s generation above the last
+  published one adds (or updates) the entry for that generation with its own
+  session, and syncs: tiles a crashed session wrote in place for it are not
+  there for anyone. A write into such a tile clears the whole tile in place
+  first, slots included. When the area holds 16 entries and needs another,
+  the writer clears every tile the entries rule out, syncs and empties the
+  list (`tiles_a_crashed_session_wrote_in_place_never_appear`,
+  `more_crashed_sessions_than_the_area_names_leave_nothing_behind`).
+- A reader reads the area at open and again after every follow that moves
+  its snapshot: the area is synced before the tiles it vouches for are
+  written, and those before the publication that shows them.
 
 ### Write-Ahead Ring
 
@@ -427,9 +469,14 @@ circularly.
   `head`. A generation with an index writes its index pages and its overflow
   data before that first sync. `flush()` does not publish. Bytes staged into a record appended
   since the last publication are written to it directly, not through the ring,
-  since nothing published points at it yet.
-- Staged ranges are whole units: a slot, a bitmap unit, a directory entry, a
-  root, a single-commit unit, or a 256-byte page of the extra area.
+  since nothing published points at it yet (a growing matrix's new chunk);
+  so are tiles no publication has written (see Tiles Written Before Their
+  Publication).
+- Staged ranges are whole units: a slot, a tile's header with its bitmap
+  unit, a chunk offset, a single-commit unit, or a 256-byte page of the extra
+  area. Every range staged at one place is the same range, so a read inside
+  one is served by the newest copy covering it, in the ring or in an index,
+  with one read.
 - Checkpoint: when a frame does not fit, the writer puts the oldest committed
   generations in place until the frame fits and at least half the ring is
   free. It first writes a header raising `mark` to the last generation being
@@ -459,7 +506,7 @@ circularly.
   | 4..8 | zero |
   | 8..16 | payload offset of the region appended before this one, `0` for none |
   | 16..24 | payload length, header included |
-  | 24..32 | `carved`: bytes at the end of the region holding tiles and directory pages |
+  | 24..32 | `carved`: bytes at the end of the region holding records placed there (keyed storage pages) |
   | 32..36 | CRC32 of bytes 0..32 |
   | 36..40 | zero |
 
@@ -473,10 +520,10 @@ circularly.
   pages of one generation, 8-byte aligned. The writer writes over them only
   when that generation is at or below `reclaimed`; a reopened writer treats
   every region as holding the newest published generation.
-- New tiles and directory pages are placed at the end of the free space of
-  such a region: `carved` grows by their 8-byte-rounded length and the
-  header, CRC32 included, is staged through the ring with the publication
-  whose directory first points at them. Until that publication commits
+- New keyed storage pages are placed at the end of the free space of such a
+  region (matrix tiles never are): `carved` grows by their 8-byte-rounded
+  length and the header, CRC32 included, is staged through the ring with the
+  publication that first points at them. Until that publication commits
   nothing points into the space, and a crash leaves the header as it was.
 - A reopened writer walks the list as its snapshot shows it. It stops at a
   header whose magic, CRC32 or `carved` (a multiple of 8, at most `len - 40`)
@@ -535,9 +582,9 @@ circularly.
   nothing is written in place on open, so an open reader's snapshot stays
   readable across a writer reopen.
 - A matrix overwrite does not grow the file: slots change in place and the
-  ring has a fixed size. Only a first write into a tile appends the tile and
-  any directory pages it needs
-  (`overwrites_keep_the_file_size_and_new_tiles_add_one_tile`).
+  ring has a fixed size. A first write into a tile fills its place in its
+  region; only a growing matrix's first write past its allocated chunks
+  appends a chunk (`overwrites_keep_the_file_size_and_new_tiles_add_one_tile`).
 
 ## Keyed Storage Wire Contract
 

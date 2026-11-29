@@ -10,7 +10,16 @@ use std::io::{Seek, SeekFrom};
 #[derive(Clone, Copy)]
 pub(crate) enum AppendPayload<'a> {
     Bytes(&'a [u8]),
-    Zeroed { prefix: &'a [u8], len: u64 },
+    Zeroed {
+        prefix: &'a [u8],
+        len: u64,
+    },
+    /// `len` bytes left unwritten: the file reads them as zeros, and a file
+    /// system with sparse files allocates nothing for them. Anchors inside
+    /// the range are still written.
+    Hole {
+        len: u64,
+    },
 }
 
 impl AppendPayload<'_> {
@@ -21,6 +30,7 @@ impl AppendPayload<'_> {
             Self::Zeroed { .. } => Err(super::Error::InvalidCanonicalEncoding(
                 "zeroed record prefix longer than the record",
             )),
+            Self::Hole { len } => Ok(*len),
         }
     }
 
@@ -31,6 +41,7 @@ impl AppendPayload<'_> {
         match self {
             Self::Bytes(bytes) => bytes,
             Self::Zeroed { prefix, .. } => prefix,
+            Self::Hole { .. } => &[],
         }
     }
 }
@@ -350,6 +361,21 @@ impl RecordFile {
                     let n = crate::width::bounded(payload_end - at, ZEROS.len());
                     self.file.write_all_at(at, &ZEROS[..n], &mut anchors)?;
                     at += n as u64;
+                }
+            }
+            AppendPayload::Hole { len } => {
+                self.file.write_all_at(offset, header_bytes, &mut anchors)?;
+                after_header()?;
+                // Only the anchors the range reaches: the footer below
+                // extends the file over the rest.
+                self.file.write_anchors_in(header_end, len, &mut anchors)?;
+                // With no footer to write after it, the hole must still be
+                // part of the file.
+                if footer.is_none_or(<[u8]>::is_empty) {
+                    let end = header_end + len;
+                    if self.file.unbounded_len()? < end {
+                        self.file.set_len(end)?;
+                    }
                 }
             }
         }

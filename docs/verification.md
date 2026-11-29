@@ -156,7 +156,7 @@ A zero-harness run fails.
 | Untrusted sequence candidate | 1 | Full-width sequence subtraction and candidate conversion |
 | Record chunk table | 2 | Chunk geometry for chunked lengths up to 2^40 and table-entry extents on a fixed three-chunk header |
 | Matrix write-ahead ring | 7 | Which stored ring headers are believed; that offsets of a believed header and every frame a scan steps over stay inside the ring record; that a placed frame never covers a kept frame and never makes a full ring look empty; that a parsed frame entry lies inside its frame body; that room a checkpoint promises is room placement finds; that a read through the frame buffer copies exactly the overlap. Checksums, checkpoint contents and crash atomicity are native tests |
-| Matrix tile geometry | 4 | Slot indexes for tiles with sides up to 63; slot byte ranges for every admitted cell count at four fixed strides; Morton directory keys for all coordinates; page-aligned metadata region ends. Other strides, the largest shapes and key-to-tile reduction are native tests |
+| Matrix tile geometry | 4 | Slot indexes for tiles with sides up to 63; slot byte ranges for every admitted cell count at four fixed strides; tile offsets in a region never overlap; page-aligned metadata region ends. Other strides, the largest shapes and key-to-tile reduction are native tests |
 | Keyed heap | 23 | Keyed storage's B-tree pages: entry search, separators, varints, overflow cells, the page check and repack/insert at every position of a small page. Tree balance, publication and crash atomicity are native and model tests |
 | Published end | 5 | The `VPUB` slot round-trip, a torn slot and the visible length a reader derives from it |
 

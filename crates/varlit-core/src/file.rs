@@ -1357,6 +1357,23 @@ impl FileMutationPermit<'_> {
         )
     }
 
+    /// Appends an in-place matrix record of `len` payload bytes left as a
+    /// hole (see [`AppendPayload::Hole`]).
+    pub(super) fn append_hole_matrix_record(
+        &mut self,
+        block_version: u16,
+        len: u64,
+    ) -> Result<AppendInfo> {
+        self.write_record_payload(
+            MATRIX_TILE_BLOCK_ID,
+            block_version,
+            RECORD_FLAG_INTERNAL | RECORD_FLAG_IN_PLACE,
+            0,
+            AppendPayload::Hole { len },
+            None,
+        )
+    }
+
     fn write_record_payload(
         &mut self,
         block_id: u32,
@@ -1380,8 +1397,9 @@ impl FileMutationPermit<'_> {
                 bytes,
             )?,
             // Only in-place records, never compressed or chunked, are
-            // appended zeroed: their logical length is their length.
-            AppendPayload::Zeroed { .. } => {
+            // appended zeroed or as holes: their logical length is their
+            // length.
+            AppendPayload::Zeroed { .. } | AppendPayload::Hole { .. } => {
                 if flags & RECORD_FLAG_IN_PLACE == 0
                     || flags & (RECORD_FLAG_COMPRESSED | RECORD_FLAG_CHUNKED) != 0
                 {

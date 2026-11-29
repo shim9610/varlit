@@ -528,6 +528,51 @@ impl PrimaryFile {
         })
     }
 
+    /// Writes the last anchor the logical range `offset..offset + len`
+    /// reaches, and nothing else: the range's bytes stay as the file has them
+    /// (a hole, past the end of the file). The anchors before it in the range
+    /// stay zero, which an open's search back from the newest anchor steps
+    /// over like a damaged one; the one written lets it stop at the range.
+    pub(crate) fn write_anchors_in(
+        &self,
+        offset: u64,
+        len: u64,
+        anchors: &mut dyn AnchorSource,
+    ) -> Result<()> {
+        let Some(layout) = self.layout else {
+            return Ok(());
+        };
+        let mut last = None;
+        layout.split(offset, len, |segment| {
+            if let Segment::Anchor {
+                k,
+                physical,
+                logical,
+            } = segment
+            {
+                last = Some((k, physical, logical));
+            }
+            Ok(())
+        })?;
+        let Some((k, physical, logical)) = last else {
+            return Ok(());
+        };
+        let mut scratch = [0u8; 4096];
+        let anchor = anchors.anchor(k, logical)?;
+        let hole = usize::try_from(layout.hole())
+            .ok()
+            .filter(|hole| *hole <= scratch.len())
+            .ok_or(Error::InvalidCanonicalEncoding("anchor exceeds 4 KiB"))?;
+        anchor.encode(&mut scratch[..hole]);
+        if let Some(summary) = anchors.summary()
+            && summary.write_summary(&mut scratch[..hole])
+        {
+            crate::anchor::reseal(&mut scratch[..hole]);
+        }
+        write_all_at(&self.file, physical, &scratch[..hole])?;
+        Ok(())
+    }
+
     /// Overwrites bytes already in the log at logical `offset`, leaving every
     /// anchor in the range as it is. For in-place rewrites of records whose
     /// anchors were written when they were appended.

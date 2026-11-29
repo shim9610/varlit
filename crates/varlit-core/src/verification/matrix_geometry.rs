@@ -1,7 +1,7 @@
 //! Tile arithmetic for a matrix block whose shape passed spec validation:
-//! every cell has exactly one slot, the slot lies inside its tile record,
-//! and tile coordinates interleave into distinct directory keys.
-use super::{BlockGeom, TILE_HEADER_LEN, TileCoord, after_pages};
+//! every cell has exactly one slot, the slot lies inside its tile, and the
+//! tiles of a region lie one after another without overlapping.
+use super::{BlockGeom, TILE_HEADER_LEN, after_pages, tile_offset};
 use crate::format::{MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS};
 
 /// A tile with sides up to 63: bounded so the product of two unknowns
@@ -27,6 +27,7 @@ fn a_cell_inside_a_tile_gets_one_of_its_slots() {
         block_id: 0,
         stride: 1,
         tile,
+        region: crate::matrix_tiles::geometry::Region::NONE,
     };
     let slot = BlockGeom::slot_index(u64::from(row), u64::from(col), tile[1]);
     assert!(slot < geom.cells());
@@ -55,6 +56,7 @@ fn every_slot_lies_inside_its_tile_record() {
         block_id: kani::any(),
         stride,
         tile: [1, u64::from(cells)],
+        region: crate::matrix_tiles::geometry::Region::NONE,
     };
     let tile_bytes = geom.tile_bytes();
     assert!(
@@ -68,31 +70,27 @@ fn every_slot_lies_inside_its_tile_record() {
     assert!(at + geom.slot_len() <= tile_bytes);
 }
 
-/// A directory key holds the row's bits at even positions and the column's
-/// at odd ones, so distinct tile coordinates get distinct keys; coordinates
-/// that do not fit 32 bits are refused.
+/// Two tiles of a region never share a byte: whatever the record shape (a
+/// stride at least as long as a record's tiles), tile `i` ends at or before
+/// tile `i + d` starts, and a position that would not fit a file is refused.
 #[kani::proof]
-fn morton_keys_interleave_row_and_column_bits() {
-    let coord = TileCoord {
-        row: kani::any(),
-        col: kani::any(),
-    };
-    let fits = coord.row <= u64::from(u32::MAX) && coord.col <= u64::from(u32::MAX);
-    match coord.morton() {
-        Ok(key) => {
-            assert!(fits);
-            let bit: u32 = kani::any();
-            kani::assume(bit < 32);
-            assert_eq!((key >> (2 * bit)) & 1, (coord.row >> bit) & 1);
-            assert_eq!((key >> (2 * bit + 1)) & 1, (coord.col >> bit) & 1);
-        }
-        Err(error) => {
-            assert!(!fits);
-            // `InvalidMatrixLayout` owns nothing; other variants hold boxed
-            // causes whose destruction is not what this harness is about.
-            std::mem::forget(error);
-        }
+fn tiles_of_a_region_never_overlap() {
+    let base: u64 = kani::any();
+    let per_record = u64::from(kani::any::<u8>());
+    let tile_bytes = u64::from(kani::any::<u16>());
+    let stride: u64 = kani::any();
+    let index = u64::from(kani::any::<u16>());
+    let gap = u64::from(kani::any::<u8>());
+    kani::assume(per_record != 0 && tile_bytes != 0 && gap != 0);
+    kani::assume(stride >= per_record * tile_bytes);
+    if let (Some(first), Some(later)) = (
+        tile_offset(base, per_record, stride, tile_bytes, index),
+        tile_offset(base, per_record, stride, tile_bytes, index + gap),
+    ) {
+        assert!(first + tile_bytes <= later);
+        assert!(later + tile_bytes <= i64::MAX as u64);
     }
+    assert!(tile_offset(base, 0, stride, tile_bytes, index).is_none());
 }
 
 /// Laying a metadata region after another one either yields the offset just

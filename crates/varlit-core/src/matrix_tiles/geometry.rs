@@ -1,5 +1,6 @@
-//! Where every byte of a tiled matrix lives: tile shape and layout, the
-//! metadata record, and Morton keys. Pure arithmetic over a validated spec.
+//! Where every byte of a tiled matrix lives: tile shape and layout, where
+//! each tile is in its block's region, and the metadata record. Pure
+//! arithmetic over a validated spec.
 
 use crate::{Error, MatrixKey, Result};
 #[cfg(verus_keep_ghost)]
@@ -7,22 +8,35 @@ use vstd::prelude::*;
 
 pub(crate) const TILE_MAGIC: &[u8; 4] = b"VTIL";
 pub(crate) const META_MAGIC: &[u8; 4] = b"VMTA";
-pub(crate) const LAYOUT_VERSION: u16 = 2;
+pub(crate) const LAYOUT_VERSION: u16 = 3;
 
-/// Tile record: fixed header, then the commit bitmap and its checksum (one
-/// unit, rewritten whole), then the slots (each the cell bytes and their
-/// CRC32).
+/// A tile: fixed header, then the commit bitmap and its checksum (one unit,
+/// rewritten whole with the header), then the slots (each the cell bytes and
+/// their CRC32). The header's last 16 bytes, outside its CRC32, say who
+/// first wrote the tile: the generation and the writer session.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const TILE_HEADER_LEN: u64 = 40;
-/// Bytes of the metadata record before the per-block directory roots:
+pub(crate) const TILE_HEADER_LEN: u64 = 56;
+/// Where in a tile header the generation that first wrote the tile is.
+pub(crate) const TILE_CREATED_AT: usize = 40;
+/// Where in a tile header the session that first wrote the tile is.
+pub(crate) const TILE_SESSION_AT: usize = 48;
+/// Bytes of the metadata record before the per-block region entries:
 /// fields (48), the creation nonce (16), their CRC32 (4), padding, and the
 /// head of the overflow region list.
 pub(crate) const META_FIXED_LEN: u64 = 80;
 /// Where in the metadata record the newest overflow region's payload offset
-/// is (`0`: none). Outside the CRC: it changes through the ring like a root.
+/// is (`0`: none). Outside the CRC: it changes through the ring like a chunk
+/// offset.
 pub(crate) const META_OVERFLOW_HEAD_AT: u64 = 72;
-/// One directory root: `(page offset, height)`.
-pub(crate) const META_ROOT_LEN: u64 = 16;
+/// Where in the metadata record the fresh-tile area is (see
+/// [`super::fresh`]): right after the fixed part.
+pub(crate) const META_FRESH_AT: u64 = META_FIXED_LEN;
+/// Chunk offsets in a growing matrix's region entry: chunk `k >= 1` holds
+/// tile rows `[T0 * 2^(k-1), T0 * 2^k)`, so 64 cover every `u64` row.
+pub(crate) const GROWING_CHUNKS: u64 = 64;
+/// The largest region record payload: a region of more tiles is split into
+/// records of at most this many bytes (or the format's record limit).
+pub(crate) const REGION_RECORD_BYTES: u64 = 1 << 30;
 
 /// Tile coordinates: the cell row and column divided by the tile shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -30,28 +44,6 @@ pub(crate) const META_ROOT_LEN: u64 = 16;
 pub(crate) struct TileCoord {
     pub row: u64,
     pub col: u64,
-}
-
-impl TileCoord {
-    /// The interleaved bits of row and column, so tiles near each other in
-    /// both directions share directory pages, and neither direction's growth
-    /// renumbers the other's.
-    pub(crate) fn morton(self) -> Result<u64> {
-        let (Ok(row), Ok(col)) = (u32::try_from(self.row), u32::try_from(self.col)) else {
-            return Err(Error::InvalidMatrixLayout);
-        };
-        Ok(spread(row) | (spread(col) << 1))
-    }
-}
-
-fn spread(x: u32) -> u64 {
-    let mut x = u64::from(x);
-    x = (x | (x << 16)) & 0x0000_FFFF_0000_FFFF;
-    x = (x | (x << 8)) & 0x00FF_00FF_00FF_00FF;
-    x = (x | (x << 4)) & 0x0F0F_0F0F_0F0F_0F0F;
-    x = (x | (x << 2)) & 0x3333_3333_3333_3333;
-    x = (x | (x << 1)) & 0x5555_5555_5555_5555;
-    x
 }
 
 /// The offset after a region of `bytes` starting at `at`, rounded up to
@@ -63,6 +55,39 @@ pub(crate) const fn after_pages(at: u64, bytes: u64, page: u64) -> Option<u64> {
     }
 }
 
+/// The payload offset of tile `index` of a region whose first record's
+/// payload is at `base`, `per_record` tiles of `tile_bytes` each to a record
+/// and `stride` bytes from one record's payload to the next; `None` when
+/// `per_record` is zero or the tile would end past `i64::MAX` (no file offset
+/// does).
+pub(crate) const fn tile_offset(
+    base: u64,
+    per_record: u64,
+    stride: u64,
+    tile_bytes: u64,
+    index: u64,
+) -> Option<u64> {
+    if per_record == 0 {
+        return None;
+    }
+    let Some(record) = (index / per_record).checked_mul(stride) else {
+        return None;
+    };
+    let Some(inside) = (index % per_record).checked_mul(tile_bytes) else {
+        return None;
+    };
+    let Some(at) = record.checked_add(inside) else {
+        return None;
+    };
+    let Some(at) = at.checked_add(base) else {
+        return None;
+    };
+    match at.checked_add(tile_bytes) {
+        Some(end) if end <= i64::MAX as u64 => Some(at),
+        _ => None,
+    }
+}
+
 /// One matrix block's storage shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -70,6 +95,29 @@ pub(crate) struct BlockGeom {
     pub block_id: u32,
     pub stride: u64,
     pub tile: [u64; 2],
+    /// Where this block's tiles are in the open file; [`Region::NONE`]
+    /// until the matrix is created or opened.
+    pub region: Region,
+}
+
+/// Where a block's tiles are: chunk 0 of its region, laid out in records of
+/// `per_record` tiles each, `stride` bytes from one record's payload to the
+/// next. A growing matrix's later chunks have the same record shape; their
+/// offsets are in the metadata record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Region {
+    pub per_record: u64,
+    pub stride: u64,
+    pub base: u64,
+}
+
+impl Region {
+    pub(crate) const NONE: Self = Self {
+        per_record: 0,
+        stride: 0,
+        base: 0,
+    };
 }
 
 // The functions below carry Verus specifications behind `verus_keep_ghost`,
@@ -238,12 +286,16 @@ impl BlockGeom {
         row * cols + col
     }
 
-    /// An empty tile's 40-byte header. Every other byte of an empty tile is
-    /// zero but its bitmap's checksum, at [`Self::bitmap_at`] plus
-    /// [`Self::bitmap_len`].
+    /// The header of tile `at` first written by `generation` of writer
+    /// session `session`.
     #[cfg_attr(verus_keep_ghost, verifier::external)]
-    pub(crate) fn empty_tile_header(&self, at: TileCoord) -> [u8; 40] {
-        let mut header = [0u8; 40];
+    pub(crate) fn empty_tile_header(
+        &self,
+        at: TileCoord,
+        generation: u64,
+        session: u64,
+    ) -> [u8; 56] {
+        let mut header = [0u8; 56];
         header[0..4].copy_from_slice(TILE_MAGIC);
         header[4..6].copy_from_slice(&LAYOUT_VERSION.to_le_bytes());
         header[8..12].copy_from_slice(&self.block_id.to_le_bytes());
@@ -251,6 +303,8 @@ impl BlockGeom {
         header[24..32].copy_from_slice(&at.col.to_le_bytes());
         let crc = crc32fast::hash(&header[..32]);
         header[32..36].copy_from_slice(&crc.to_le_bytes());
+        header[TILE_CREATED_AT..TILE_SESSION_AT].copy_from_slice(&generation.to_le_bytes());
+        header[TILE_SESSION_AT..].copy_from_slice(&session.to_le_bytes());
         header
     }
 
@@ -271,9 +325,13 @@ impl BlockGeom {
     }
 }
 
-/// A bitmap unit's bitmap, checked against its trailing CRC32.
+/// A bitmap unit's bitmap, checked against its trailing CRC32. An all-zero
+/// unit is a tile never written (a hole in its region): no bit is set.
 pub(crate) fn checked_bitmap(unit: &[u8]) -> Result<&[u8]> {
     let (bits, crc) = unit.split_at(unit.len() - 4);
+    if crc == [0; 4] && bits.iter().all(|byte| *byte == 0) {
+        return Ok(bits);
+    }
     if crc32fast::hash(bits) != u32::from_le_bytes(crc.try_into().expect("four")) {
         return Err(Error::InvalidMatrixLayout);
     }
@@ -285,76 +343,6 @@ pub(crate) fn seal_bitmap(unit: &mut [u8]) {
     let at = unit.len() - 4;
     let crc = crc32fast::hash(&unit[..at]);
     unit[at..].copy_from_slice(&crc.to_le_bytes());
-}
-
-/// Where tiles already looked up are: a fixed table made when a matrix is
-/// opened, one slot per tile its extents hold now (within bounds), indexed
-/// by a hash of the tile. Tiles never move once allocated, so an entry is
-/// right for as long as it is there; a colliding tile replaces it, and a
-/// lookup that misses walks the directory again. Nothing here grows.
-pub(crate) struct TileCache {
-    /// `(block + 1, tile, payload offset)`; block 0 marks an empty slot.
-    slots: Vec<(u32, u64, u64)>,
-}
-
-impl TileCache {
-    const MIN_SLOTS: u64 = 64;
-    const MAX_SLOTS: u64 = 1 << 16;
-
-    pub(crate) fn for_geometry(geom: &Geometry) -> Result<Self> {
-        let mut tiles = 0u64;
-        for block in &geom.blocks {
-            let rows = geom.dims[0].div_ceil(block.tile[0]).max(1);
-            let cols = geom.dims[1].div_ceil(block.tile[1]).max(1);
-            tiles = tiles.saturating_add(rows.saturating_mul(cols));
-        }
-        let len = crate::width::index(
-            tiles
-                .clamp(Self::MIN_SLOTS, Self::MAX_SLOTS)
-                .next_power_of_two(),
-        )?;
-        let mut slots = Vec::new();
-        slots
-            .try_reserve_exact(len)
-            .map_err(|_| Error::AllocationFailed {
-                resource: "matrix tile cache",
-                requested: (len * std::mem::size_of::<(u32, u64, u64)>()) as u64,
-            })?;
-        slots.resize(len, (0, 0, 0));
-        Ok(Self { slots })
-    }
-
-    fn slot(&self, block: usize, tile: u64) -> usize {
-        // Multiplicative hashing, top bits: every bit of the tile and of the
-        // block reaches them. The table length is a power of two.
-        let mixed = tile.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            ^ (block as u64 + 1).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-        let bits = self.slots.len().trailing_zeros();
-        crate::width::bounded(
-            mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - bits),
-            self.slots.len(),
-        )
-    }
-
-    pub(crate) fn get(&self, block: usize, tile: u64) -> Option<u64> {
-        let (tag, key, at) = self.slots[self.slot(block, tile)];
-        (tag as usize == block + 1 && key == tile).then_some(at)
-    }
-
-    pub(crate) fn insert(&mut self, block: usize, tile: u64, at: u64) {
-        let slot = self.slot(block, tile);
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "block indexes a format's matrix blocks, a static list far below 2^32"
-        )]
-        let tag = block as u32 + 1;
-        self.slots[slot] = (tag, tile, at);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn clear(&mut self) {
-        self.slots.fill((0, 0, 0));
-    }
 }
 
 /// The whole matrix: dimensions, blocks, and the extra metadata area the
@@ -398,11 +386,147 @@ impl Geometry {
         Ok(())
     }
 
-    pub(crate) fn root_at(&self, block: usize) -> u64 {
-        META_FIXED_LEN + block as u64 * META_ROOT_LEN
+    /// Chunk offsets in each block's region entry: one for a fixed extent.
+    pub(crate) const fn chunks(&self) -> u64 {
+        if self.growing { GROWING_CHUNKS } else { 1 }
+    }
+    /// One block's region entry: `per_record`, `stride`, then the chunk
+    /// offsets.
+    pub(crate) const fn region_entry_len(&self) -> u64 {
+        16 + 8 * self.chunks()
+    }
+    /// Where in the metadata record `block`'s region entry is: after the
+    /// fixed part and the fresh-tile area ([`super::fresh`]).
+    pub(crate) fn region_at(&self, block: usize) -> u64 {
+        META_FRESH_AT + super::fresh::FRESH_AREA_LEN + block as u64 * self.region_entry_len()
+    }
+    /// Where in the metadata record `block`'s chunk `k` offset is.
+    pub(crate) fn chunk_at(&self, block: usize, k: u64) -> u64 {
+        self.region_at(block) + 16 + 8 * k
     }
     pub(crate) fn extra_at(&self) -> u64 {
-        META_FIXED_LEN + self.blocks.len() as u64 * META_ROOT_LEN
+        self.region_at(0) + self.blocks.len() as u64 * self.region_entry_len()
+    }
+
+    /// Tile columns of `block`: the extent of dimension 1 in tiles.
+    pub(crate) fn tile_cols(&self, block: usize) -> u64 {
+        self.dims[1].div_ceil(self.blocks[block].tile[1]).max(1)
+    }
+
+    /// Tile rows of chunk 0 (`T0`): the extent of dimension 0 at create in
+    /// tiles, at least one.
+    pub(crate) fn rows0(&self, block: usize) -> u64 {
+        self.dims[0].div_ceil(self.blocks[block].tile[0]).max(1)
+    }
+
+    /// The chunk holding tile `coord` of `block` and the tile's index in it
+    /// (row-major in the chunk). A fixed extent has only chunk 0.
+    pub(crate) fn locate_tile(&self, block: usize, coord: TileCoord) -> Result<(u64, u64)> {
+        let cols = self.tile_cols(block);
+        let rows0 = self.rows0(block);
+        if coord.col >= cols || (!self.growing && coord.row >= rows0) {
+            return Err(Error::InvalidMatrixLayout);
+        }
+        let (chunk, first_row) = if coord.row < rows0 {
+            (0, 0)
+        } else {
+            // Chunk k >= 1 starts at rows0 * 2^(k-1).
+            let k = u64::from((coord.row / rows0).ilog2()) + 1;
+            if k >= GROWING_CHUNKS {
+                return Err(Error::InvalidMatrixLayout);
+            }
+            (k, self.chunk_first_row(block, k)?)
+        };
+        let index = (coord.row - first_row)
+            .checked_mul(cols)
+            .and_then(|at| at.checked_add(coord.col))
+            .ok_or(Error::InvalidMatrixLayout)?;
+        Ok((chunk, index))
+    }
+
+    /// The tile rows chunk `k` of `block` holds.
+    pub(crate) fn chunk_rows(&self, block: usize, k: u64) -> Result<u64> {
+        let rows0 = self.rows0(block);
+        if k == 0 {
+            return Ok(rows0);
+        }
+        let shift = u32::try_from(k - 1).map_err(|_| Error::InvalidMatrixLayout)?;
+        rows0
+            .checked_mul(1u64.checked_shl(shift).ok_or(Error::InvalidMatrixLayout)?)
+            .ok_or(Error::InvalidMatrixLayout)
+    }
+
+    /// The first tile row of chunk `k` of `block`.
+    pub(crate) fn chunk_first_row(&self, block: usize, k: u64) -> Result<u64> {
+        if k == 0 {
+            Ok(0)
+        } else {
+            self.chunk_rows(block, k)
+        }
+    }
+
+    /// The tiles chunk `k` of `block` holds.
+    pub(crate) fn chunk_tiles(&self, block: usize, k: u64) -> Result<u64> {
+        self.chunk_rows(block, k)?
+            .checked_mul(self.tile_cols(block))
+            .ok_or(Error::InvalidMatrixLayout)
+    }
+
+    /// Tiles per region record of `block` under a record payload limit.
+    pub(crate) fn per_record(&self, block: usize, record_limit: u64) -> Result<u64> {
+        let tile = self.blocks[block].tile_bytes();
+        let per = record_limit.min(REGION_RECORD_BYTES) / tile;
+        if per == 0 {
+            return Err(Error::InvalidFormatSpec(
+                "a matrix tile is larger than the record payload limit",
+            ));
+        }
+        Ok(per)
+    }
+
+    /// The payload offset of tile `index` of a chunk of `block` whose first
+    /// record's payload is at `base`.
+    pub(crate) fn tile_at(&self, block: usize, base: u64, index: u64) -> Result<u64> {
+        let geom = &self.blocks[block];
+        let region = geom.region;
+        if region.per_record == 0 || base == 0 {
+            return Err(Error::InvalidMatrixLayout);
+        }
+        tile_offset(
+            base,
+            region.per_record,
+            region.stride,
+            geom.tile_bytes(),
+            index,
+        )
+        .ok_or(Error::InvalidMatrixLayout)
+    }
+
+    /// Reads `block`'s region entry from the metadata bytes at
+    /// [`Self::region_at`]: `per_record`, `stride` and chunk 0's offset.
+    pub(crate) fn decode_region(&self, block: usize, entry: &[u8; 24]) -> Result<Region> {
+        let read = |at: usize| u64::from_le_bytes(entry[at..at + 8].try_into().expect("eight"));
+        let region = Region {
+            per_record: read(0),
+            stride: read(8),
+            base: read(16),
+        };
+        let tile = self.blocks[block].tile_bytes();
+        let records = self
+            .chunk_tiles(block, 0)?
+            .div_ceil(region.per_record.max(1));
+        // Records hold whole tiles and lie one after another.
+        if region.per_record == 0
+            || region.base == 0
+            || (records > 1
+                && region
+                    .per_record
+                    .checked_mul(tile)
+                    .is_none_or(|bytes| region.stride < bytes))
+        {
+            return Err(Error::InvalidMatrixLayout);
+        }
+        Ok(region)
     }
     pub(crate) fn meta_len(&self) -> u64 {
         self.extra_at() + self.extra_len
@@ -529,8 +653,8 @@ impl BlockGeom {
             1 <= self.spec_cells() <= 0x10_0000,
             self.spec_cells() * self.spec_slot_len() <= 0x400_0000,
             self.spec_slot_len() <= 0x400_0000,
-            48 <= self.spec_slots_at() <= 40 + 131072 + 4 + 8,
-            self.spec_tile_bytes() <= 40 + 131072 + 4 + 8 + 0x400_0000,
+            64 <= self.spec_slots_at() <= 56 + 131072 + 4 + 8,
+            self.spec_tile_bytes() <= 56 + 131072 + 4 + 8 + 0x400_0000,
     {
         let cells = self.spec_cells();
         let len = self.spec_slot_len();

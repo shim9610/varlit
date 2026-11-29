@@ -54,11 +54,24 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   that is already committed stages only its slot. `write_matrix_cell` then
   `commit_matrix_cell` cleared and set the commit bit, staging the bitmap
   twice and finding the tile three times.
-- Changed: a matrix reader's cell lookup reads the tile directory without
-  validating each level and validates its snapshot once for the call, as
-  batch reads already did; a tile it finds is cached only once that
-  validation passes. A lookup that walked the directory read the ring header
-  once per directory level and once more at the end.
+- Breaking (format): matrix layout version 3. Each matrix block's tiles lie
+  back to back in a region laid out, as holes, when the matrix is created,
+  so a tile's place is computed from its coordinates: the tile directory and
+  the tile cache are gone, and a cell read is its bitmap, its slot and the
+  ring header, whatever the matrix's size. A growing dimension adds the region
+  in chunks that double. Tiles no publication has written are written in
+  place, not through the ring; a tile header names the generation and writer
+  session that first wrote it, and the metadata record's fresh-tile area
+  keeps a crashed session's tiles from appearing. Files written with layout
+  version 2 (0.13 pre-releases) are refused with `InvalidMatrixLayout`. See
+  [the design](docs/design/matrix-computed-tile-positions.md).
+- Fixed: ranges staged at one place in a matrix now always have the same
+  extent. A run written over cells written one by one (or a header staged
+  apart from its bitmap) left ranges that partly overlapped in the ring, and
+  a read could return the older bytes until a checkpoint.
+- Changed: a read inside one staged range is served by the newest copy
+  covering it from a publication index too, with one read, not the file and
+  then the index.
 - Added: `From<BatchAppendError> for Error`, so `?` carries a batch failure.
 - Fixed: dropping a poisoned writer, or one unwound in the middle of a
   mutation, no longer marks the file cleanly closed or publishes its tail;

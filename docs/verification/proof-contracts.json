@@ -383,7 +383,7 @@
       "harnesses": [
         "matrix_tiles::geometry::geometry_proofs::a_cell_inside_a_tile_gets_one_of_its_slots",
         "matrix_tiles::geometry::geometry_proofs::every_slot_lies_inside_its_tile_record",
-        "matrix_tiles::geometry::geometry_proofs::morton_keys_interleave_row_and_column_bits",
+        "matrix_tiles::geometry::geometry_proofs::tiles_of_a_region_never_overlap",
         "matrix_tiles::geometry::geometry_proofs::a_metadata_region_ends_after_whole_pages_or_is_refused"
       ],
       "sources": [
@@ -392,12 +392,12 @@
         "crates/varlit-core/src/format.rs",
         "crates/varlit-core/src/format/spec_validation.rs"
       ],
-      "scope": "slot indexing for tiles with sides up to 63, slot byte ranges for every admitted cell count at four fixed strides, and Morton directory keys for arbitrary tile coordinates; and the end offset of a page-aligned metadata region for arbitrary offsets and lengths",
-      "limits": "Bounded: a product of two unknowns does not decide in the proof budget, so slot indexing is proved for small tiles and slot byte ranges for strides 1, 8, 61 and 65532 only. Other strides, the largest tile shapes, that distinct cells get distinct slots, and the reduction of a cell key to a tile coordinate and an in-tile row and column are checked by native tests (matrix_tiles::tests::every_key_has_one_slot_in_one_tile_at_every_admitted_shape). Directory pages, tile allocation and bitmap contents are covered by native tests.",
+      "scope": "slot indexing for tiles with sides up to 63, slot byte ranges for every admitted cell count at four fixed strides, and tile offsets in a region for arbitrary bases, strides and tiles with up to 255 tiles to a record and up to 64 KiB each; and the end offset of a page-aligned metadata region for arbitrary offsets and lengths",
+      "limits": "Bounded: a product of two unknowns does not decide in the proof budget, so slot indexing is proved for small tiles and slot byte ranges for strides 1, 8, 61 and 65532 only. Other strides, the largest tile shapes, that distinct cells get distinct slots, and the reduction of a cell key to a tile coordinate and an in-tile row and column are checked by native tests (matrix_tiles::tests::every_key_has_one_slot_in_one_tile_at_every_admitted_shape). The reduction of a tile coordinate to its chunk and index in the chunk, chunk allocation and bitmap contents are covered by native tests (matrix_tiles::tests::a_growing_matrix_adds_chunks_without_moving_a_tile).",
       "specification": {
-        "requires": "A non-empty tile with sides up to 63 and a row and column inside it; or up to 2^20 cells at a stride of 1, 8, 61 or 65532 bytes with at most 64 MiB of slots; arbitrary 64-bit tile coordinates.",
-        "ensures": "A cell's slot index is below the tile's cell count and its commit bit is inside the bitmap; every slot lies after the header and bitmap unit and ends inside the tile record without overflow; a Morton key holds the row's bits at even positions and the column's at odd positions. A metadata region's end is the offset just past its whole 256-byte pages.",
-        "on_error": "Tile coordinates that do not fit 32 bits are refused with InvalidMatrixLayout. A region whose end is not a u64 offset is refused instead of wrapping.",
+        "requires": "A non-empty tile with sides up to 63 and a row and column inside it; or up to 2^20 cells at a stride of 1, 8, 61 or 65532 bytes with at most 64 MiB of slots; a region record stride at least as long as its tiles.",
+        "ensures": "A cell's slot index is below the tile's cell count and its commit bit is inside the bitmap; every slot lies after the header and bitmap unit and ends inside the tile record without overflow; a region tile ends at or before any later tile of the region starts and ends within i64::MAX. A metadata region's end is the offset just past its whole 256-byte pages.",
+        "on_error": "A region with no tiles to a record, or a tile that would end past i64::MAX, has no offset. A metadata region whose end is not a u64 offset is refused instead of wrapping.",
         "frame": "Pure functions of their arguments; nothing is read or written.",
         "progress": "No loops; each computation is constant work."
       }

@@ -489,17 +489,6 @@ impl RingStore {
         })
     }
 
-    /// The overflow regions this writer knows, newest first:
-    /// `(payload offset, length, carved bytes)`.
-    #[cfg(test)]
-    pub(crate) fn overflow_regions(&self) -> Vec<(u64, u64, u64)> {
-        self.space
-            .regions()
-            .iter()
-            .map(|region| (region.at, region.len, region.carved))
-            .collect()
-    }
-
     /// The newest published generation.
     pub(crate) const fn published(&self) -> u64 {
         self.header.published

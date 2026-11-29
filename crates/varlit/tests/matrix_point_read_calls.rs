@@ -24,15 +24,15 @@ fn read_calls() -> u64 {
         .expect("syscr")
 }
 
-/// A lookup that walks the tile directory validates its snapshot once, for
-/// the whole lookup, not once per directory level: the walk, the bitmap and
-/// the slot are read and then the ring header once.
+/// A point lookup reads the cell's commit bitmap, its slot and the ring
+/// header once, and nothing else: a tile's place is computed from its
+/// coordinates, so the first lookup of a tile costs what any other does,
+/// however far out the tile is.
 #[test]
-fn a_point_lookup_validates_its_snapshot_once() -> varlit::Result<()> {
+fn a_point_lookup_reads_its_bitmap_its_slot_and_nothing_to_find_the_tile() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("points.varlit");
     let spec = Points::spec();
-    // Tiles far apart: a directory of more than one level.
     let side = 1 << 16;
     let mut writer = spec.create_writer_with_dims(
         &path,
@@ -50,29 +50,17 @@ fn a_point_lookup_validates_its_snapshot_once() -> varlit::Result<()> {
     let before = read_calls();
     let counter = read_calls() - before;
 
-    // Tile not yet resolved: root, one entry per level, bitmap, slot, and
-    // one ring header.
-    let before = read_calls();
-    reader.read_matrix_cell(keys[1], &mut cell)?;
-    let walked = read_calls() - before - counter;
-    assert_eq!(cell.value, 1);
-
-    // The same tile again, resolved: bitmap, slot, and one ring header.
-    let before = read_calls();
-    reader.read_matrix_cell(keys[1], &mut cell)?;
-    let cached = read_calls() - before - counter;
-    assert_eq!(
-        cached, 3,
-        "a resolved tile reads its bitmap, its slot and the ring header once"
-    );
-
-    // The walk adds only the directory reads, each read once: the root and
-    // one entry per level. Tile (2047, 2047) has a 22-bit Morton key, three
-    // levels of nine bits.
-    assert_eq!(
-        walked - cached,
-        1 + 3,
-        "the directory walk is the root and three entries"
-    );
+    for (i, key) in keys.iter().enumerate() {
+        for pass in ["first", "second"] {
+            let before = read_calls();
+            reader.read_matrix_cell(*key, &mut cell)?;
+            let calls = read_calls() - before - counter;
+            assert_eq!(cell.value, i as u64);
+            assert_eq!(
+                calls, 3,
+                "{pass} lookup of {key:?}: the bitmap, the slot and the ring header"
+            );
+        }
+    }
     Ok(())
 }

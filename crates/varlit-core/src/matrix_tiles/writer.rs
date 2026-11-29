@@ -1,26 +1,46 @@
-//! The matrix writer: tiles and their directories over the in-place storage
-//! [`RingStore`], which stages, publishes and checkpoints the bytes.
+//! The matrix writer: tiles at computed positions in each block's region,
+//! over the in-place storage [`RingStore`], which stages, publishes and
+//! checkpoints the bytes.
 
-use super::geometry::{Geometry, META_FIXED_LEN, META_OVERFLOW_HEAD_AT, TileCache, TileCoord};
-use super::ring_store::{RingStore, ZEROS};
+use super::RecordKind;
+use super::fresh::{self, FRESH_AREA_LEN, FreshArea};
+use super::geometry::{
+    Geometry, META_FIXED_LEN, META_FRESH_AT, META_OVERFLOW_HEAD_AT, Region, TileCoord,
+};
+use super::ring_store::RingStore;
 use super::store::{TileSource, TileStore};
-use super::view::{directory_offset, directory_root, find_tile, for_each_tile};
-use super::{DIR_FANOUT, DIR_LEVEL_BITS, DIR_PAGE_BYTES, RecordKind};
-use crate::Result;
+use super::view::{next_present_tile, read_regions};
+use crate::{Error, Result};
 
 pub(crate) struct TileWriter {
     pub(crate) geom: Geometry,
     pub(crate) meta: u64,
-    tiles: TileCache,
     pub(crate) engine: RingStore,
+    /// This writer open, as tile headers it writes in place name it.
+    pub(crate) session: u64,
+    /// The metadata record's fresh-tile area, as last written.
+    fresh: FreshArea,
+}
+
+/// Who first wrote a tile, as the writer sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TileState {
+    /// Never written, or left by a session that crashed before publishing
+    /// it: written in place, its header first.
+    New,
+    /// First written in place by this session's open generation.
+    Created,
+    /// Written by a published generation: changed through the ring.
+    Published,
 }
 
 impl TileWriter {
-    /// Lays out a new matrix: the metadata record, then a ring of `ring_len`
-    /// bytes. Returns the writer; the metadata payload offset is `meta`.
+    /// Lays out a new matrix: the metadata record, a ring of `ring_len`
+    /// bytes, then each block's region (chunk 0) as holes. Returns the
+    /// writer; the metadata payload offset is `meta`.
     pub(crate) fn create(
         store: &mut dyn TileStore,
-        geom: Geometry,
+        mut geom: Geometry,
         ring_len: u64,
         creation_id: [u8; 16],
     ) -> Result<Self> {
@@ -30,40 +50,153 @@ impl TileWriter {
         // placeholder and its fixed part rewritten.
         geom.encode_meta((0, ring_len), creation_id, &mut fixed);
         let meta = store.append_zeroed(RecordKind::Meta, &fixed, geom.meta_len())?;
-        let engine = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
+        let mut engine = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
         geom.encode_meta((engine.ring.base, engine.ring.len), creation_id, &mut fixed);
         store.write_at(meta, &fixed)?;
+        for block in 0..geom.blocks.len() {
+            let per_record = geom.per_record(block, store.record_limit())?;
+            let tiles = geom.chunk_tiles(block, 0)?;
+            let (base, stride) =
+                append_region(&mut engine, store, &geom, block, per_record, tiles)?;
+            let region = Region {
+                per_record,
+                stride,
+                base,
+            };
+            let mut entry = [0u8; 24];
+            entry[0..8].copy_from_slice(&per_record.to_le_bytes());
+            entry[8..16].copy_from_slice(&stride.to_le_bytes());
+            entry[16..24].copy_from_slice(&base.to_le_bytes());
+            store.write_at(meta + geom.region_at(block), &entry)?;
+            geom.blocks[block].region = region;
+        }
+        // Readers reach every tile of a region by its position, published or
+        // not: writes into it go through the ring from the start.
+        engine.close_fresh(store)?;
         store.sync()?;
-        Self::with_engine(geom, meta, engine)
-    }
-
-    /// Opens an existing matrix for writing; see [`RingStore::open`].
-    pub(crate) fn open(store: &mut dyn TileStore, geom: Geometry, meta: u64) -> Result<Self> {
-        let mut fixed = [0u8; crate::width::small(META_FIXED_LEN)];
-        store.read_at(meta, &mut fixed)?;
-        let ring = geom.decode_meta(&fixed)?;
-        let engine = RingStore::open(store, ring, meta + META_OVERFLOW_HEAD_AT)?;
-        Self::with_engine(geom, meta, engine)
-    }
-
-    fn with_engine(geom: Geometry, meta: u64, engine: RingStore) -> Result<Self> {
         Ok(Self {
-            tiles: TileCache::for_geometry(&geom)?,
             geom,
             meta,
             engine,
+            session: fresh::new_session(),
+            fresh: FreshArea::default(),
         })
+    }
+
+    /// Opens an existing matrix for writing; see [`RingStore::open`].
+    pub(crate) fn open(store: &mut dyn TileStore, mut geom: Geometry, meta: u64) -> Result<Self> {
+        let mut fixed = [0u8; crate::width::small(META_FIXED_LEN)];
+        store.read_at(meta, &mut fixed)?;
+        let ring = geom.decode_meta(&fixed)?;
+        // Region entries are written once, at create, before the first sync.
+        read_regions(&mut geom, meta, &mut |at, buf| store.read_at(at, buf))?;
+        let engine = RingStore::open(store, ring, meta + META_OVERFLOW_HEAD_AT)?;
+        let mut area = [0u8; crate::width::small(FRESH_AREA_LEN)];
+        store.read_at(meta + META_FRESH_AT, &mut area)?;
+        let mut writer = Self {
+            geom,
+            meta,
+            engine,
+            session: fresh::new_session(),
+            fresh: FreshArea::decode(&area)?,
+        };
+        // A session crashed while writing tiles in place for a generation it
+        // never published: this session publishes that generation now, so
+        // only its own tiles of it are there.
+        let (started, _) = writer.fresh.started;
+        if started > writer.engine.published() {
+            if !writer.fresh.regenerate(started, writer.session) {
+                writer.clear_regenerated(store)?;
+                writer.fresh.regenerate(started, writer.session);
+            }
+            writer.write_fresh_area(store)?;
+        }
+        Ok(writer)
+    }
+
+    /// Writes the fresh-tile area in place and syncs.
+    fn write_fresh_area(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        let mut area = [0u8; crate::width::small(FRESH_AREA_LEN)];
+        self.fresh.encode(&mut area);
+        store.write_at(self.meta + META_FRESH_AT, &area)?;
+        store.sync()
+    }
+
+    /// Records, durably, that this session writes tiles in place for its
+    /// open generation: once per generation, before the first such write.
+    pub(crate) fn begin_fresh(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        let open = (self.engine.published() + 1, self.session);
+        if self.fresh.started != open {
+            self.fresh.started = open;
+            self.write_fresh_area(store)?;
+        }
+        Ok(())
+    }
+
+    /// Who first wrote the tile whose header is `header`.
+    pub(crate) fn state(&self, header: &[u8]) -> TileState {
+        let open = self.engine.published() + 1;
+        match fresh::created(header) {
+            Some((generation, session)) if generation == open && session == self.session => {
+                TileState::Created
+            }
+            Some((generation, session))
+                if generation < open && self.fresh.admits(generation, session) =>
+            {
+                TileState::Published
+            }
+            _ => TileState::New,
+        }
+    }
+
+    /// Clears every tile a crashed session left (one the area's entries rule
+    /// out), so the entries can go: run when the list is full.
+    fn clear_regenerated(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        let zeros = [0u8; 4096];
+        for block in 0..self.geom.blocks.len() {
+            let mut from = 0;
+            loop {
+                let fresh = self.fresh;
+                let found = next_present_tile(
+                    &self.geom,
+                    self.meta,
+                    block,
+                    from,
+                    &mut |at, buf| self.engine.read(store, at, buf),
+                    &mut |header| {
+                        fresh::created(header)
+                            .is_some_and(|(generation, session)| !fresh.admits(generation, session))
+                    },
+                )?;
+                let Some((at, tile)) = found else {
+                    break;
+                };
+                // Never published, so in place only: the whole tile goes,
+                // so no slot can come back through a rebuild.
+                let tile_bytes = self.geom.blocks[block].tile_bytes();
+                let mut done = 0u64;
+                while done < tile_bytes {
+                    let n = crate::width::bounded(tile_bytes - done, zeros.len());
+                    store.write_at(tile + done, &zeros[..n])?;
+                    done += n as u64;
+                }
+                from = at + 1;
+            }
+        }
+        store.sync()?;
+        self.fresh.clear_entries();
+        Ok(())
     }
 
     /// Forgets everything staged since the last publication.
     #[cfg(test)]
     pub(crate) fn discard(&mut self) {
-        self.tiles.clear();
         self.engine.discard();
     }
 
-    /// The payload offset of `block`'s tile `coord`, appending it (and the
-    /// directory pages it needs) when `create` and it does not exist yet.
+    /// The payload offset of `block`'s tile `coord`. In a growing matrix, a
+    /// chunk not allocated yet is appended when `create` (its offset staged
+    /// with the publication), and is `None` otherwise.
     pub(crate) fn tile(
         &mut self,
         store: &mut dyn TileStore,
@@ -71,128 +204,123 @@ impl TileWriter {
         coord: TileCoord,
         create: bool,
     ) -> Result<Option<u64>> {
-        let key = coord.morton()?;
-        if let Some(found) = self.tiles.get(block, key) {
-            return Ok(Some(found));
-        }
-        let root_at = self.meta + self.geom.root_at(block);
-        let found = find_tile(root_at, coord, &mut |at, buf| {
-            self.engine.read(store, at, buf)
-        })?;
-        let found = match found {
-            Some(found) => found,
-            None if !create => return Ok(None),
-            None => self.allocate_tile(store, block, coord, key)?,
-        };
-        self.tiles.insert(block, key, found);
-        Ok(Some(found))
-    }
-
-    // ---- tiles ----
-    fn allocate_tile(
-        &mut self,
-        store: &mut dyn TileStore,
-        block: usize,
-        coord: TileCoord,
-        key: u64,
-    ) -> Result<u64> {
-        let root_at = self.meta + self.geom.root_at(block);
-        let mut root = [0u8; 16];
-        self.engine.read(store, root_at, &mut root)?;
-        let (mut page, mut height) = directory_root(&root)?;
-        let needed = levels_for(key);
-        if page == 0 {
-            page = self.append_page(store)?;
-            height = needed;
-        }
-        while height < needed {
-            // A taller root whose first entry is the old one: every existing
-            // key keeps its path.
-            let taller = self.append_page(store)?;
-            self.engine.stage(store, taller, &page.to_le_bytes())?;
-            page = taller;
-            height += 1;
-        }
-        let mut new_root = [0u8; 16];
-        new_root[..8].copy_from_slice(&page.to_le_bytes());
-        new_root[8..].copy_from_slice(&height.to_le_bytes());
-        if new_root != root {
-            self.engine.stage(store, root_at, &new_root)?;
-        }
-        for level in (1..height).rev() {
-            let index = (key >> (u64::from(DIR_LEVEL_BITS) * level)) & (DIR_FANOUT - 1);
-            let at = page + index * 8;
+        let (chunk, index) = self.geom.locate_tile(block, coord)?;
+        let base = if chunk == 0 {
+            self.geom.blocks[block].region.base
+        } else {
+            let at = self.meta + self.geom.chunk_at(block, chunk);
             let mut entry = [0u8; 8];
             self.engine.read(store, at, &mut entry)?;
-            let mut child = directory_offset(u64::from_le_bytes(entry))?;
-            if child == 0 {
-                child = self.append_page(store)?;
-                self.engine.stage(store, at, &child.to_le_bytes())?;
+            match u64::from_le_bytes(entry) {
+                0 if !create => return Ok(None),
+                0 => {
+                    let region = self.geom.blocks[block].region;
+                    let tiles = self.geom.chunk_tiles(block, chunk)?;
+                    let (base, _) = append_region(
+                        &mut self.engine,
+                        store,
+                        &self.geom,
+                        block,
+                        region.per_record,
+                        tiles,
+                    )?;
+                    self.engine.stage(store, at, &base.to_le_bytes())?;
+                    base
+                }
+                base => base,
             }
-            page = child;
-        }
-        let geom = self.geom.blocks[block];
-        let header = geom.empty_tile_header(coord);
-        let tile_at =
-            self.engine
-                .place_record(store, RecordKind::Tile, &header, geom.tile_bytes())?;
-        // The empty bitmap's checksum: of zeros, hashed from the zero page.
-        let mut hasher = crc32fast::Hasher::new();
-        let mut left = geom.bitmap_len();
-        while left > 0 {
-            let n = crate::width::bounded(left, ZEROS.len());
-            hasher.update(&ZEROS[..n]);
-            left -= n as u64;
-        }
-        store.write_at(
-            tile_at + geom.bitmap_at() + geom.bitmap_len(),
-            &hasher.finalize().to_le_bytes(),
-        )?;
-        let at = page + (key & (DIR_FANOUT - 1)) * 8;
-        self.engine.stage(store, at, &tile_at.to_le_bytes())?;
-        Ok(tile_at)
+        };
+        self.geom.tile_at(block, base, index).map(Some)
     }
 
-    fn append_page(&mut self, store: &mut dyn TileStore) -> Result<u64> {
-        self.engine
-            .place_record(store, RecordKind::Directory, &[], DIR_PAGE_BYTES)
-    }
-
-    /// The payload offset of `block`'s tile `coord` if it exists, without
-    /// caching the answer (for `&self` reads).
+    /// The payload offset of `block`'s tile `coord` if its chunk exists
+    /// (for `&self` reads).
     pub(crate) fn find(
         &self,
         store: &dyn TileSource,
         block: usize,
         coord: TileCoord,
     ) -> Result<Option<u64>> {
-        if let Some(found) = self.tiles.get(block, coord.morton()?) {
-            return Ok(Some(found));
-        }
-        find_tile(
-            self.meta + self.geom.root_at(block),
-            coord,
+        let (chunk, index) = self.geom.locate_tile(block, coord)?;
+        let base = if chunk == 0 {
+            self.geom.blocks[block].region.base
+        } else {
+            let mut entry = [0u8; 8];
+            self.engine.read(
+                store,
+                self.meta + self.geom.chunk_at(block, chunk),
+                &mut entry,
+            )?;
+            match u64::from_le_bytes(entry) {
+                0 => return Ok(None),
+                base => base,
+            }
+        };
+        self.geom.tile_at(block, base, index).map(Some)
+    }
+
+    /// The first present tile of `block` at global position `from` or later
+    /// (`tile row * tile columns + tile column`): `(position, payload offset)`.
+    pub(crate) fn next_tile(
+        &self,
+        store: &dyn TileSource,
+        block: usize,
+        from: u64,
+    ) -> Result<Option<(u64, u64)>> {
+        next_present_tile(
+            &self.geom,
+            self.meta,
+            block,
+            from,
             &mut |at, buf| self.engine.read(store, at, buf),
+            &mut |header| self.state(header) != TileState::New,
         )
     }
 
-    /// [`Self::for_each_tile`] for `&self` reads.
+    /// Calls `visit` with every present tile of `block`.
     pub(crate) fn for_each_tile_ref(
         &self,
         store: &dyn TileSource,
         block: usize,
         visit: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<()> {
-        for_each_tile(
-            self.meta + self.geom.root_at(block),
-            &mut |at, buf| self.engine.read(store, at, buf),
-            visit,
-        )
+        let mut from = 0;
+        while let Some((at, tile)) = self.next_tile(store, block, from)? {
+            visit(tile)?;
+            from = at + 1;
+        }
+        Ok(())
     }
 }
 
-/// Directory levels a Morton key needs.
-fn levels_for(key: u64) -> u64 {
-    let bits = 64 - key.leading_zeros();
-    u64::from(bits.div_ceil(DIR_LEVEL_BITS).max(1))
+/// Appends `tiles` tiles of `block` as consecutive hole records of at most
+/// `per_record` tiles each, and returns the first record's payload offset and
+/// the stride between records' payloads. Nothing may be appended between
+/// them; that is checked.
+fn append_region(
+    engine: &mut RingStore,
+    store: &mut dyn TileStore,
+    geom: &Geometry,
+    block: usize,
+    per_record: u64,
+    tiles: u64,
+) -> Result<(u64, u64)> {
+    let tile = geom.blocks[block].tile_bytes();
+    let records = tiles.div_ceil(per_record);
+    let mut base = 0;
+    let mut stride = 0;
+    for j in 0..records {
+        let count = per_record.min(tiles - j * per_record);
+        let len = count.checked_mul(tile).ok_or(Error::InvalidMatrixLayout)?;
+        let at = engine.append_hole_record(store, RecordKind::Tile, len)?;
+        match j {
+            0 => base = at,
+            1 => stride = at - base,
+            _ => {}
+        }
+        if j > 0 && Some(at) != j.checked_mul(stride).and_then(|off| off.checked_add(base)) {
+            return Err(Error::InvalidMatrixLayout);
+        }
+    }
+    Ok((base, stride))
 }

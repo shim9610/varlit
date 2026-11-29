@@ -2,11 +2,11 @@
 //! published since laid over it from the ring.
 
 use super::arena::FixedRanges;
-use super::geometry::{Geometry, TileCache, TileCoord};
+use super::fresh::{self, FRESH_AREA_LEN, FreshArea};
+use super::geometry::{Geometry, META_FRESH_AT, TILE_HEADER_LEN, TileCoord};
 use super::index::{self, Io, PageCache};
 use super::store::TileSource;
 use super::wal::{self, IndexRoot, Ring, RingHeader, SCAN_BUFFER, ScanEvent};
-use super::{DIR_FANOUT, DIR_LEVEL_BITS};
 use crate::{Error, Result};
 
 /// Where the newest snapshot-visible bytes of one range are in the ring.
@@ -141,24 +141,66 @@ impl Layers {
         let indexes = self.indexes().iter().copied().filter(|(g, _)| *g > skip);
         let any_index = open.is_some() || indexes.clone().next().is_some();
         let mut oldest = u64::MAX;
-        if !any_index {
-            // One ring range covering the whole read is read alone, without
-            // the bytes it replaces.
-            let mut covering = None;
-            self.overlay
-                .for_each_overlapping(at, len, &mut |target, entry| {
-                    if entry.generation > skip
-                        && target <= at
-                        && target + u64::from(entry.len) >= at + len
-                    {
+        // The newest range covering the whole read is read alone, without the
+        // bytes it replaces. Ranges staged at one place are always the same
+        // range (a slot, a tile's header and bitmap, a page), so a read inside
+        // one has no other range of a newer generation over part of it. An
+        // index holds a range over a ring range of its generation or older.
+        let mut covering: Option<(u64, OverlayEntry)> = None;
+        let mut partial = false;
+        self.overlay
+            .for_each_overlapping(at, len, &mut |target, entry| {
+                if entry.generation > skip {
+                    if target <= at && target + u64::from(entry.len) >= at + len {
                         covering = Some((target, *entry));
+                    } else {
+                        partial = true;
                     }
-                    Ok(())
-                })?;
-            if let Some((target, entry)) = covering {
-                lay_entry(source, at, buf, target, entry)?;
-                return Ok(entry.generation);
+                }
+                Ok(())
+            })?;
+        if any_index && !partial {
+            for (generation, root) in indexes.clone().chain(open) {
+                if covering.is_some_and(|(_, entry)| entry.generation > generation) {
+                    continue;
+                }
+                let mut found = None;
+                let mut other = false;
+                index::for_each_overlapping(
+                    cache,
+                    Io::Read(source),
+                    generation,
+                    root,
+                    at,
+                    len,
+                    &mut |target, bytes_at, bytes_len| {
+                        if target <= at && target + u64::from(bytes_len) >= at + len {
+                            found = Some((target, bytes_at, bytes_len));
+                        } else {
+                            other = true;
+                        }
+                        Ok(())
+                    },
+                )?;
+                if other {
+                    partial = true;
+                    break;
+                }
+                if let Some((target, bytes_at, bytes_len)) = found {
+                    covering = Some((
+                        target,
+                        OverlayEntry {
+                            generation,
+                            at: bytes_at,
+                            len: bytes_len,
+                        },
+                    ));
+                }
             }
+        }
+        if !partial && let Some((target, entry)) = covering {
+            lay_entry(source, at, buf, target, entry)?;
+            return Ok(entry.generation);
         }
         source.read_at(at, buf)?;
         for (generation, root) in indexes.chain(open) {
@@ -256,170 +298,78 @@ pub(crate) fn lay_entry(
     Ok(())
 }
 
-/// Resolves a tile through a block's radix directory, reading every pointer
-/// with `read_u64`. `None` when the tile was never allocated.
-/// The largest height a directory has: eight levels of nine bits cover a
-/// 64-bit Morton key.
-pub(crate) const DIR_MAX_HEIGHT: u64 = 8;
-/// [`DIR_MAX_HEIGHT`] as a length.
-const DIR_DEPTH: usize = crate::width::small(DIR_MAX_HEIGHT);
-
-/// An offset read from a directory page or root. Directory pages carry no
-/// checksum, so what they hold is believed only as far as it can be a place
-/// in a file: no file offset exceeds `i64::MAX`, and below it adding a
-/// tile's or a page's length cannot overflow.
-pub(crate) const fn directory_offset(raw: u64) -> Result<u64> {
-    if raw > i64::MAX as u64 {
-        Err(Error::InvalidMatrixLayout)
-    } else {
-        Ok(raw)
-    }
-}
-
-/// A directory root's page and height, as stored.
-pub(crate) fn directory_root(root: &[u8; 16]) -> Result<(u64, u64)> {
-    let page = directory_offset(u64::from_le_bytes(root[..8].try_into().expect("eight")))?;
-    let height = u64::from_le_bytes(root[8..].try_into().expect("eight"));
-    if page != 0 && (height == 0 || height > DIR_MAX_HEIGHT) {
-        return Err(Error::InvalidMatrixLayout);
-    }
-    Ok((page, height))
-}
-
-pub(crate) fn find_tile(
-    root_at: u64,
-    coord: TileCoord,
+/// Reads every block's region entry from the metadata record at `meta`
+/// into `geom`. The entries are written once, when the matrix is created.
+pub(crate) fn read_regions(
+    geom: &mut Geometry,
+    meta: u64,
     read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>,
-) -> Result<Option<u64>> {
-    let key = coord.morton()?;
-    let mut root = [0u8; 16];
-    read(root_at, &mut root)?;
-    let (mut page, height) = directory_root(&root)?;
-    if page == 0 {
-        return Ok(None);
-    }
-    if height < 8 && key >> (u64::from(DIR_LEVEL_BITS) * height) != 0 {
-        return Ok(None);
-    }
-    for level in (0..height).rev() {
-        let index = (key >> (u64::from(DIR_LEVEL_BITS) * level)) & (DIR_FANOUT - 1);
-        let mut entry = [0u8; 8];
-        read(page + index * 8, &mut entry)?;
-        page = directory_offset(u64::from_le_bytes(entry))?;
-        if page == 0 {
-            return Ok(None);
-        }
-    }
-    Ok(Some(page))
-}
-
-/// The first allocated tile whose Morton key is `from` or later:
-/// `(key, payload offset)`. Walking a block tile by tile with it needs no
-/// list of tiles, and a caller may change the matrix between steps.
-pub(crate) fn next_tile(
-    root_at: u64,
-    from: u64,
-    read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>,
-) -> Result<Option<(u64, u64)>> {
-    let mut root = [0u8; 16];
-    read(root_at, &mut root)?;
-    let (page, height) = directory_root(&root)?;
-    if page == 0 {
-        return Ok(None);
-    }
-    let bits = u64::from(DIR_LEVEL_BITS) * height;
-    if bits < 64 && from >> bits != 0 {
-        return Ok(None);
-    }
-    // Depth-first from `from`: at each level, the entry `from` routes to,
-    // then the ones after it, each subtree searched from its start.
-    let mut stack = [(0u64, 0u64, 0u64); DIR_DEPTH + 1];
-    let index_at =
-        |key: u64, level: u64| (key >> (u64::from(DIR_LEVEL_BITS) * level)) & (DIR_FANOUT - 1);
-    stack[0] = (page, height - 1, index_at(from, height - 1));
-    let mut depth = 1usize;
-    // Whether the path so far still follows `from`'s digits.
-    let mut tight = true;
-    let mut prefix = [0u64; DIR_DEPTH + 1];
-    let mut entry = [0u8; 8];
-    while depth > 0 {
-        let (page, level, index) = stack[depth - 1];
-        if index == DIR_FANOUT {
-            depth -= 1;
-            tight = false;
-            continue;
-        }
-        stack[depth - 1].2 = index + 1;
-        if tight && index != index_at(from, level) {
-            tight = false;
-        }
-        read(page + index * 8, &mut entry)?;
-        let child = directory_offset(u64::from_le_bytes(entry))?;
-        if child == 0 {
-            tight = false;
-            continue;
-        }
-        prefix[depth - 1] = index;
-        if level == 0 {
-            let mut key = 0u64;
-            for (depth_index, digit) in prefix[..depth].iter().enumerate() {
-                let digit_level = height - 1 - depth_index as u64;
-                key |= digit << (u64::from(DIR_LEVEL_BITS) * digit_level);
-            }
-            return Ok(Some((key, child)));
-        }
-        if depth > DIR_DEPTH {
-            return Err(Error::InvalidMatrixLayout);
-        }
-        let start = if tight { index_at(from, level - 1) } else { 0 };
-        stack[depth] = (child, level - 1, start);
-        depth += 1;
-    }
-    Ok(None)
-}
-
-/// Every allocated tile of `block`, as payload offsets, in Morton order.
-pub(crate) fn for_each_tile(
-    root_at: u64,
-    read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>,
-    visit: &mut dyn FnMut(u64) -> Result<()>,
 ) -> Result<()> {
-    let mut root = [0u8; 16];
-    read(root_at, &mut root)?;
-    let (page, height) = directory_root(&root)?;
-    if page == 0 {
-        return Ok(());
-    }
-    // Depth-first with an explicit stack of (page, level, next index): at
-    // most one entry per level, and a directory has at most
-    // `DIR_MAX_HEIGHT` levels.
-    let mut stack = [(0u64, 0u64, 0u64); DIR_DEPTH + 1];
-    let mut depth = 1usize;
-    stack[0] = (page, height - 1, 0);
-    let mut entries = [0u8; 8];
-    while depth > 0 {
-        let (page, level, index) = stack[depth - 1];
-        if index == DIR_FANOUT {
-            depth -= 1;
-            continue;
-        }
-        stack[depth - 1].2 = index + 1;
-        read(page + index * 8, &mut entries)?;
-        let child = directory_offset(u64::from_le_bytes(entries))?;
-        if child == 0 {
-            continue;
-        }
-        if level == 0 {
-            visit(child)?;
-        } else {
-            if depth >= DIR_DEPTH {
-                return Err(Error::InvalidMatrixLayout);
-            }
-            stack[depth] = (child, level - 1, 0);
-            depth += 1;
-        }
+    for block in 0..geom.blocks.len() {
+        let mut entry = [0u8; 24];
+        read(meta + geom.region_at(block), &mut entry)?;
+        geom.blocks[block].region = geom.decode_region(block, &entry)?;
     }
     Ok(())
+}
+
+/// The first present tile of `block` at global position `from` or later
+/// (tiles numbered row-major over every tile row: position
+/// `row * tile columns + col`): `(position, payload offset)`. A tile is present
+/// once written: its header carries the magic. Chunks a growing matrix has
+/// not allocated are skipped; every tile of an allocated one is looked at.
+pub(crate) fn next_present_tile(
+    geom: &Geometry,
+    meta: u64,
+    block: usize,
+    from: u64,
+    read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>,
+    present: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<Option<(u64, u64)>> {
+    let cols = geom.tile_cols(block);
+    let mut at = from;
+    for chunk in 0..geom.chunks() {
+        // Chunks whose positions do not fit a `u64` hold no tile any key
+        // reaches: the walk ends before them.
+        let Some((first, end)) = geom
+            .chunk_first_row(block, chunk)
+            .ok()
+            .and_then(|row| row.checked_mul(cols))
+            .and_then(|first| {
+                let tiles = geom.chunk_tiles(block, chunk).ok()?;
+                Some((first, first.checked_add(tiles)?))
+            })
+        else {
+            break;
+        };
+        if at >= end {
+            continue;
+        }
+        at = at.max(first);
+        let base = if chunk == 0 {
+            geom.blocks[block].region.base
+        } else {
+            let mut entry = [0u8; 8];
+            read(meta + geom.chunk_at(block, chunk), &mut entry)?;
+            match u64::from_le_bytes(entry) {
+                0 => {
+                    at = end;
+                    continue;
+                }
+                base => base,
+            }
+        };
+        while at < end {
+            let tile = geom.tile_at(block, base, at - first)?;
+            let mut header = [0u8; crate::width::small(TILE_HEADER_LEN)];
+            read(tile, &mut header)?;
+            if present(&header) {
+                return Ok(Some((at, tile)));
+            }
+            at += 1;
+        }
+    }
+    Ok(None)
 }
 
 /// A read-only snapshot of a tiled matrix. Everything it holds was
@@ -658,62 +608,74 @@ impl RingReader {
     }
 }
 
-/// A matrix reader: tiles and directories over a [`RingReader`] snapshot.
+/// A matrix reader: tiles at computed positions over a [`RingReader`]
+/// snapshot.
 pub(crate) struct TileReader {
     pub(crate) geom: Geometry,
     pub(crate) meta: u64,
-    /// Tiles never move once allocated, so a resolved one stays resolved.
-    tiles: TileCache,
     pub(crate) reader: RingReader,
+    /// The fresh-tile area as of this snapshot (see [`super::fresh`]).
+    pub(crate) fresh: FreshArea,
 }
 
 impl TileReader {
     /// Opens the newest published snapshot of the matrix whose metadata
     /// record payload is at `meta`.
-    pub(crate) fn open(source: &dyn TileSource, geom: Geometry, meta: u64) -> Result<Self> {
+    pub(crate) fn open(source: &dyn TileSource, mut geom: Geometry, meta: u64) -> Result<Self> {
         let mut fixed = [0u8; crate::width::small(super::geometry::META_FIXED_LEN)];
         source.read_at(meta, &mut fixed)?;
         let ring = geom.decode_meta(&fixed)?;
+        read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
         let reader = RingReader::open(source, ring)?;
+        let fresh = read_fresh_area(source, meta)?;
         Ok(Self {
-            tiles: TileCache::for_geometry(&geom)?,
             geom,
             meta,
             reader,
+            fresh,
         })
     }
 
-    /// A resolved tile from the cache, without reading anything.
-    pub(crate) fn cached_tile(&self, block: usize, coord: TileCoord) -> Result<Option<u64>> {
-        Ok(self.tiles.get(block, coord.morton()?))
+    /// Moves to the newest publication; `true` when it changed. The
+    /// fresh-tile area is read after the ring: whatever it vouches for was
+    /// made durable before the publication that shows it.
+    pub(crate) fn follow(&mut self, source: &dyn TileSource) -> Result<bool> {
+        let changed = self.reader.follow(source)?;
+        if changed {
+            self.fresh = read_fresh_area(source, self.meta)?;
+        }
+        Ok(changed)
     }
 
-    /// The payload offset of `block`'s tile `coord`, if it exists.
+    /// Whether this snapshot shows the tile whose header is `header`.
+    pub(crate) fn visible(&self, header: &[u8]) -> bool {
+        fresh::visible_at(&self.fresh, self.reader.snapshot(), header)
+    }
+
+    /// The payload offset of `block`'s tile `coord`, if its chunk exists,
+    /// read and validated against this snapshot.
     pub(crate) fn tile(
         &mut self,
         source: &dyn TileSource,
         block: usize,
         coord: TileCoord,
     ) -> Result<Option<u64>> {
-        let key = coord.morton()?;
-        if let Some(found) = self.tiles.get(block, key) {
-            return Ok(Some(found));
+        match TileReader::locate(&self.geom, self.meta, block, coord)? {
+            Located::At(offset) => Ok(Some(offset)),
+            Located::Chunk { at, index } => {
+                let mut entry = [0u8; 8];
+                self.reader.read(source, at, &mut entry)?;
+                match u64::from_le_bytes(entry) {
+                    0 => Ok(None),
+                    base => self.geom.tile_at(block, base, index).map(Some),
+                }
+            }
         }
-        let root_at = self.meta + self.geom.root_at(block);
-        let found = find_tile(root_at, coord, &mut |at, buf| {
-            self.reader.read(source, at, buf)
-        })?;
-        if let Some(found) = found {
-            self.tiles.insert(block, key, found);
-        }
-        Ok(found)
     }
 
-    /// The payload offset of `block`'s tile `coord`, read without
-    /// validating: the caller settles the pass ([`RingReader::settle`]) with
-    /// `oldest`, lowered here to the oldest generation the walk laid, and
-    /// only then [`Self::remember`]s what it found. Nothing is cached here,
-    /// so a walk the ring moved under never leaves a wrong offset behind.
+    /// [`Self::tile`] without validating: the caller settles the pass
+    /// ([`RingReader::settle`]) with `oldest`, lowered here to the oldest
+    /// generation the read laid.
     pub(crate) fn tile_unsettled(
         &mut self,
         source: &dyn TileSource,
@@ -721,38 +683,80 @@ impl TileReader {
         coord: TileCoord,
         oldest: &mut u64,
     ) -> Result<Option<u64>> {
-        if let Some(found) = self.tiles.get(block, coord.morton()?) {
-            return Ok(Some(found));
+        match TileReader::locate(&self.geom, self.meta, block, coord)? {
+            Located::At(offset) => Ok(Some(offset)),
+            Located::Chunk { at, index } => {
+                let mut entry = [0u8; 8];
+                let laid = self.reader.read_unsettled(source, at, &mut entry)?;
+                *oldest = (*oldest).min(laid);
+                match u64::from_le_bytes(entry) {
+                    0 => Ok(None),
+                    base => self.geom.tile_at(block, base, index).map(Some),
+                }
+            }
         }
-        let root_at = self.meta + self.geom.root_at(block);
-        find_tile(root_at, coord, &mut |at, buf| {
-            let laid = self.reader.read_unsettled(source, at, buf)?;
-            *oldest = (*oldest).min(laid);
-            Ok(())
+    }
+
+    fn locate(geom: &Geometry, meta: u64, block: usize, coord: TileCoord) -> Result<Located> {
+        let (chunk, index) = geom.locate_tile(block, coord)?;
+        if chunk == 0 {
+            return geom
+                .tile_at(block, geom.blocks[block].region.base, index)
+                .map(Located::At);
+        }
+        Ok(Located::Chunk {
+            at: meta + geom.chunk_at(block, chunk),
+            index,
         })
     }
 
-    /// Caches a tile found by [`Self::tile_unsettled`] once its pass has
-    /// settled.
-    pub(crate) fn remember(&mut self, block: usize, coord: TileCoord, offset: u64) -> Result<()> {
-        self.tiles.insert(block, coord.morton()?, offset);
-        Ok(())
-    }
-
-    /// Calls `visit` with every allocated tile of `block`.
+    /// Calls `visit` with every present tile of `block`.
     pub(crate) fn for_each_tile(
         &mut self,
         source: &dyn TileSource,
         block: usize,
         visit: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<()> {
-        let root_at = self.meta + self.geom.root_at(block);
-        for_each_tile(
-            root_at,
-            &mut |at, buf| self.reader.read(source, at, buf),
-            visit,
-        )
+        let mut from = 0;
+        loop {
+            let (geom, meta, fresh) = (&self.geom, self.meta, self.fresh);
+            let reader = &mut self.reader;
+            let snapshot = reader.snapshot();
+            let Some((at, tile)) = next_present_tile(
+                geom,
+                meta,
+                block,
+                from,
+                &mut |at, buf| reader.read(source, at, buf),
+                &mut |header| fresh::visible_at(&fresh, snapshot, header),
+            )?
+            else {
+                return Ok(());
+            };
+            visit(tile)?;
+            from = at + 1;
+        }
     }
+}
+
+/// The fresh-tile area of the matrix whose metadata is at `meta`. A writer
+/// rewrites it in place, so a read torn by one is read again.
+fn read_fresh_area(source: &dyn TileSource, meta: u64) -> Result<FreshArea> {
+    let mut bytes = [0u8; crate::width::small(FRESH_AREA_LEN)];
+    for _ in 0..8 {
+        source.read_at(meta + META_FRESH_AT, &mut bytes)?;
+        if let Ok(area) = FreshArea::decode(&bytes) {
+            return Ok(area);
+        }
+    }
+    Err(Error::InvalidMatrixLayout)
+}
+
+/// Where a tile is: computed outright (chunk 0), or in a later chunk whose
+/// offset is at `at` in the metadata record.
+enum Located {
+    At(u64),
+    Chunk { at: u64, index: u64 },
 }
 
 /// Every range `layers` lays over the file, indexes oldest first and then

@@ -16,7 +16,7 @@ use super::reader_lock::ReaderLock;
 use super::geometry::{BlockGeom, Geometry, TileCoord, after_pages, checked_bitmap, seal_bitmap};
 use super::store::{TileSource, TileStore};
 use super::view::TileReader;
-use super::writer::TileWriter;
+use super::writer::{TileState, TileWriter};
 use crate::{
     Error, FormatSpec, MatrixCellStatus, MatrixCommitKind, MatrixDimensions, MatrixKey,
     MatrixResumeSignal, Result,
@@ -113,7 +113,8 @@ impl MatrixScratch {
         let mut slots = 0;
         for block in &geom.blocks {
             let span = (CELLS_SPAN_BYTES / block.slot_len()).clamp(1, block.cells());
-            bitmap = bitmap.max(block.bitmap_unit_len());
+            // A write reads the tile header with the bitmap unit.
+            bitmap = bitmap.max(block.bitmap_at() + block.bitmap_unit_len());
             slots = slots.max(block.tile[1].max(span) * block.slot_len());
         }
         let slot = geom
@@ -220,6 +221,7 @@ pub(crate) fn plan(
                 block_id: block.block_id,
                 stride: block.slot_stride,
                 tile: block.effective_tile(),
+                region: super::geometry::Region::NONE,
             },
             "matrix plan",
         )?;
@@ -495,6 +497,16 @@ impl TiledMatrix {
         matches!(self.engine, Engine::Writer(_))
     }
 
+    fn writer_ref(&self) -> Result<&TileWriter> {
+        match &self.engine {
+            Engine::Writer(writer) => Ok(writer),
+            Engine::Reader(_) => Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "file was opened read-only",
+            ))),
+        }
+    }
+
     fn writer(&mut self) -> Result<&mut TileWriter> {
         match &mut self.engine {
             Engine::Writer(writer) => Ok(writer),
@@ -522,7 +534,6 @@ impl TiledMatrix {
             Engine::Reader(reader) => reader
                 .get_mut()
                 .map_err(|_| Error::InvalidMatrixLayout)?
-                .reader
                 .follow(source),
         }
     }
@@ -544,6 +555,24 @@ fn push_fallible<T>(into: &mut Vec<T>, value: T, resource: &'static str) -> Resu
 trait RegionAccess {
     fn tile(&mut self, coord: TileCoord) -> Result<Option<u64>>;
     fn read(&mut self, at: u64, buf: &mut [u8]) -> Result<()>;
+    /// Whether this view shows the tile whose header is `header`.
+    fn visible(&self, header: &[u8]) -> bool;
+
+    /// Reads `tile`'s header and commit bitmap unit into `buf` with one
+    /// read and leaves the checked unit at its front: all zero when this
+    /// view does not show the tile.
+    fn read_unit(&mut self, geom: BlockGeom, tile: u64, buf: &mut [u8]) -> Result<()> {
+        let header = crate::width::index(geom.bitmap_at())?;
+        let end = header + crate::width::index(geom.bitmap_unit_len())?;
+        self.read(tile, &mut buf[..end])?;
+        if self.visible(&buf[..header]) {
+            buf.copy_within(header..end, 0);
+            checked_bitmap(&buf[..end - header])?;
+        } else {
+            buf[..end - header].fill(0);
+        }
+        Ok(())
+    }
 }
 
 struct WriterAccess<'a> {
@@ -559,43 +588,32 @@ impl RegionAccess for WriterAccess<'_> {
     fn read(&mut self, at: u64, buf: &mut [u8]) -> Result<()> {
         self.writer.engine.read(self.source, at, buf)
     }
+    fn visible(&self, header: &[u8]) -> bool {
+        self.writer.state(header) != TileState::New
+    }
 }
-
-/// Tiles a reader pass looked up through the directory and caches once
-/// the pass settles; lookups past these are not cached.
-const PENDING_TILES: usize = 8;
 
 struct ReaderAccess<'a> {
     reader: &'a mut TileReader,
     source: &'a dyn TileSource,
     block: usize,
     oldest: u64,
-    /// Directory lookups of this pass, cached only after it settles.
-    pending: [(TileCoord, u64); PENDING_TILES],
-    pending_len: usize,
 }
 
 impl RegionAccess for ReaderAccess<'_> {
     fn tile(&mut self, coord: TileCoord) -> Result<Option<u64>> {
-        if let Some(found) = self.reader.cached_tile(self.block, coord)? {
-            return Ok(Some(found));
-        }
-        // Read like the cells, validated once when the pass settles.
-        let found = self
-            .reader
-            .tile_unsettled(self.source, self.block, coord, &mut self.oldest)?;
-        if let Some(offset) = found
-            && self.pending_len < PENDING_TILES
-        {
-            self.pending[self.pending_len] = (coord, offset);
-            self.pending_len += 1;
-        }
-        Ok(found)
+        // A computed position; a growing matrix's chunk offset is read like
+        // the cells, validated once when the pass settles.
+        self.reader
+            .tile_unsettled(self.source, self.block, coord, &mut self.oldest)
     }
     fn read(&mut self, at: u64, buf: &mut [u8]) -> Result<()> {
         let laid = self.reader.reader.read_unsettled(self.source, at, buf)?;
         self.oldest = self.oldest.min(laid);
         Ok(())
+    }
+    fn visible(&self, header: &[u8]) -> bool {
+        self.reader.visible(header)
     }
 }
 

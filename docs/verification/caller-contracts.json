@@ -2478,18 +2478,13 @@
     "matrix-tile-geometry": {
       "symbols": [
         "BlockGeom::slot_index",
-        "TileCoord::morton",
-        "after_pages"
+        "after_pages",
+        "tile_offset"
       ],
       "result_policy": {},
       "callers": {
         "default": [
           {
-            "caller": "find_tile(_1: u64, _2: TileCoord, _3: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<Option<u64>, error::Error> [body:7c6fb94662f61a95]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
             "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::locate(_1: &BlockGeom, _2: matrix::MatrixKey) -> (TileCoord, u64) [CTFE] [body:9ac2def856355262]",
             "target": "BlockGeom::slot_index",
             "result": "model/caller-specific"
@@ -2500,53 +2495,23 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:a321a892ea72c475]",
+            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:50245b133b486e19]",
+            "target": "tile_offset",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:df4d968a5dd2205d]",
             "target": "after_pages",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:a321a892ea72c475]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:df4d968a5dd2205d]",
             "target": "after_pages",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::cached_tile(_1: &TileReader, _2: usize, _3: TileCoord) -> std::result::Result<Option<u64>, error::Error> [body:7c7dc98a3fa081ff]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::remember(_1: &mut TileReader, _2: usize, _3: TileCoord, _4: u64) -> std::result::Result<(), error::Error> [body:4ca0c818e05036f5]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::tile(_1: &mut TileReader, _2: &dyn store::TileSource, _3: usize, _4: TileCoord) -> std::result::Result<Option<u64>, error::Error> [body:ae76bf65576ebbaa]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::tile_unsettled(_1: &mut TileReader, _2: &dyn store::TileSource, _3: usize, _4: TileCoord, _5: &mut u64) -> std::result::Result<Option<u64>, error::Error> [body:3273c55225c65182]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "writer::<impl at crates/varlit-core/src/matrix_tiles/writer.rs>::find(_1: &TileWriter, _2: &dyn store::TileSource, _3: usize, _4: TileCoord) -> std::result::Result<Option<u64>, error::Error> [body:33b90b723302378e]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "writer::<impl at crates/varlit-core/src/matrix_tiles/writer.rs>::tile(_1: &mut TileWriter, _2: &mut dyn store::TileStore, _3: usize, _4: TileCoord, _5: bool) -> std::result::Result<Option<u64>, error::Error> [body:4a27846bca337186]",
-            "target": "TileCoord::morton",
             "result": "model/caller-specific"
           }
         ],
         "all": [
           {
-            "caller": "find_tile(_1: u64, _2: TileCoord, _3: &mut dyn for<'a> FnMut(u64, &'a mut [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<Option<u64>, error::Error> [body:7c6fb94662f61a95]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
             "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::locate(_1: &BlockGeom, _2: matrix::MatrixKey) -> (TileCoord, u64) [CTFE] [body:9ac2def856355262]",
             "target": "BlockGeom::slot_index",
             "result": "model/caller-specific"
@@ -2557,43 +2522,18 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:496ceea5c7f5886b]",
+            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &geometry::Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:50245b133b486e19]",
+            "target": "tile_offset",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:41c4bbc75de7fd5b]",
             "target": "after_pages",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:496ceea5c7f5886b]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:41c4bbc75de7fd5b]",
             "target": "after_pages",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::cached_tile(_1: &TileReader, _2: usize, _3: TileCoord) -> std::result::Result<Option<u64>, error::Error> [body:7c7dc98a3fa081ff]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::remember(_1: &mut TileReader, _2: usize, _3: TileCoord, _4: u64) -> std::result::Result<(), error::Error> [body:4ca0c818e05036f5]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::tile(_1: &mut TileReader, _2: &dyn store::TileSource, _3: usize, _4: TileCoord) -> std::result::Result<Option<u64>, error::Error> [body:c5eaf5495680f964]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::tile_unsettled(_1: &mut TileReader, _2: &dyn store::TileSource, _3: usize, _4: TileCoord, _5: &mut u64) -> std::result::Result<Option<u64>, error::Error> [body:335d037956ba4e77]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "writer::<impl at crates/varlit-core/src/matrix_tiles/writer.rs>::find(_1: &TileWriter, _2: &dyn store::TileSource, _3: usize, _4: TileCoord) -> std::result::Result<Option<u64>, error::Error> [body:053b94e656cd9c71]",
-            "target": "TileCoord::morton",
-            "result": "model/caller-specific"
-          },
-          {
-            "caller": "writer::<impl at crates/varlit-core/src/matrix_tiles/writer.rs>::tile(_1: &mut TileWriter, _2: &mut dyn store::TileStore, _3: usize, _4: TileCoord, _5: bool) -> std::result::Result<Option<u64>, error::Error> [body:3fd5b63119bfb3e3]",
-            "target": "TileCoord::morton",
             "result": "model/caller-specific"
           }
         ]
@@ -2601,7 +2541,7 @@
       "required_harnesses": [
         "matrix_tiles::geometry::geometry_proofs::a_cell_inside_a_tile_gets_one_of_its_slots",
         "matrix_tiles::geometry::geometry_proofs::every_slot_lies_inside_its_tile_record",
-        "matrix_tiles::geometry::geometry_proofs::morton_keys_interleave_row_and_column_bits",
+        "matrix_tiles::geometry::geometry_proofs::tiles_of_a_region_never_overlap",
         "matrix_tiles::geometry::geometry_proofs::a_metadata_region_ends_after_whole_pages_or_is_refused"
       ]
     },

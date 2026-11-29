@@ -1,10 +1,11 @@
 //! Tiled matrix storage.
 //!
 //! A matrix block's cells live in **tiles** of the shape its spec declares
-//! (`tile = [rows, cols]`). A tile is an internal record in the append log,
-//! appended the first time any of its cells is written, so a never-written
-//! tile does not exist and every dimension can grow. Cells are then
-//! overwritten **in place**.
+//! (`tile = [rows, cols]`). Each block's tiles lie back to back, row-major,
+//! in its **region**: internal records appended as holes when the matrix is
+//! created, so a tile's place is computed from its coordinates and a tile
+//! never written takes no disk space. A growing dimension 0 adds the region
+//! in chunks as it grows. Cells are overwritten **in place**.
 //!
 //! In-place writing alone would let a crash leave half a publication behind
 //! and would take the old value from a reader that has not followed. Both are
@@ -28,15 +29,15 @@
 //! opened ([`arena`] holds the overlay): staging, publishing, following,
 //! reading and checkpointing allocate nothing.
 //!
-//! Tile directories (a radix table per block keyed by the Morton code of the
-//! tile coordinates) and the matrix metadata are byte ranges like any other,
-//! so they take the same path.
+//! Tile headers, commit bitmaps, chunk offsets and the matrix metadata are
+//! byte ranges like any other, so they take the same path.
 //!
 //! This module is the storage engine over a [`TileStore`]; the matrix API in
 //! `file/` maps keys, commit bits and checksums onto it.
 
 pub(crate) mod api;
 pub(crate) mod arena;
+pub(crate) mod fresh;
 pub(crate) mod geometry;
 pub(crate) mod host;
 pub(crate) mod index;
@@ -59,18 +60,15 @@ pub(crate) use view::TileReader;
 #[allow(unused_imports)]
 pub(crate) use writer::TileWriter;
 
-/// One radix directory page: 512 little-endian `u64` offsets.
-pub(crate) const DIR_FANOUT: u64 = 512;
-pub(crate) const DIR_PAGE_BYTES: u64 = DIR_FANOUT * 8;
-/// Bits of a Morton key each directory level resolves.
-pub(crate) const DIR_LEVEL_BITS: u32 = 9;
-
 /// Kinds of internal record the engine appends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecordKind {
     Meta,
     Ring,
+    /// Directory pages of layout version 2; never appended by version 3.
+    #[allow(dead_code)]
     Directory,
+    /// Tiles: one record of a block's region.
     Tile,
     /// The bytes and table of an external ring frame: ranges of a
     /// publication larger than the ring.
