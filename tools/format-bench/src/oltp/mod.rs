@@ -259,6 +259,7 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     w.load()?;
     m.set("load_s", t.secs());
     let mut lat = Vec::with_capacity(TXNS);
+    let io = crate::platform::io_calls();
     let t = Timer::start();
     for d in &plan {
         let a = Timer::start();
@@ -267,6 +268,7 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     }
     let txn_s = t.secs();
     m.set("txn_s", txn_s);
+    io_per(&mut m, "txn", io, TXNS);
     if std::env::var_os("FB_TXN_TRACE").is_some() {
         let slow: Vec<String> = lat
             .iter()
@@ -290,6 +292,7 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     let t = Timer::start();
     let mut r = open(engine, &cand, &p)?;
     m.set("cold_open_ms", t.secs() * 1e3);
+    let io = crate::platform::io_calls();
     let t = Timer::start();
     let mut rows = Vec::with_capacity(POINTS);
     for &id in &pts {
@@ -297,6 +300,7 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     }
     let pts_s = t.secs();
     m.set("cold_points_s", pts_s);
+    io_per(&mut m, "cold_point", io, POINTS);
     let t = Timer::start();
     let mut got = Vec::with_capacity(BRANCH_Q);
     for &b in &brs {
@@ -306,11 +310,13 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     m.set("cold_branch_s", br_s);
     m.set("total_s", txn_s + pts_s + br_s);
     // The same queries again on the open handle, OS cache warm.
+    let io = crate::platform::io_calls();
     let t = Timer::start();
     for &id in &pts {
         std::hint::black_box(r.point(id)?);
     }
     m.set("warm_points_s", t.secs());
+    io_per(&mut m, "warm_point", io, POINTS);
     let t = Timer::start();
     for &b in &brs {
         std::hint::black_box(r.branch(b)?);
@@ -348,4 +354,16 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     }
     m.set("verified", true);
     Ok(m)
+}
+
+/// Read and write calls and major faults per operation since `from`.
+fn io_per(m: &mut Metrics, what: &str, from: [u64; 4], ops: usize) {
+    let now = crate::platform::io_calls();
+    for (i, name) in ["reads", "writes", "majflt", "disk_bytes"]
+        .iter()
+        .enumerate()
+    {
+        let per = now[i].saturating_sub(from[i]) as f64 / ops as f64;
+        m.set(&format!("{what}_{name}"), per);
+    }
 }

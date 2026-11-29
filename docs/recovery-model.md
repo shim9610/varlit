@@ -9,7 +9,7 @@ actions; callers choose domain policy. Crash recovery of the write-ahead ring
 ## What Is Checked
 
 A matrix lives inside the primary file as internal records: a metadata record,
-the write-ahead ring, radix directory pages and tiles. Each check below is in
+the write-ahead ring, and each block's region of tiles. Each check below is in
 the code path named; nothing else is checked.
 
 | Stored object | Check | Where | Failure |
@@ -20,7 +20,9 @@ the code path named; nothing else is checked.
 | Tile commit bitmap | CRC32 over the bitmap | every read that consults it, every commit-bit change, `matrix_resume_signal` | `InvalidMatrixLayout` |
 | Tile header (magic, layout version, block id, tile coordinates) | CRC32 | `verify_matrix_metadata()` only | a `Recoverable` finding |
 | Cell slot (payload and its CRC32) | CRC32 of the payload | cell reads when the read-validation policy checks data CRCs (by default unless the format declares `integrity: none`); `commit_matrix_cell()` always | `MatrixChecksumMismatch` |
-| Directory pages, single and per-channel commit flags, aux bytes | none | — | — |
+| Region entries (tiles per record, stride, chunk offsets) | tiles per record and chunk 0 nonzero; a tile's end within `i64::MAX` | every matrix open; every tile lookup | `InvalidMatrixLayout` |
+| Fresh-tile area | CRC32 | every writer open, reader open and follow | `InvalidMatrixLayout` after eight reads |
+| Single and per-channel commit flags, aux bytes | none | — | — |
 
 Every slot stores the CRC32 of its payload whatever the integrity policy, so
 the per-cell evidence that `rebuild_matrix_commit_from_crc` uses is present in

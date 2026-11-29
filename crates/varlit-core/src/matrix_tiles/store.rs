@@ -29,6 +29,12 @@ pub(crate) trait TileStore: TileSource {
     /// and returns the logical offset of its payload. Not durable until
     /// [`Self::sync`].
     fn append_zeroed(&mut self, kind: RecordKind, prefix: &[u8], len: u64) -> Result<u64>;
+    /// Appends an internal record of `kind` whose `len` payload bytes read
+    /// as zeros and are left unwritten (a hole, on a file system with sparse
+    /// files), and returns the logical offset of its payload and the bytes
+    /// the record takes besides its payload (its header and footer), the
+    /// same for every record of the store.
+    fn append_hole(&mut self, kind: RecordKind, len: u64) -> Result<(u64, u64)>;
     /// The longest record payload this store accepts.
     fn record_limit(&self) -> u64;
     /// Makes every write and append so far durable: the one barrier a
@@ -159,6 +165,10 @@ pub(crate) mod memory {
             let mut payload = vec![0u8; len as usize];
             payload[..prefix.len()].copy_from_slice(prefix);
             self.append(kind, &payload)
+        }
+        fn append_hole(&mut self, kind: RecordKind, len: u64) -> Result<(u64, u64)> {
+            // The 16-byte stand-in header, no footer.
+            Ok((self.append_zeroed(kind, &[], len)?, 16))
         }
         fn record_limit(&self) -> u64 {
             u64::MAX

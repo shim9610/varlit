@@ -67,8 +67,20 @@ impl TiledMatrix {
         tile: u64,
         unit: &'u mut Vec<u8>,
     ) -> Result<&'u mut [u8]> {
-        let unit = sized(unit, geom.bitmap_unit_len())?;
-        self.read(source, tile + geom.bitmap_at(), unit)?;
+        let header = crate::width::index(geom.bitmap_at())?;
+        let bytes = sized(unit, geom.bitmap_at() + geom.bitmap_unit_len())?;
+        self.read(source, tile, bytes)?;
+        let visible = match &self.engine {
+            Engine::Writer(writer) => writer.state(&bytes[..header]) != TileState::New,
+            Engine::Reader(reader) => reader
+                .lock()
+                .map_err(|_| Error::InvalidMatrixLayout)?
+                .visible(&bytes[..header]),
+        };
+        let unit = &mut bytes[header..];
+        if !visible {
+            unit.fill(0);
+        }
         Ok(unit)
     }
 
@@ -90,16 +102,33 @@ impl TiledMatrix {
         result
     }
 
-    /// The first tile of `block` at Morton key `from` or later, as this
-    /// handle sees the directory.
+    /// The first present tile of `block` at global position `from` or later
+    /// (`tile row * tile columns + tile column`), as this handle sees it:
+    /// `(position, payload offset)`.
     fn next_tile(
         &self,
         source: &dyn TileSource,
         block: usize,
         from: u64,
     ) -> Result<Option<(u64, u64)>> {
-        let root_at = self.meta + self.geom.root_at(block);
-        super::view::next_tile(root_at, from, &mut |at, buf| self.read(source, at, buf))
+        match &self.engine {
+            Engine::Writer(writer) => writer.next_tile(source, block, from),
+            Engine::Reader(reader) => {
+                let mut guard = reader.lock().map_err(|_| Error::InvalidMatrixLayout)?;
+                let tiles = &mut *guard;
+                let (geom, meta, fresh) = (&tiles.geom, tiles.meta, tiles.fresh);
+                let ring = &mut tiles.reader;
+                let snapshot = ring.snapshot();
+                super::view::next_present_tile(
+                    geom,
+                    meta,
+                    block,
+                    from,
+                    &mut |at, buf| ring.read(source, at, buf),
+                    &mut |header| super::fresh::visible_at(&fresh, snapshot, header),
+                )
+            }
+        }
     }
 
     /// Where `key`'s slot is, if its tile exists.
@@ -109,7 +138,7 @@ impl TiledMatrix {
         block_id: u32,
         key: MatrixKey,
     ) -> Result<Option<(BlockGeom, u64, u64)>> {
-        self.geom.check_key(key)?;
+        self.geom.check_key(self.block_index(block_id)?, key)?;
         let block = self.block_index(block_id)?;
         let geom = self.geom.blocks[block];
         let (coord, slot) = geom.locate(key);
@@ -124,7 +153,7 @@ impl TiledMatrix {
         block_id: u32,
         key: MatrixKey,
     ) -> Result<MatrixCellStatus> {
-        self.geom.check_key(key)?;
+        self.geom.check_key(self.block_index(block_id)?, key)?;
         let block = self.block_index(block_id)?;
         let geom = self.geom.blocks[block];
         let (coord, slot) = geom.locate(key);
@@ -133,9 +162,11 @@ impl TiledMatrix {
             let Some(tile) = access.tile(coord)? else {
                 return Ok(MatrixCellStatus::NotCommitted);
             };
-            let bitmap = sized(&mut scratch.bitmap, geom.bitmap_unit_len())?;
-            access.read(tile + geom.bitmap_at(), bitmap)?;
-            checked_bitmap(bitmap)?;
+            let bitmap = sized(
+                &mut scratch.bitmap,
+                geom.bitmap_at() + geom.bitmap_unit_len(),
+            )?;
+            access.read_unit(geom, tile, bitmap)?;
             Ok(if bit(bitmap, slot) {
                 MatrixCellStatus::Committed
             } else {
@@ -153,7 +184,7 @@ impl TiledMatrix {
         key: MatrixKey,
         out: &mut [u8],
     ) -> Result<()> {
-        self.geom.check_key(key)?;
+        self.geom.check_key(self.block_index(block_id)?, key)?;
         let block = self.block_index(block_id)?;
         let geom = self.geom.blocks[block];
         if out.len() as u64 != geom.stride {
@@ -167,10 +198,12 @@ impl TiledMatrix {
         let scratch = &mut *scratch;
         self.with_access(source, block, &mut |access| {
             let tile = access.tile(coord)?.ok_or(Error::MatrixNotCommitted)?;
-            let bitmap = sized(&mut scratch.bitmap, geom.bitmap_unit_len())?;
+            let bitmap = sized(
+                &mut scratch.bitmap,
+                geom.bitmap_at() + geom.bitmap_unit_len(),
+            )?;
             let piece = sized(&mut scratch.slots, geom.slot_len())?;
-            access.read(tile + geom.bitmap_at(), bitmap)?;
-            checked_bitmap(bitmap)?;
+            access.read_unit(geom, tile, bitmap)?;
             if !bit(bitmap, slot) {
                 return Err(Error::MatrixNotCommitted);
             }
@@ -197,10 +230,12 @@ impl TiledMatrix {
         Ok(())
     }
 
-    /// Committed payloads of `count` cells along row `key.scan` from
-    /// `key.ch`, into `out` (`count * stride` bytes). Every cell must be
-    /// committed. Reads one tile row segment at a time; a reader validates
-    /// its snapshot once for the call.
+    /// Committed payloads of `count` cells in storage order from `key`
+    /// into `out` (`count * stride` bytes): along row `key.scan`, or, for a
+    /// block whose tiles are as wide as the block itself, on across rows
+    /// (consecutive rows are then back to back in a tile). Every cell must
+    /// be committed. Reads one tile stretch at a time, its bitmap and then
+    /// its slots; a reader validates its snapshot once for the call.
     pub(crate) fn read_row_run(
         &self,
         source: &dyn TileSource,
@@ -215,36 +250,58 @@ impl TiledMatrix {
         if count == 0 {
             return Ok(());
         }
-        self.geom.check_key(key)?;
-        self.geom
-            .check_key(MatrixKey::new(key.scan, key.ch + count - 1))?;
+        let width = geom.extent[1];
+        let across = geom.tile[1] == width;
+        let first = key
+            .scan
+            .checked_mul(width)
+            .and_then(|at| at.checked_add(key.ch))
+            .ok_or(Error::InvalidMatrixLayout)?;
+        let last = first + count - 1;
+        self.geom.check_key(block, key)?;
+        let last_key = if across {
+            MatrixKey::new(last / width, last % width)
+        } else {
+            MatrixKey::new(key.scan, key.ch + count - 1)
+        };
+        self.geom.check_key(block, last_key)?;
         let mut scratch = self.scratch()?;
         let scratch = &mut *scratch;
-        let slot_bytes = sized(
-            &mut scratch.slots,
-            geom.slot_len() * geom.tile[1].min(count),
+        let piece_cells = (scratch.slots.capacity() as u64 / geom.slot_len()).max(1);
+        let slot_bytes = sized(&mut scratch.slots, geom.slot_len() * piece_cells.min(count))?;
+        let bitmap = sized(
+            &mut scratch.bitmap,
+            geom.bitmap_at() + geom.bitmap_unit_len(),
         )?;
-        let bitmap = sized(&mut scratch.bitmap, geom.bitmap_unit_len())?;
         self.with_access(source, block, &mut |access| {
             let mut done = 0u64;
             while done < count {
-                let at = MatrixKey::new(key.scan, key.ch + done);
+                let at = if across {
+                    MatrixKey::new((first + done) / width, (first + done) % width)
+                } else {
+                    MatrixKey::new(key.scan, key.ch + done)
+                };
                 let (coord, slot) = geom.locate(at);
-                let in_tile = geom.row_run(at).min(count - done);
+                let in_tile = if across {
+                    geom.cells() - slot
+                } else {
+                    geom.row_run(at)
+                }
+                .min(count - done)
+                .min(piece_cells);
                 let tile = access.tile(coord)?.ok_or(Error::MatrixNotCommitted)?;
-                access.read(tile + geom.bitmap_at(), bitmap)?;
-                checked_bitmap(bitmap)?;
+                access.read_unit(geom, tile, bitmap)?;
                 if (0..in_tile).any(|i| !bit(bitmap, slot + i)) {
                     return Err(Error::MatrixNotCommitted);
                 }
                 let bytes = &mut slot_bytes[..crate::width::index(in_tile * geom.slot_len())?];
-                let first = tile + geom.slot_at(slot);
-                access.read(first, bytes)?;
+                let at_slot = tile + geom.slot_at(slot);
+                access.read(at_slot, bytes)?;
                 for (i, piece) in bytes
                     .chunks_exact(crate::width::index(geom.slot_len())?)
                     .enumerate()
                 {
-                    self.check_slot(piece, geom, first + i as u64 * geom.slot_len())?;
+                    self.check_slot(piece, geom, at_slot + i as u64 * geom.slot_len())?;
                     let to = (crate::width::index(done)? + i) * stride;
                     out[to..to + stride].copy_from_slice(&piece[..stride]);
                 }
@@ -277,13 +334,18 @@ impl TiledMatrix {
                 ch: start.ch,
             });
         }
-        self.geom.check_key(start)?;
-        self.geom
-            .check_key(MatrixKey::new(region.row_end - 1, region.col_end - 1))?;
+        self.geom.check_key(self.block_index(block_id)?, start)?;
+        self.geom.check_key(
+            self.block_index(block_id)?,
+            MatrixKey::new(region.row_end - 1, region.col_end - 1),
+        )?;
         let mut scratch = self.scratch()?;
         let scratch = &mut *scratch;
         let slots = sized(&mut scratch.slots, geom.tile[1] * geom.slot_len())?;
-        let bitmap = sized(&mut scratch.bitmap, geom.bitmap_unit_len())?;
+        let bitmap = sized(
+            &mut scratch.bitmap,
+            geom.bitmap_at() + geom.bitmap_unit_len(),
+        )?;
         self.with_access(source, block, &mut |access| {
             let buffers = PassBuffers {
                 slots: &mut *slots,
@@ -392,7 +454,7 @@ impl TiledMatrix {
         }
         for index in part {
             let key = keys[index];
-            self.geom.check_key(key)?;
+            self.geom.check_key(block, key)?;
             let (coord, slot) = geom.locate(key);
             order.push((coord, slot, index));
         }
@@ -408,7 +470,10 @@ impl TiledMatrix {
             at = end;
         }
         let slots = sized(&mut scratch.slots, widest * geom.slot_len())?;
-        let bitmap = sized(&mut scratch.bitmap, geom.bitmap_unit_len())?;
+        let bitmap = sized(
+            &mut scratch.bitmap,
+            geom.bitmap_at() + geom.bitmap_unit_len(),
+        )?;
         self.with_access(source, block, &mut |access| {
             let buffers = PassBuffers {
                 slots: &mut *slots,
@@ -438,8 +503,7 @@ impl TiledMatrix {
         while at < order.len() {
             let coord = order[at].0;
             let tile = access.tile(coord)?.ok_or(Error::MatrixNotCommitted)?;
-            access.read(tile + geom.bitmap_at(), bitmap)?;
-            checked_bitmap(bitmap)?;
+            access.read_unit(geom, tile, bitmap)?;
             // Every key of this tile, as spans of nearby slots.
             while at < order.len() && order[at].0 == coord {
                 let first_slot = order[at].1;
@@ -492,8 +556,7 @@ impl TiledMatrix {
                 .min((capacity - filled) as u64);
             let tile = access.tile(coord)?.ok_or(Error::MatrixNotCommitted)?;
             if bitmap_of != Some(tile) {
-                access.read(tile + geom.bitmap_at(), bitmap)?;
-                checked_bitmap(bitmap)?;
+                access.read_unit(geom, tile, bitmap)?;
                 bitmap_of = Some(tile);
             }
             if (0..run).any(|i| !bit(bitmap, slot + i)) {

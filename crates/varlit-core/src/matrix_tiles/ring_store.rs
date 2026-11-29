@@ -38,8 +38,7 @@ pub(crate) struct WriterStats {
     /// Overflow regions taken: reused ones and appended ones.
     pub overflow_reused: u64,
     pub overflow_appended: u64,
-    /// Tiles and directory pages placed in free overflow space instead of
-    /// appended.
+    /// Keyed heap pages placed in free overflow space instead of appended.
     pub carved: u64,
     /// Publications that streamed past the ring into an index.
     pub indexed: u64,
@@ -53,7 +52,7 @@ pub(crate) struct WriterStats {
 /// | 4..8 | zero |
 /// | 8..16 | payload offset of the region appended before this one, `0` for none |
 /// | 16..24 | payload length of this region, header included |
-/// | 24..32 | bytes at the end of the region given to tiles and directory pages |
+/// | 24..32 | bytes at the end of the region given to keyed heap pages |
 /// | 32..36 | CRC32 of bytes 0..32 |
 /// | 36..40 | zero |
 ///
@@ -95,10 +94,10 @@ pub(crate) static ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
 
 /// An overflow record: where its payload is, how long it is, the newest
 /// generation whose index data it holds, and how many bytes at its end hold
-/// tiles and directory pages. Once that generation is checkpointed and
-/// reclaimed no reader can need its data: a later large publication writes
-/// over it, and a new tile or directory page that fits is placed at the end
-/// of the free space instead of being appended.
+/// keyed heap pages. Once that generation is checkpointed and reclaimed no
+/// reader can need its data: a later large publication writes over it, and a
+/// new heap page that fits is placed at the end of the free space instead of
+/// being appended.
 #[derive(Clone, Copy, Debug, Default)]
 struct OverflowRegion {
     at: u64,
@@ -487,17 +486,6 @@ impl RingStore {
             space: Space::new(),
             stats: WriterStats::default(),
         })
-    }
-
-    /// The overflow regions this writer knows, newest first:
-    /// `(payload offset, length, carved bytes)`.
-    #[cfg(test)]
-    pub(crate) fn overflow_regions(&self) -> Vec<(u64, u64, u64)> {
-        self.space
-            .regions()
-            .iter()
-            .map(|region| (region.at, region.len, region.carved))
-            .collect()
     }
 
     /// The newest published generation.

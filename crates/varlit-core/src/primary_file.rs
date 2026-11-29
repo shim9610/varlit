@@ -419,6 +419,39 @@ impl PrimaryFile {
         self.file.set_len(physical)
     }
 
+    /// Asks the file system to keep ranges never written as holes. POSIX file
+    /// systems that have holes keep them without being asked; NTFS allocates
+    /// and zero-fills everything before a write unless the file is marked
+    /// sparse, so a matrix region (appended as a hole) would take its whole
+    /// extent on disk. Only a request: a file system without sparse files
+    /// (FAT, or a refusal) allocates the range, as documented, and nothing
+    /// else changes.
+    #[allow(unsafe_code, reason = "marks the file sparse on Windows")]
+    pub(crate) fn mark_sparse(&self) {
+        #[cfg(windows)]
+        {
+            use std::{os::windows::io::AsRawHandle, ptr};
+            use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
+
+            let mut returned = 0;
+            // SAFETY: the handle is this live `File`'s for the whole call;
+            // `FSCTL_SET_SPARSE` takes null input and output buffers, and
+            // `returned` is a valid out pointer.
+            let _ = unsafe {
+                DeviceIoControl(
+                    self.file.as_raw_handle() as _,
+                    FSCTL_SET_SPARSE,
+                    ptr::null(),
+                    0,
+                    ptr::null_mut(),
+                    0,
+                    &mut returned,
+                    ptr::null_mut(),
+                )
+            };
+        }
+    }
+
     /// Tells the kernel the logical range `offset..offset + len` is about to
     /// be read whole, so it can fetch it with large requests ahead of a reader
     /// that walks it a fixed buffer at a time. Only a hint: the pages go to the
@@ -526,6 +559,51 @@ impl PrimaryFile {
             }
             Ok(())
         })
+    }
+
+    /// Writes the last anchor the logical range `offset..offset + len`
+    /// reaches, and nothing else: the range's bytes stay as the file has them
+    /// (a hole, past the end of the file). The anchors before it in the range
+    /// stay zero, which an open's search back from the newest anchor steps
+    /// over like a damaged one; the one written lets it stop at the range.
+    pub(crate) fn write_anchors_in(
+        &self,
+        offset: u64,
+        len: u64,
+        anchors: &mut dyn AnchorSource,
+    ) -> Result<()> {
+        let Some(layout) = self.layout else {
+            return Ok(());
+        };
+        let mut last = None;
+        layout.split(offset, len, |segment| {
+            if let Segment::Anchor {
+                k,
+                physical,
+                logical,
+            } = segment
+            {
+                last = Some((k, physical, logical));
+            }
+            Ok(())
+        })?;
+        let Some((k, physical, logical)) = last else {
+            return Ok(());
+        };
+        let mut scratch = [0u8; 4096];
+        let anchor = anchors.anchor(k, logical)?;
+        let hole = usize::try_from(layout.hole())
+            .ok()
+            .filter(|hole| *hole <= scratch.len())
+            .ok_or(Error::InvalidCanonicalEncoding("anchor exceeds 4 KiB"))?;
+        anchor.encode(&mut scratch[..hole]);
+        if let Some(summary) = anchors.summary()
+            && summary.write_summary(&mut scratch[..hole])
+        {
+            crate::anchor::reseal(&mut scratch[..hole]);
+        }
+        write_all_at(&self.file, physical, &scratch[..hole])?;
+        Ok(())
     }
 
     /// Overwrites bytes already in the log at logical `offset`, leaving every

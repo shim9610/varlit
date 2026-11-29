@@ -47,7 +47,7 @@ The runtime handles storage mechanics:
 - integrity checks
 - the published end (`VPUB`) that bounds what readers see
 - stream sync-marker chains and anchor-based resume
-- matrix tiles, tile directories, commit bitmaps, and the write-ahead ring
+- matrix tiles at computed positions, commit bitmaps, and the write-ahead ring
 - the keyed-storage B-tree, published through the same ring
 - writer locks and explicit durability calls
 
@@ -419,17 +419,18 @@ layout is in [stream records](spec.md#stream-records).
 ## Matrix Storage
 
 A matrix lives in internal records of the append log, the first records after
-the file header: a metadata record, a fixed-size write-ahead ring, directory
-pages and tiles. The byte layout is in the
+the file header: a metadata record, a fixed-size write-ahead ring, and each
+block's region of tiles. The byte layout is in the
 [matrix wire contract](spec.md#tiled-matrix-wire-contract).
 
 ```mermaid
 flowchart TD
     A["create_writer_with_dims"] --> B["write normal Varlit header"]
-    B --> C["append VMTA metadata record: extents, creation nonce, directory roots, commit flags, aux"]
+    B --> C["append VMTA metadata record: extents, creation nonce, region entries, commit flags, aux"]
     C --> D["append write-ahead ring record"]
-    D --> E["sync"]
-    E --> F["first write into a tile appends the tile and its directory pages"]
+    D --> R["append each block's region as hole records"]
+    R --> E["sync"]
+    E --> F["first write into a tile writes it in place; later writes go through the ring"]
 ```
 
 Each matrix block stores its cells in tiles of `[rows, cols]` cells: the
@@ -442,11 +443,14 @@ slot = (scan % rows) * cols + ch % cols
 slot_offset = tile_offset + slots_start + slot * (slot_stride + 4)
 ```
 
-A block finds its tiles through a radix directory keyed by the Morton code of
-the tile coordinates. A tile that was never written does not exist, so a
-growing dimension (`with_growing_matrix_dimension`) can be written far past its
-create-time extent and the file holds only the tiles written
-(`a_growing_matrix_writes_far_past_its_extent`).
+A block's tiles lie back to back, row-major, in its region, so a tile's
+offset is computed from its coordinates: no lookup. The region is laid out as
+holes when the matrix is created, so a tile never written takes no disk
+space. A growing dimension (`with_growing_matrix_dimension`) adds the region in
+chunks that double, appended by the first write that reaches them, so it can
+be written far past its create-time extent
+(`a_growing_matrix_writes_far_past_its_extent`). See
+[the design](design/matrix-computed-tile-positions.md).
 
 Writing a matrix cell:
 

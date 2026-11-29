@@ -1,7 +1,7 @@
 //! Tile arithmetic for a matrix block whose shape passed spec validation:
-//! every cell has exactly one slot, the slot lies inside its tile record,
-//! and tile coordinates interleave into distinct directory keys.
-use super::{BlockGeom, TILE_HEADER_LEN, TileCoord, after_pages};
+//! every cell has exactly one slot, the slot lies inside its tile, and the
+//! tiles of a region lie one after another without overlapping.
+use super::{BlockGeom, TILE_HEADER_LEN, after_pages, tile_offset};
 use crate::format::{MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS};
 
 /// A tile with sides up to 63: bounded so the product of two unknowns
@@ -27,6 +27,9 @@ fn a_cell_inside_a_tile_gets_one_of_its_slots() {
         block_id: 0,
         stride: 1,
         tile,
+        extent: [1, 1],
+        growing: false,
+        region: crate::matrix_tiles::geometry::Region::NONE,
     };
     let slot = BlockGeom::slot_index(u64::from(row), u64::from(col), tile[1]);
     assert!(slot < geom.cells());
@@ -55,6 +58,9 @@ fn every_slot_lies_inside_its_tile_record() {
         block_id: kani::any(),
         stride,
         tile: [1, u64::from(cells)],
+        extent: [1, 1],
+        growing: false,
+        region: crate::matrix_tiles::geometry::Region::NONE,
     };
     let tile_bytes = geom.tile_bytes();
     assert!(
@@ -68,30 +74,85 @@ fn every_slot_lies_inside_its_tile_record() {
     assert!(at + geom.slot_len() <= tile_bytes);
 }
 
-/// A directory key holds the row's bits at even positions and the column's
-/// at odd ones, so distinct tile coordinates get distinct keys; coordinates
-/// that do not fit 32 bits are refused.
+/// Two tiles of a region never share a byte: for every record shape with a
+/// stride at least as long as a record's tiles, every tile ends within
+/// `i64::MAX` and the next tile, in the same record or first in the next one,
+/// starts no earlier than it ends; so tile positions increase with the tile
+/// index and no two overlap. Tiles per record (one harness each: one, a few,
+/// seven, the most a small tile allows), tile sizes (a byte, a word, an odd
+/// size, a page) and the slack in the stride (none, a record framing, a page)
+/// are constants of each case, so the positions are products by constants;
+/// the base and the place in the record are free, and the record is any of
+/// the first 256 (a product of a wider unknown record and the stride does not
+/// decide in the proof budget; the position is the same expression for every
+/// record).
 #[kani::proof]
-fn morton_keys_interleave_row_and_column_bits() {
-    let coord = TileCoord {
-        row: kani::any(),
-        col: kani::any(),
+fn tiles_of_a_region_never_overlap_one_to_a_record() {
+    tiles_never_overlap_cases::<1>();
+}
+
+#[kani::proof]
+fn tiles_of_a_region_never_overlap_three_to_a_record() {
+    tiles_never_overlap_cases::<3>();
+}
+
+#[kani::proof]
+fn tiles_of_a_region_never_overlap_seven_to_a_record() {
+    tiles_never_overlap_cases::<7>();
+}
+
+#[kani::proof]
+fn tiles_of_a_region_never_overlap_255_to_a_record() {
+    tiles_never_overlap_cases::<255>();
+}
+
+fn tiles_never_overlap_cases<const PER: u64>() {
+    match kani::any::<u8>() % 4 {
+        0 => tiles_never_overlap_slacks::<PER, 1>(),
+        1 => tiles_never_overlap_slacks::<PER, 8>(),
+        2 => tiles_never_overlap_slacks::<PER, 61>(),
+        _ => tiles_never_overlap_slacks::<PER, 4096>(),
+    }
+}
+
+fn tiles_never_overlap_slacks<const PER: u64, const TILE: u64>() {
+    match kani::any::<u8>() % 3 {
+        0 => tiles_never_overlap::<PER, TILE, 0>(),
+        1 => tiles_never_overlap::<PER, TILE, 64>(),
+        _ => tiles_never_overlap::<PER, TILE, 4096>(),
+    }
+}
+
+fn tiles_never_overlap<const PER: u64, const TILE: u64, const SLACK: u64>() {
+    let stride = PER * TILE + SLACK;
+    let base = u64::from(kani::any::<u32>());
+    let record = u64::from(kani::any::<u8>());
+    let within = u64::from(kani::any::<u8>());
+    kani::assume(within < PER);
+    tile_never_overlaps_the_next(PER, stride, TILE, base, record, within);
+}
+
+fn tile_never_overlaps_the_next(
+    per: u64,
+    stride: u64,
+    tile: u64,
+    base: u64,
+    record: u64,
+    within: u64,
+) {
+    let Some(at) = tile_offset(base, stride, tile, record, within) else {
+        return;
     };
-    let fits = coord.row <= u64::from(u32::MAX) && coord.col <= u64::from(u32::MAX);
-    match coord.morton() {
-        Ok(key) => {
-            assert!(fits);
-            let bit: u32 = kani::any();
-            kani::assume(bit < 32);
-            assert_eq!((key >> (2 * bit)) & 1, (coord.row >> bit) & 1);
-            assert_eq!((key >> (2 * bit + 1)) & 1, (coord.col >> bit) & 1);
-        }
-        Err(error) => {
-            assert!(!fits);
-            // `InvalidMatrixLayout` owns nothing; other variants hold boxed
-            // causes whose destruction is not what this harness is about.
-            std::mem::forget(error);
-        }
+    assert!(at + tile <= i64::MAX as u64);
+    // The next tile, in this record or at the start of the next one, starts
+    // no earlier than this one ends.
+    let next = if within + 1 < per {
+        tile_offset(base, stride, tile, record, within + 1)
+    } else {
+        tile_offset(base, stride, tile, record + 1, 0)
+    };
+    if let Some(next) = next {
+        assert!(at + tile <= next);
     }
 }
 

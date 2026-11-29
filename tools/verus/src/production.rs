@@ -12,6 +12,7 @@ use vstd::prelude::*;
 #[derive(Debug)]
 pub enum Error {
     InvalidMatrixLayout,
+    InvalidFormatSpec(&'static str),
     AllocationFailed { resource: &'static str, requested: u64 },
     MatrixKeyOutOfBounds { scan: u64, ch: u64 },
     LengthOverflow { value: u64 },

@@ -468,3 +468,42 @@ pub fn caveats() -> serde_json::Value {
         "sqlite_fullfsync": sqlite_fullfsync(),
     })
 }
+
+/// This process's read and write system calls so far (`syscr`, `syscw` of
+/// `/proc/self/io`) and major page faults: what an engine asked the kernel
+/// for, whatever the page cache then did. Zeros where Linux's counters are
+/// missing. The fourth value is the bytes this process caused to be read
+/// from the storage device (`read_bytes`), what the page cache did not hold.
+pub fn io_calls() -> [u64; 4] {
+    // A marker a syscall trace can split phases on.
+    if std::env::var_os("FB_PHASE_MARK").is_some() {
+        let _ = std::fs::metadata("/fb-phase-mark");
+    }
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut out = [0u64; 4];
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(io) = std::fs::read_to_string("/proc/self/io") {
+            for line in io.lines() {
+                if let Some(v) = line.strip_prefix("syscr: ") {
+                    out[0] = v.trim().parse().unwrap_or(0);
+                } else if let Some(v) = line.strip_prefix("syscw: ") {
+                    out[1] = v.trim().parse().unwrap_or(0);
+                } else if let Some(v) = line.strip_prefix("read_bytes: ") {
+                    out[3] = v.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        if let Ok(stat) = std::fs::read_to_string("/proc/self/stat") {
+            // Field 12 (majflt), counted after the parenthesised command.
+            if let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) {
+                out[2] = rest
+                    .split_whitespace()
+                    .nth(9)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+            }
+        }
+    }
+    out
+}

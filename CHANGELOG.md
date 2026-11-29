@@ -48,8 +48,38 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   syncs and releases the writer, reporting every failure. A debug build warns
   on stderr when a writer is dropped with records appended since its last
   sync.
-- Added: generated `put_<cell>(key, &value)` writes and commits a matrix cell
-  in one call.
+- Added: `put_matrix_cell` on `VarlitFile` and `VarlitWriter`, and the
+  generated `put_<cell>(key, &value)` built on it, write and commit a matrix
+  cell in one step: one tile lookup, no read-back, and an update of a cell
+  that is already committed stages only its slot. `write_matrix_cell` then
+  `commit_matrix_cell` cleared and set the commit bit, staging the bitmap
+  twice and finding the tile three times.
+- Breaking (format): matrix layout version 3. Each matrix block's tiles lie
+  back to back in a region laid out, as holes, when the matrix is created,
+  so a tile's place is computed from its coordinates: the tile directory and
+  the tile cache are gone, and a cell read is its bitmap, its slot and the
+  ring header, whatever the matrix's size. A growing dimension adds the region
+  in chunks that double. Tiles no publication has written are written in
+  place, not through the ring; a tile header names the generation and writer
+  session that first wrote it, and the metadata record's fresh-tile area
+  keeps a crashed session's tiles from appearing. Files written with layout
+  version 2 (0.13 pre-releases) are refused with `InvalidMatrixLayout`. See
+  [the design](docs/design/matrix-computed-tile-positions.md). On Windows a
+  file is marked sparse before its first region is appended, so NTFS keeps
+  the region's unwritten tiles as holes instead of allocating them.
+- Added: each matrix block has extents of its own: a block's
+  `dims = [rows, cols]` may name any two of the format's `dims`, and its
+  region is sized by them, so a format can hold matrices of different shapes
+  (a large one next to a small index). Runs across rows of a block whose
+  tiles are as wide as the block are written and read a tile stretch at a
+  time.
+- Fixed: ranges staged at one place in a matrix now always have the same
+  extent. A run written over cells written one by one (or a header staged
+  apart from its bitmap) left ranges that partly overlapped in the ring, and
+  a read could return the older bytes until a checkpoint.
+- Changed: a read inside one staged range is served by the newest copy
+  covering it from a publication index too, with one read, not the file and
+  then the index.
 - Added: `From<BatchAppendError> for Error`, so `?` carries a batch failure.
 - Fixed: dropping a poisoned writer, or one unwound in the middle of a
   mutation, no longer marks the file cleanly closed or publishes its tail;

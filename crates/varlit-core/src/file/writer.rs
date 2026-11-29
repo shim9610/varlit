@@ -859,6 +859,15 @@ impl VarlitWriter {
         self.file.commit_matrix_cell::<T>(key)
     }
 
+    /// See [`VarlitFile::put_matrix_cell`].
+    pub fn put_matrix_cell<T: VarlitMatrixBlock>(
+        &mut self,
+        key: MatrixKey,
+        value: &T,
+    ) -> Result<()> {
+        self.file.put_matrix_cell(key, value)
+    }
+
     pub fn clear_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         self.file.clear_matrix_cell::<T>(key)
     }

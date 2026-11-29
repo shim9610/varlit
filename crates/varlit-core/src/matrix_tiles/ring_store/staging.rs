@@ -402,7 +402,7 @@ impl RingStore {
         self.stats.overflow_appended = self.space.appended;
         self.stats.overflow_reused = self.space.reused;
     }
-    /// Writes a new tile or directory page of `len` bytes, `prefix` and then
+    /// Writes a new keyed heap page of `len` bytes, `prefix` and then
     /// zeros: into free overflow space when a region has room, else as a new
     /// record. Either way nothing published points at it yet, so it is
     /// fresh until the next publication.
@@ -434,6 +434,51 @@ impl RingStore {
         };
         self.appended = true;
         Ok(at)
+    }
+    /// Writes `bytes` at `target` in place now, outside the ring: for bytes
+    /// no generation a reader may hold can read (the slots of a tile no
+    /// publication has written; its commit bitmap, staged through the ring,
+    /// is what makes them visible). Durable with the next publication's
+    /// barrier, before its commit frame.
+    pub(crate) fn write_fresh(
+        &mut self,
+        store: &mut dyn TileStore,
+        target: u64,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.write_src(store, target, Src::Bytes(bytes), false)?;
+        self.appended = true;
+        // Nothing in the ring may change, but the generation that shows
+        // these bytes must still be published.
+        self.spilled = true;
+        Ok(())
+    }
+
+    /// Ends the fresh space at the file's current end: what was appended so
+    /// far is reached without any publication pointing at it (a matrix
+    /// region, whose tiles are at computed positions), so it takes the ring
+    /// like any published space.
+    pub(crate) fn close_fresh(&mut self, store: &dyn TileSource) -> Result<()> {
+        self.fresh_floor = store.len()?;
+        Ok(())
+    }
+
+    /// Appends a record of `kind` whose `len` payload bytes are a hole (a
+    /// matrix region's tiles), for the next publication to require. Returns
+    /// its payload offset and the bytes its header and footer take.
+    pub(crate) fn append_hole_record(
+        &mut self,
+        store: &mut dyn TileStore,
+        kind: RecordKind,
+        len: u64,
+    ) -> Result<(u64, u64)> {
+        let (at, framing) = store.append_hole(kind, len)?;
+        self.space.requires = self.space.requires.max(
+            at.checked_add(len)
+                .ok_or(crate::Error::InvalidMatrixLayout)?,
+        );
+        self.appended = true;
+        Ok((at, framing))
     }
     /// Calls `visit` with every published range not yet in place, in the
     /// order they are laid.

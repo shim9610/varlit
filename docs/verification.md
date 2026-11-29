@@ -156,7 +156,7 @@ A zero-harness run fails.
 | Untrusted sequence candidate | 1 | Full-width sequence subtraction and candidate conversion |
 | Record chunk table | 2 | Chunk geometry for chunked lengths up to 2^40 and table-entry extents on a fixed three-chunk header |
 | Matrix write-ahead ring | 7 | Which stored ring headers are believed; that offsets of a believed header and every frame a scan steps over stay inside the ring record; that a placed frame never covers a kept frame and never makes a full ring look empty; that a parsed frame entry lies inside its frame body; that room a checkpoint promises is room placement finds; that a read through the frame buffer copies exactly the overlap. Checksums, checkpoint contents and crash atomicity are native tests |
-| Matrix tile geometry | 4 | Slot indexes for tiles with sides up to 63; slot byte ranges for every admitted cell count at four fixed strides; Morton directory keys for all coordinates; page-aligned metadata region ends. Other strides, the largest shapes and key-to-tile reduction are native tests |
+| Matrix tile geometry | 4 | Slot indexes for tiles with sides up to 63; slot byte ranges for every admitted cell count at four fixed strides; tile offsets in a region never overlap; page-aligned metadata region ends. Other strides, the largest shapes and key-to-tile reduction are native tests |
 | Keyed heap | 23 | Keyed storage's B-tree pages: entry search, separators, varints, overflow cells, the page check and repack/insert at every position of a small page. Tree balance, publication and crash atomicity are native and model tests |
 | Published end | 5 | The `VPUB` slot round-trip, a torn slot and the visible length a reader derives from it |
 
@@ -402,20 +402,23 @@ Verus verifies the matrix tile arithmetic in the production file
 key, where the Kani harnesses above are bounded: `locate` returns a slot
 below the tile's cell count, a slot's bytes lie inside the tile record, a run
 of `row_run` cells stays inside the tile, distinct cells get distinct slots,
-and none of this arithmetic overflows. Verus also checks the calls between
+two tiles of a region never share a byte (for every base, record and place in
+a record, where the Kani harnesses cover the first 256 records), and none of
+this arithmetic overflows. Verus also checks the calls between
 these functions against each callee's precondition.
 
 The specifications are attributes behind `cfg(verus_keep_ghost)`, which only
 Verus sets, so ordinary builds are unchanged and gain no dependency. The
 driver in `tools/verus` includes the production file rather than copying it,
 and fails unless exactly the expected number of items verifies. The
-`verification / verus` CI job runs it with a pinned Verus release
+`proof build / verus` job runs it on every push to any branch, and CI's
+required gate needs it on every pull request, with a pinned Verus release
 (`0.2026.11.02.8bf68ee`, checked by SHA-256) on the toolchain that release
 requires (1.99.1), separate from the 1.95 toolchain the crates build with.
 
 Not covered: callers in `api.rs`, `writer.rs` and `view.rs` are not verified,
-so that they pass slots obtained from `locate` is by inspection and native
-tests; the admitted-shape predicate restates `FormatSpec::validate` without a
+so that they pass slots obtained from `locate`, and that `tile_at` splits a
+tile index into its record and place, is by inspection and native tests; the admitted-shape predicate restates `FormatSpec::validate` without a
 checked link to it; and `u64::div_ceil` and `u64::next_multiple_of` are
 assumed to behave as documented. See the [driver's README](../tools/verus/README.md).
 

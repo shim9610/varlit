@@ -1,4 +1,4 @@
-use super::geometry::{BlockGeom, Geometry};
+use super::geometry::{BlockGeom, Geometry, Region};
 use super::store::memory::MemStore;
 use super::{TileReader, TileWriter};
 use crate::{Error, MatrixKey};
@@ -7,13 +7,16 @@ const BLOCK: BlockGeom = BlockGeom {
     block_id: 7,
     stride: 8,
     tile: [2, 4],
+    extent: [16, 16],
+    growing: false,
+    region: Region::NONE,
 };
 
 fn geometry(growing: bool) -> Geometry {
     Geometry {
         dims: [16, 16],
         growing,
-        blocks: vec![BLOCK],
+        blocks: vec![BlockGeom { growing, ..BLOCK }],
         extra_len: 0,
     }
 }
@@ -29,9 +32,32 @@ fn slot(value: u64) -> [u8; 12] {
 fn put(w: &mut TileWriter, store: &mut MemStore, key: MatrixKey, value: u64) {
     let (coord, index) = BLOCK.locate(key);
     let tile = w.tile(store, 0, coord, true).unwrap().unwrap();
+    // What the matrix API stages with a tile's first write: its header.
+    let mut magic = [0u8; 4];
+    w.engine.read(store, tile, &mut magic).unwrap();
+    if &magic != super::geometry::TILE_MAGIC {
+        w.engine
+            .stage(
+                store,
+                tile,
+                &BLOCK.empty_tile_header(coord, w.engine.published() + 1, w.session),
+            )
+            .unwrap();
+    }
     w.engine
         .stage(store, tile + BLOCK.slot_at(index), &slot(value))
         .unwrap();
+}
+
+/// How many tiles of block 0 the writer finds present.
+fn present(w: &TileWriter, store: &MemStore) -> usize {
+    let mut count = 0;
+    w.for_each_tile_ref(store, 0, &mut |_| {
+        count += 1;
+        Ok(())
+    })
+    .unwrap();
+    count
 }
 
 /// The value a writer sees for `key` (`None`: tile absent or never written).
@@ -64,6 +90,14 @@ fn seen(r: &mut TileReader, store: &MemStore, key: MatrixKey) -> crate::Result<O
     Ok(Some(u64::from_le_bytes(bytes[..8].try_into().unwrap())))
 }
 
+/// Keys of rows past a growing matrix's chunk 0 (16 rows at create): chunks
+/// 1 and 2.
+fn grown_keys() -> Vec<MatrixKey> {
+    (16..40)
+        .flat_map(|r| (0..16).map(move |c| MatrixKey::new(r, c)))
+        .collect()
+}
+
 fn keys() -> Vec<MatrixKey> {
     (0..16)
         .flat_map(|r| (0..16).map(move |c| MatrixKey::new(r, c)))
@@ -94,48 +128,69 @@ fn published_cells_read_back_and_unwritten_tiles_do_not_exist() {
     );
     assert_eq!(seen(&mut r, &store, MatrixKey::new(3, 4)).unwrap(), None);
     assert_eq!(seen(&mut r, &store, MatrixKey::new(8, 8)).unwrap(), None);
-    // Two tiles exist, nothing else was allocated for the other 30.
-    let tiles = store
+    // Two tiles are present; the region was laid out once, at create, as
+    // one record holding all 32.
+    assert_eq!(present(&w, &store), 2);
+    let regions = store
         .0
         .borrow()
         .appends
         .iter()
         .filter(|(kind, ..)| *kind == super::RecordKind::Tile)
         .count();
-    assert_eq!(tiles, 2);
+    assert_eq!(regions, 1);
 }
 
+/// A growing matrix adds chunks as rows are written further out; nothing
+/// already written moves, and chunks never reached are never allocated.
 #[test]
-fn every_direction_grows_without_moving_a_tile() {
+fn a_growing_matrix_adds_chunks_without_moving_a_tile() {
     let store = MemStore::new();
-    let mut geom = geometry(true);
-    geom.dims[1] = u64::from(u32::MAX);
+    let geom = geometry(true);
     let mut w = TileWriter::create(&mut store.clone(), geom.clone(), 1 << 20, [7; 16]).unwrap();
+    // 16 rows at create: chunk 0 is tile rows 0..8, chunk 1 8..16, chunk 2
+    // 16..32, chunk 6 256..512.
     let keys = [
         MatrixKey::new(0, 0),
-        MatrixKey::new(1_000_000, 3),
-        MatrixKey::new(5, 2_000_000),
-        MatrixKey::new(3_000_000_000, 4_000_000_000),
+        MatrixKey::new(20, 3),
+        MatrixKey::new(40, 15),
+        MatrixKey::new(1_000, 7),
     ];
+    let mut at = Vec::new();
     for (i, key) in keys.iter().enumerate() {
         put(&mut w, &mut store.clone(), *key, i as u64 + 1);
         w.engine.publish(&mut store.clone()).unwrap();
+        let (coord, _) = BLOCK.locate(*key);
+        at.push(
+            w.tile(&mut store.clone(), 0, coord, false)
+                .unwrap()
+                .unwrap(),
+        );
     }
-    let mut r = TileReader::open(&store, geom, w.meta).unwrap();
+    let mut r = TileReader::open(&store, geom.clone(), w.meta).unwrap();
     for (i, key) in keys.iter().enumerate() {
         assert_eq!(
             seen(&mut r, &store, *key).unwrap(),
             Some(i as u64 + 1),
             "{key:?}"
         );
+        let (coord, _) = BLOCK.locate(*key);
+        assert_eq!(r.tile(&store, 0, coord).unwrap(), Some(at[i]), "moved");
     }
-    let mut count = 0;
-    w.for_each_tile_ref(&store, 0, &mut |_| {
-        count += 1;
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(count, 4);
+    assert_eq!(present(&w, &store), 4);
+    // Chunks 0, 1, 2 and 6: one record each.
+    let regions = store
+        .0
+        .borrow()
+        .appends
+        .iter()
+        .filter(|(kind, ..)| *kind == super::RecordKind::Tile)
+        .count();
+    assert_eq!(regions, 4);
+    // A row in a chunk never written is absent, for the writer and readers.
+    let (coord, _) = BLOCK.locate(MatrixKey::new(100, 0));
+    assert_eq!(w.tile(&mut store.clone(), 0, coord, false).unwrap(), None);
+    assert_eq!(r.tile(&store, 0, coord).unwrap(), None);
 }
 
 #[test]
@@ -216,6 +271,9 @@ fn a_publication_larger_than_a_frame_spills_and_commits_whole() {
         block_id: 8,
         stride: 1024,
         tile: [2, 4],
+        extent: [16, 16],
+        growing: false,
+        region: Region::NONE,
     };
     let geom = Geometry {
         dims: [16, 16],
@@ -231,8 +289,8 @@ fn a_publication_larger_than_a_frame_spills_and_commits_whole() {
     };
     let store = MemStore::new();
     let mut w = TileWriter::create(&mut store.clone(), geom.clone(), 1 << 20, [7; 16]).unwrap();
-    // Tiles a publication appends are written in place at once; only
-    // overwrites of published tiles go through the ring. Publish first.
+    // Every tile write goes through the ring: a region's tiles are reached
+    // by position, published or not.
     let put_all = |w: &mut TileWriter, value: u8| {
         for key in keys() {
             let (coord, index) = WIDE.locate(key);
@@ -243,10 +301,6 @@ fn a_publication_larger_than_a_frame_spills_and_commits_whole() {
         }
     };
     put_all(&mut w, 4);
-    assert_eq!(
-        w.engine.stats.frames, 0,
-        "fresh tiles went through the ring"
-    );
     w.engine.publish(&mut store.clone()).unwrap();
     let frames = w.engine.stats.frames;
     put_all(&mut w, 5);
@@ -285,6 +339,9 @@ fn discarded_changes_never_reach_a_reader_or_the_writer() {
     let mut w = TileWriter::create(&mut store.clone(), geometry(false), 1 << 20, [7; 16]).unwrap();
     put(&mut w, &mut store.clone(), MatrixKey::new(1, 1), 11);
     w.engine.publish(&mut store.clone()).unwrap();
+    // In place: the test-only discard drops the open generation's overlay
+    // entries, and a later stage of a range replaces the published entry.
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
     put(&mut w, &mut store.clone(), MatrixKey::new(1, 1), 99);
     put(&mut w, &mut store.clone(), MatrixKey::new(9, 9), 99);
     w.discard();
@@ -393,15 +450,15 @@ fn a_crash_inside_a_checkpoint_keeps_every_published_value() {
 /// A crash at any point of it, before or after either barrier, recovers no
 /// part of it or all of it.
 #[test]
-fn a_crash_while_allocating_tiles_recovers_all_or_nothing() {
+fn a_crash_while_allocating_chunks_recovers_all_or_nothing() {
     for fail_at in [1u64, 2] {
         let store = MemStore::new();
         let mut w =
-            TileWriter::create(&mut store.clone(), geometry(false), 1 << 20, [7; 16]).unwrap();
+            TileWriter::create(&mut store.clone(), geometry(true), 1 << 20, [7; 16]).unwrap();
         let meta = w.meta;
         put(&mut w, &mut store.clone(), MatrixKey::new(0, 0), 1);
         w.engine.publish(&mut store.clone()).unwrap();
-        let new_keys: Vec<MatrixKey> = keys().into_iter().filter(|k| k.scan >= 4).collect();
+        let new_keys = grown_keys();
         for key in &new_keys {
             put(&mut w, &mut store.clone(), *key, 9);
         }
@@ -413,7 +470,7 @@ fn a_crash_while_allocating_tiles_recovers_all_or_nothing() {
             for torn in [0usize, 11, 3000] {
                 let crashed = store.crashed(keep, torn);
                 let mut recovered =
-                    TileWriter::open(&mut crashed.clone(), geometry(false), meta).unwrap();
+                    TileWriter::open(&mut crashed.clone(), geometry(true), meta).unwrap();
                 assert_eq!(
                     mine(&mut recovered, &mut crashed.clone(), MatrixKey::new(0, 0)),
                     Some(1)
@@ -429,7 +486,7 @@ fn a_crash_while_allocating_tiles_recovers_all_or_nothing() {
                     "barrier {fail_at} keep {keep} torn {torn}: {values:?}"
                 );
                 outcomes[usize::from(all)] += 1;
-                let mut r = TileReader::open(&crashed, geometry(false), meta).unwrap();
+                let mut r = TileReader::open(&crashed, geometry(true), meta).unwrap();
                 assert_eq!(seen(&mut r, &crashed, new_keys[0]).unwrap(), values[0]);
             }
         }
@@ -447,13 +504,13 @@ fn a_crash_while_allocating_tiles_recovers_all_or_nothing() {
 #[test]
 fn a_generation_needing_records_a_recovery_cut_off_is_not_adopted() {
     let store = MemStore::new();
-    let mut w = TileWriter::create(&mut store.clone(), geometry(false), 1 << 20, [7; 16]).unwrap();
+    let mut w = TileWriter::create(&mut store.clone(), geometry(true), 1 << 20, [7; 16]).unwrap();
     let meta = w.meta;
     put(&mut w, &mut store.clone(), MatrixKey::new(0, 0), 1);
     w.engine.publish(&mut store.clone()).unwrap();
     let acknowledged = store.len();
-    // Generation 2 lives in tiles appended after `acknowledged`.
-    let new_keys: Vec<MatrixKey> = keys().into_iter().filter(|k| k.scan >= 4).collect();
+    // Generation 2 lives in chunks appended after `acknowledged`.
+    let new_keys = grown_keys();
     for key in &new_keys {
         put(&mut w, &mut store.clone(), *key, 9);
     }
@@ -462,7 +519,7 @@ fn a_generation_needing_records_a_recovery_cut_off_is_not_adopted() {
     assert!(store.len() > acknowledged);
 
     let cut = store.truncated(acknowledged);
-    let mut recovered = TileWriter::open(&mut cut.clone(), geometry(false), meta).unwrap();
+    let mut recovered = TileWriter::open(&mut cut.clone(), geometry(true), meta).unwrap();
     assert_eq!(recovered.engine.published(), 1);
     assert_eq!(
         mine(&mut recovered, &mut cut.clone(), MatrixKey::new(0, 0)),
@@ -473,7 +530,7 @@ fn a_generation_needing_records_a_recovery_cut_off_is_not_adopted() {
             .iter()
             .all(|key| mine(&mut recovered, &mut cut.clone(), *key).is_none())
     );
-    let mut r = TileReader::open(&cut, geometry(false), meta).unwrap();
+    let mut r = TileReader::open(&cut, geometry(true), meta).unwrap();
     assert_eq!(seen(&mut r, &cut, MatrixKey::new(0, 0)).unwrap(), Some(1));
     assert_eq!(seen(&mut r, &cut, new_keys[0]).unwrap(), None);
 
@@ -481,7 +538,7 @@ fn a_generation_needing_records_a_recovery_cut_off_is_not_adopted() {
     put(&mut recovered, &mut cut.clone(), new_keys[0], 5);
     put(&mut recovered, &mut cut.clone(), MatrixKey::new(0, 0), 3);
     assert_eq!(recovered.engine.publish(&mut cut.clone()).unwrap(), 2);
-    let mut again = TileWriter::open(&mut cut.clone(), geometry(false), meta).unwrap();
+    let mut again = TileWriter::open(&mut cut.clone(), geometry(true), meta).unwrap();
     assert_eq!(
         mine(&mut again, &mut cut.clone(), MatrixKey::new(0, 0)),
         Some(3)
@@ -505,44 +562,6 @@ fn a_ring_length_outside_the_format_bounds_is_refused() {
         geom.encode_meta((4096, len), [1; 16], &mut meta);
         assert_eq!(geom.decode_meta(&meta).is_ok(), ok, "ring of {len}");
     }
-}
-
-/// The tile cache is one fixed table: an entry answers for exactly its tile,
-/// a colliding tile replaces it, and nothing ever grows.
-#[test]
-fn the_tile_cache_is_a_fixed_table() {
-    use super::geometry::TileCache;
-    let geom = geometry(false);
-    let mut cache = TileCache::for_geometry(&geom).unwrap();
-    assert_eq!(cache.get(0, 7), None);
-    cache.insert(0, 7, 4096);
-    assert_eq!(cache.get(0, 7), Some(4096));
-    assert_eq!(cache.get(1, 7), None);
-    assert_eq!(cache.get(0, 8), None);
-    // The same tile of another block is another entry, not the same slot:
-    // across a spread of tiles the two blocks rarely evict each other.
-    let mut kept = 0;
-    for tile in 0..32u64 {
-        cache.clear();
-        cache.insert(0, tile, 1);
-        cache.insert(1, tile, 2);
-        assert_eq!(cache.get(1, tile), Some(2));
-        kept += u32::from(cache.get(0, tile) == Some(1));
-    }
-    assert!(kept >= 28, "blocks collide systematically: {kept}/32 kept");
-    // Far more tiles than slots: every answer is still the right tile's,
-    // or a miss, and the last one inserted is always there.
-    for tile in 0..200_000u64 {
-        cache.insert(0, tile, tile * 3 + 1);
-        assert_eq!(cache.get(0, tile), Some(tile * 3 + 1));
-    }
-    for tile in 0..200_000u64 {
-        if let Some(at) = cache.get(0, tile) {
-            assert_eq!(at, tile * 3 + 1);
-        }
-    }
-    cache.clear();
-    assert_eq!(cache.get(0, 199_999), None);
 }
 
 /// A ring header whose checksum holds but whose offsets or generations are
@@ -648,6 +667,9 @@ fn every_key_has_one_slot_in_one_tile_at_every_admitted_shape() {
             block_id: 1,
             stride,
             tile,
+            extent: [16, 16],
+            growing: false,
+            region: Region::NONE,
         };
         let [rows, cols] = tile;
         assert!(geom.cells() <= MATRIX_MAX_TILE_CELLS);
@@ -686,68 +708,57 @@ fn every_key_has_one_slot_in_one_tile_at_every_admitted_shape() {
         block_id: 1,
         stride: 8,
         tile: [3, 5],
+        extent: [u64::MAX, u64::MAX],
+        growing: false,
+        region: Region::NONE,
     }
     .locate(MatrixKey::new(u64::MAX, u64::MAX));
     assert_eq!((last.0.row, last.0.col), (u64::MAX / 3, u64::MAX / 5));
 }
 
-/// Directory pages carry no checksum: an offset or height read from one is
-/// refused when it cannot be a place in a file, before anything is computed
-/// from it.
+/// A region entry or chunk offset that cannot describe a region is refused
+/// before anything is computed from it.
 #[test]
-fn directory_offsets_that_are_not_file_offsets_are_refused() {
-    let build = || {
+fn region_entries_that_cannot_be_regions_are_refused() {
+    let build = |growing: bool| {
         let store = MemStore::new();
         let mut w =
-            TileWriter::create(&mut store.clone(), geometry(false), 1 << 20, [7; 16]).unwrap();
+            TileWriter::create(&mut store.clone(), geometry(growing), 1 << 20, [7; 16]).unwrap();
         put(&mut w, &mut store.clone(), MatrixKey::new(1, 1), 11);
         w.engine.publish(&mut store.clone()).unwrap();
         w.engine.checkpoint(&mut store.clone(), u64::MAX).unwrap();
         let meta = w.meta;
-        let root_at = (meta + geometry(false).root_at(0)) as usize;
-        (store, meta, root_at)
+        let entry = (meta + geometry(growing).region_at(0)) as usize;
+        (store, meta, entry)
     };
-    let coord = BLOCK.locate(MatrixKey::new(1, 1)).0;
-    let refused = |store: &MemStore, meta: u64| {
-        let mut r = TileReader::open(store, geometry(false), meta).unwrap();
+    let refused_at_open = |store: &MemStore, meta: u64| {
         assert!(matches!(
-            r.tile(store, 0, coord),
+            TileReader::open(store, geometry(false), meta),
             Err(Error::InvalidMatrixLayout)
         ));
-        let mut seen = 0;
         assert!(matches!(
-            r.for_each_tile(store, 0, &mut |_| {
-                seen += 1;
-                Ok(())
-            }),
-            Err(Error::InvalidMatrixLayout)
-        ));
-        assert_eq!(seen, 0);
-        let mut w = TileWriter::open(&mut store.clone(), geometry(false), meta).unwrap();
-        assert!(matches!(
-            w.tile(&mut store.clone(), 0, coord, true),
+            TileWriter::open(&mut store.clone(), geometry(false), meta),
             Err(Error::InvalidMatrixLayout)
         ));
     };
-    // A root page that is not a file offset.
-    let (store, meta, root_at) = build();
-    store.0.borrow_mut().bytes[root_at..root_at + 8].copy_from_slice(&(u64::MAX - 3).to_le_bytes());
-    refused(&store, meta);
-    // A leaf entry (a tile) that is not a file offset.
-    let (store, meta, root_at) = build();
-    {
-        let mut shared = store.0.borrow_mut();
-        let page = u64::from_le_bytes(shared.bytes[root_at..root_at + 8].try_into().unwrap());
-        let index = coord.morton().unwrap() as usize;
-        let at = page as usize + index * 8;
-        assert_ne!(shared.bytes[at..at + 8], [0; 8], "the tile's entry");
-        shared.bytes[at..at + 8].copy_from_slice(&(u64::MAX - 8).to_le_bytes());
-    }
-    refused(&store, meta);
-    // A height no directory has.
-    let (store, meta, root_at) = build();
-    store.0.borrow_mut().bytes[root_at + 8..root_at + 16].copy_from_slice(&u64::MAX.to_le_bytes());
-    refused(&store, meta);
+    // No tiles per record.
+    let (store, meta, entry) = build(false);
+    store.0.borrow_mut().bytes[entry..entry + 8].copy_from_slice(&0u64.to_le_bytes());
+    refused_at_open(&store, meta);
+    // No region.
+    let (store, meta, entry) = build(false);
+    store.0.borrow_mut().bytes[entry + 32..entry + 40].copy_from_slice(&0u64.to_le_bytes());
+    refused_at_open(&store, meta);
+    // A chunk offset no tile can be at: the lookup is refused, not wrapped.
+    let (store, meta, entry) = build(true);
+    let (coord, _) = BLOCK.locate(MatrixKey::new(20, 0));
+    let chunk1 = entry + 40;
+    store.0.borrow_mut().bytes[chunk1..chunk1 + 8].copy_from_slice(&(u64::MAX - 8).to_le_bytes());
+    let mut r = TileReader::open(&store, geometry(true), meta).unwrap();
+    assert!(matches!(
+        r.tile(&store, 0, coord),
+        Err(Error::InvalidMatrixLayout)
+    ));
 }
 
 /// A block of 1 KiB cells, 64 x 64 of them: one overwrite of every cell is
@@ -756,13 +767,19 @@ const WIDE_CELLS: BlockGeom = BlockGeom {
     block_id: 9,
     stride: 1024,
     tile: [4, 8],
+    extent: [16, 16],
+    growing: false,
+    region: Region::NONE,
 };
 
 fn wide_geometry() -> Geometry {
     Geometry {
         dims: [64, 64],
         growing: false,
-        blocks: vec![WIDE_CELLS],
+        blocks: vec![BlockGeom {
+            extent: [64, 64],
+            ..WIDE_CELLS
+        }],
         extra_len: 0,
     }
 }
@@ -979,173 +996,6 @@ fn a_crash_inside_a_streamed_publication_recovers_all_or_nothing() {
     assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
 }
 
-fn wide_put(
-    w: &mut TileWriter,
-    store: &MemStore,
-    keys: impl Iterator<Item = MatrixKey>,
-    value: u8,
-) {
-    for key in keys {
-        let (coord, index) = WIDE_CELLS.locate(key);
-        let tile = w.tile(&mut store.clone(), 0, coord, true).unwrap().unwrap();
-        w.engine
-            .stage(
-                &mut store.clone(),
-                tile + WIDE_CELLS.slot_at(index),
-                &wide_cell(value),
-            )
-            .unwrap();
-    }
-}
-
-fn wide_rows(rows: std::ops::Range<u64>) -> impl Iterator<Item = MatrixKey> {
-    rows.flat_map(|r| (0..64).map(move |c| MatrixKey::new(r, c)))
-}
-
-/// A writer whose top half was written twice, the second time streamed
-/// through an overflow region that a checkpoint then freed.
-fn wide_with_free_overflow() -> (MemStore, TileWriter) {
-    let store = MemStore::new();
-    let mut w = TileWriter::create(
-        &mut store.clone(),
-        wide_geometry(),
-        super::wal::MIN_RING,
-        [7; 16],
-    )
-    .unwrap();
-    wide_put(&mut w, &store, wide_rows(0..32), 1);
-    w.engine.publish(&mut store.clone()).unwrap();
-    wide_put(&mut w, &store, wide_rows(0..32), 2);
-    w.engine.publish(&mut store.clone()).unwrap();
-    assert!(w.engine.stats.overflow_appended > 0);
-    w.engine.checkpoint_all(&mut store.clone()).unwrap();
-    (store, w)
-}
-
-#[test]
-fn new_tiles_fill_free_overflow_space_and_the_space_survives_a_reopen() {
-    let (store, mut w) = wide_with_free_overflow();
-    let meta = w.meta;
-    let len = store.len();
-    // The bottom half's tiles are new: they go into the free region.
-    wide_put(&mut w, &store, wide_rows(32..64), 3);
-    assert!(
-        w.engine.stats.carved > 0,
-        "no tile was placed in free overflow space"
-    );
-    w.engine.publish(&mut store.clone()).unwrap();
-    let tile_bytes = WIDE_CELLS.tile_bytes();
-    let grown = store.len() - len;
-    assert!(
-        grown < 64 * tile_bytes,
-        "the file grew {grown} bytes for 64 new tiles of {tile_bytes} bytes"
-    );
-    let regions = w.engine.overflow_regions();
-    let mut r = TileReader::open(&store, wide_geometry(), meta).unwrap();
-    for key in wide_keys() {
-        let want = if key.scan < 32 { 2 } else { 3 };
-        assert_eq!(
-            wide_seen(&mut r, &store, key).unwrap(),
-            Some(want),
-            "{key:?}"
-        );
-    }
-
-    // A reopened writer finds the region, with the carved space recorded,
-    // and streams its next large publication into what is left of it.
-    let mut again = TileWriter::open(&mut store.clone(), wide_geometry(), meta).unwrap();
-    assert_eq!(again.engine.overflow_regions(), regions);
-    let len = store.len();
-    wide_put(&mut again, &store, wide_rows(0..8), 4);
-    again.engine.publish(&mut store.clone()).unwrap();
-    assert_eq!(
-        again.engine.stats.overflow_appended, 0,
-        "{:?}",
-        again.engine.stats
-    );
-    assert!(
-        again.engine.stats.overflow_reused > 0,
-        "{:?}",
-        again.engine.stats
-    );
-    assert_eq!(store.len(), len, "the reopened writer grew the file");
-    r.reader.follow(&store).unwrap();
-    for key in wide_keys() {
-        let want = match key.scan {
-            0..8 => 4,
-            8..32 => 2,
-            _ => 3,
-        };
-        assert_eq!(
-            wide_seen(&mut r, &store, key).unwrap(),
-            Some(want),
-            "{key:?}"
-        );
-    }
-    again.engine.checkpoint_all(&mut store.clone()).unwrap();
-    let mut fresh = TileReader::open(&store, wide_geometry(), meta).unwrap();
-    for key in wide_keys() {
-        let want = match key.scan {
-            0..8 => 4,
-            8..32 => 2,
-            _ => 3,
-        };
-        assert_eq!(
-            wide_seen(&mut fresh, &store, key).unwrap(),
-            Some(want),
-            "{key:?}"
-        );
-    }
-}
-
-/// A crash at any point of a publication whose new tiles were placed in free
-/// overflow space recovers the state before it or the whole publication,
-/// and the reopened writer's record of the carved space agrees.
-#[test]
-fn a_crash_while_tiles_fill_overflow_space_recovers_all_or_nothing() {
-    let mut outcomes = [0usize; 2];
-    for failing_sync in 1..=3 {
-        let (store, mut w) = wide_with_free_overflow();
-        let meta = w.meta;
-        let before = w.engine.overflow_regions();
-        wide_put(&mut w, &store, wide_rows(32..64), 3);
-        assert!(w.engine.stats.carved > 0);
-        let after = w.engine.overflow_regions();
-        store.fail_sync_in(failing_sync);
-        if w.engine.publish(&mut store.clone()).is_ok() {
-            continue;
-        }
-        let writes = store.writes_since_sync();
-        let step = (writes / 12).max(1);
-        for keep in (0..=writes).step_by(step).chain([writes]) {
-            for torn in [0usize, 3000] {
-                let crashed = store.crashed(keep, torn);
-                let reopened =
-                    TileWriter::open(&mut crashed.clone(), wide_geometry(), meta).unwrap();
-                let mut r = TileReader::open(&crashed, wide_geometry(), meta).unwrap();
-                let top: Vec<_> = wide_rows(0..32)
-                    .step_by(31)
-                    .map(|key| wide_seen(&mut r, &crashed, key).unwrap())
-                    .collect();
-                assert!(top.iter().all(|v| *v == Some(2)), "{top:?}");
-                let bottom: Vec<_> = wide_rows(32..64)
-                    .step_by(31)
-                    .map(|key| wide_seen(&mut r, &crashed, key).unwrap())
-                    .collect();
-                if bottom.iter().all(Option::is_none) {
-                    assert_eq!(reopened.engine.overflow_regions(), before, "keep {keep}");
-                    outcomes[0] += 1;
-                } else {
-                    assert!(bottom.iter().all(|v| *v == Some(3)), "{bottom:?}");
-                    assert_eq!(reopened.engine.overflow_regions(), after, "keep {keep}");
-                    outcomes[1] += 1;
-                }
-            }
-        }
-    }
-    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
-}
-
 /// A checkpoint of every publication copies a range once when later
 /// publications of the same checkpoint rewrite it whole: the newest value
 /// lands, and the older copies are not written at all.
@@ -1154,7 +1004,7 @@ fn a_checkpoint_copies_a_rewritten_range_once() {
     let mut store = MemStore::new();
     let mut w = TileWriter::create(&mut store, geometry(false), 1 << 20, [7; 16]).unwrap();
     let key = MatrixKey::new(3, 5);
-    // The tile and its directory entry first, in place.
+    // The tile's first write, with its header, in place first.
     put(&mut w, &mut store, key, 1);
     w.engine.publish(&mut store).unwrap();
     w.engine.checkpoint_all(&mut store).unwrap();
