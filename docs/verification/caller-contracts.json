@@ -2495,7 +2495,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:b1429c0575671d16]",
+            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:c650a11a9673a664]",
             "target": "tile_offset",
             "result": "model/caller-specific"
           },
@@ -2522,7 +2522,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &geometry::Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:b1429c0575671d16]",
+            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &geometry::Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:c650a11a9673a664]",
             "target": "tile_offset",
             "result": "model/caller-specific"
           },
@@ -2541,7 +2541,10 @@
       "required_harnesses": [
         "matrix_tiles::geometry::geometry_proofs::a_cell_inside_a_tile_gets_one_of_its_slots",
         "matrix_tiles::geometry::geometry_proofs::every_slot_lies_inside_its_tile_record",
-        "matrix_tiles::geometry::geometry_proofs::tiles_of_a_region_never_overlap",
+        "matrix_tiles::geometry::geometry_proofs::tiles_of_a_region_never_overlap_one_to_a_record",
+        "matrix_tiles::geometry::geometry_proofs::tiles_of_a_region_never_overlap_three_to_a_record",
+        "matrix_tiles::geometry::geometry_proofs::tiles_of_a_region_never_overlap_seven_to_a_record",
+        "matrix_tiles::geometry::geometry_proofs::tiles_of_a_region_never_overlap_255_to_a_record",
         "matrix_tiles::geometry::geometry_proofs::a_metadata_region_ends_after_whole_pages_or_is_refused"
       ]
     },

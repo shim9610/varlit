@@ -55,25 +55,22 @@ pub(crate) const fn after_pages(at: u64, bytes: u64, page: u64) -> Option<u64> {
     }
 }
 
-/// The payload offset of tile `index` of a region whose first record's
-/// payload is at `base`, `per_record` tiles of `tile_bytes` each to a record
-/// and `stride` bytes from one record's payload to the next; `None` when
-/// `per_record` is zero or the tile would end past `i64::MAX` (no file offset
-/// does).
+/// The payload offset of tile `within` of record `record` of a region whose
+/// first record's payload is at `base`, `stride` bytes from one record's
+/// payload to the next and `tile_bytes` to a tile; `None` when the tile would
+/// end past `i64::MAX` (no file offset does). The caller splits a tile index
+/// into its record and its place in the record.
 pub(crate) const fn tile_offset(
     base: u64,
-    per_record: u64,
     stride: u64,
     tile_bytes: u64,
-    index: u64,
+    record: u64,
+    within: u64,
 ) -> Option<u64> {
-    if per_record == 0 {
-        return None;
-    }
-    let Some(record) = (index / per_record).checked_mul(stride) else {
+    let Some(record) = record.checked_mul(stride) else {
         return None;
     };
-    let Some(inside) = (index % per_record).checked_mul(tile_bytes) else {
+    let Some(inside) = within.checked_mul(tile_bytes) else {
         return None;
     };
     let Some(at) = record.checked_add(inside) else {
@@ -505,10 +502,10 @@ impl Geometry {
         }
         tile_offset(
             base,
-            region.per_record,
             region.stride,
             geom.tile_bytes(),
-            index,
+            index / region.per_record,
+            index % region.per_record,
         )
         .ok_or(Error::InvalidMatrixLayout)
     }
