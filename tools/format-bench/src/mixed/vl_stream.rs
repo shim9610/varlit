@@ -142,9 +142,21 @@ pub struct R {
 }
 pub fn open(p: &Path, want: [bool; 3]) -> Result<Box<dyn AcqReader>> {
     let r = Mixed::open_stream_reader(p, vl_stream(StreamOptions::default()))?;
-    let a = if want[0] { Some(r.a_blocks_cursor()?) } else { None };
-    let b = if want[1] { Some(r.b_blocks_cursor()?) } else { None };
-    let c = if want[2] { Some(r.c_blocks_cursor()?) } else { None };
+    let a = if want[0] {
+        Some(r.a_blocks_cursor()?)
+    } else {
+        None
+    };
+    let b = if want[1] {
+        Some(r.b_blocks_cursor()?)
+    } else {
+        None
+    };
+    let c = if want[2] {
+        Some(r.c_blocks_cursor()?)
+    } else {
+        None
+    };
     Ok(Box::new(R {
         r,
         a,

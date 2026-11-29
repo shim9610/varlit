@@ -38,6 +38,11 @@ KEY = {
         ("updates/s", "batches_per_s", 1, 0), ("follower lag p99 ms", "lag_p99_ms", 1, 2),
         ("torn + corrupt reads", None, 1, 0), ("growth MB", "growth_bytes", 1e-6, 0),
         ("initial load s", "init_s", 1, 1), ("MB", "bytes", 1e-6, 0)]),
+    "sim": ("sim: grid fields and variable particle lists, 1024 cells a step, two followers", [
+        ("steps/s", "steps_per_s", 1, 1), ("publish p99 ms", "publish_p99_ms", 1, 2),
+        ("follower lag p99 ms", "lag_p99_ms", 1, 2), ("torn + corrupt reads", None, 1, 0),
+        ("growth MB", "growth_bytes", 1e-6, 0), ("initial load s", "init_s", 1, 1),
+        ("MB", "bytes", 1e-6, 0)]),
 }
 
 

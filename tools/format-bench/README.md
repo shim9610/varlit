@@ -19,7 +19,7 @@ tools/format-bench/target/release/varlit-format-bench bench <scenario> <format> 
 
 The crate is its own workspace, so the binary lands under
 `tools/format-bench/target/`. `run.py` runs every scenario of its plan: `grid`,
-`oltp`, `oltp-sparse`, `analytics`, `mixed`, `mixed-live` and `cells`. Select
+`oltp`, `oltp-sparse`, `analytics`, `mixed`, `mixed-live`, `cells` and `sim`. Select
 with `--only <labels>` and `--formats <engines>`, and size the data with
 `--data-gb` (default 10). `sweep_mixed.py` and `sweep_cells.py` run parameter
 sweeps of `mixed` and `cells`. Build with `--no-default-features` to leave out
@@ -214,6 +214,30 @@ wrong version or a corrupt cell is **torn**. Loss bound (`FB_LOSS_MS`) as in
 | sqlite | `INSERT OR REPLACE` of a BLOB row per cell in one transaction; readers wrap each poll in a read transaction | WAL `COMMIT`, `synchronous=NORMAL` | `synchronous=FULL`; checkpoint at durable commits past ~4 MB of WAL |
 | hdf5 | (cells, 1024) u8 dataset chunked 16 x 1024, `write_slice` per cell, SWMR | `H5Fflush` | flush + fsync |
 | parquet | no in-place update: **FAIL** | | |
+
+### sim: a simulation checkpointed as it runs, with live followers
+
+A grid of cells, each with a fixed 64-byte field and a particle list of 0 to
+80 particles of 12 bytes (40 on average) whose length changes whenever the
+cell changes: about 560 bytes a cell, 2,097,152 cells unless `--data-gb` sizes
+it (`FB_SMALL=1`: 65,536). The whole grid is written first (timed
+separately), then 1000 steps (`FB_STEPS`). A step changes 1024 random cells,
+field and particle list, and then cell 0 with the step number and a
+timestamp; every step is one atomic, durable publication. Two follower
+processes (`FB_READERS`) poll; when cell 0 shows a new step S they read the
+1024 cells of S (each at S) and 64 random cells (each at a step no newer than
+S). An observation is **torn** when a cell's field and particle list come
+from different steps or a cell is at the wrong step, and a read whose bytes
+match no whole version is **corrupt**. A read the engine asks to repeat after
+a refresh (a snapshot the writer's checkpoints moved past) is counted as a
+**retry**, not an error.
+
+| format | update | visible and durable |
+|---|---|---|
+| varlit | one format: `matrix Field { v: [u8; 64] }` and keyed storage `variable Particles(key = [cell]) { data: Vec<u8> }`, sharing the matrix's ring | `sync()`: both in one generation |
+| sqlite | `INSERT OR REPLACE` of a row (field BLOB, particles BLOB; or two tables) per cell in one transaction, WAL, readers in a read transaction per poll | `COMMIT` at `synchronous=FULL` |
+| hdf5 | (cells, 64) u8 dataset and a variable-length u8 dataset, `write_slice` per cell, SWMR | `H5Fflush` + fsync |
+| parquet | no in-place update: **FAIL** | |
 
 ## Results
 
