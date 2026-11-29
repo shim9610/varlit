@@ -1,34 +1,24 @@
-//! Varlit matrix, one account per cell: dense ids map straight to cells
-//! (no key, no index), each cell the account's packed 44 bytes. The matrix
-//! is two-dimensional, so ids fold into a near-square grid `cols()` cells
-//! wide (a power of two of at least one tile): the tile grid is then near
-//! square too, and the tile directory, keyed by interleaving tile row and
-//! column bits, is no deeper than the tile count needs. Account `id` is row
-//! `id / cols()`, column `id % cols()`. A transaction reads each touched
-//! account, puts its cell back (write and commit in one step) and `sync()`s.
-//! The branch index is CSR in two more matrix blocks of the same grid (ids
-//! and offsets, 1024 per cell), as HDF5 keeps it in two datasets: keyed
-//! storage and matrix blocks cannot share a format yet.
+//! Varlit matrix, one account per row: the accounts are an `[accounts, 1]`
+//! matrix, account `id` the cell at row `id`, each cell the account's packed
+//! 44 bytes, in tiles of 1024 rows. Dense ids map straight to cells (no key,
+//! no index), and consecutive ids are consecutive on disk. A transaction
+//! reads each touched account, puts its cell back (write and commit in one
+//! step) and `sync()`s.
+//! The branch index is CSR in two more matrices of the same file, each with
+//! its own extent: the account ids in branch order, 512 to a cell
+//! (`[ceil(accounts / 512), 1]`), and the offset of each branch in that
+//! sequence (`[branches + 1, 1]`), as HDF5 keeps it in two datasets. A branch
+//! sum reads its two offsets, then the cells holding its ids as one run.
 //! app-built: CSR branch index in matrix cells (csr.rs)
 use super::*;
 use varlit::{MatrixDimensions, MatrixKey, VarlitFile, varlit_format};
 
-const IDS: usize = 1024;
-
 /// A cell's payload: the block's fields in order, little-endian.
 const AB: usize = 44;
-/// The default tile of a 48-byte cell is 32 x 32.
-const TILE: u64 = 32;
-
-/// Columns of the account grid: the power of two nearest the square root of
-/// the account count, at least one tile wide.
-fn cols() -> u64 {
-    static COLS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *COLS.get_or_init(|| {
-        let side = (accounts() as f64).sqrt().ceil() as u64;
-        side.next_power_of_two().max(TILE)
-    })
-}
+/// Rows written or read through one run buffer.
+const RUN: usize = 64 * 1024;
+/// Account ids to a cell of the branch-ordered id sequence.
+const IDS: usize = 512;
 
 fn enc(id: u64, out: &mut [u8]) {
     let r = initial_row(id);
@@ -46,7 +36,7 @@ varlit_format! {
             record_payload: 67_108_864;
             logical_payload: 268_435_456;
             materialized_bytes: 1_073_741_824;
-            matrix_dimension: 1_000_000;
+            matrix_dimension: 1_000_000_000_000;
             matrix_cells: 1_000_000_000_000;
             matrix_bitmap: 1_073_741_824;
             matrix_crc: 4_294_967_296;
@@ -57,23 +47,27 @@ varlit_format! {
         endian: little;
         schema_hash: computed;
         integrity: crc32_with_header;
-        dims { row: u32, col: u32, }
-        commit: cell_bitmap { keyspace = [row, col]; categories = [acct, brid, broff]; };
+        dims { account: u64, one: u64, branch: u64, idcell: u64, }
+        commit: cell_bitmap { keyspace = [account, one]; categories = [acct, brid, broff]; };
         blocks {
-            matrix Acct(id = 1, dims = [row, col], category = acct) {
+            matrix Acct(id = 1, dims = [account, one], category = acct, tile = [1024, 1]) {
                 branch: u32,
                 balance: i64,
                 name: [u8; 24],
                 created: u64,
             }
-            matrix BrIds(id = 2, dims = [row, col], category = brid) { ids: [u64; 1024], }
-            matrix BrOffs(id = 3, dims = [row, col], category = broff) { off: [u64; 1024], }
+            matrix BrIds(id = 2, dims = [idcell, one], category = brid, tile = [16, 1]) {
+                ids: [u64; 512],
+            }
+            matrix BrOff(id = 3, dims = [branch, one], category = broff, tile = [4096, 1]) {
+                at: u64,
+            }
         }
     }
 }
 
 fn k(n: u64) -> MatrixKey {
-    MatrixKey::new(n / cols(), n % cols())
+    MatrixKey::new(n, 0)
 }
 fn acct(id: u64) -> Acct {
     let r = initial_row(id);
@@ -101,17 +95,22 @@ pub struct W {
 pub fn create(p: &Path) -> Result<Box<dyn Oltp>> {
     let f = vl_write(BankMatrix::spec()).create_with_dims(
         p,
-        MatrixDimensions::from_pairs([("row", accounts().div_ceil(cols())), ("col", cols())]),
+        MatrixDimensions::from_pairs([
+            ("account", accounts()),
+            ("one", 1),
+            ("branch", branches() as u64 + 1),
+            ("idcell", accounts().div_ceil(IDS as u64)),
+        ]),
     )?;
     Ok(Box::new(W { f, a: acct(0) }))
 }
 impl Oltp for W {
     fn load(&mut self) -> Result<()> {
-        // Whole rows of the grid at a time, as one run each.
-        let mut run = vec![0u8; cols() as usize * AB];
+        // Consecutive accounts, one run of rows at a time.
+        let mut run = vec![0u8; RUN * AB];
         let mut id = 0;
         while id < accounts() {
-            let n = (accounts() - id).min(cols()) as usize;
+            let n = (accounts() - id).min(RUN as u64) as usize;
             for (i, cell) in run[..n * AB].chunks_exact_mut(AB).enumerate() {
                 enc(id + i as u64, cell);
             }
@@ -120,34 +119,38 @@ impl Oltp for W {
             id += n as u64;
         }
         // The CSR: ids in branch order, then the offset of each branch.
-        let (mut ids, mut offs) = (BrIds { ids: [0; IDS] }, BrOffs { off: [0; IDS] });
-        let (mut ni, mut no, mut cell_i, mut cell_o, mut pos) = (0usize, 1usize, 0u64, 0u64, 0u64);
         let f = &mut self.f;
+        // Whole cells of ids, 64 cells (32768 ids) to a run.
+        let cell_bytes = IDS * 8;
+        let mut ids = Vec::with_capacity(64 * cell_bytes);
+        let mut offs = Vec::with_capacity(RUN * 8);
+        let (mut ids_at, mut offs_at, mut pos) = (0u64, 0u64, 0u64);
+        offs.extend_from_slice(&0u64.to_le_bytes());
         csr::by_branch(&std::env::temp_dir().join("csr"), |_, list| {
             for &id in list {
-                ids.ids[ni] = id;
-                ni += 1;
-                if ni == IDS {
-                    f.put_matrix_cell(k(cell_i), &ids)?;
-                    cell_i += 1;
-                    ni = 0;
+                ids.extend_from_slice(&id.to_le_bytes());
+                if ids.len() == 64 * cell_bytes {
+                    f.write_matrix_run_bytes::<BrIds>(k(ids_at), &ids)?;
+                    ids_at += 64;
+                    ids.clear();
                 }
             }
             pos += list.len() as u64;
-            offs.off[no] = pos;
-            no += 1;
-            if no == IDS {
-                f.put_matrix_cell(k(cell_o), &offs)?;
-                cell_o += 1;
-                no = 0;
+            offs.extend_from_slice(&pos.to_le_bytes());
+            if offs.len() == RUN * 8 {
+                f.write_matrix_run_bytes::<BrOff>(k(offs_at), &offs)?;
+                offs_at += RUN as u64;
+                offs.clear();
             }
             Ok(())
         })?;
-        if ni > 0 {
-            f.put_matrix_cell(k(cell_i), &ids)?;
+        if !ids.is_empty() {
+            // The last cell is filled out with zeros past the last id.
+            ids.resize(ids.len().div_ceil(cell_bytes) * cell_bytes, 0);
+            f.write_matrix_run_bytes::<BrIds>(k(ids_at), &ids)?;
         }
-        if no > 0 {
-            f.put_matrix_cell(k(cell_o), &offs)?;
+        if !offs.is_empty() {
+            f.write_matrix_run_bytes::<BrOff>(k(offs_at), &offs)?;
         }
         self.f.sync()?;
         Ok(())
@@ -168,22 +171,16 @@ impl Oltp for W {
 pub struct R {
     r: varlit::VarlitReader,
     a: Acct,
-    ids: BrIds,
-    offs: BrOffs,
+    offs: [BrOff; 2],
+    ids: Vec<BrIds>,
 }
 pub fn open(p: &Path) -> Result<Box<dyn OltpRead>> {
     Ok(Box::new(R {
         r: vl_spec(BankMatrix::spec()).open_reader(p)?,
         a: acct(0),
-        ids: BrIds { ids: [0; IDS] },
-        offs: BrOffs { off: [0; IDS] },
+        offs: [BrOff { at: 0 }, BrOff { at: 0 }],
+        ids: Vec::new(),
     }))
-}
-impl R {
-    fn offset(&mut self, i: u64) -> Result<u64> {
-        self.r.read_matrix_cell(k(i / IDS as u64), &mut self.offs)?;
-        Ok(self.offs.off[(i % IDS as u64) as usize])
-    }
 }
 impl OltpRead for R {
     fn point(&mut self, id: u64) -> Result<Row> {
@@ -191,15 +188,22 @@ impl OltpRead for R {
         Ok(row(id, &self.a))
     }
     fn branch(&mut self, b: u32) -> Result<(i64, u64)> {
-        let (from, to) = (self.offset(u64::from(b))?, self.offset(u64::from(b) + 1)?);
+        self.r
+            .read_matrix_run_into(k(u64::from(b)), &mut self.offs)?;
+        let (from, to) = (self.offs[0].at, self.offs[1].at);
+        if from == to {
+            return Ok((0, 0));
+        }
+        // The cells holding ids `from..to`, as one run.
+        let (first, last) = (from / IDS as u64, (to - 1) / IDS as u64);
+        self.ids.clear();
+        self.ids
+            .resize((last - first + 1) as usize, BrIds { ids: [0; IDS] });
+        self.r.read_matrix_run_into(k(first), &mut self.ids)?;
         let mut sum = 0;
-        let mut cell = u64::MAX;
-        for i in from..to {
-            if i / IDS as u64 != cell {
-                cell = i / IDS as u64;
-                self.r.read_matrix_cell(k(cell), &mut self.ids)?;
-            }
-            let id = self.ids.ids[(i % IDS as u64) as usize];
+        for at in from..to {
+            let cell = &self.ids[(at / IDS as u64 - first) as usize];
+            let id = cell.ids[(at % IDS as u64) as usize];
             self.r.read_matrix_cell(k(id), &mut self.a)?;
             sum += self.a.balance;
         }

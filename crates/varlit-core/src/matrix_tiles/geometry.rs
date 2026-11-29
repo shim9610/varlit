@@ -95,6 +95,12 @@ pub(crate) struct BlockGeom {
     pub block_id: u32,
     pub stride: u64,
     pub tile: [u64; 2],
+    /// The block's own extents, `[rows, cols]`: its two declared dimensions
+    /// at create. Each block of a format may have its own.
+    pub extent: [u64; 2],
+    /// Whether dimension 0 grows past `extent[0]` (the format's growing
+    /// dimension is this block's dimension 0).
+    pub growing: bool,
     /// Where this block's tiles are in the open file; [`Region::NONE`]
     /// until the matrix is created or opened.
     pub region: Region,
@@ -376,8 +382,11 @@ impl Geometry {
         })
     }
 
-    pub(crate) fn check_key(&self, key: MatrixKey) -> Result<()> {
-        if key.ch >= self.dims[1] || (!self.growing && key.scan >= self.dims[0]) {
+    /// Refuses a key outside `block`'s extents (dimension 0 is unbounded
+    /// when it grows).
+    pub(crate) fn check_key(&self, block: usize, key: MatrixKey) -> Result<()> {
+        let geom = &self.blocks[block];
+        if key.ch >= geom.extent[1] || (!geom.growing && key.scan >= geom.extent[0]) {
             return Err(Error::MatrixKeyOutOfBounds {
                 scan: key.scan,
                 ch: key.ch,
@@ -390,10 +399,10 @@ impl Geometry {
     pub(crate) const fn chunks(&self) -> u64 {
         if self.growing { GROWING_CHUNKS } else { 1 }
     }
-    /// One block's region entry: `per_record`, `stride`, then the chunk
-    /// offsets.
+    /// One block's region entry: `per_record`, `stride`, the block's
+    /// extents, then the chunk offsets.
     pub(crate) const fn region_entry_len(&self) -> u64 {
-        16 + 8 * self.chunks()
+        32 + 8 * self.chunks()
     }
     /// Where in the metadata record `block`'s region entry is: after the
     /// fixed part and the fresh-tile area ([`super::fresh`]).
@@ -402,7 +411,7 @@ impl Geometry {
     }
     /// Where in the metadata record `block`'s chunk `k` offset is.
     pub(crate) fn chunk_at(&self, block: usize, k: u64) -> u64 {
-        self.region_at(block) + 16 + 8 * k
+        self.region_at(block) + 32 + 8 * k
     }
     pub(crate) fn extra_at(&self) -> u64 {
         self.region_at(0) + self.blocks.len() as u64 * self.region_entry_len()
@@ -410,13 +419,15 @@ impl Geometry {
 
     /// Tile columns of `block`: the extent of dimension 1 in tiles.
     pub(crate) fn tile_cols(&self, block: usize) -> u64 {
-        self.dims[1].div_ceil(self.blocks[block].tile[1]).max(1)
+        let geom = &self.blocks[block];
+        geom.extent[1].div_ceil(geom.tile[1]).max(1)
     }
 
     /// Tile rows of chunk 0 (`T0`): the extent of dimension 0 at create in
     /// tiles, at least one.
     pub(crate) fn rows0(&self, block: usize) -> u64 {
-        self.dims[0].div_ceil(self.blocks[block].tile[0]).max(1)
+        let geom = &self.blocks[block];
+        geom.extent[0].div_ceil(geom.tile[0]).max(1)
     }
 
     /// The chunk holding tile `coord` of `block` and the tile's index in it
@@ -424,7 +435,7 @@ impl Geometry {
     pub(crate) fn locate_tile(&self, block: usize, coord: TileCoord) -> Result<(u64, u64)> {
         let cols = self.tile_cols(block);
         let rows0 = self.rows0(block);
-        if coord.col >= cols || (!self.growing && coord.row >= rows0) {
+        if coord.col >= cols || (!self.blocks[block].growing && coord.row >= rows0) {
             return Err(Error::InvalidMatrixLayout);
         }
         let (chunk, first_row) = if coord.row < rows0 {
@@ -503,14 +514,16 @@ impl Geometry {
     }
 
     /// Reads `block`'s region entry from the metadata bytes at
-    /// [`Self::region_at`]: `per_record`, `stride` and chunk 0's offset.
-    pub(crate) fn decode_region(&self, block: usize, entry: &[u8; 24]) -> Result<Region> {
+    /// [`Self::region_at`]: `per_record`, `stride`, the block's extents and
+    /// chunk 0's offset, into `blocks[block]`.
+    pub(crate) fn decode_region(&mut self, block: usize, entry: &[u8; 40]) -> Result<()> {
         let read = |at: usize| u64::from_le_bytes(entry[at..at + 8].try_into().expect("eight"));
         let region = Region {
             per_record: read(0),
             stride: read(8),
-            base: read(16),
+            base: read(32),
         };
+        self.blocks[block].extent = [read(16), read(24)];
         let tile = self.blocks[block].tile_bytes();
         let records = self
             .chunk_tiles(block, 0)?
@@ -526,7 +539,8 @@ impl Geometry {
         {
             return Err(Error::InvalidMatrixLayout);
         }
-        Ok(region)
+        self.blocks[block].region = region;
+        Ok(())
     }
     pub(crate) fn meta_len(&self) -> u64 {
         self.extra_at() + self.extra_len

@@ -14,9 +14,16 @@ impl VarlitFile {
             .ok_or(Error::InvalidMatrixLayout)
     }
 
-    /// Width of dimension 1, the contiguous one.
-    fn matrix_width(&self) -> Result<u64> {
-        Ok(self.tiles_read()?.0.geom.dims[1])
+    /// Width of block `T`'s dimension 1, the contiguous one.
+    fn matrix_width<T: VarlitMatrixBlock>(&self) -> Result<u64> {
+        let (tiles, _) = self.tiles_read()?;
+        Ok(tiles.geom.blocks[tiles.block_index(T::ID)?].extent[1])
+    }
+
+    /// Refuses `key` outside block `T`'s extents.
+    fn check_matrix_key<T: VarlitMatrixBlock>(&self, key: MatrixKey) -> Result<()> {
+        let (tiles, _) = self.tiles_read()?;
+        tiles.geom.check_key(tiles.block_index(T::ID)?, key)
     }
 
     /// Reads `out.len() / stride` committed cells in storage order from
@@ -27,8 +34,14 @@ impl VarlitFile {
         out: &mut [u8],
     ) -> Result<()> {
         let stride = self.matrix_stride::<T>()?;
-        let width = self.matrix_width()?;
+        let width = self.matrix_width::<T>()?;
         let (tiles, source) = self.tiles_read()?;
+        let block = tiles.block_index(T::ID)?;
+        // Tiles as wide as the block hold rows back to back: one run reads
+        // across them.
+        if tiles.geom.blocks[block].tile[1] == width {
+            return tiles.read_row_run(&source, T::ID, start, out);
+        }
         let mut key = start;
         let mut done = 0usize;
         while done < out.len() {
@@ -165,8 +178,8 @@ impl VarlitFile {
         start: MatrixKey,
         out: &mut [T],
     ) -> Result<()> {
-        let width = self.matrix_width()?;
-        self.tiles_read()?.0.geom.check_key(start)?;
+        let width = self.matrix_width::<T>()?;
+        self.check_matrix_key::<T>(start)?;
         self.decode_cells(out, &|done, bytes| {
             self.read_run_payloads::<T>(Self::run_key(start, done as u64, width), bytes)
         })
@@ -179,7 +192,7 @@ impl VarlitFile {
         row: u64,
         out: &mut [T],
     ) -> Result<()> {
-        let width = self.matrix_width()?;
+        let width = self.matrix_width::<T>()?;
         if out.len() as u64 != width {
             return Err(Error::MatrixSizeMismatch {
                 expected: width,
@@ -197,7 +210,7 @@ impl VarlitFile {
         out: &mut [u8],
     ) -> Result<()> {
         self.check_bytes_output::<T>(out)?;
-        self.tiles_read()?.0.geom.check_key(start)?;
+        self.check_matrix_key::<T>(start)?;
         self.read_run_payloads::<T>(start, out)
     }
 

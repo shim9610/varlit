@@ -2495,17 +2495,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:50245b133b486e19]",
+            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:b1429c0575671d16]",
             "target": "tile_offset",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:df4d968a5dd2205d]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:2c705b6f300a0a99]",
             "target": "after_pages",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:df4d968a5dd2205d]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:2c705b6f300a0a99]",
             "target": "after_pages",
             "result": "model/caller-specific"
           }
@@ -2522,17 +2522,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &geometry::Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:50245b133b486e19]",
+            "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::tile_at(_1: &geometry::Geometry, _2: usize, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:b1429c0575671d16]",
             "target": "tile_offset",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:41c4bbc75de7fd5b]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:24fcacdd76163ce7]",
             "target": "after_pages",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:41c4bbc75de7fd5b]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:24fcacdd76163ce7]",
             "target": "after_pages",
             "result": "model/caller-specific"
           }

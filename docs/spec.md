@@ -263,8 +263,9 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   wrong reads it again, up to eight times, then refuses with
   `InvalidMatrixLayout`.
 - From byte 368, one region entry per matrix block in spec order:
-  `per_record` `u64`, `stride` `u64`, then the chunk offsets `u64`: one for a
-  format with no growing dimension, 64 for one with. `per_record` and chunk
+  `per_record` `u64`, `stride` `u64`, the block's extents at create (rows
+  `u64`, then columns `u64`), then the chunk offsets `u64`: one for a format
+  with no growing dimension, 64 for one with. `per_record` and chunk
   0's offset are never `0` (`InvalidMatrixLayout`). Chunk offsets past chunk 0
   change through the ring; the rest of the entry is written once, at create.
 - After the region entries comes the extra area, at offsets relative to the start of
@@ -328,8 +329,12 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   exist, or which is all zero, is `MatrixCellNotWritten`; any other mismatch is
   `MatrixChecksumMismatch`. Clearing a cell clears its bit and leaves its bytes,
   so committing it again without a write publishes the value it held.
-- Reading a cell: a key outside the extents is `MatrixKeyOutOfBounds`
-  (dimension 0 is unbounded when the format declares a growing dimension); a
+- Each block has its own extents: its two declared dimensions
+  (`dims = [rows, cols]` in the block declaration, any two of the format's
+  `dims`), as given at create and stored in its region entry. Blocks of one
+  format may have different extents (`blocks_of_one_format_have_extents_of_their_own`).
+- Reading a cell: a key outside its block's extents is `MatrixKeyOutOfBounds`
+  (dimension 0 is unbounded when it is the format's growing dimension); a
   tile not there (see Tiles Written Before Their Publication), a chunk not
   allocated, or a clear bit is `MatrixNotCommitted`; a bitmap whose CRC32 does
   not match is `InvalidMatrixLayout`; a slot whose CRC32 does not match is

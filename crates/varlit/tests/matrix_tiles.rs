@@ -1016,7 +1016,7 @@ fn a_region_entry_that_cannot_be_a_region_is_refused() -> varlit::Result<()> {
     assert_eq!(value(&spec().open_reader(&path)?, key)?, 7);
     let original = std::fs::read(&path)?;
     // The metadata record's payload starts at its magic; block 0's region
-    // entry (tiles per record, stride, chunk 0 offset) follows its 80 fixed
+    // entry (tiles per record, stride, extents, chunk 0 offset) follows its 80 fixed
     // bytes and the 288-byte fresh-tile area.
     let meta = original
         .windows(4)
@@ -1029,14 +1029,14 @@ fn a_region_entry_that_cannot_be_a_region_is_refused() -> varlit::Result<()> {
         std::fs::write(&path, &bytes)?;
         Ok(())
     };
-    for (field, raw) in [(0, 0), (16, 0)] {
+    for (field, raw) in [(0, 0), (32, 0)] {
         hostile(field, raw)?;
         assert!(matches!(
             spec().open_reader(&path),
             Err(Error::InvalidMatrixLayout)
         ));
     }
-    hostile(16, u64::MAX - 8)?;
+    hostile(32, u64::MAX - 8)?;
     let reader = spec().open_reader(&path)?;
     let mut out = Cell::empty();
     assert!(matches!(
@@ -1314,5 +1314,77 @@ fn more_crashed_sessions_than_the_area_names_leave_nothing_behind() -> varlit::R
             "{key:?}"
         );
     }
+    Ok(())
+}
+
+varlit_format! {
+    pub format Shaped {
+        magic: b"SHAPED01";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        dims { item: u32, one: u32, group: u32, }
+        commit: cell_bitmap { keyspace = [item, one]; categories = [items, starts]; };
+        blocks {
+            matrix Item(id = 1, dims = [item, one], category = items, tile = [1024, 1]) {
+                value: u64,
+            }
+            matrix Start(id = 2, dims = [group, one], category = starts, tile = [1024, 1]) {
+                at: u64,
+            }
+        }
+    }
+}
+
+/// Blocks of one format with extents of their own: each block's region is
+/// sized by its own dimensions, a key is checked against its own block's
+/// extents, and a small block next to a large one takes the space of what
+/// it holds.
+#[test]
+fn blocks_of_one_format_have_extents_of_their_own() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("shaped");
+    let (items, groups) = (1_000_000u64, 1_000u64);
+    let dims = MatrixDimensions::from_pairs([("item", items), ("one", 1), ("group", groups)]);
+    {
+        let mut writer = Shaped::spec().create_writer_with_dims(&path, dims)?;
+        for i in (0..items).step_by(997) {
+            writer.put_matrix_cell(MatrixKey::new(i, 0), &Item { value: i * 3 })?;
+        }
+        for g in 0..groups {
+            writer.put_matrix_cell(MatrixKey::new(g, 0), &Start { at: g * 1000 })?;
+        }
+        // Each block refuses keys past its own extents.
+        assert!(matches!(
+            writer.put_matrix_cell(MatrixKey::new(groups, 0), &Start { at: 1 }),
+            Err(Error::MatrixKeyOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            writer.put_matrix_cell(MatrixKey::new(0, 1), &Item { value: 1 }),
+            Err(Error::MatrixKeyOutOfBounds { .. })
+        ));
+        writer.put_matrix_cell(MatrixKey::new(items - 1, 0), &Item { value: 7 })?;
+        writer.sync()?;
+    }
+    let reader = Shaped::spec().open_reader(&path)?;
+    let mut item = Item { value: 0 };
+    reader.read_matrix_cell(MatrixKey::new(997 * 5, 0), &mut item)?;
+    assert_eq!(item.value, 997 * 15);
+    reader.read_matrix_cell(MatrixKey::new(items - 1, 0), &mut item)?;
+    assert_eq!(item.value, 7);
+    let mut start = Start { at: 0 };
+    reader.read_matrix_cell(MatrixKey::new(groups - 1, 0), &mut start)?;
+    assert_eq!(start.at, (groups - 1) * 1000);
+    assert!(matches!(
+        reader.read_matrix_cell(MatrixKey::new(groups, 0), &mut start),
+        Err(Error::MatrixKeyOutOfBounds { .. })
+    ));
+    // The small block is sized by its thousand rows, not by the million of
+    // the large one: the file is the large block's 12 MB of slots and the
+    // ring (at most 16 MiB). Sized like the large block, the small one would
+    // add 12 MB more.
+    let apparent = std::fs::metadata(&path)?.len();
+    assert!(apparent < 30 << 20, "{apparent} bytes");
     Ok(())
 }

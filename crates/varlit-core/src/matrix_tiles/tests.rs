@@ -7,6 +7,8 @@ const BLOCK: BlockGeom = BlockGeom {
     block_id: 7,
     stride: 8,
     tile: [2, 4],
+    extent: [16, 16],
+    growing: false,
     region: Region::NONE,
 };
 
@@ -14,7 +16,7 @@ fn geometry(growing: bool) -> Geometry {
     Geometry {
         dims: [16, 16],
         growing,
-        blocks: vec![BLOCK],
+        blocks: vec![BlockGeom { growing, ..BLOCK }],
         extra_len: 0,
     }
 }
@@ -269,6 +271,8 @@ fn a_publication_larger_than_a_frame_spills_and_commits_whole() {
         block_id: 8,
         stride: 1024,
         tile: [2, 4],
+        extent: [16, 16],
+        growing: false,
         region: Region::NONE,
     };
     let geom = Geometry {
@@ -663,6 +667,8 @@ fn every_key_has_one_slot_in_one_tile_at_every_admitted_shape() {
             block_id: 1,
             stride,
             tile,
+            extent: [16, 16],
+            growing: false,
             region: Region::NONE,
         };
         let [rows, cols] = tile;
@@ -702,6 +708,8 @@ fn every_key_has_one_slot_in_one_tile_at_every_admitted_shape() {
         block_id: 1,
         stride: 8,
         tile: [3, 5],
+        extent: [u64::MAX, u64::MAX],
+        growing: false,
         region: Region::NONE,
     }
     .locate(MatrixKey::new(u64::MAX, u64::MAX));
@@ -739,12 +747,12 @@ fn region_entries_that_cannot_be_regions_are_refused() {
     refused_at_open(&store, meta);
     // No region.
     let (store, meta, entry) = build(false);
-    store.0.borrow_mut().bytes[entry + 16..entry + 24].copy_from_slice(&0u64.to_le_bytes());
+    store.0.borrow_mut().bytes[entry + 32..entry + 40].copy_from_slice(&0u64.to_le_bytes());
     refused_at_open(&store, meta);
     // A chunk offset no tile can be at: the lookup is refused, not wrapped.
     let (store, meta, entry) = build(true);
     let (coord, _) = BLOCK.locate(MatrixKey::new(20, 0));
-    let chunk1 = entry + 24;
+    let chunk1 = entry + 40;
     store.0.borrow_mut().bytes[chunk1..chunk1 + 8].copy_from_slice(&(u64::MAX - 8).to_le_bytes());
     let mut r = TileReader::open(&store, geometry(true), meta).unwrap();
     assert!(matches!(
@@ -759,6 +767,8 @@ const WIDE_CELLS: BlockGeom = BlockGeom {
     block_id: 9,
     stride: 1024,
     tile: [4, 8],
+    extent: [16, 16],
+    growing: false,
     region: Region::NONE,
 };
 
@@ -766,7 +776,10 @@ fn wide_geometry() -> Geometry {
     Geometry {
         dims: [64, 64],
         growing: false,
-        blocks: vec![WIDE_CELLS],
+        blocks: vec![BlockGeom {
+            extent: [64, 64],
+            ..WIDE_CELLS
+        }],
         extra_len: 0,
     }
 }

@@ -111,6 +111,17 @@ cell of it comes back, not even through a rebuild from the slots' checksums.
 When the list is full, the writer clears every such tile and starts the list
 over. Readers read the area at open and after every follow that moves them.
 
+### Each block has its own extents
+
+A block's region is sized by the block's own two dimensions, not by one
+shape shared by every block of the format: a format can hold a large matrix
+next to small ones (an index, a table of offsets) without the small ones
+taking the large one's extent. Each block names its two dimensions among the
+format's `dims` (`dims = [rows, cols]`); the extents given at create are
+stored in the block's region entry. A tile as wide as its block holds
+consecutive rows back to back, so runs across rows of such a block are
+written and read a tile stretch at a time.
+
 ### Metadata
 
 Version 3 replaces each block's 16-byte directory root, and adds the
@@ -120,7 +131,7 @@ fresh-tile area:
 | --- | --- |
 | 0..80 | fixed part, as in version 2 |
 | 80..368 | fresh-tile area: `started` (16), entry count (4), 4 zero bytes, 16 entries of 16 bytes, CRC32 of the area's first 280 bytes, 4 zero bytes |
-| 368.. | per block: `per_record`, `stride`, then the chunk offsets (1 for a fixed extent, 64 for a growing one; `0` for a chunk not allocated) |
+| 368.. | per block: `per_record`, `stride`, the block's extents (rows, columns), then the chunk offsets (1 for a fixed extent, 64 for a growing one; `0` for a chunk not allocated) |
 
 ## What goes away
 

@@ -63,10 +63,13 @@ impl TileWriter {
                 stride,
                 base,
             };
-            let mut entry = [0u8; 24];
+            let extent = geom.blocks[block].extent;
+            let mut entry = [0u8; 40];
             entry[0..8].copy_from_slice(&per_record.to_le_bytes());
             entry[8..16].copy_from_slice(&stride.to_le_bytes());
-            entry[16..24].copy_from_slice(&base.to_le_bytes());
+            entry[16..24].copy_from_slice(&extent[0].to_le_bytes());
+            entry[24..32].copy_from_slice(&extent[1].to_le_bytes());
+            entry[32..40].copy_from_slice(&base.to_le_bytes());
             store.write_at(meta + geom.region_at(block), &entry)?;
             geom.blocks[block].region = region;
         }

@@ -16,7 +16,7 @@ impl TiledMatrix {
         key: MatrixKey,
         payload: &[u8],
     ) -> Result<()> {
-        self.geom.check_key(key)?;
+        self.geom.check_key(self.block_index(block_id)?, key)?;
         let block = self.block_index(block_id)?;
         let geom = self.geom.blocks[block];
         if payload.len() as u64 != geom.stride {
@@ -56,7 +56,7 @@ impl TiledMatrix {
         key: MatrixKey,
         payload: &[u8],
     ) -> Result<()> {
-        self.geom.check_key(key)?;
+        self.geom.check_key(self.block_index(block_id)?, key)?;
         let block = self.block_index(block_id)?;
         let geom = self.geom.blocks[block];
         if payload.len() as u64 != geom.stride {
@@ -108,16 +108,18 @@ impl TiledMatrix {
         if cells == 0 {
             return Ok(());
         }
-        let width = self.geom.dims[1];
+        let width = self.geom.blocks[block].extent[1];
         let first = start
             .scan
             .checked_mul(width)
             .and_then(|at| at.checked_add(start.ch))
             .ok_or(Error::InvalidMatrixLayout)?;
         let last = first + cells - 1;
-        self.geom.check_key(start)?;
-        self.geom
-            .check_key(MatrixKey::new(last / width, last % width))?;
+        self.geom.check_key(self.block_index(block_id)?, start)?;
+        self.geom.check_key(
+            self.block_index(block_id)?,
+            MatrixKey::new(last / width, last % width),
+        )?;
         let slot_len = crate::width::index(geom.slot_len())?;
         let piece_cells = (RUN_PIECE_BYTES / slot_len).max(1);
         self.with_scratch(|this, scratch| {
@@ -131,10 +133,16 @@ impl TiledMatrix {
                 let key = MatrixKey::new(at / width, at % width);
                 let (coord, slot) = geom.locate(key);
                 // This stretch: the rest of the cell's tile row, of the
-                // keyspace row and of the run.
-                let in_tile_row = geom.tile[1] - key.ch % geom.tile[1];
-                let in_row = width - key.ch;
-                let stretch = in_tile_row.min(in_row).min(cells - done);
+                // keyspace row and of the run. A tile as wide as the block
+                // holds consecutive rows back to back, so the stretch then
+                // runs on to the end of the tile.
+                let stretch = if geom.tile[1] == width {
+                    (geom.cells() - slot).min(cells - done)
+                } else {
+                    let in_tile_row = geom.tile[1] - key.ch % geom.tile[1];
+                    let in_row = width - key.ch;
+                    in_tile_row.min(in_row).min(cells - done)
+                };
                 let tile = this
                     .writer()?
                     .tile(store, block, coord, true)?
@@ -527,7 +535,7 @@ impl TiledMatrix {
         let block = self.category_block(category)?;
         let geom = self.geom.blocks[block];
         let mut committed = 0u64;
-        let mut rows = self.geom.dims[0];
+        let mut rows = geom.extent[0];
         let mut scratch = self.scratch()?;
         let mut from = 0u64;
         while let Some((key, tile)) = self.next_tile(source, block, from)? {
@@ -536,7 +544,7 @@ impl TiledMatrix {
                 .iter()
                 .map(|byte| u64::from(byte.count_ones()))
                 .sum::<u64>();
-            if self.geom.growing {
+            if geom.growing {
                 let mut header = [0u8; 32];
                 self.read(source, tile, &mut header)?;
                 let row = u64::from_le_bytes(header[16..24].try_into().expect("eight"));
@@ -550,7 +558,7 @@ impl TiledMatrix {
             from = next;
         }
         let total = rows
-            .checked_mul(self.geom.dims[1])
+            .checked_mul(geom.extent[1])
             .ok_or(Error::InvalidMatrixLayout)?;
         Ok((committed, total))
     }

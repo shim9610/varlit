@@ -214,6 +214,15 @@ pub(crate) fn plan(
         per_channel: Vec::new(),
         aux: Vec::new(),
     };
+    // A block's extents are its own two dimensions; an open reads the
+    // stored ones from the block's region entry.
+    let extent_of = |name: &str| -> u64 {
+        spec.matrix_dimensions
+            .iter()
+            .position(|dimension| dimension.name == name)
+            .and_then(|index| all_dims.get(index).copied())
+            .unwrap_or(dims[1])
+    };
     for block in spec.matrix_blocks {
         push_fallible(
             &mut blocks,
@@ -221,6 +230,13 @@ pub(crate) fn plan(
                 block_id: block.block_id,
                 stride: block.slot_stride,
                 tile: block.effective_tile(),
+                extent: [
+                    extent_of(block.dimensions[0]),
+                    extent_of(block.dimensions[1]),
+                ],
+                growing: spec
+                    .growing_matrix
+                    .is_some_and(|growing| growing.name == block.dimensions[0]),
                 region: super::geometry::Region::NONE,
             },
             "matrix plan",
@@ -295,10 +311,12 @@ pub(crate) fn dims_at_create(
             .ok_or_else(|| Error::MatrixDimensionMissing(name.to_string()))
     };
     let pair = [extent(block.dimensions[0])?, extent(block.dimensions[1])?];
-    let cells = pair[0]
-        .checked_mul(pair[1])
-        .ok_or(Error::InvalidMatrixLayout)?;
-    check_declared(spec, crate::format::ReadLimitKey::MatrixCells, cells)?;
+    for block in spec.matrix_blocks {
+        let cells = extent(block.dimensions[0])?
+            .checked_mul(extent(block.dimensions[1])?)
+            .ok_or(Error::InvalidMatrixLayout)?;
+        check_declared(spec, crate::format::ReadLimitKey::MatrixCells, cells)?;
+    }
     Ok((values, pair))
 }
 
@@ -419,8 +437,10 @@ impl TiledMatrix {
                 "matrix dimensions",
             )?;
         }
-        let (geom, names) = plan(spec, pair, &all)?;
+        let (mut geom, names) = plan(spec, pair, &all)?;
         geom.decode_meta(&fixed)?;
+        // Each block's extents and region, written once at create.
+        super::view::read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
         Ok((geom, names, Geometry::decode_creation_id(&fixed)))
     }
 

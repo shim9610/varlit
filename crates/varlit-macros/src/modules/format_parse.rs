@@ -1571,17 +1571,22 @@ pub(super) fn validate_matrix_format(
         }
     }
     for (index, (_, meta)) in matrix_blocks.iter().enumerate() {
-        if meta.dims != commit.keyspace {
-            return Err(syn::Error::new_spanned(
-                &meta.category,
-                "P0 matrix block dims must match commit keyspace order",
-            ));
-        }
         if meta.dims.len() != 2 {
             return Err(syn::Error::new_spanned(
                 &meta.category,
                 "P0 matrix block dims must contain exactly two dimensions",
             ));
+        }
+        for dim in &meta.dims {
+            if !dims
+                .iter()
+                .any(|declared| matrix_dimension_matches_key(&declared.name, dim))
+            {
+                return Err(syn::Error::new_spanned(
+                    dim,
+                    "matrix block dimension is not declared in dims",
+                ));
+            }
         }
         if !commit
             .categories

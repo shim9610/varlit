@@ -572,6 +572,18 @@ varlit::varlit_format! {
 }
 
 varlit::varlit_format! {
+    pub format ShapedMatrix {
+        magic: b"VSHAPEDM"; version: 1; endian: little;
+        dims { item: u32, one: u32, group: u32, }
+        commit: cell_bitmap { keyspace = [item, one]; categories = [items, starts]; };
+        blocks {
+            matrix ShapedItem(id = 75, dims = [item, one], category = items) { value: u64, }
+            matrix ShapedStart(id = 76, dims = [group, one], category = starts) { at: u64, }
+        }
+    }
+}
+
+varlit::varlit_format! {
     pub format ChunkFmt {
         magic: b"VCHUNKFX"; version: 1; endian: little; integrity: crc32_with_header;
         blocks { variable ChunkBlob(id = 78, key = [id]) { id: u64, bytes: Vec<u8>, } }
@@ -2320,6 +2332,9 @@ const CONTRACTS: &[Contract] = &[
     contract!("macros/modules/format_emit.rs::format_emit::generator:matrix_writer_methods@12d16a764255ad57", generated "put_grid_cell",
         valid { let (_directory, path) = grid_fixture()?; { let mut writer = GridMatrix::open_writer(&path)?; writer.put_grid_cell(GridCellKey { row: 1, col: 1 }, &GridCell { value: 22 })?; writer.sync()?; } let mut reader = GridMatrix::spec().open_reader(&path)?; reader.follow()?; let mut out = <GridCell as varlit::VarlitEmpty>::empty(); reader.read_matrix_cell::<GridCell>(varlit::MatrixKey::new(1, 1), &mut out)?; assert_eq!(out.value, 22, "put wrote and committed the cell"); Ok(()) },
         invalid { let (_directory, path) = grid_fixture()?; let mut writer = GridMatrix::open_writer(&path)?; assert!(writer.put_grid_cell(GridCellKey { row: 9, col: 9 }, &GridCell { value: 1 }).is_err(), "a key outside the dimensions is refused"); Ok(()) }),
+    contract!("macros/modules/format_parse.rs::format_parse::generator:validate_matrix_format@d8f9856f1a6353b3", generated "spec",
+        valid { let spec = ShapedMatrix::spec(); assert_ne!(spec.matrix_blocks[0].dimensions, spec.matrix_blocks[1].dimensions, "blocks name dimensions of their own"); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("shaped"); let mut writer = ShapedMatrix::create_writer_with_dims(&path, ShapedMatrixDims { item: 100, one: 1, group: 3 })?; writer.put_shaped_item(ShapedItemKey { item: 99, one: 0 }, &ShapedItem { value: 9 })?; writer.put_shaped_start(ShapedStartKey { group: 2, one: 0 }, &ShapedStart { at: 4 })?; writer.sync()?; Ok(()) },
+        invalid { assert!(GridMatrix::spec().matrix_blocks.iter().all(|block| block.dimensions == ["row", "col"]), "blocks naming the same dimensions share their extents"); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("shaped"); let mut writer = ShapedMatrix::create_writer_with_dims(&path, ShapedMatrixDims { item: 100, one: 1, group: 3 })?; assert!(matches!(writer.put_shaped_start(ShapedStartKey { group: 3, one: 0 }, &ShapedStart { at: 1 }), Err(varlit::Error::MatrixKeyOutOfBounds { .. })), "a key past the small block's own extent is refused"); Ok(()) }),
     contract!("core/file.rs::file::VarlitFile::fn:put_matrix_cell@3c5eb596f77d437f",
         valid { let (_directory, path) = grid_fixture()?; { let mut file = GridMatrix::spec().open(&path)?; file.put_matrix_cell(varlit::MatrixKey::new(0, 0), &GridCell { value: 12 })?; file.put_matrix_cell(varlit::MatrixKey::new(1, 0), &GridCell { value: 5 })?; file.sync()?; } let reader = GridMatrix::spec().open_reader(&path)?; let mut out = <GridCell as varlit::VarlitEmpty>::empty(); reader.read_matrix_cell::<GridCell>(varlit::MatrixKey::new(0, 0), &mut out)?; assert_eq!(out.value, 12, "an update of a committed cell is visible"); reader.read_matrix_cell::<GridCell>(varlit::MatrixKey::new(1, 0), &mut out)?; assert_eq!(out.value, 5, "a new cell is written and committed"); Ok(()) },
         invalid { let (_directory, path) = grid_fixture()?; let mut file = GridMatrix::spec().open(&path)?; assert!(file.put_matrix_cell(varlit::MatrixKey::new(9, 9), &GridCell { value: 1 }).is_err(), "a key outside the dimensions is refused"); Ok(()) }),

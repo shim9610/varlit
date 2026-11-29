@@ -65,6 +65,12 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   keeps a crashed session's tiles from appearing. Files written with layout
   version 2 (0.13 pre-releases) are refused with `InvalidMatrixLayout`. See
   [the design](docs/design/matrix-computed-tile-positions.md).
+- Added: each matrix block has extents of its own: a block's
+  `dims = [rows, cols]` may name any two of the format's `dims`, and its
+  region is sized by them, so a format can hold matrices of different shapes
+  (a large one next to a small index). Runs across rows of a block whose
+  tiles are as wide as the block are written and read a tile stretch at a
+  time.
 - Fixed: ranges staged at one place in a matrix now always have the same
   extent. A run written over cells written one by one (or a header staged
   apart from its bitmap) left ranges that partly overlapped in the ring, and

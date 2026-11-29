@@ -138,7 +138,7 @@ impl TiledMatrix {
         block_id: u32,
         key: MatrixKey,
     ) -> Result<Option<(BlockGeom, u64, u64)>> {
-        self.geom.check_key(key)?;
+        self.geom.check_key(self.block_index(block_id)?, key)?;
         let block = self.block_index(block_id)?;
         let geom = self.geom.blocks[block];
         let (coord, slot) = geom.locate(key);
@@ -153,7 +153,7 @@ impl TiledMatrix {
         block_id: u32,
         key: MatrixKey,
     ) -> Result<MatrixCellStatus> {
-        self.geom.check_key(key)?;
+        self.geom.check_key(self.block_index(block_id)?, key)?;
         let block = self.block_index(block_id)?;
         let geom = self.geom.blocks[block];
         let (coord, slot) = geom.locate(key);
@@ -184,7 +184,7 @@ impl TiledMatrix {
         key: MatrixKey,
         out: &mut [u8],
     ) -> Result<()> {
-        self.geom.check_key(key)?;
+        self.geom.check_key(self.block_index(block_id)?, key)?;
         let block = self.block_index(block_id)?;
         let geom = self.geom.blocks[block];
         if out.len() as u64 != geom.stride {
@@ -230,10 +230,12 @@ impl TiledMatrix {
         Ok(())
     }
 
-    /// Committed payloads of `count` cells along row `key.scan` from
-    /// `key.ch`, into `out` (`count * stride` bytes). Every cell must be
-    /// committed. Reads one tile row segment at a time; a reader validates
-    /// its snapshot once for the call.
+    /// Committed payloads of `count` cells in storage order from `key`
+    /// into `out` (`count * stride` bytes): along row `key.scan`, or, for a
+    /// block whose tiles are as wide as the block itself, on across rows
+    /// (consecutive rows are then back to back in a tile). Every cell must
+    /// be committed. Reads one tile stretch at a time, its bitmap and then
+    /// its slots; a reader validates its snapshot once for the call.
     pub(crate) fn read_row_run(
         &self,
         source: &dyn TileSource,
@@ -248,15 +250,25 @@ impl TiledMatrix {
         if count == 0 {
             return Ok(());
         }
-        self.geom.check_key(key)?;
-        self.geom
-            .check_key(MatrixKey::new(key.scan, key.ch + count - 1))?;
+        let width = geom.extent[1];
+        let across = geom.tile[1] == width;
+        let first = key
+            .scan
+            .checked_mul(width)
+            .and_then(|at| at.checked_add(key.ch))
+            .ok_or(Error::InvalidMatrixLayout)?;
+        let last = first + count - 1;
+        self.geom.check_key(block, key)?;
+        let last_key = if across {
+            MatrixKey::new(last / width, last % width)
+        } else {
+            MatrixKey::new(key.scan, key.ch + count - 1)
+        };
+        self.geom.check_key(block, last_key)?;
         let mut scratch = self.scratch()?;
         let scratch = &mut *scratch;
-        let slot_bytes = sized(
-            &mut scratch.slots,
-            geom.slot_len() * geom.tile[1].min(count),
-        )?;
+        let piece_cells = (scratch.slots.capacity() as u64 / geom.slot_len()).max(1);
+        let slot_bytes = sized(&mut scratch.slots, geom.slot_len() * piece_cells.min(count))?;
         let bitmap = sized(
             &mut scratch.bitmap,
             geom.bitmap_at() + geom.bitmap_unit_len(),
@@ -264,22 +276,32 @@ impl TiledMatrix {
         self.with_access(source, block, &mut |access| {
             let mut done = 0u64;
             while done < count {
-                let at = MatrixKey::new(key.scan, key.ch + done);
+                let at = if across {
+                    MatrixKey::new((first + done) / width, (first + done) % width)
+                } else {
+                    MatrixKey::new(key.scan, key.ch + done)
+                };
                 let (coord, slot) = geom.locate(at);
-                let in_tile = geom.row_run(at).min(count - done);
+                let in_tile = if across {
+                    geom.cells() - slot
+                } else {
+                    geom.row_run(at)
+                }
+                .min(count - done)
+                .min(piece_cells);
                 let tile = access.tile(coord)?.ok_or(Error::MatrixNotCommitted)?;
                 access.read_unit(geom, tile, bitmap)?;
                 if (0..in_tile).any(|i| !bit(bitmap, slot + i)) {
                     return Err(Error::MatrixNotCommitted);
                 }
                 let bytes = &mut slot_bytes[..crate::width::index(in_tile * geom.slot_len())?];
-                let first = tile + geom.slot_at(slot);
-                access.read(first, bytes)?;
+                let at_slot = tile + geom.slot_at(slot);
+                access.read(at_slot, bytes)?;
                 for (i, piece) in bytes
                     .chunks_exact(crate::width::index(geom.slot_len())?)
                     .enumerate()
                 {
-                    self.check_slot(piece, geom, first + i as u64 * geom.slot_len())?;
+                    self.check_slot(piece, geom, at_slot + i as u64 * geom.slot_len())?;
                     let to = (crate::width::index(done)? + i) * stride;
                     out[to..to + stride].copy_from_slice(&piece[..stride]);
                 }
@@ -312,9 +334,11 @@ impl TiledMatrix {
                 ch: start.ch,
             });
         }
-        self.geom.check_key(start)?;
-        self.geom
-            .check_key(MatrixKey::new(region.row_end - 1, region.col_end - 1))?;
+        self.geom.check_key(self.block_index(block_id)?, start)?;
+        self.geom.check_key(
+            self.block_index(block_id)?,
+            MatrixKey::new(region.row_end - 1, region.col_end - 1),
+        )?;
         let mut scratch = self.scratch()?;
         let scratch = &mut *scratch;
         let slots = sized(&mut scratch.slots, geom.tile[1] * geom.slot_len())?;
@@ -430,7 +454,7 @@ impl TiledMatrix {
         }
         for index in part {
             let key = keys[index];
-            self.geom.check_key(key)?;
+            self.geom.check_key(block, key)?;
             let (coord, slot) = geom.locate(key);
             order.push((coord, slot, index));
         }

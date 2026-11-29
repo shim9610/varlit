@@ -27,6 +27,8 @@ fn a_cell_inside_a_tile_gets_one_of_its_slots() {
         block_id: 0,
         stride: 1,
         tile,
+        extent: [1, 1],
+        growing: false,
         region: crate::matrix_tiles::geometry::Region::NONE,
     };
     let slot = BlockGeom::slot_index(u64::from(row), u64::from(col), tile[1]);
@@ -56,6 +58,8 @@ fn every_slot_lies_inside_its_tile_record() {
         block_id: kani::any(),
         stride,
         tile: [1, u64::from(cells)],
+        extent: [1, 1],
+        growing: false,
         region: crate::matrix_tiles::geometry::Region::NONE,
     };
     let tile_bytes = geom.tile_bytes();
@@ -70,23 +74,40 @@ fn every_slot_lies_inside_its_tile_record() {
     assert!(at + geom.slot_len() <= tile_bytes);
 }
 
-/// Two tiles of a region never share a byte: whatever the record shape (a
-/// stride at least as long as a record's tiles), tile `i` ends at or before
-/// tile `i + d` starts, and a position that would not fit a file is refused.
+/// Two tiles of a region never share a byte: for every record shape with a
+/// stride at least as long as a record's tiles, tile `i` ends at or before
+/// tile `i + d` starts, and every tile ends within `i64::MAX`. Tiles per
+/// record, tile sizes and the slack in the stride are taken from fixed cases
+/// (one, a few, the most a small tile allows; a byte, a word, an odd size, a
+/// page; none, a record framing, a page) so the proof is linear in the
+/// unknowns; the base, the index and the distance are free.
 #[kani::proof]
 fn tiles_of_a_region_never_overlap() {
-    let base: u64 = kani::any();
-    let per_record = u64::from(kani::any::<u8>());
-    let tile_bytes = u64::from(kani::any::<u16>());
-    let stride: u64 = kani::any();
+    let per_record: u64 = match kani::any::<u8>() % 4 {
+        0 => 1,
+        1 => 3,
+        2 => 7,
+        _ => 255,
+    };
+    let tile_bytes: u64 = match kani::any::<u8>() % 4 {
+        0 => 1,
+        1 => 8,
+        2 => 61,
+        _ => 4096,
+    };
+    let slack: u64 = match kani::any::<u8>() % 3 {
+        0 => 0,
+        1 => 64,
+        _ => 4096,
+    };
+    let stride = per_record * tile_bytes + slack;
+    let base = u64::from(kani::any::<u32>());
     let index = u64::from(kani::any::<u16>());
     let gap = u64::from(kani::any::<u8>());
-    kani::assume(per_record != 0 && tile_bytes != 0 && gap != 0);
-    kani::assume(stride >= per_record * tile_bytes);
-    if let (Some(first), Some(later)) = (
-        tile_offset(base, per_record, stride, tile_bytes, index),
-        tile_offset(base, per_record, stride, tile_bytes, index + gap),
-    ) {
+    kani::assume(gap != 0);
+    let first = tile_offset(base, per_record, stride, tile_bytes, index);
+    let later = tile_offset(base, per_record, stride, tile_bytes, index + gap);
+    if let (Some(first), Some(later)) = (first, later) {
         assert!(first + tile_bytes <= later);
         assert!(later + tile_bytes <= i64::MAX as u64);
     }

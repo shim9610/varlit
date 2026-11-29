@@ -306,9 +306,9 @@ pub(crate) fn read_regions(
     read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>,
 ) -> Result<()> {
     for block in 0..geom.blocks.len() {
-        let mut entry = [0u8; 24];
+        let mut entry = [0u8; 40];
         read(meta + geom.region_at(block), &mut entry)?;
-        geom.blocks[block].region = geom.decode_region(block, &entry)?;
+        geom.decode_region(block, &entry)?;
     }
     Ok(())
 }
