@@ -440,6 +440,9 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
         if first_err.is_none() {
             first_err = v["first_error"].as_str().map(str::to_owned);
         }
+        if let Some(t) = v["first_torn"].as_str() {
+            eprintln!("first torn read (follower {i}): {t}");
+        }
         std::fs::remove_file(f)?;
         std::fs::remove_file(dir.join(format!("ready-{i}")))?;
     }
@@ -470,6 +473,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     let n = cells() as u64;
     let (mut last, mut torn, mut obs, mut corrupt, mut retries) = (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut first_err: Option<String> = None;
+    let mut first_torn: Option<String> = None;
     let mut lags = Vec::new();
     let (mut field, mut list, mut want) = ([0u8; FIELD], Vec::new(), Vec::new());
     let mut rng = splitmix(idx as u64 + 7);
@@ -546,7 +550,13 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                 // The step's own cells are at the step; any other cell is at
                 // some step up to it, its field and particles at the same one.
                 Got::Cell(fv, pv, _) => {
-                    bad |= fv != pv || if i < ACTIVE { fv != b } else { fv > b }
+                    let wrong = fv != pv || if i < ACTIVE { fv != b } else { fv > b };
+                    if wrong {
+                        first_torn.get_or_insert_with(|| {
+                            format!("step {b}: cell {id} field {fv} particles {pv}")
+                        });
+                    }
+                    bad |= wrong
                 }
                 Got::Retry => {
                     retries += 1;
@@ -570,6 +580,13 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                 match r.read_object(obj_key(o, keys), &mut object) {
                     Ok(found) => {
                         if found != obj_alive(o, b) {
+                            first_torn.get_or_insert_with(|| {
+                                format!(
+                                    "step {b}: object {o} (created {}, dies {:?}) found {found}",
+                                    obj_created(o),
+                                    obj_death(o)
+                                )
+                            });
                             bad = true;
                             continue;
                         }
@@ -577,7 +594,14 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                             continue;
                         }
                         match check_object(o, &object, &mut object_want) {
-                            Ok(v) => bad |= v > b || v < obj_created(o),
+                            Ok(v) => {
+                                if v > b || v < obj_created(o) {
+                                    first_torn.get_or_insert_with(|| {
+                                        format!("step {b}: object {o} at version {v}")
+                                    });
+                                    bad = true;
+                                }
+                            }
                             Err(e) => {
                                 corrupt += 1;
                                 first_err.get_or_insert_with(|| e.to_string());
@@ -606,7 +630,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     }
     let out = serde_json::json!({
         "lags": lags, "torn": torn, "observations": obs, "corrupt": corrupt,
-        "retries": retries, "first_error": first_err,
+        "retries": retries, "first_error": first_err, "first_torn": first_torn,
     });
     std::fs::write(dir.join(format!("sim-{idx}.json")), out.to_string())?;
     Ok(())
