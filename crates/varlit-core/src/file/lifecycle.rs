@@ -420,6 +420,7 @@ impl VarlitFile {
             poison: PoisonFlag::healthy(),
             _lock: None,
         };
+        opened.check_keyed_storage_created()?;
         opened.mark_writer_open()?;
         if let Some(from) = pending_mark {
             opened.recover_marked_tail(from)?;

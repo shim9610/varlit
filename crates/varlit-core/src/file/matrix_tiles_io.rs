@@ -143,6 +143,7 @@ impl VarlitFile {
     /// Opens this handle's matrix now: a writer for a writable handle, a
     /// reader whose snapshot is the generation published at this moment.
     pub(super) fn open_tiles_now(&mut self) -> Result<()> {
+        self.check_keyed_storage_created()?;
         if !self.spec.has_matrix_blocks() {
             return Ok(());
         }

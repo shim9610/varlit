@@ -141,6 +141,40 @@ impl VarlitFile {
         }
     }
 
+    /// Refuses, when the file is opened, a keyed-storage file whose
+    /// creation stopped before its keyed storage metadata was written (the
+    /// create failed or the process died after the file header): it holds
+    /// no data, and every keyed call on it would fail. Create it again. A
+    /// matrix format is checked by opening its matrix.
+    pub(super) fn check_keyed_storage_created(&self) -> Result<()> {
+        if self.spec.keyed_storage.is_none() || self.spec.has_matrix_blocks() {
+            return Ok(());
+        }
+        let at = self.keyed_meta_offset()?;
+        // The metadata's fixed part checks out and names a ring the file
+        // holds: a create that stopped wrote the record but not the ring.
+        let len = self.file.len()?;
+        let mut fixed = [0u8; crate::width::small(crate::keyed_heap::META_FIXED_LEN)];
+        let present = at
+            .checked_add(fixed.len() as u64)
+            .is_some_and(|end| end <= len)
+            && self.file.read_logical_exact(at, &mut fixed).is_ok()
+            && crate::keyed_heap::Fixed::decode(&fixed).is_ok_and(|fixed| {
+                fixed
+                    .ring
+                    .0
+                    .checked_add(fixed.ring.1)
+                    .is_some_and(|end| end <= len)
+            });
+        if present {
+            Ok(())
+        } else {
+            Err(Error::InvalidCanonicalEncoding(
+                "keyed storage metadata is missing: the file's creation did not finish; create it again",
+            ))
+        }
+    }
+
     fn require_keyed_storage(&self) -> Result<()> {
         if self.spec.keyed_storage.is_none() {
             return Err(Error::InvalidFormatSpec(
