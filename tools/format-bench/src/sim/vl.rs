@@ -81,7 +81,11 @@ varlit_format! {
 }
 
 fn rows_spec(cand: &str) -> varlit::FormatSpec {
-    let ring = if cand.ends_with("ring64m") { 64 << 20 } else { 16 << 20 };
+    let ring = if cand.ends_with("ring64m") {
+        64 << 20
+    } else {
+        16 << 20
+    };
     SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(ring))
 }
 
@@ -213,6 +217,13 @@ impl RowsW {
         Ok(())
     }
 }
+impl Drop for RowsW {
+    fn drop(&mut self) {
+        if std::env::var_os("FB_KEYED_STATS").is_some() {
+            eprintln!("end {:?}", self.f.keyed_storage_stats());
+        }
+    }
+}
 impl SimWriter for RowsW {
     fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
         let row = if self.batch {
@@ -238,7 +249,11 @@ impl SimWriter for RowsW {
     }
     fn loaded(&mut self) -> Result<()> {
         self.loading = false;
-        self.sync()
+        self.sync()?;
+        if std::env::var_os("FB_KEYED_STATS").is_some() {
+            eprintln!("loaded {:?}", self.f.keyed_storage_stats()?);
+        }
+        Ok(())
     }
     fn publish(&mut self) -> Result<()> {
         self.sync()
