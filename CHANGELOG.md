@@ -74,6 +74,12 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   crash, and a reader reads both at one generation. In such a format no put or
   remove ends a round on its own; a `sync` larger than the ring streams past
   it. Formats that declare only one of them are unchanged.
+- Added: `ring_bytes: N;` in `varlit_format!` sizes the write-ahead ring of
+  new files (keyed storage alone, or a matrix's ring shared with keyed
+  storage), checked at compile time against the new
+  `FormatSpec::MIN_RING_BYTES` and `FormatSpec::MAX_RING_BYTES`. A ring past
+  the bound given through `KeyedStorage::with_ring_bytes` is refused at create
+  with `LimitExceeded` instead of by the record payload limit.
 - Fixed: keyed storage pages start on 4096-byte boundaries of the file again.
   The 0.12 matrix layout aligned its pages; the record-based storage that
   replaced it did not, so every keyed page sat across two pages of the host's

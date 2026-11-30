@@ -105,7 +105,18 @@ keyed storage.
 ```rust
 keyed_storage: in_place;                    // 5 % free space per page
 keyed_storage: in_place(free_space = 2%);   // 1 to 5 %
+ring_bytes: 33_554_432;                     // optional: a 32 MiB write-ahead ring
 ```
+
+`ring_bytes` sizes the write-ahead ring new files get: keyed storage's own
+ring, or in a format with matrix blocks the matrix's ring that keyed storage
+shares. Without it keyed storage alone gets 2 MiB and a matrix twice its slot
+bytes, at most 16 MiB. A larger ring checkpoints less often and lets readers
+keep a snapshot across more publications; it takes its bytes in the file, and
+every handle keeps an index of its ranges of about a fifth of its size. The
+value must lie in `FormatSpec::MIN_RING_BYTES..=FormatSpec::MAX_RING_BYTES`
+(64 MiB), checked when the crate compiles; the size is recorded in the file, so
+it can change between builds without affecting files already written.
 
 With this declaration a format stores its keyed blocks in a B-tree inside the
 file, updated in place, instead of appending every update to the log. The file

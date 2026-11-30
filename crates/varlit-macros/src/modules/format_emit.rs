@@ -11,11 +11,34 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         SchemaHashChoice::Computed => (0u64, quote!(.with_computed_schema_hash())),
     };
     // Before the computed schema hash, which covers it.
+    let keyed_ring = input
+        .ring_bytes
+        .as_ref()
+        .map(|bytes| quote!(.with_ring_bytes(#bytes)));
     let keyed_storage_step = match input.keyed_storage {
         Some(percent) => quote!(.with_keyed_storage(
-            ::varlit::__core::KeyedStorage::IN_PLACE.with_free_space_percent(#percent)
+            ::varlit::__core::KeyedStorage::IN_PLACE.with_free_space_percent(#percent)#keyed_ring
         )),
         None => quote!(),
+    };
+    // A declared ring is checked against the format's bounds when the crate
+    // compiles, not when a file is created.
+    let (ring_check, matrix_ring_step) = match &input.ring_bytes {
+        Some(bytes) => (
+            quote!(
+                const _: () = ::core::assert!(
+                    #bytes as u64 >= ::varlit::__core::FormatSpec::MIN_RING_BYTES
+                        && #bytes as u64 <= ::varlit::__core::FormatSpec::MAX_RING_BYTES,
+                    "ring_bytes must be from FormatSpec::MIN_RING_BYTES to FormatSpec::MAX_RING_BYTES"
+                );
+            ),
+            if input.dims.is_empty() {
+                quote!()
+            } else {
+                quote!(.with_matrix_ring_bytes(#bytes))
+            },
+        ),
+        None => (quote!(), quote!()),
     };
     let device_flush_step = if input.device_flush_os {
         quote!(.with_device_flush(::varlit::__core::DeviceFlush::Os))
@@ -449,6 +472,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
 
         impl #name {
             pub fn spec() -> ::varlit::__core::FormatSpec {
+                #ring_check
                 const BLOCKS: &[::varlit::__core::BlockDescriptor] = &[
                     #(#descriptors,)*
                 ];
@@ -478,6 +502,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
                 .with_compression_policy(#compression)
                 .with_read_limits(#read_limits)
                 #matrix_spec_step
+                #matrix_ring_step
                 .with_block_identities(BLOCK_IDENTITIES)
                 .with_layout(#layout)
                 #keyed_storage_step

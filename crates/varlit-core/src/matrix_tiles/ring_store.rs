@@ -458,6 +458,14 @@ impl RingStore {
     /// overflow list head at `head_at`, zero for now.
     pub(crate) fn create(store: &mut dyn TileStore, ring_len: u64, head_at: u64) -> Result<Self> {
         let ring_len = ring_len.max(MIN_RING).next_multiple_of(8);
+        // A longer ring would be refused when the file is opened again.
+        if ring_len > wal::MAX_RING_BYTES {
+            return Err(Error::LimitExceeded {
+                resource: "write-ahead ring",
+                actual: ring_len,
+                limit: wal::MAX_RING_BYTES,
+            });
+        }
         let header = RingHeader {
             seq: 1,
             ..RingHeader::default()

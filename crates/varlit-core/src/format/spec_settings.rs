@@ -235,6 +235,18 @@ impl FormatSpec {
         self
     }
 
+    /// The smallest write-ahead ring a file may declare
+    /// ([`Self::with_matrix_ring_bytes`], [`KeyedStorage::with_ring_bytes`],
+    /// `ring_bytes` in `varlit_format!`): its header page and room for a few
+    /// frames.
+    pub const MIN_RING_BYTES: u64 = crate::matrix_tiles::wal::MIN_RING;
+
+    /// The largest write-ahead ring a file may declare: a format constant,
+    /// so a ring length read from a file is bounded without a declared
+    /// limit. Each handle keeps an index of the ring's ranges sized by the
+    /// ring, about a fifth of its bytes.
+    pub const MAX_RING_BYTES: u64 = crate::matrix_tiles::wal::MAX_RING_BYTES;
+
     /// Reserves `bytes` of write-ahead ring in new matrix files. A reader can
     /// keep a snapshot across as many publications as fit in it.
     pub const fn with_matrix_ring_bytes(mut self, bytes: u64) -> Self {

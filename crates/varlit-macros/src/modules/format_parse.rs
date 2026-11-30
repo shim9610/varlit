@@ -16,6 +16,9 @@ pub(super) struct FormatInput {
     pub(super) header_slots: Option<HeaderSlotsChoice>,
     /// `keyed_storage: in_place(free_space = N%)`: the free-space percent.
     pub(super) keyed_storage: Option<u16>,
+    /// `ring_bytes: N`: the write-ahead ring of new files, for the matrix
+    /// (shared with keyed storage) or for keyed storage alone.
+    pub(super) ring_bytes: Option<LitInt>,
     /// `device_flush: full|os`: `true` for `os`.
     pub(super) device_flush_os: bool,
     pub(super) recovery: RecoveryChoice,
@@ -345,6 +348,7 @@ impl Parse for FormatInput {
         let mut liveness = LivenessChoice::None;
         let mut header_slots: Option<HeaderSlotsChoice> = None;
         let mut keyed_storage: Option<u16> = None;
+        let mut ring_bytes: Option<LitInt> = None;
         let mut device_flush_os: Option<bool> = None;
         let mut recovery = RecoveryChoice::Strict;
         let mut manifest = ManifestChoice::None;
@@ -460,6 +464,10 @@ impl Parse for FormatInput {
                 }
             } else if key == "keyed_storage" {
                 keyed_storage = Some(parse_keyed_storage(&content)?);
+            } else if key == "ring_bytes" {
+                let value: LitInt = content.parse()?;
+                value.base10_parse::<u64>()?;
+                ring_bytes = Some(value);
             } else if key == "extension" {
                 extension = Some(content.parse()?);
             } else if key == "index" {
@@ -615,6 +623,15 @@ impl Parse for FormatInput {
             return Err(content.error("missing blocks"));
         }
         validate_matrix_format(&dims, matrix_commit.as_ref(), &matrix_aux, &inline_blocks)?;
+        if let Some(value) = &ring_bytes
+            && dims.is_empty()
+            && keyed_storage.is_none()
+        {
+            return Err(syn::Error::new_spanned(
+                value,
+                "ring_bytes sizes the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
+            ));
+        }
 
         Ok(Self {
             vis,
@@ -630,6 +647,7 @@ impl Parse for FormatInput {
             liveness,
             header_slots,
             keyed_storage,
+            ring_bytes,
             device_flush_os: device_flush_os.unwrap_or(false),
             recovery,
             manifest,
