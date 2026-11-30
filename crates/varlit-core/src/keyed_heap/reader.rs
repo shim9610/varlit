@@ -73,6 +73,12 @@ impl KeyedReader {
         Ok(())
     }
 
+    /// Whether pages read from the file have their checksum checked (off
+    /// for a trusted file).
+    pub(crate) fn set_verify(&mut self, verify: bool) {
+        self.cache.verify = verify;
+    }
+
     pub(crate) const fn state(&self) -> &State {
         &self.state
     }

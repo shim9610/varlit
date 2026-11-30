@@ -67,13 +67,14 @@ impl VarlitFile {
         }
         let expected = self.keyed_meta_offset()?;
         let ring = keyed.ring_bytes.unwrap_or(DEFAULT_RING_BYTES);
+        let tuning = self.keyed_tuning();
         let mut store = FileTiles::new(self);
         let (heap, ring) = KeyedHeap::create(
             &mut store,
             ring,
             keyed.free_space_permille,
             keyed.budget(),
-            Tuning::DEFAULT,
+            tuning,
         )?;
         if heap.meta != expected {
             return Err(Error::InvalidCanonicalEncoding(
@@ -94,6 +95,7 @@ impl VarlitFile {
         let Some(keyed) = self.spec.keyed_storage else {
             return Ok(());
         };
+        let tuning = self.keyed_tuning();
         let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
         let result = (|| -> Result<KeyedHeap> {
             let field = tiles.keyed_meta_field().ok_or(Error::InvalidMatrixLayout)?;
@@ -103,7 +105,7 @@ impl VarlitFile {
                 tiles.ring_mut()?,
                 keyed.free_space_permille,
                 keyed.budget(),
-                Tuning::DEFAULT,
+                tuning,
             )?;
             store.write_at(tiles.meta + field, &heap.meta.to_le_bytes())?;
             store.sync()?;
@@ -238,9 +240,25 @@ impl VarlitFile {
         Ok(())
     }
 
+    /// The writer's knobs: checks of the pages it reads follow the format's
+    /// read validation (off for a trusted file).
+    fn keyed_tuning(&self) -> Tuning {
+        Tuning {
+            verify: self.keyed_verify(),
+            ..Tuning::DEFAULT
+        }
+    }
+
+    /// Whether keyed pages read from the file have their checksum checked:
+    /// the format's data checks, which a trusted file turns off.
+    fn keyed_verify(&self) -> bool {
+        self.spec.read_validation().data_crc
+    }
+
     fn open_keyed_writer(&mut self, meta: u64) -> Result<KeyedWriter> {
+        let tuning = self.keyed_tuning();
         if !self.keyed_shares_ring() {
-            let (heap, ring) = KeyedHeap::open(&mut FileTiles::new(self), meta, Tuning::DEFAULT)?;
+            let (heap, ring) = KeyedHeap::open(&mut FileTiles::new(self), meta, tuning)?;
             return Ok(KeyedWriter {
                 heap,
                 ring: Some(ring),
@@ -248,7 +266,7 @@ impl VarlitFile {
         }
         let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
         let heap = match tiles.ring_mut() {
-            Ok(ring) => KeyedHeap::open_on(&mut FileTiles::new(self), ring, meta, Tuning::DEFAULT),
+            Ok(ring) => KeyedHeap::open_on(&mut FileTiles::new(self), ring, meta, tuning),
             Err(error) => Err(error),
         };
         let _ = self.tiles.set(tiles);
@@ -277,11 +295,14 @@ impl VarlitFile {
                 return Err(Error::MatrixLayoutMissing);
             }
             let meta = self.keyed_meta_offset()?;
+            let verify = self.keyed_verify();
             let source = FileTilesRead(&self.file);
             let read = if self.keyed_shares_ring() {
                 let (tiles, _) = self.tiles_read()?;
                 let (keyed, adopted) = tiles.with_ring_reader(|ring| {
-                    Ok((KeyedReader::open_on(&source, ring, meta)?, ring.snapshot()))
+                    let mut keyed = KeyedReader::open_on(&source, ring, meta)?;
+                    keyed.set_verify(verify);
+                    Ok((keyed, ring.snapshot()))
                 })?;
                 KeyedRead {
                     keyed,
@@ -289,7 +310,8 @@ impl VarlitFile {
                     adopted,
                 }
             } else {
-                let (keyed, ring) = KeyedReader::open(&source, meta)?;
+                let (mut keyed, ring) = KeyedReader::open(&source, meta)?;
+                keyed.set_verify(verify);
                 let adopted = ring.snapshot();
                 KeyedRead {
                     keyed,

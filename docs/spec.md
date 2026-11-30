@@ -214,7 +214,8 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   a record with `RECORD_FLAG_IN_PLACE` the record checksum leaves the payload
   out (it still covers what the integrity policy covers outside the payload);
   the payload carries its own CRC32s
-  (`checksum_record_fields` in `file.rs`). The record validator refuses
+  (`checksum_record_fields` in `file.rs`; for keyed blocks, a CRC32 per
+  page, see Keyed Storage Wire Contract). The record validator refuses
   `RECORD_FLAG_IN_PLACE` on any other block id, and `RECORD_FLAG_IN_PLACE`
   missing on `0xFFFF_FFF3`, with `InvalidCanonicalEncoding("in-place record
   flag disagrees with block id")`, and a block version outside `1..=7` with
@@ -708,7 +709,15 @@ ring, the matrix's, and both engines publish through it as one generation.
   raises `mark` to its last publication at the end of every round; readers
   older than it expire.
 - An overflow page: link (16) | `magic b"VKOV"` | bytes used `u16` | zero
-  `u16` | next overflow page `u64` | up to 4064 bytes.
+  `u16` | next overflow page `u64` | checksum `u32` | up to 4060 bytes.
+- Every tree and overflow page carries the CRC32 of its bytes past the link
+  (bytes 16 to 4096) computed with its checksum field zero: at byte 28 of a
+  tree page, byte 32 of an overflow page. The writer stores it whenever it
+  writes the page. A page read whole from the file (not one the ring or a
+  cache supplies) is checked when the format's read validation checks data
+  (`ReadValidation::data_crc`); a mismatch, or a magic that names no page,
+  is `InvalidCanonicalEncoding`. A trusted file (`data_crc` off) reads the
+  page as it is. The link is left out because freeing a page rewrites it.
 
 ### The Tree (`VKLF`, `VKIN`)
 
@@ -722,14 +731,14 @@ ring, the matrix's, and both engines publish through it as one generation.
   with their headers). A read takes the key fields from the key it looked
   up.
 - A tree page: link (16) | header (`magic b"VKLF"` for a leaf or `b"VKIN"`
-  for an interior page `| count u16 | high u16 | garbage u16 | six zero
-  bytes`) | `count` entries (`offset u16 | length u16`, sorted by key) from
+  for an interior page `| count u16 | high u16 | garbage u16 | two zero
+  bytes | checksum u32`) | `count` entries (`offset u16 | length u16`, sorted by key) from
   byte 32 up | cells from the end of the page down to `high` (0 stands for
   4096). `garbage` counts the bytes of removed cells not yet reclaimed.
 - A leaf cell: `flags u8 | key length (LEB128) | value length (LEB128) |
   the record's first bytes | overflow page u64` (the page only when `flags`
   is 1). The record is the key then the value. A record of up to 1024 bytes
-  is held whole; past that the cell holds `256 + (total - 256) mod 4064`
+  is held whole; past that the cell holds `256 + (total - 256) mod 4060`
   bytes, or 256 when that would pass 1024, so its overflow pages are full
   but for the last.
 - An interior cell: `child page u64 | flags u8 | separator length (LEB128)

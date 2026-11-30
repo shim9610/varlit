@@ -646,3 +646,125 @@ fn a_batch_with_a_block_over_the_limits_stores_nothing() -> varlit::Result<()> {
     assert_eq!(get_account(&file, 2), None);
     Ok(())
 }
+
+/// A copy of the file at `path` with the byte at `at` changed by `flip`,
+/// written to `to`.
+fn damaged_copy(bytes: &[u8], at: usize, flip: u8, to: &std::path::Path) -> std::io::Result<()> {
+    let mut bytes = bytes.to_vec();
+    bytes[at] ^= flip;
+    std::fs::write(to, bytes)
+}
+
+/// Every key's read from the file at `path`: errors, and keys read back
+/// with a value other than `expected`'s.
+fn read_back(
+    spec: FormatSpec,
+    path: &std::path::Path,
+    keys: u64,
+    expected: &dyn Fn(u64) -> Account,
+) -> (u64, u64) {
+    let Ok(file) = VarlitFile::open_readonly(spec, path) else {
+        return (keys, 0);
+    };
+    let (mut errors, mut wrong) = (0, 0);
+    let mut out = Account {
+        id: 0,
+        bytes: Vec::new(),
+    };
+    for id in 0..keys {
+        match file.get_keyed::<Account>(&id, &mut out) {
+            Ok(true) if out == expected(id) => {}
+            Ok(_) => wrong += 1,
+            Err(_) => errors += 1,
+        }
+    }
+    (errors, wrong)
+}
+
+/// A file declared with `integrity: crc32` and written through the public
+/// API, then one bit of a page in place flipped: a reader that checks data
+/// reports the page as damaged and never returns another value, for a
+/// leaf, an interior page or an overflow page; a reader of the same file
+/// trusted (`ReadValidation::TRUSTED`) reads it without an error, the
+/// flipped value byte included.
+#[test]
+fn a_damaged_page_is_an_error_unless_the_file_is_trusted() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pages.varlit");
+    let keys = 400u64;
+    let expected = |id: u64| account(id, if id.is_multiple_of(2) { 3000 } else { 60 }, id);
+    {
+        let mut file = VarlitFile::create(spec(), &path)?;
+        for id in 0..keys {
+            file.put_keyed(&expected(id))?;
+            if id % 50 == 49 {
+                file.sync()?;
+            }
+        }
+        file.sync()?;
+        // Rewrites of other keys, past every key checked, with the same
+        // short values: no tree shape changes, and they fill the ring until
+        // checkpoints put the checked keys' pages, the root included, in
+        // place.
+        for _ in 0..40 {
+            for id in 10_000..10_200 {
+                file.put_keyed(&account(id, 60, 0))?;
+            }
+            file.sync()?;
+        }
+    }
+    let bytes = std::fs::read(&path)?;
+    let trusted = spec()
+        .with_resource_limits(ReadLimits::STANDARD.with_read_validation(ReadValidation::TRUSTED));
+    let damaged = dir.path().join("damaged.varlit");
+    for (magic, offsets) in [
+        (b"VKLF", &[20usize, 28, 40, 4095][..]),
+        (b"VKIN", &[20, 28, 40, 4095][..]),
+        (b"VKOV", &[20, 32, 40, 2048, 4095][..]),
+    ] {
+        // Pages whose newest copy is in place (not still in the ring): a
+        // checked reader reports the flip.
+        let mut reported = 0;
+        for page in (0..bytes.len() - 4096).step_by(4096) {
+            if &bytes[page + 16..page + 20] != magic {
+                continue;
+            }
+            for &offset in offsets {
+                damaged_copy(&bytes, page + offset, 1, &damaged)?;
+                let (errors, wrong) = read_back(spec(), &damaged, keys, &expected);
+                assert_eq!(
+                    wrong, 0,
+                    "{magic:?} page {page} byte {offset}: a wrong value"
+                );
+                if errors > 0 {
+                    reported += 1;
+                }
+            }
+            if reported > 0 {
+                break;
+            }
+        }
+        assert!(
+            reported > 0,
+            "no {magic:?} page in place reported its damage"
+        );
+    }
+    // A flipped data byte of an overflow page in place: an error when
+    // checked, the flipped value with no error when trusted.
+    let mut trusted_reads = 0;
+    for page in (0..bytes.len() - 4096).step_by(4096) {
+        if &bytes[page + 16..page + 20] != b"VKOV" {
+            continue;
+        }
+        damaged_copy(&bytes, page + 2048, 1, &damaged)?;
+        let (errors, _) = read_back(spec(), &damaged, keys, &expected);
+        if errors == 0 {
+            continue;
+        }
+        assert_eq!(read_back(trusted, &damaged, keys, &expected), (0, 1));
+        trusted_reads += 1;
+        break;
+    }
+    assert_eq!(trusted_reads, 1, "no overflow page in place to damage");
+    Ok(())
+}

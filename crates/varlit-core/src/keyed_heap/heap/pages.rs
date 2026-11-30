@@ -75,6 +75,7 @@ impl KeyedHeap {
                 at,
                 &mut page[tree::OVERFLOW_AT..tree::OVERFLOW_AT + bytes],
             )?;
+            tree::seal(&mut page);
             // A page carved, or freed by a generation in place, is one no
             // generation from the mark on uses and nothing staged covers
             // past its link: its bytes past the link go straight to the

@@ -98,6 +98,11 @@ impl KeyedReader {
         let (keyed, ring) = super::reader::KeyedReader::open(store, meta)?;
         Ok(Self { keyed, ring })
     }
+    fn trusted(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
+        let mut reader = Self::open(store, meta)?;
+        reader.keyed.set_verify(false);
+        Ok(reader)
+    }
     fn follow(&mut self, store: &dyn TileSource) -> crate::Result<bool> {
         self.keyed.follow(store, &mut self.ring)
     }
@@ -128,7 +133,10 @@ const RING: u64 = 1 << 20;
 const BUDGET: u64 = super::DEFAULT_BUDGET;
 /// Small tree pages: deep trees from a few thousand keys. Two of the
 /// largest cells still fit a page.
-const SMALL_PAGES: Tuning = Tuning { node_bytes: 2400 };
+const SMALL_PAGES: Tuning = Tuning {
+    node_bytes: 2400,
+    verify: true,
+};
 
 type Model = BTreeMap<(u32, Vec<u8>), Vec<u8>>;
 
@@ -711,6 +719,141 @@ fn rewrites_of_other_sizes_keep_leaves_full() {
     // Splitting alone leaves them about half full here (0.49); moving
     // cells to neighbours first, about two thirds (0.69).
     assert!(fill > 0.65, "leaves {fill:.2} full: {:?}", heap.heap.stats);
+}
+
+/// The live pages of each kind in a heap built without frees: every page
+/// on a page boundary of a heap block whose magic names a page kind.
+fn pages_by_kind(store: &MemStore) -> BTreeMap<&'static [u8; 4], Vec<u64>> {
+    let shared = store.0.borrow();
+    let mut pages: BTreeMap<&'static [u8; 4], Vec<u64>> = BTreeMap::new();
+    for &(kind, at, len) in &shared.appends {
+        if kind != crate::matrix_tiles::RecordKind::Heap {
+            continue;
+        }
+        let mut page = at.next_multiple_of(PAGE_BYTES);
+        while page + PAGE_BYTES <= at + len {
+            let start = page as usize;
+            let magic = &shared.bytes[start + 16..start + 20];
+            for kind in [
+                super::node::LEAF_MAGIC,
+                super::node::INTERIOR_MAGIC,
+                super::tree::OVERFLOW_MAGIC,
+            ] {
+                if magic == kind {
+                    pages.entry(kind).or_default().push(page);
+                }
+            }
+            page += PAGE_BYTES;
+        }
+    }
+    pages
+}
+
+/// A copy of `store` with bit `bit` of the byte at `at` flipped.
+fn flipped(store: &MemStore, at: u64, bit: u8) -> MemStore {
+    let copy = store.truncated(store.len());
+    copy.0.borrow_mut().bytes[at as usize] ^= 1 << bit;
+    copy
+}
+
+/// A key and what reading it gave.
+type KeyRead = (Vec<u8>, crate::Result<Option<Vec<u8>>>);
+
+/// Every key's read through `reader`: its value, or the error.
+fn read_all(reader: &mut KeyedReader, store: &MemStore, model: &Model) -> Vec<KeyRead> {
+    model
+        .keys()
+        .map(|(_, key)| (key.clone(), read(reader, store, key)))
+        .collect()
+}
+
+/// A flipped bit in any part of a leaf, an interior page or an overflow
+/// page in place: a checking reader and the writer report the page
+/// damaged and never return a wrong value; a trusting reader reads on, so
+/// a flipped value byte comes back flipped, with no error.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn a_flipped_bit_in_a_page_in_place_is_reported_unless_trusted() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let mut model = Model::new();
+    for key in 0..600u64 {
+        // Mostly records held in their leaf; every seventh continues in
+        // one or more overflow pages.
+        let len = if key % 7 == 0 {
+            3000 + key as usize * 10
+        } else {
+            40 + key as usize % 300
+        };
+        let bytes = value(len, key);
+        heap.put(&mut store, 1, &key.to_be_bytes(), &bytes).unwrap();
+        model.insert((1, key.to_be_bytes().to_vec()), bytes);
+    }
+    heap.publish(&mut store).unwrap();
+    heap.ring.checkpoint_all(&mut store).unwrap();
+    let meta = heap.meta;
+    let pages = pages_by_kind(&store);
+    let kinds = [
+        (super::node::LEAF_MAGIC, super::tree::TREE_CRC_AT),
+        (super::node::INTERIOR_MAGIC, super::tree::TREE_CRC_AT),
+        (super::tree::OVERFLOW_MAGIC, super::tree::OVERFLOW_CRC_AT),
+    ];
+    for (magic, crc_at) in kinds {
+        let page = pages[magic][0];
+        // The magic, the counts or the next page, the checksum itself, the
+        // first entries or data, the middle and the last byte.
+        for offset in [16, 20, crc_at, 40, 2048, 4095] {
+            for bit in [0, 7] {
+                let at = page + offset as u64;
+                let damaged = flipped(&store, at, bit);
+                let what = format!(
+                    "{} page {page}, byte {offset}, bit {bit}",
+                    String::from_utf8_lossy(magic)
+                );
+                let mut reader = KeyedReader::open(&damaged, meta).unwrap();
+                let reads = read_all(&mut reader, &damaged, &model);
+                let mut errors = 0;
+                for (key, read) in &reads {
+                    match read {
+                        Ok(found) => assert_eq!(
+                            found.as_ref(),
+                            model.get(&(1, key.clone())),
+                            "{what}: a checking reader returned a wrong value"
+                        ),
+                        Err(crate::Error::InvalidCanonicalEncoding(_)) => errors += 1,
+                        Err(error) => panic!("{what}: {error:?}"),
+                    }
+                }
+                assert!(errors > 0, "{what}: no read reported the damage");
+                // The writer reads the same pages.
+                let writer = KeyedHeap::open(&mut damaged.clone(), meta, Tuning::DEFAULT);
+                let failed = match writer {
+                    Err(_) => true,
+                    Ok(writer) => model.keys().any(|(_, key)| {
+                        let read = writer.find(&damaged, 1, key).and_then(|found| {
+                            let found = found.expect("every key is there");
+                            let mut out = vec![0u8; found.payload_len() as usize];
+                            writer.read_payload(&damaged, &found, &mut out)
+                        });
+                        read.is_err()
+                    }),
+                };
+                assert!(failed, "{what}: the writer read every key");
+            }
+        }
+    }
+    // A trusting reader reads an overflow page's flipped value byte as it
+    // is, with no error.
+    let page = pages[super::tree::OVERFLOW_MAGIC][0];
+    let damaged = flipped(&store, page + 2048, 0);
+    let mut reader = KeyedReader::trusted(&damaged, meta).unwrap();
+    let reads = read_all(&mut reader, &damaged, &model);
+    assert!(reads.iter().all(|(_, read)| read.is_ok()), "{reads:?}");
+    let wrong = reads
+        .iter()
+        .filter(|(key, read)| read.as_ref().unwrap().as_ref() != model.get(&(1, key.clone())))
+        .count();
+    assert_eq!(wrong, 1, "a trusting reader read the flipped byte back");
 }
 
 /// Random puts, deletes, publications and reopens: the storage is

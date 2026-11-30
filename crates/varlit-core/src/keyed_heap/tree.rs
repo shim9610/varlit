@@ -26,9 +26,58 @@ pub(crate) const MIN_LOCAL: u64 = 256;
 pub(crate) const SEP_LOCAL: u64 = 256;
 
 /// An overflow page: link (16) | magic | used u16 | zero u16 | next u64 |
-/// data.
+/// checksum u32 | data.
 pub(crate) const OVERFLOW_MAGIC: &[u8; 4] = b"VKOV";
-pub(crate) const OVERFLOW_AT: usize = 32;
+pub(crate) const OVERFLOW_AT: usize = 36;
+/// Where a page keeps the CRC32 of its bytes past the link (with these four
+/// bytes zero): in a tree page's header, after an overflow page's next.
+pub(crate) const TREE_CRC_AT: usize = 28;
+pub(crate) const OVERFLOW_CRC_AT: usize = 32;
+
+/// Where `page` keeps its checksum, by its magic; `None` for no page kind.
+fn crc_at(page: &[u8]) -> Option<usize> {
+    let magic = page.get(16..20)?;
+    if magic == super::node::LEAF_MAGIC || magic == super::node::INTERIOR_MAGIC {
+        Some(TREE_CRC_AT)
+    } else if magic == OVERFLOW_MAGIC {
+        Some(OVERFLOW_CRC_AT)
+    } else {
+        None
+    }
+}
+
+/// The CRC32 of a page's bytes past its link, its checksum field read as
+/// zero. The link is left out: it changes when the page is freed, and a
+/// free page is never read as a tree or overflow page.
+fn page_crc(page: &[u8], at: usize) -> u32 {
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&page[16..at]);
+    crc.update(&[0; 4]);
+    crc.update(&page[at + 4..]);
+    crc.finalize()
+}
+
+/// Stores a tree or overflow page's checksum, before it is written.
+pub(crate) fn seal(page: &mut [u8]) {
+    if let Some(at) = crc_at(page) {
+        let crc = page_crc(page, at);
+        page[at..at + 4].copy_from_slice(&crc.to_le_bytes());
+    }
+}
+
+/// Checks a whole page read from the file: a tree or overflow page whose
+/// checksum holds.
+pub(crate) fn check(page: &[u8]) -> Result<()> {
+    if page.len() != NODE_BYTES {
+        return Err(corrupt("keyed page length"));
+    }
+    let at = crc_at(page).ok_or(corrupt("keyed page kind"))?;
+    let stored = u32::from_le_bytes(page[at..at + 4].try_into().expect("four"));
+    if stored != page_crc(page, at) {
+        return Err(corrupt("keyed page checksum"));
+    }
+    Ok(())
+}
 pub(crate) const OVERFLOW_DATA: u64 = (NODE_BYTES - OVERFLOW_AT) as u64;
 /// Bytes compared per step.
 const CHUNK: usize = 512;
@@ -196,6 +245,12 @@ fn overflow_header(ctx: &mut Ctx<'_>, page: u64) -> Result<(u64, u64)> {
     }
     let mut header = [0u8; OVERFLOW_AT - 16];
     ctx.read(page + 16, &mut header)?;
+    overflow_fields(&header)
+}
+
+/// An overflow page's used bytes and next page, from its header (the
+/// bytes after its link).
+fn overflow_fields(header: &[u8]) -> Result<(u64, u64)> {
     let used = u64::from(u16::from_le_bytes([header[4], header[5]]));
     if &header[..4] != OVERFLOW_MAGIC || used == 0 || used > OVERFLOW_DATA {
         return Err(corrupt("keyed overflow page"));
@@ -207,21 +262,34 @@ fn overflow_header(ctx: &mut Ctx<'_>, page: u64) -> Result<(u64, u64)> {
 }
 
 /// Reads bytes `[from, from + buf.len())` of the overflow chain from
-/// `head`. Every page but the last is full.
+/// `head`. Every page but the last is full. A page holding wanted bytes is
+/// read whole, so the view checks it as it does tree pages.
 pub(crate) fn read_overflow(ctx: &mut Ctx<'_>, head: u64, from: u64, buf: &mut [u8]) -> Result<()> {
     let mut page = head;
     let mut skipped = 0u64;
     let mut done = 0usize;
+    let mut bytes = [0u8; NODE_BYTES];
     // The chain is no longer than the record: bounded by `from + len`.
     while done < buf.len() {
-        let (used, next) = overflow_header(ctx, page)?;
         let at = from + done as u64;
-        if at < skipped + used {
-            let within = at - skipped;
-            let n = crate::width::bounded(used - within, buf.len() - done);
-            ctx.read(page + OVERFLOW_AT as u64 + within, &mut buf[done..done + n])?;
-            done += n;
-        }
+        let (used, next) = if at < skipped + OVERFLOW_DATA {
+            if page == NO_PAGE {
+                return Err(corrupt("keyed overflow chain"));
+            }
+            ctx.read(page, &mut bytes)?;
+            let (used, next) = overflow_fields(&bytes[16..OVERFLOW_AT])?;
+            if at < skipped + used {
+                let within = crate::width::index(at - skipped)?;
+                let n = crate::width::bounded(used - (at - skipped), buf.len() - done);
+                buf[done..done + n]
+                    .copy_from_slice(&bytes[OVERFLOW_AT + within..OVERFLOW_AT + within + n]);
+                done += n;
+            }
+            (used, next)
+        } else {
+            // Every page but the last is full: skip it by its header.
+            overflow_header(ctx, page)?
+        };
         skipped += used;
         if done < buf.len() {
             page = next;

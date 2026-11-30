@@ -44,6 +44,11 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   at open, sized by the declared `max_record_payload_len`.
 - Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
   storage reports it too.
+- Fixed: keyed storage pages carry a CRC32 again (lost when keyed storage
+  became a B-tree), checked when a page is read from the file unless the
+  file is read trusted (`ReadValidation::data_crc` off): a flipped bit in a
+  page in place was returned as data. Keyed metadata version 7; overflow
+  pages hold 4060 bytes.
 - Changed: the keyed writer no longer checksums every tree page it reads to
   skip writing back an unchanged one, and finds a buffer to reuse with a
   clock instead of scanning for the least recently used: a put takes about

@@ -74,11 +74,15 @@ pub(crate) struct HeapStats {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Tuning {
     pub node_bytes: usize,
+    /// Whether pages read from the file have their checksum checked (off
+    /// for a trusted file: `ReadValidation::data_crc`).
+    pub verify: bool,
 }
 
 impl Tuning {
     pub(crate) const DEFAULT: Self = Self {
         node_bytes: node::CAPACITY,
+        verify: true,
     };
 }
 
@@ -235,7 +239,7 @@ impl KeyedHeap {
             roots: Roots::default(),
             staged_roots: Roots::default(),
             slot: 0,
-            nodes: Nodes::new()?,
+            nodes: Nodes::new(tuning.verify)?,
             tuning,
             round_bytes: 0,
             wanted: 0,
