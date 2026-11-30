@@ -99,6 +99,27 @@ pub(crate) mod memory {
             store.0.borrow_mut().bytes = bytes;
             store
         }
+        /// The file after a crash that keeps, of the writes since the last
+        /// sync, exactly those `keep` picks by their order: a device may
+        /// make them durable in any order, or not at all.
+        pub(crate) fn crashed_keeping(&self, keep: &dyn Fn(usize) -> bool) -> Self {
+            let shared = self.0.borrow();
+            let mut bytes = shared.durable.clone();
+            for (index, (at, data)) in shared.since_sync.iter().enumerate() {
+                if !keep(index) {
+                    continue;
+                }
+                let end = *at as usize + data.len();
+                if bytes.len() < end {
+                    bytes.resize(end, 0);
+                }
+                bytes[*at as usize..end].copy_from_slice(data);
+            }
+            let store = Self::default();
+            store.0.borrow_mut().durable = bytes.clone();
+            store.0.borrow_mut().bytes = bytes;
+            store
+        }
         /// A copy holding this store's bytes cut back to `len`, as a
         /// recovery that drops an unacknowledged tail leaves a file.
         pub(crate) fn truncated(&self, len: u64) -> Self {

@@ -102,8 +102,9 @@ flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
   ordinary block still works.
 - **Two barriers per publication with updates.** New values written straight
   to the file are made durable before the commit frame, so a `sync` that
-  wrote any costs two barriers instead of one, and every few publications a
-  checkpoint adds two more.
+  wrote any costs two barriers instead of one. Keyed checkpoints ride on the
+  next publications' barriers, but one whose ring space is needed sooner
+  adds one or two.
 - **Records larger than the change budget** are written in one round for
   now; the streamed replacement and the `Refuse` policy are not implemented
   yet ([design](design/bounded-keyed-storage.md#bounds-at-the-extremes)).

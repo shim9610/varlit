@@ -68,8 +68,25 @@ impl RingStore {
 
     /// The newest generation in place: ranges staged in it or before are no
     /// longer in any overlay.
-    pub(crate) const fn checkpointed(&self) -> u64 {
-        self.header.checkpointed
+    ///
+    /// While a checkpoint settles, the one before it: what a crash may still
+    /// show.
+    pub(crate) fn checkpointed(&self) -> u64 {
+        self.settling
+            .map_or(self.header.checkpointed, |s| s.before.checkpointed)
+    }
+
+    /// The newest generation whose overflow regions may be reused: while a
+    /// checkpoint settles, the one before it.
+    fn reclaimed(&self) -> u64 {
+        self.settling
+            .map_or(self.header.reclaimed, |s| s.before.reclaimed)
+    }
+
+    /// Where the frames kept in the ring begin: while a checkpoint settles,
+    /// the tail before it, whose frames a crash may still replay.
+    fn kept_tail(&self) -> u64 {
+        self.settling.map_or(self.header.tail, |s| s.before.tail)
     }
 
     /// The oldest generation a reader may still show: a reader whose
@@ -132,7 +149,7 @@ impl RingStore {
         if covered {
             return Ok(true);
         }
-        let checkpointed = self.header.checkpointed;
+        let checkpointed = self.checkpointed();
         let open = self.building.map(|b| (b.generation, b.root));
         let indexes = self.layers.indexes().iter().copied();
         let mut cache = self.cache()?;
@@ -184,9 +201,9 @@ impl RingStore {
         if whole > self.frame_limit() || self.open_ring_bytes + whole > self.ring.area() / 2 {
             return Ok(false);
         }
+        let in_place = self.checkpointed();
         let overlay = &mut self.layers.overlay;
         if overlay.len() == overlay.capacity() && overlay.get(target).is_none() {
-            let in_place = self.header.checkpointed;
             overlay.retain(|_, entry| entry.generation > in_place);
             if overlay.len() == overlay.capacity() {
                 return Ok(false);
@@ -265,7 +282,7 @@ impl RingStore {
     /// Opens a frame of at least `least` bytes at the next ring room.
     fn open_frame(&mut self, store: &mut dyn TileStore, least: u64) -> Result<()> {
         let at = self.place(store, least)?;
-        let (room, _) = self.ring.room(self.header.tail, at);
+        let (room, _) = self.ring.room(self.kept_tail(), at);
         let reserved = room.min(self.frame_limit()).max(least);
         self.frame = Some(OpenFrame {
             at,
@@ -331,12 +348,13 @@ impl RingStore {
     /// the only one a writer adds, and the regions earlier ones used are free.
     fn start_index(&mut self, store: &mut dyn TileStore) -> Result<()> {
         self.close_frame(store, false)?;
+        self.settle(store)?;
         if self.header.published > self.header.checkpointed {
             self.checkpoint(store, u64::MAX)?;
         }
         debug_assert!(self.layers.indexes().len() < MAX_INDEXES);
         let generation = self.header.published + 1;
-        let reclaimed = self.header.reclaimed;
+        let reclaimed = self.reclaimed();
         let space = &mut self.space;
         let cache = self
             .cache
@@ -359,7 +377,7 @@ impl RingStore {
         src: Src<'_>,
     ) -> Result<()> {
         let generation = self.header.published + 1;
-        let reclaimed = self.header.reclaimed;
+        let reclaimed = self.reclaimed();
         let mut pending = Some((target, src));
         let mut head: [u8; 8];
         while let Some((target, src)) = pending.take() {
@@ -493,7 +511,7 @@ impl RingStore {
             &self.layers,
             &mut cache,
             store,
-            self.header.checkpointed,
+            self.checkpointed(),
             self.header.published,
             None,
             visit,
@@ -505,7 +523,7 @@ impl RingStore {
     /// stages the region's new carved count. `None` when no region can.
     fn carve(&mut self, store: &mut dyn TileStore, len: u64) -> Result<Option<u64>> {
         let len = len.next_multiple_of(8);
-        let reclaimed = self.header.reclaimed;
+        let reclaimed = self.reclaimed();
         let Some(index) = self
             .space
             .regions()

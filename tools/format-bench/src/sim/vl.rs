@@ -4,12 +4,14 @@
 //! `sync()` publishes a step's fields and particle lists as one generation.
 //! The initial grid is published every 65,536 cells. Readers follow; a read
 //! the writer's checkpoints moved past is run again after a follow.
-//! Candidates: ring size.
+//! Candidates: ring size; `keyed`: field and particle list in one keyed
+//! record per cell (keyed storage alone, no matrix), so a changed cell is one
+//! tree page.
 //! app-built: nothing
 use super::*;
 use varlit::{MatrixKey, VarlitEmpty, VarlitFile, VarlitReader, varlit_format};
 
-pub const CANDIDATES: &[&str] = &["ring16m", "ring64m"];
+pub const CANDIDATES: &[&str] = &["ring16m", "ring64m", "keyed"];
 
 varlit_format! {
     pub format SimGrid {
@@ -45,6 +47,33 @@ varlit_format! {
     }
 }
 
+varlit_format! {
+    pub format SimRows {
+        magic: b"SIMROWS1";
+        version: 1;
+        limits {
+            record_payload: 268_435_456;
+            logical_payload: 268_435_456;
+            materialized_bytes: 1_073_741_824;
+        }
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        keyed_storage: in_place;
+        blocks {
+            variable Row(id = 1, key = [cell]) {
+                cell: u64,
+                field: [u8; 64],
+                data: Vec<u8>,
+            }
+        }
+    }
+}
+
+fn rows_spec() -> varlit::FormatSpec {
+    SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(16 << 20))
+}
+
 const LOAD_PUBLISH: u32 = 1 << 16;
 
 fn spec(cand: &str) -> varlit::FormatSpec {
@@ -65,6 +94,13 @@ pub struct W {
     loading: bool,
 }
 pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
+    if cand == "keyed" {
+        return Ok(Box::new(RowsW {
+            f: vl_write(rows_spec()).create(p)?,
+            row: Row::empty(),
+            loading: true,
+        }));
+    }
     let dims = varlit::MatrixDimensions::from_pairs([("cell", cells() as u64), ("one", 1)]);
     Ok(Box::new(W {
         f: vl_write(spec(cand)).create_with_dims(p, dims)?,
@@ -101,6 +137,12 @@ pub struct R {
     list: Particles,
 }
 pub fn open(p: &Path, cand: &str) -> Result<Box<dyn SimReader>> {
+    if cand == "keyed" {
+        return Ok(Box::new(RowsR {
+            r: vl_spec(rows_spec()).open_reader(p)?,
+            row: Row::empty(),
+        }));
+    }
     Ok(Box::new(R {
         r: vl_spec(spec(cand)).open_reader(p)?,
         field: Field::empty(),
@@ -132,6 +174,58 @@ impl SimReader for R {
         *field = self.field.v;
         particles.clear();
         particles.extend_from_slice(&self.list.data);
+        Ok(())
+    }
+}
+
+pub struct RowsW {
+    f: VarlitFile,
+    row: Row,
+    loading: bool,
+}
+impl SimWriter for RowsW {
+    fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
+        self.row.cell = u64::from(id);
+        self.row.field = *field;
+        self.row.data.clear();
+        self.row.data.extend_from_slice(particles);
+        self.f.put_keyed(&self.row)?;
+        if self.loading && (id + 1) % LOAD_PUBLISH == 0 {
+            self.f.sync()?;
+        }
+        Ok(())
+    }
+    fn loaded(&mut self) -> Result<()> {
+        self.loading = false;
+        self.f.sync()?;
+        Ok(())
+    }
+    fn publish(&mut self) -> Result<()> {
+        self.f.sync()?;
+        Ok(())
+    }
+}
+
+pub struct RowsR {
+    r: VarlitReader,
+    row: Row,
+}
+impl SimReader for RowsR {
+    fn refresh(&mut self) -> Result<()> {
+        self.r.follow().map_err(retry)?;
+        Ok(())
+    }
+    fn read(&mut self, id: u32, field: &mut [u8; FIELD], particles: &mut Vec<u8>) -> Result<()> {
+        if !self
+            .r
+            .get_keyed(&u64::from(id), &mut self.row)
+            .map_err(retry)?
+        {
+            return Err(format!("cell {id} has no row").into());
+        }
+        *field = self.row.field;
+        particles.clear();
+        particles.extend_from_slice(&self.row.data);
         Ok(())
     }
 }

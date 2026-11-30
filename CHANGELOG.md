@@ -74,6 +74,12 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   crash, and a reader reads both at one generation. In such a format no put or
   remove ends a round on its own; a `sync` larger than the ring streams past
   it. Formats that declare only one of them are unchanged.
+- Changed: a keyed-storage checkpoint no longer syncs twice on its own. Its
+  pages become durable with the next publication's barrier and the header
+  that frees its ring space with the one after; until then the ring space,
+  overflow regions and pages it frees are not reused. In the simulation
+  benchmark this cut fsyncs by 17% and the median publication from 38 ms to
+  14 ms; throughput is unchanged.
 - Added: each matrix block has extents of its own: a block's
   `dims = [rows, cols]` may name any two of the format's `dims`, and its
   region is sized by them, so a format can hold matrices of different shapes

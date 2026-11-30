@@ -514,7 +514,13 @@ once and to readers once it is published:
 - A publication whose new values were written straight to the file makes them
   durable before its commit frame, so it costs two barriers instead of one.
   Once publications fill half the ring, the writer puts them all in place in
-  one pass, a checkpoint with two more barriers.
+  one pass. That checkpoint has no barriers of its own: its pages become
+  durable with the next publication's barrier, the header that moves the
+  ring's tail is written after it and becomes durable with the barrier after
+  that, and until then a crash still shows the header from before, which
+  replays the same bytes from the ring. The ring space it frees is reused
+  only once that header is durable; a frame that needs the space sooner
+  finishes the checkpoint at once (one or two barriers).
 - To reuse freed pages, the writer raises the ring's mark at the end of every
   round and when freed pages have waited past the free-space ratio. A reader
   whose snapshot is older than the mark gets `SnapshotExpired` and must

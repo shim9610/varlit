@@ -330,7 +330,8 @@ table, inside varlit blocks.
 - **Checkpoints are whole.** When publications take half the ring the
   writer puts all of them in place in one pass: the ring is read once,
   straight from the frames to their places, and a page rewritten by several
-  publications is copied once. Readers keep 512 pages of their generation
+  publications is copied once. The checkpoint settles on the barriers of
+  the publications after it instead of two of its own. Readers keep 512 pages of their generation
   in memory, so a lookup on hot pages reads nothing.
 - **Space.** Pages are kept at least half full (splits halve a page;
   merges join neighbours that fit one page), and freed pages are reused

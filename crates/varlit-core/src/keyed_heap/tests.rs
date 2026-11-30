@@ -439,6 +439,112 @@ fn a_crash_after_any_write_keeps_a_publication_whole() {
     }
 }
 
+/// Reopens every crash `keeps` picks of the writes since the last barrier
+/// and checks that each shows one of `models` whole.
+fn check_crashes(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
+    let pending = store.writes_since_sync();
+    let mut keeps: Vec<Box<dyn Fn(usize) -> bool>> = vec![
+        Box::new(|_| false),
+        Box::new(|_| true),
+        Box::new(|i| i % 2 == 0),
+        Box::new(|i| i % 2 == 1),
+        Box::new(move |i| i + 1 == pending),
+    ];
+    // Every write but one, and every write alone.
+    for skip in 0..pending.min(24) {
+        keeps.push(Box::new(move |i| i != skip));
+        keeps.push(Box::new(move |i| i == skip));
+    }
+    for (n, keep) in keeps.iter().enumerate() {
+        let mut crashed = store.crashed_keeping(&**keep);
+        let reopened = KeyedHeap::open(&mut crashed, meta, SMALL_PAGES).unwrap();
+        let shows = |model: &Model| {
+            reopened.state().keys == model.len() as u64
+                && model.iter().all(|((block, key), value)| {
+                    get(&reopened, &crashed, *block, key).as_deref() == Some(&value[..])
+                })
+        };
+        assert!(
+            models.iter().any(|model| shows(model)),
+            "{when}, crash {n}: no whole publication"
+        );
+        consistent(&reopened, &crashed, &format!("{when}, crash {n}"));
+    }
+}
+
+/// Stages generation `generation` of a history: puts and deletes of about a
+/// third of the ring, under a round.
+fn stage_generation(
+    heap: &mut KeyedHeap,
+    store: &mut MemStore,
+    model: &mut Model,
+    seed: &mut u64,
+    generation: u64,
+) {
+    let before = heap.ring.published();
+    let ops = 40 + random(seed) as usize % 70;
+    for _ in 0..ops {
+        let key = random(seed) % 400;
+        if random(seed).is_multiple_of(5) {
+            heap.delete(store, 1, &key.to_le_bytes()).unwrap();
+            model.remove(&(1, key.to_le_bytes().to_vec()));
+        } else {
+            let bytes = value(100 + (random(seed) % 3000) as usize, generation);
+            heap.put(store, 1, &key.to_le_bytes(), &bytes).unwrap();
+            model.insert((1, key.to_le_bytes().to_vec()), bytes);
+        }
+    }
+    assert_eq!(heap.ring.published(), before, "a round was published");
+}
+
+/// Checkpoints settle on the barriers of the publications after them. A
+/// crash keeps any subset of the writes since the last barrier, as a device
+/// may make them durable in any order: whichever it keeps, while a
+/// checkpoint settles or not, before, inside or after a publication, the
+/// file shows a publication whole, the last one or, inside one, the next.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication() {
+    const GENERATIONS: u64 = 24;
+    // `fail` crashes inside that generation's publication, at its first
+    // barrier, and ends the history there.
+    let history = |fail: Option<u64>| {
+        let mut store = MemStore::new();
+        let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
+        let meta = heap.meta;
+        let (mut model, mut last, mut seed) = (Model::new(), Model::new(), 7u64);
+        for generation in 0..GENERATIONS {
+            stage_generation(&mut heap, &mut store, &mut model, &mut seed, generation);
+            if fail == Some(generation) {
+                store.fail_sync_in(1);
+                assert!(heap.publish(&mut store).is_err());
+                let when = format!("inside publication {generation}");
+                check_crashes(&store, meta, &[&last, &model], &when);
+                return;
+            }
+            if fail.is_none() {
+                let when = format!("generation {generation} staged");
+                check_crashes(&store, meta, &[&last], &when);
+            }
+            heap.publish(&mut store).unwrap();
+            if fail.is_none() {
+                let when = format!("generation {generation} published");
+                check_crashes(&store, meta, &[&model], &when);
+            }
+            last = model.clone();
+        }
+        assert!(
+            heap.ring.stats.checkpoints >= 4,
+            "too few checkpoints to settle: {:?}",
+            heap.ring.stats
+        );
+    };
+    history(None);
+    for generation in 0..GENERATIONS {
+        history(Some(generation));
+    }
+}
+
 fn read(reader: &mut KeyedReader, store: &MemStore, key: &[u8]) -> crate::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     let found = reader.get(store, 1, &mut out, 0, u64::MAX, &mut |buf| {

@@ -417,8 +417,41 @@ pub(crate) struct RingStore {
     /// rest of the publication streams into an index.
     open_ring_bytes: u64,
     space: Space,
+    /// A checkpoint whose pages are in place but whose header may not be
+    /// durable yet.
+    settling: Option<Settling>,
     pub(crate) stats: WriterStats,
 }
+
+/// A checkpoint that finishes on later barriers instead of its own two: its
+/// pages become durable with the next barrier, the header that frees their
+/// ring space is written after it and becomes durable with the one after.
+/// Until then a crash may still show the header from before, which replays
+/// the checkpointed generations from the ring over the pages put in place
+/// (the same bytes, in order), so everything that header guards is kept as
+/// it was: the ring space from its tail, the overflow regions it has not
+/// reclaimed, and the ranges staged since its checkpoint, which keep pages
+/// from being written in place.
+#[derive(Clone, Copy)]
+struct Settling {
+    stage: Settle,
+    /// The generation put in place, and where its frames end.
+    target: u64,
+    tail: u64,
+    /// The header fields a crash may still show.
+    before: RingHeader,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settle {
+    /// The pages are written, no barrier since.
+    Copied,
+    /// The pages are durable; the header that frees the ring is not written.
+    Durable,
+    /// That header is written, no barrier since.
+    Written,
+}
+
 impl RingStore {
     /// Appends a ring of `ring_len` bytes (at least [`MIN_RING`]) and returns
     /// the engine over it. The owner records the ring's place and keeps the
@@ -484,6 +517,7 @@ impl RingStore {
             fresh_floor: store.len()?,
             open_ring_bytes: 0,
             space: Space::new(),
+            settling: None,
             stats: WriterStats::default(),
         })
     }
@@ -520,7 +554,7 @@ impl RingStore {
                 &buffered,
                 offset,
                 buf,
-                self.header.checkpointed,
+                self.checkpointed(),
                 open,
             )
             .map(drop)
@@ -545,8 +579,7 @@ impl RingStore {
         // Everything a commit frame points at, appended records, overflow
         // data and index pages alike, is durable before it is written.
         if self.appended {
-            store.sync()?;
-            self.stats.barriers += 1;
+            self.barrier(store)?;
             self.appended = false;
         }
         if let Some(building) = self.building.take() {
@@ -570,8 +603,7 @@ impl RingStore {
             }
             self.close_frame(store, true)?;
         }
-        store.sync()?;
-        self.stats.barriers += 1;
+        self.barrier(store)?;
         let mut header = self.header;
         header.published = generation;
         header.head = self.cursor;
@@ -587,8 +619,15 @@ impl RingStore {
     /// Finds ring room for a frame of `len` bytes at the cursor, writing a
     /// wrap marker or checkpointing as needed. Returns its ring offset.
     fn place(&mut self, store: &mut dyn TileStore, len: u64) -> Result<u64> {
-        for _ in 0..4 {
-            match self.ring.plan_frame(self.header.tail, self.cursor, len) {
+        for _ in 0..5 {
+            let plan = self.ring.plan_frame(self.kept_tail(), self.cursor, len);
+            if self.settling.is_some() && plan != FramePlan::AtCursor {
+                // The space a settling checkpoint frees is reusable once it
+                // settles.
+                self.settle(store)?;
+                continue;
+            }
+            match plan {
                 FramePlan::AtCursor => return Ok(self.cursor),
                 FramePlan::AtStart => {
                     self.wrap(store)?;
