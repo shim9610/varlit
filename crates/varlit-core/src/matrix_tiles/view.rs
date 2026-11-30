@@ -387,6 +387,10 @@ pub(crate) struct RingReader {
     scratch: Box<[u8]>,
     /// The last header a read validated against.
     seen: RingHeader,
+    /// The generation up to which `layers` hold nothing: what was in place
+    /// when they were last trimmed. Kept apart from `seen`, which a read
+    /// advances without trimming.
+    trimmed: u64,
 }
 impl RingReader {
     /// Opens the newest published snapshot of the ring at `ring`
@@ -401,6 +405,7 @@ impl RingReader {
             cache: PageCache::with_pages(index::DEFAULT_CACHE_PAGES)?,
             scratch: scan_buffer()?,
             seen: RingHeader::default(),
+            trimmed: 0,
         };
         reader.rebuild(source)?;
         Ok(reader)
@@ -460,6 +465,7 @@ impl RingReader {
                 self.snapshot = end.published;
                 self.scanned_head = end.head;
                 self.seen = after;
+                self.trimmed = header.checkpointed;
                 return Ok(());
             }
         }
@@ -482,10 +488,12 @@ impl RingReader {
             self.rebuild(source)?;
             return Ok(true);
         }
-        // What the file already holds no longer needs the ring.
-        if header.checkpointed > self.seen.checkpointed {
+        // What the file already holds no longer needs the ring. A read may
+        // have seen this header already (`seen`), but only this trims.
+        if header.checkpointed > self.trimmed {
             self.layers
                 .drop_in_place(header.checkpointed, &mut self.cache);
+            self.trimmed = header.checkpointed;
         }
         let layers = &mut self.layers;
         let mut src = source;

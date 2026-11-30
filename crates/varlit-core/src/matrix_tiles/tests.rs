@@ -898,6 +898,57 @@ fn a_publication_larger_than_the_ring_streams_through_overflow_and_commits_whole
     }
 }
 
+/// Many publications each larger than the ring, each streamed through an
+/// index: a reader that follows every one (and reads while the next one
+/// streams, after the writer put the one before in place) and a reader
+/// that falls behind them all both follow, keeping only the indexes not in
+/// place yet (a reader holds at most a few).
+#[test]
+fn a_reader_behind_many_streamed_publications_follows_them() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    let meta = w.meta;
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let mut behind = TileReader::open(&store, wide_geometry(), meta).unwrap();
+    let streamed = super::view::MAX_INDEXES as u8 + 4;
+    let mut following = TileReader::open(&store, wide_geometry(), meta).unwrap();
+    for value in 2..2 + streamed {
+        wide_put_all(&mut w, &store, value);
+        // A read while the publication streams: the writer has already put
+        // the one before in place, and the read sees that header.
+        assert_eq!(
+            wide_seen(&mut following, &store, MatrixKey::new(5, 9)).unwrap(),
+            Some(value - 1)
+        );
+        w.engine.publish(&mut store.clone()).unwrap();
+        following.reader.follow(&store).unwrap();
+        assert_eq!(
+            wide_seen(&mut following, &store, MatrixKey::new(5, 9)).unwrap(),
+            Some(value)
+        );
+    }
+    assert!(
+        w.engine.stats.indexed >= u64::from(streamed),
+        "{:?}",
+        w.engine.stats
+    );
+    behind.reader.follow(&store).unwrap();
+    for key in wide_keys().step_by(31) {
+        assert_eq!(
+            wide_seen(&mut behind, &store, key).unwrap(),
+            Some(1 + streamed),
+            "{key:?}"
+        );
+    }
+}
+
 /// Keyed heap pages start on 4 KiB boundaries of the file, in a new record
 /// (whose header puts its payload anywhere) and in space carved from a
 /// reclaimed overflow region (whose free space ends anywhere): a page write

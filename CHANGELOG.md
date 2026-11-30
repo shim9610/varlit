@@ -44,6 +44,11 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   at open, sized by the declared `max_record_payload_len`.
 - Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
   storage reports it too.
+- Fixed: a matrix or keyed reader that read while the writer streamed a
+  publication larger than the ring past it, and then followed, kept the
+  index of every such publication even after it was in place; after eight
+  of them `follow()` failed with `InvalidMatrixLayout` until the reader
+  was reopened.
 - Fixed: keyed storage pages carry a CRC32 again (lost when keyed storage
   became a B-tree), checked when a page is read from the file unless the
   file is read trusted (`ReadValidation::data_crc` off): a flipped bit in a
