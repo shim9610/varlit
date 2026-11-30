@@ -1520,6 +1520,22 @@ const CONTRACTS: &[Contract] = &[
         valid { assert!(varlit::FormatSpec::MAX_RING_BYTES >= varlit::FormatSpec::MIN_RING_BYTES); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; assert!(varlit::VarlitFile::create(KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(varlit::FormatSpec::MAX_RING_BYTES + 1)), dir.path().join("over")).is_err()); Ok(()) }
     ),
+    contract!("core/format.rs::format::FormatSpec::const:DEFAULT_RING_GROWTH_PERCENT@569cd5a81c2d026d",
+        valid { assert_eq!(KeyedStore::spec().ring_growth_percent(), varlit::FormatSpec::DEFAULT_RING_GROWTH_PERCENT); assert!((1..=100).contains(&varlit::FormatSpec::DEFAULT_RING_GROWTH_PERCENT)); Ok(()) },
+        invalid { assert_ne!(KeyedStore::spec().with_ring_growth_percent(0).ring_growth_percent(), varlit::FormatSpec::DEFAULT_RING_GROWTH_PERCENT); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::field:ring_growth_percent@c04c6c60f2966403",
+        valid { assert_eq!(KeyedStore::spec().with_ring_growth_percent(30).ring_growth_percent, Some(30)); Ok(()) },
+        invalid { assert_eq!(KeyedStore::spec().ring_growth_percent, None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:ring_growth_percent@a5edd19982ebce8d",
+        valid { assert_eq!(KeyedStore::spec().with_ring_growth_percent(25).ring_growth_percent(), 25); Ok(()) },
+        invalid { assert_eq!(KeyedStore::spec().with_ring_growth_percent(0).ring_growth_percent(), 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:with_ring_growth_percent@771000a6fbd89861",
+        valid { let dir = private_tempdir::private_tempdir()?; let spec = KeyedStore::spec().with_ring_growth_percent(40); let mut file = varlit::VarlitFile::create(spec, dir.path().join("grow"))?; file.put_keyed(&KeyedValue { id: 1, bytes: vec![1; 100] })?; file.sync()?; assert_eq!(spec.ring_growth_percent(), 40); Ok(()) },
+        invalid { assert_eq!(KeyedStore::spec().with_ring_growth_percent(250).ring_growth_percent(), 100, "a share past the file is capped"); Ok(()) }
+    ),
     contract!("core/format.rs::format::FormatSpec::field:keyed_storage@f2bf0098728ba23d",
         valid { assert_eq!(KeyedStore::spec().keyed_storage, Some(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(2))); Ok(()) },
         invalid { assert_eq!(ProbeFormat::spec().keyed_storage, None); Ok(()) }
