@@ -58,8 +58,6 @@ pub(crate) struct HeapStats {
     pub pages_carved: u64,
     pub pages_reused: u64,
     pub blocks: u64,
-    /// Leaves moved to pages nothing published points at before a change.
-    pub leaves_moved: u64,
     /// Times the writer raised the mark so freed pages could be taken.
     pub marks: u64,
     /// Rounds the writer published by itself: the change budget was spent.
@@ -112,8 +110,6 @@ pub(crate) struct KeyedHeap {
     /// mark has not reached: not to be taken yet.
     freed_open: u64,
     freed_waiting: u64,
-    /// Pages freed by publications a checkpoint has not put in place yet.
-    freed_unplaced: u64,
     pub(crate) stats: HeapStats,
 }
 
@@ -242,7 +238,6 @@ impl KeyedHeap {
             round_bytes: 0,
             freed_open: 0,
             freed_waiting: 0,
-            freed_unplaced: 0,
             stats: HeapStats::default(),
         })
     }
@@ -356,26 +351,14 @@ impl KeyedHeap {
     ) -> Result<()> {
         self.round_bytes = 0;
         self.nodes.take_written();
-        self.nodes.published();
-        let freed = core::mem::take(&mut self.freed_open);
-        self.freed_waiting += freed;
-        self.freed_unplaced += freed;
+        self.freed_waiting += core::mem::take(&mut self.freed_open);
         // Once publications fill half the ring, put all of them in place in
         // one pass, before a frame finds no room and checkpoints a few of
         // them: one read of the ring per half ring, and a page changed by
         // several publications copied once. The checkpoint settles on the
-        // next publications' barriers instead of two of its own. Pages freed
-        // since the last checkpoint count too: a leaf moves only to a page
-        // freed by a generation in place, so once they take half the
-        // free-space allowance they are put in place, even when the ring,
-        // which moves keep small, is far from half full. Half, because the
-        // checkpoint takes another publication to settle, and moves stop at
-        // the whole allowance.
-        if (ring.published_ring_bytes() * 2 >= ring.ring_area()
-            || self.freed_unplaced * PAGE_BYTES * 2 >= self.patience())
-            && ring.checkpoint_lazily(store)?
-        {
-            self.freed_unplaced = 0;
+        // next publications' barriers instead of two of its own.
+        if ring.published_ring_bytes() * 2 >= ring.ring_area() {
+            ring.checkpoint_lazily(store)?;
             self.stats.checkpoints += 1;
             self.raise(store, ring)?;
         }
@@ -578,8 +561,7 @@ impl KeyedHeap {
         let key_len = key.len() as u64;
         let value_len = payload.len() as u64;
         let total = key_len + value_len;
-        let (mut path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
-        self.move_leaf(store, ring, &mut path)?;
+        let (path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
         if let Some(old) = old {
             if old.overflowed() {
                 self.free_chain(store, ring, old.key.overflow)?;

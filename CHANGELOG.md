@@ -74,15 +74,6 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   crash, and a reader reads both at one generation. In such a format no put or
   remove ends a round on its own; a `sync` larger than the ring streams past
   it. Formats that declare only one of them are unchanged.
-- Fixed: keyed storage writes a changed leaf once again. The slot-bucket heap
-  wrote new values to free space straight to the file and staged only slot
-  changes (a5a70d7); the 4 KiB B-tree that replaced it a day later staged
-  every changed leaf whole through the ring and a checkpoint wrote it in
-  place again, twice the bytes for every change. A put now moves the leaf it
-  changes to a page no published generation points at and writes it there
-  once; only the parent's pointer goes through the ring. Moves take freed
-  pages a checkpoint has passed, and carve new ones only within the
-  free-space allowance.
 - Fixed: keyed storage pages start on 4096-byte boundaries of the file again.
   The 0.12 matrix layout aligned its pages; the record-based storage that
   replaced it did not, so every keyed page sat across two pages of the host's

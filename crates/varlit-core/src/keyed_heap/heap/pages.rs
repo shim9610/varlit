@@ -119,10 +119,19 @@ impl KeyedHeap {
 
     /// A page for the tree or an overflow chain: the free list's oldest once
     /// the mark has reached the generation that freed it, else one carved
-    /// from the last block, else from a new block. Also whether the page's
-    /// bytes past its link may be written in place: it was carved, or freed
-    /// by a generation already in place (so nothing the ring holds covers it
-    /// but links).
+    /// from the last block, else from a new block.
+    pub(super) fn alloc_page(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        use_: Use,
+    ) -> Result<u64> {
+        Ok(self.alloc_page_placed(store, ring, use_)?.0)
+    }
+
+    /// [`Self::alloc_page`], and whether the page's bytes past its link may
+    /// be written in place: it was carved, or freed by a generation already
+    /// in place (so nothing the ring holds covers it but links).
     pub(super) fn alloc_page_placed(
         &mut self,
         store: &mut dyn TileStore,
@@ -243,70 +252,10 @@ impl KeyedHeap {
             node::Kind::Leaf => Use::Leaf,
             node::Kind::Interior => Use::Interior,
         };
-        let (at, direct) = self.alloc_page_placed(store, ring, use_)?;
-        let slot = self.nodes.create(ring, store, at, keep, direct)?;
+        let at = self.alloc_page(store, ring, use_)?;
+        let slot = self.nodes.create(ring, store, at, keep)?;
         node::init(self.nodes.page_mut(slot), kind);
         Ok((at, slot))
-    }
-
-    /// Moves the leaf of `path`, about to change, to a page no published
-    /// generation points at, so its new bytes are written once, straight to
-    /// the file, instead of through the ring and then in place again; only
-    /// the parent's pointer (or the root) changes through the ring. The page
-    /// it leaves is freed: a later change fills it once no reader can need
-    /// it. Nothing moves when the leaf was already placed in this
-    /// generation, or when no freed page is ready and the pages waiting
-    /// already take the free-space allowance: moves never grow the file past
-    /// what the format allows for free space.
-    pub(super) fn move_leaf(
-        &mut self,
-        store: &mut dyn TileStore,
-        ring: &mut RingStore,
-        path: &mut Path,
-    ) -> Result<()> {
-        let from = path.pages[0];
-        let slot = self.nodes.load(ring, store, from, &[])?;
-        if self.nodes.placed(slot) {
-            return Ok(());
-        }
-        // A freed page the mark and a checkpoint have both passed (see
-        // `RingStore::writable_through`), else (within the free-space
-        // allowance) one carved.
-        let head = self.state.free_head;
-        let mut ready = false;
-        if head != NO_PAGE {
-            let mut link = [0u8; 16];
-            self.read(store, ring, head, &mut link)?;
-            let freed_by = u64::from_le_bytes(link[8..].try_into().expect("eight"));
-            ready = freed_by <= ring.mark() && freed_by <= ring.writable_through();
-        }
-        let to = if ready {
-            self.take_free(store, ring)?
-                .ok_or(corrupt("keyed free list"))?
-                .0
-        } else if self.state.free * PAGE_BYTES < self.patience() {
-            self.carve(store, ring)?
-        } else {
-            return Ok(());
-        };
-        self.state.leaves += 1;
-        // Taking the page may have reused the leaf's buffer.
-        let slot = self.nodes.load(ring, store, from, &[])?;
-        self.nodes.move_to(slot, to, true);
-        if path.height == 1 {
-            self.set_root((to, 1))?;
-        } else {
-            let parent = self.nodes.load(ring, store, path.pages[1], &[slot])?;
-            let (offset, len) = node::entry(self.nodes.page(parent), path.index[1])?;
-            if len < 8 || self.nodes.page(parent)[offset..offset + 8] != from.to_le_bytes() {
-                return Err(corrupt("keyed tree cell"));
-            }
-            self.nodes.page_mut(parent)[offset..offset + 8].copy_from_slice(&to.to_le_bytes());
-        }
-        self.free_page(store, ring, from, Use::Leaf)?;
-        path.pages[0] = to;
-        self.stats.leaves_moved += 1;
-        Ok(())
     }
 
     pub(super) fn free_node(

@@ -80,24 +80,6 @@ impl RingStore {
             .map_or(self.header.checkpointed, |s| s.before.checkpointed)
     }
 
-    /// The newest generation whose freed space a writer may write straight
-    /// to the file: [`Self::checkpointed`], or the generation a settling
-    /// checkpoint put in place once its header is written. Every range a
-    /// generation up to it staged is in place by then, so no later
-    /// checkpoint copies an older image over the new bytes (an overlay can
-    /// no longer tell: a later, shorter range at the same place, such as a
-    /// freed page's link, replaces it there, while the ring keeps both). And
-    /// a direct write sets `appended`, so the publication that points at it
-    /// pays a barrier before its commit frame, which makes the header
-    /// durable too: a crash before it shows no publication pointing at the
-    /// space, a crash after it no longer replays those generations.
-    pub(crate) fn writable_through(&self) -> u64 {
-        match self.settling {
-            Some(settling) if settling.stage == Settle::Written => settling.target,
-            _ => self.checkpointed(),
-        }
-    }
-
     /// The newest generation whose overflow regions may be reused: while a
     /// checkpoint settles, the one before it.
     fn reclaimed(&self) -> u64 {

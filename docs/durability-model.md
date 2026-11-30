@@ -513,9 +513,6 @@ once and to readers once it is published:
   therefore several publications, each atomic.
 - A publication whose new values were written straight to the file makes them
   durable before its commit frame, so it costs two barriers instead of one.
-  A put moves the leaf it changes to a free page and writes it there once,
-  straight to the file, so a publication with puts usually costs two
-  barriers, and its leaves are not copied in place again by a checkpoint.
   Once publications fill half the ring, the writer puts them all in place in
   one pass. That checkpoint has no barriers of its own: its pages become
   durable with the next publication's barrier, the header that moves the

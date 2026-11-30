@@ -538,68 +538,11 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
             "too few checkpoints to settle: {:?}",
             heap.ring.stats
         );
-        assert!(
-            heap.stats.leaves_moved > 0,
-            "no leaf moved before a change: {:?}",
-            heap.stats
-        );
     };
     history(None);
     for generation in 0..GENERATIONS {
         history(Some(generation));
     }
-}
-
-/// A leaf about to change moves to a page nothing published points at, and
-/// its new bytes go straight to the file once: the ring holds the parents'
-/// pointers, not a copy of every changed leaf that a checkpoint would then
-/// write in place again.
-#[test]
-#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
-fn changed_leaves_are_written_once_outside_the_ring() {
-    let mut store = MemStore::new();
-    let mut heap = KeyedHeap::create(&mut store, 16 << 20, 50, BUDGET, Tuning::DEFAULT).unwrap();
-    let mut model = Model::new();
-    for key in 0..20_000u64 {
-        let bytes = value(200, key);
-        heap.put(&mut store, 1, &key.to_be_bytes(), &bytes).unwrap();
-        model.insert((1, key.to_be_bytes().to_vec()), bytes);
-    }
-    heap.publish(&mut store).unwrap();
-    heap.ring.checkpoint(&mut store, u64::MAX).unwrap();
-    let leaves = heap.state().leaves;
-    let mut seed = 3u64;
-    for step in 0..6u64 {
-        let before = heap.ring.published_ring_bytes();
-        let moved = heap.stats.leaves_moved;
-        // 64 changes in different leaves, of a tree of about a thousand.
-        for _ in 0..64 {
-            let key = random(&mut seed) % 20_000;
-            let bytes = value(150 + (random(&mut seed) % 100) as usize, step);
-            heap.put(&mut store, 1, &key.to_be_bytes(), &bytes).unwrap();
-            model.insert((1, key.to_be_bytes().to_vec()), bytes);
-        }
-        heap.publish(&mut store).unwrap();
-        let staged = heap.ring.published_ring_bytes().saturating_sub(before);
-        let moved = heap.stats.leaves_moved - moved;
-        assert!(moved >= 32, "step {step}: {moved} leaves moved");
-        // The changed leaves did not go through the ring: about a page for
-        // each parent, not one for each leaf.
-        assert!(
-            staged < 16 * PAGE_BYTES,
-            "step {step}: {staged} ring bytes for {moved} moved leaves"
-        );
-        check(&heap, &store, &model);
-        consistent(&heap, &store, &format!("step {step}"));
-    }
-    // Moves take freed pages back: the tree does not grow with them.
-    assert!(
-        heap.state().pages <= (leaves + heap.state().interiors) * 2,
-        "{:?}",
-        heap.state()
-    );
-    let reopened = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
-    check(&reopened, &store, &model);
 }
 
 fn read(reader: &mut KeyedReader, store: &MemStore, key: &[u8]) -> crate::Result<Option<Vec<u8>>> {
