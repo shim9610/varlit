@@ -91,26 +91,60 @@ impl RingStore {
         self.drop_in_place(target)
     }
 
-    /// Puts every published generation in place, as [`Self::checkpoint`]
-    /// does, but with no barrier of its own: it settles on the barriers of
-    /// the publications that follow (see [`Settling`]). Until it settles,
-    /// the ring space it frees is not reused; a frame that needs it settles
-    /// it at once. Nothing to do while an earlier one settles.
-    pub(crate) fn checkpoint_lazily(&mut self, store: &mut dyn TileStore) -> Result<()> {
+    /// Puts the oldest published generations in place, as
+    /// [`Self::checkpoint`] does, until the frames of those left take at most
+    /// `keep` bytes of the ring (`0`: every one), but with no barrier of its
+    /// own: it settles on the barriers of the publications that follow (see
+    /// [`Settling`]). Until it settles, the ring space it frees is not
+    /// reused; a frame that needs it settles it at once. Nothing to do while
+    /// an earlier one settles.
+    pub(crate) fn checkpoint_lazily(&mut self, store: &mut dyn TileStore, keep: u64) -> Result<()> {
         if self.settling.is_some() || self.header.published == self.header.checkpointed {
             return Ok(());
         }
         self.write_held(store)?;
         let before = self.header;
-        self.copy_in_place(store, before.published, before.head)?;
+        let (target, tail) = if keep == 0 {
+            (before.published, before.head)
+        } else {
+            self.oldest_leaving(store, keep)?
+        };
+        self.copy_in_place(store, target, tail)?;
         self.settling = Some(Settling {
             stage: Settle::Copied,
-            target: before.published,
-            tail: before.head,
+            target,
+            tail,
             before,
         });
         self.stats.checkpoints += 1;
         Ok(())
+    }
+
+    /// The newest published generation whose checkpoint leaves at most
+    /// `keep` ring bytes of frames after it, and where its frames end: the
+    /// fewest, oldest generations that do.
+    fn oldest_leaving(&mut self, store: &mut dyn TileStore, keep: u64) -> Result<(u64, u64)> {
+        let header = self.header;
+        let ring = self.ring;
+        let mut chosen: Option<(u64, u64)> = None;
+        wal::scan(
+            store,
+            ring,
+            header.tail,
+            header.checkpointed + 1,
+            header.published,
+            &mut self.scratch,
+            &mut |_, event| {
+                if let ScanEvent::Committed(generation, end) = event
+                    && chosen.is_none()
+                    && ring.used(end, header.head) <= keep
+                {
+                    chosen = Some((generation, end));
+                }
+                Ok(())
+            },
+        )?;
+        Ok(chosen.unwrap_or((header.published, header.head)))
     }
 
     /// Finishes a settling checkpoint now: a barrier for its pages, its

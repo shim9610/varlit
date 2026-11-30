@@ -358,7 +358,7 @@ impl KeyedHeap {
         // several publications copied once. The checkpoint settles on the
         // next publications' barriers instead of two of its own.
         if ring.published_ring_bytes() * 2 >= ring.ring_area() {
-            ring.checkpoint_lazily(store)?;
+            ring.checkpoint_lazily(store, 0)?;
             self.stats.checkpoints += 1;
             self.raise(store, ring)?;
         }
