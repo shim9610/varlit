@@ -50,9 +50,7 @@ fn spec(cand: &str) -> varlit::FormatSpec {
 pub fn create(p: &Path, cand: &str) -> Result<Box<dyn CellWriter>> {
     let dims =
         varlit::MatrixDimensions::from_pairs([("r", (cells() / COLS) as u64), ("c", COLS as u64)]);
-    Ok(Box::new(W(
-        vl_write(spec(cand)).create_with_dims(p, dims)?
-    )))
+    Ok(Box::new(W(vl_write(spec(cand)).create_with_dims(p, dims)?)))
 }
 impl CellWriter for W {
     fn load(&mut self, first: u32, data: &[u8]) -> Result<()> {
