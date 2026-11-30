@@ -117,6 +117,7 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
             batch: cand.starts_with("keyed-batch"),
             rows: Vec::new(),
             used: 0,
+            published: 0,
         }));
     }
     let dims = varlit::MatrixDimensions::from_pairs([("cell", cells() as u64), ("one", 1)]);
@@ -206,6 +207,7 @@ pub struct RowsW {
     batch: bool,
     rows: Vec<Row>,
     used: usize,
+    published: u64,
 }
 impl RowsW {
     fn sync(&mut self) -> Result<()> {
@@ -256,7 +258,16 @@ impl SimWriter for RowsW {
         Ok(())
     }
     fn publish(&mut self) -> Result<()> {
-        self.sync()
+        self.sync()?;
+        self.published += 1;
+        if self.published % 250 == 0 && std::env::var_os("FB_KEYED_STATS").is_some() {
+            eprintln!(
+                "step {} {:?}",
+                self.published,
+                self.f.keyed_storage_stats()?
+            );
+        }
+        Ok(())
     }
 }
 
