@@ -11,7 +11,7 @@
 use super::*;
 use varlit::{MatrixKey, VarlitEmpty, VarlitFile, VarlitReader, varlit_format};
 
-pub const CANDIDATES: &[&str] = &["ring16m", "ring64m", "keyed"];
+pub const CANDIDATES: &[&str] = &["ring16m", "ring32m", "ring64m", "keyed", "keyed-ring64m"];
 
 varlit_format! {
     pub format SimGrid {
@@ -70,17 +70,18 @@ varlit_format! {
     }
 }
 
-fn rows_spec() -> varlit::FormatSpec {
-    SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(16 << 20))
+fn rows_spec(cand: &str) -> varlit::FormatSpec {
+    let ring = if cand == "keyed-ring64m" { 64 << 20 } else { 16 << 20 };
+    SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(ring))
 }
 
 const LOAD_PUBLISH: u32 = 1 << 16;
 
 fn spec(cand: &str) -> varlit::FormatSpec {
-    let ring = if cand == "ring64m" {
-        64 << 20
-    } else {
-        16 << 20
+    let ring = match cand {
+        "ring64m" => 64 << 20,
+        "ring32m" => 32 << 20,
+        _ => 16 << 20,
     };
     SimGrid::spec().with_matrix_ring_bytes(ring)
 }
@@ -94,9 +95,9 @@ pub struct W {
     loading: bool,
 }
 pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
-    if cand == "keyed" {
+    if cand.starts_with("keyed") {
         return Ok(Box::new(RowsW {
-            f: vl_write(rows_spec()).create(p)?,
+            f: vl_write(rows_spec(cand)).create(p)?,
             row: Row::empty(),
             loading: true,
         }));
@@ -137,9 +138,9 @@ pub struct R {
     list: Particles,
 }
 pub fn open(p: &Path, cand: &str) -> Result<Box<dyn SimReader>> {
-    if cand == "keyed" {
+    if cand.starts_with("keyed") {
         return Ok(Box::new(RowsR {
-            r: vl_spec(rows_spec()).open_reader(p)?,
+            r: vl_spec(rows_spec(cand)).open_reader(p)?,
             row: Row::empty(),
         }));
     }

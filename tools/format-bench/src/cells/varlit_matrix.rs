@@ -39,11 +39,19 @@ fn key(id: u32) -> MatrixKey {
 }
 
 pub struct W(VarlitFile);
-pub fn create(p: &Path) -> Result<Box<dyn CellWriter>> {
+/// The ring a candidate names (`matrix-ring64m`), else the default.
+fn spec(cand: &str) -> varlit::FormatSpec {
+    match cand {
+        "matrix-ring32m" => CellGrid::spec().with_matrix_ring_bytes(32 << 20),
+        "matrix-ring64m" => CellGrid::spec().with_matrix_ring_bytes(64 << 20),
+        _ => CellGrid::spec(),
+    }
+}
+pub fn create(p: &Path, cand: &str) -> Result<Box<dyn CellWriter>> {
     let dims =
         varlit::MatrixDimensions::from_pairs([("r", (cells() / COLS) as u64), ("c", COLS as u64)]);
     Ok(Box::new(W(
-        vl_write(CellGrid::spec()).create_with_dims(p, dims)?
+        vl_write(spec(cand)).create_with_dims(p, dims)?
     )))
 }
 impl CellWriter for W {
@@ -62,8 +70,8 @@ impl CellWriter for W {
 }
 
 pub struct R(VarlitReader);
-pub fn open(p: &Path) -> Result<Box<dyn CellReader>> {
-    Ok(Box::new(R(vl_spec(CellGrid::spec()).open_reader(p)?)))
+pub fn open(p: &Path, cand: &str) -> Result<Box<dyn CellReader>> {
+    Ok(Box::new(R(vl_spec(spec(cand)).open_reader(p)?)))
 }
 impl CellReader for R {
     fn refresh(&mut self) -> Result<()> {
