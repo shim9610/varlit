@@ -89,11 +89,12 @@ varlit_format! {
 }
 
 fn rows_spec(cand: &str) -> varlit::FormatSpec {
-    let ring = if cand.ends_with("ring64m") {
-        64 << 20
-    } else {
-        16 << 20
-    };
+    // `...-ring<N>m` picks an N MiB ring; 16 MiB otherwise.
+    let ring = cand
+        .rsplit_once("-ring")
+        .and_then(|(_, n)| n.strip_suffix('m'))
+        .and_then(|n| n.parse::<u64>().ok())
+        .map_or(16 << 20, |mib| mib << 20);
     SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(ring))
 }
 
