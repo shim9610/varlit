@@ -3,6 +3,10 @@
 
 // Included by `ring_store.rs`, whose module it shares.
 
+/// Where keyed heap pages start in the file: on a boundary of this many
+/// bytes, so writing a page dirties one page of the host's cache, not two.
+pub(crate) const PAGE_ALIGN: u64 = 4096;
+
 impl RingStore {
     /// Stages `bytes` to be written at `target` by the next publication. A
     /// later stage of the same range replaces it.
@@ -420,15 +424,14 @@ impl RingStore {
         self.stats.overflow_appended = self.space.appended;
         self.stats.overflow_reused = self.space.reused;
     }
-    /// Writes a new keyed heap page of `len` bytes, `prefix` and then
-    /// zeros: into free overflow space when a region has room, else as a new
-    /// record. Either way nothing published points at it yet, so it is
-    /// fresh until the next publication.
+    /// Writes `len` bytes of zeros for new keyed heap pages, starting on a
+    /// [`PAGE_ALIGN`] boundary of the file: into free overflow space when a
+    /// region has room, else as a new record. Either way nothing published
+    /// points at it yet, so it is fresh until the next publication.
     pub(crate) fn place_record(
         &mut self,
         store: &mut dyn TileStore,
         kind: RecordKind,
-        prefix: &[u8],
         len: u64,
     ) -> Result<u64> {
         let at = match self.carve(store, len)? {
@@ -440,14 +443,16 @@ impl RingStore {
                     store.write_at(at + done, &ZEROS[..n])?;
                     done += n as u64;
                 }
-                store.write_at(at, prefix)?;
                 self.stats.carved += 1;
                 at
             }
             None => {
-                let at = store.append_zeroed(kind, prefix, len)?;
-                self.space.requires = self.space.requires.max(at + len);
-                at
+                // Room for the pages from the first boundary in the payload,
+                // wherever the record's header puts it.
+                let room = len + (PAGE_ALIGN - 1);
+                let payload = store.append_zeroed(kind, &[], room)?;
+                self.space.requires = self.space.requires.max(payload + room);
+                payload.next_multiple_of(PAGE_ALIGN)
             }
         };
         self.appended = true;
@@ -518,25 +523,34 @@ impl RingStore {
         )
     }
 
-    /// Takes `len` bytes (rounded up to 8) from the end of the free space of
-    /// the reclaimed overflow region with the least room that holds them, and
-    /// stages the region's new carved count. `None` when no region can.
+    /// Takes `len` bytes starting on a [`PAGE_ALIGN`] boundary from the end
+    /// of the free space of the reclaimed overflow region with the least room
+    /// that holds them, and stages the region's new carved count, which
+    /// counts the bytes between their end and the space carved before. `None`
+    /// when no region can.
     fn carve(&mut self, store: &mut dyn TileStore, len: u64) -> Result<Option<u64>> {
-        let len = len.next_multiple_of(8);
         let reclaimed = self.reclaimed();
-        let Some(index) = self
+        // The bytes a region gives up for `len` aligned ones at the end of
+        // its free space.
+        let taken = |region: &OverflowRegion| {
+            let end = region.at + region.len - region.carved;
+            let start = end.checked_sub(len)? / PAGE_ALIGN * PAGE_ALIGN;
+            let taken = end - start;
+            (taken <= region.free_room()).then_some(taken)
+        };
+        let Some((index, taken)) = self
             .space
             .regions()
             .iter()
             .enumerate()
-            .filter(|(_, region)| region.generation <= reclaimed && region.free_room() >= len)
-            .min_by_key(|(_, region)| region.free_room())
-            .map(|(index, _)| index)
+            .filter(|(_, region)| region.generation <= reclaimed)
+            .filter_map(|(index, region)| taken(region).map(|taken| (index, taken)))
+            .min_by_key(|(index, _)| self.space.regions[*index].free_room())
         else {
             return Ok(None);
         };
         let region = &mut self.space.regions[index];
-        region.carved += len;
+        region.carved += taken;
         let (region_at, next, region_len, carved) =
             (region.at, region.next, region.len, region.carved);
         self.stage(

@@ -679,6 +679,14 @@ ring, the matrix's, and both engines publish through it as one generation.
   accepts blocks of up to 4096 pages (16 MiB). Pages are
   carved from the last block in order; a new block is appended when it is
   used up and the free list has none to give.
+- Every page starts on a 4096-byte boundary of the file, so writing a page
+  dirties one page of the host's cache, not two. A new block's payload is
+  4095 bytes longer than its pages: they start at the first boundary in it,
+  and the zero bytes before and after them are never read. Pages placed in a
+  reclaimed overflow region end at the last boundary at or below the end of
+  its free space; the bytes between are counted as carved and left unused.
+  Tree pointers and free-list links are absolute file offsets, so a reader
+  never computes a page's place from its record.
 - A page's first 16 bytes are its link while it is free (`next free page
   u64 | the generation that freed it u64`); the tree and overflow pages
   leave them zero.

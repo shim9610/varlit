@@ -625,8 +625,7 @@ impl RingStore {
             // crash may still show. More room, or a ring restarted from its
             // start, needs the space a settling checkpoint frees: it settles
             // first.
-            if self.settling.is_some()
-                && matches!(plan, FramePlan::Checkpoint | FramePlan::Restart)
+            if self.settling.is_some() && matches!(plan, FramePlan::Checkpoint | FramePlan::Restart)
             {
                 self.settle(store)?;
                 continue;

@@ -189,7 +189,7 @@ impl KeyedHeap {
             } else {
                 (self.state.block_pages * 2).min(NEW_BLOCK_PAGES)
             };
-            let at = ring.place_record(store, RecordKind::Heap, &[], pages * PAGE_BYTES)?;
+            let at = ring.place_record(store, RecordKind::Heap, pages * PAGE_BYTES)?;
             self.state.block_at = at;
             self.state.block_pages = pages;
             self.state.block_used = 0;

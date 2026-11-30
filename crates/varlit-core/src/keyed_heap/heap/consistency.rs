@@ -159,6 +159,14 @@ impl KeyedHeap {
                  {counted:?}, state says {state:?}"
             ));
         }
+        // Every page starts on a boundary of the host's page cache, so a
+        // page write dirties one cache page, not two.
+        let align = crate::matrix_tiles::ring_store::PAGE_ALIGN;
+        if let Some(page) = seen.iter().find(|page| !page.is_multiple_of(align)) {
+            return Err(format!(
+                "page {page} does not start on a {align}-byte boundary"
+            ));
+        }
         Ok(())
     }
 }

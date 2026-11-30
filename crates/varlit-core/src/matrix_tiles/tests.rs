@@ -897,6 +897,54 @@ fn a_publication_larger_than_the_ring_streams_through_overflow_and_commits_whole
     }
 }
 
+/// Keyed heap pages start on 4 KiB boundaries of the file, in a new record
+/// (whose header puts its payload anywhere) and in space carved from a
+/// reclaimed overflow region (whose free space ends anywhere): a page write
+/// then dirties one page of the host's cache, not two.
+#[test]
+fn keyed_pages_are_placed_on_page_boundaries() {
+    let align = super::ring_store::PAGE_ALIGN;
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    // No region yet: the pages go in a new record.
+    for pages in [1u64, 3, 16] {
+        let at = w
+            .engine
+            .place_record(&mut store.clone(), super::RecordKind::Heap, pages * align)
+            .unwrap();
+        assert!(at.is_multiple_of(align), "{pages} new pages at {at}");
+        assert!(at + pages * align <= store.len(), "pages past the record");
+    }
+    assert_eq!(w.engine.stats.carved, 0);
+    // Large publications stream into overflow regions; once they are in
+    // place and reclaimed, pages are carved from the regions' free space.
+    for value in 1..4 {
+        wide_put_all(&mut w, &store, value);
+        w.engine.publish(&mut store.clone()).unwrap();
+    }
+    w.engine.checkpoint(&mut store.clone(), u64::MAX).unwrap();
+    assert!(w.engine.stats.overflow_appended > 0, "no overflow region");
+    let mut placed = Vec::new();
+    for pages in [1u64, 2, 5, 1, 7] {
+        let at = w
+            .engine
+            .place_record(&mut store.clone(), super::RecordKind::Heap, pages * align)
+            .unwrap();
+        assert!(at.is_multiple_of(align), "{pages} carved pages at {at}");
+        for &(other, len) in &placed {
+            assert!(at + pages * align <= other || other + len <= at, "overlap");
+        }
+        placed.push((at, pages * align));
+    }
+    assert!(w.engine.stats.carved > 0, "no pages were carved");
+}
+
 #[test]
 fn overflow_regions_are_reused_once_no_reader_can_need_them() {
     let store = MemStore::new();
