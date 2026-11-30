@@ -80,7 +80,8 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   cache and each page write dirtied both. In the simulation benchmark the
   cache pages a step dirties fell from 1.92 to 1.46 times the bytes written,
   and throughput rose 6% (matrix and keyed storage) to 12% (keyed storage
-  alone). Each new block holds up to 4095 more bytes.
+  alone), and 10% with matrix and keyed storage at 2 GB. Each new block
+  holds up to 4095 more bytes.
 - Changed: a keyed-storage checkpoint no longer syncs twice on its own. Its
   pages become durable with the next publication's barrier and the header
   that frees its ring space with the one after; until then the ring space,
