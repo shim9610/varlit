@@ -678,6 +678,41 @@ fn freed_pages_are_taken_again_at_once_under_an_older_reader() {
     );
 }
 
+/// Keys loaded in order fill their leaves; rewriting them with values of
+/// other sizes then moves cells between neighbours instead of splitting
+/// every leaf that overflows, so the leaves stay mostly full (a split
+/// alone leaves two half pages).
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn rewrites_of_other_sizes_keep_leaves_full() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let keys = 20_000u64;
+    let mut state = 9u64;
+    for key in 0..keys {
+        let len = 100 + (random(&mut state) % 400) as usize;
+        heap.put(&mut store, 1, &key.to_be_bytes(), &value(len, key))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    for round in 0..5u64 {
+        for _ in 0..keys {
+            let key = random(&mut state) % keys;
+            let len = 100 + (random(&mut state) % 400) as usize;
+            heap.put(&mut store, 1, &key.to_be_bytes(), &value(len, round))
+                .unwrap();
+        }
+        heap.publish(&mut store).unwrap();
+    }
+    consistent(&heap, &store, "after rewrites");
+    let state = heap.heap.state();
+    let fill = state.record_bytes as f64 / (state.leaves * PAGE_BYTES) as f64;
+    assert!(heap.heap.stats.shifts > 0, "{:?}", heap.heap.stats);
+    // Splitting alone leaves them about half full here (0.49); moving
+    // cells to neighbours first, about two thirds (0.69).
+    assert!(fill > 0.65, "leaves {fill:.2} full: {:?}", heap.heap.stats);
+}
+
 /// Random puts, deletes, publications and reopens: the storage is
 /// consistent and every key reads back.
 #[test]
@@ -874,9 +909,11 @@ fn scans_visit_records_in_key_order_from_any_start() {
     let mut heap = create(&mut store, MAX_BUDGET, SMALL_PAGES);
     let mut model = Model::new();
     let mut state = 5u64;
-    for step in 0..8000u64 {
+    // Leaves that share their cells with neighbours stay fuller, so the
+    // tree needs more keys to be three levels deep.
+    for step in 0..16000u64 {
         let block = 1 + (random(&mut state) % 3) as u32;
-        let mut key = (random(&mut state) % 5000).to_be_bytes().to_vec();
+        let mut key = (random(&mut state) % 10000).to_be_bytes().to_vec();
         if step % 97 == 0 {
             key.extend(std::iter::repeat_n(b'k', 3000));
         }

@@ -52,6 +52,9 @@ const SEP_MAX: usize = 1 + 10 + crate::width::small(tree::SEP_LOCAL) + 8;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HeapStats {
     pub splits: u64,
+    /// Full leaves that made room by moving cells to a neighbour instead
+    /// of splitting.
+    pub shifts: u64,
     pub merges: u64,
     /// Pages carved from blocks, taken from the free list, and blocks
     /// appended.

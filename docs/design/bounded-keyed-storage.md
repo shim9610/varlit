@@ -337,7 +337,8 @@ table, inside varlit blocks.
   publications is copied once. The checkpoint settles on the barriers of
   the publications after it instead of two of its own. Readers keep 512 pages of their generation
   in memory, so a lookup on hot pages reads nothing.
-- **Space.** Pages are kept at least half full (splits halve a page;
+- **Space.** Pages are kept at least half full (an overflowing leaf
+  shares its cells with a neighbour before it splits; splits halve a page;
   merges join neighbours that fit one page), and freed pages are reused
   before the file grows. The strict free-space ratio of the earlier designs
   is given up: it cost about `1/ratio` bytes of repacking per byte freed.
@@ -401,8 +402,11 @@ is the interior pages, about 0.1 % of the data, and none of it is per key.
 (the 64 page buffers the writer already has hold the segments being edited;
 a dirty segment is staged when evicted or at publication). A new page from
 the pool is written in place when no generation from the mark on uses it.
-A leaf that overflows is split by bytes (at the end for appends in key
-order) and its separator inserted in the parent; a parent that overflows
+A leaf that overflows first moves cells into the neighbour under the same
+parent with more room, as SQLite's `balance_nonroot` spreads cells over
+siblings, until the two are about even, and only the separator between them
+changes. When neither neighbour has room it is split by bytes (at the end
+for appends in key order) and its separator inserted in the parent; a parent that overflows
 splits the same way; a root split adds a level.
 
 **The space bound.** Free bytes inside leaves are counted in the state.

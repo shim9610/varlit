@@ -82,8 +82,8 @@ flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
   first). There are no secondary indexes: an application keeps its own.
 - **Not with matrices.** A format cannot declare both keyed storage and
   matrix blocks yet: each keeps its metadata as the first record.
-- **Pages can run down to a quarter full.** The B-tree splits a full page
-  in half, and a leaf under a quarter full merges with a neighbour when both
+- **Pages can run down to a quarter full.** A full leaf moves cells to a
+  neighbour when one has room and otherwise splits in half, and a leaf under a quarter full merges with a neighbour when both
   fit one page, so a leaf may hold as little as a quarter of a page; values
   over 1 KiB fill overflow pages but the last.
 - **Readers expire at rounds and checkpoints.** The writer raises the

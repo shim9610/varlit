@@ -45,7 +45,145 @@ impl KeyedHeap {
         if replace {
             node::remove(self.nodes.page_mut(slot), index)?;
         }
+        if self.shift_leaf(store, ring, path, index, cell)? {
+            return Ok(());
+        }
         self.split_leaf(store, ring, path, index, cell)
+    }
+
+    /// Makes room for `cell` at `index` of the full leaf of `path` by moving
+    /// cells into a neighbour under the same parent, as SQLite's
+    /// `balance_nonroot` spreads cells over siblings before it adds a page:
+    /// the two pages end about even, and no page is added. The neighbour
+    /// with more free space is tried first, then the other. Returns `false`,
+    /// having changed nothing, when neither has room.
+    fn shift_leaf(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        path: &Path,
+        index: usize,
+        cell: &[u8],
+    ) -> Result<bool> {
+        if path.height < 2 {
+            return Ok(false);
+        }
+        let limit = self.tuning.node_bytes;
+        let at = path.index[1];
+        let count = path.counts[1];
+        let parent = self.nodes.load(ring, store, path.pages[1], &[])?;
+        let left_at = match at {
+            0 => None,
+            _ => Some(self.interior_cell(parent, at - 1)?.child),
+        };
+        let right_at = match at + 1 < count {
+            true => Some(self.interior_cell(parent, at + 1)?.child),
+            false => None,
+        };
+        let page = self.nodes.load(ring, store, path.pages[0], &[])?;
+        let need = (used(self.nodes.page(page)) + node::cost(cell.len())).saturating_sub(limit);
+        let mut sides = [(left_at, true), (right_at, false)];
+        let mut free = [0usize; 2];
+        for (n, (side, _)) in sides.iter().enumerate() {
+            if let Some(side) = *side {
+                let page = self.nodes.load(ring, store, path.pages[0], &[])?;
+                let slot = self.nodes.load(ring, store, side, &[page])?;
+                free[n] = limit.saturating_sub(used(self.nodes.page(slot)));
+            }
+        }
+        if free[1] > free[0] {
+            sides.swap(0, 1);
+            free.swap(0, 1);
+        }
+        for ((side, to_left), room) in sides.into_iter().zip(free) {
+            let Some(side) = side else { continue };
+            // Room for what must leave the page, and some to spare: a
+            // neighbour that would be full again at once is not worth it.
+            if room < need + node::cost(cell.len()) {
+                continue;
+            }
+            let page = self.nodes.load(ring, store, path.pages[0], &[])?;
+            let other = self.nodes.load(ring, store, side, &[page])?;
+            if !self.shift_cells(page, other, to_left, index, cell, limit)? {
+                continue;
+            }
+            let (low, high, entry) = if to_left {
+                let n = node::count(self.nodes.page(other));
+                (
+                    self.key_loc(other, n - 1, false)?,
+                    self.key_loc(page, 0, false)?,
+                    at,
+                )
+            } else {
+                let n = node::count(self.nodes.page(page));
+                (
+                    self.key_loc(page, n - 1, false)?,
+                    self.key_loc(other, 0, false)?,
+                    at + 1,
+                )
+            };
+            let sep = self.separator(store, ring, &KeySrc::Loc(low), &KeySrc::Loc(high))?;
+            self.stats.shifts += 1;
+            self.set_separator(store, ring, path, 1, entry, &sep)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Moves cells from the leaf in `page` to its neighbour `other` (on its
+    /// left when `to_left`) until `cell` fits at `index` and the two pages
+    /// are about even, then stores `cell`: in `page`, or in `other` when
+    /// its place is at the edge that moved. Plans on sizes first and
+    /// returns `false`, changing nothing, when `other` cannot take enough.
+    fn shift_cells(
+        &mut self,
+        page: usize,
+        other: usize,
+        to_left: bool,
+        index: usize,
+        cell: &[u8],
+        limit: usize,
+    ) -> Result<bool> {
+        let cost = node::cost(cell.len());
+        let Some((moves, cell_moves)) = plan_shift(
+            self.nodes.page(page),
+            self.nodes.page(other),
+            to_left,
+            index,
+            cost,
+            limit,
+        )?
+        else {
+            return Ok(false);
+        };
+        let (from, to, scratch) = self.nodes.pair_with_scratch(page, other);
+        let mut index = index;
+        for _ in 0..moves {
+            let n = node::count(from);
+            let (at, place) = if to_left {
+                (0, node::count(to))
+            } else {
+                (n - 1, 0)
+            };
+            let (offset, len) = node::entry(from, at)?;
+            if !node::insert(to, place, &from[offset..offset + len], scratch)? {
+                return Err(corrupt("keyed leaf shift"));
+            }
+            node::remove(from, at)?;
+            if to_left {
+                index -= 1;
+            }
+        }
+        let fitted = if cell_moves {
+            let place = if to_left { node::count(to) } else { 0 };
+            node::insert(to, place, cell, scratch)?
+        } else {
+            node::insert(from, index, cell, scratch)?
+        };
+        if !fitted {
+            return Err(corrupt("keyed leaf shift"));
+        }
+        Ok(true)
     }
 
     /// Where cell `index` of the buffered page `slot` keeps its key.
@@ -431,6 +569,57 @@ impl Default for SepBody {
         Self {
             bytes: [0; SEP_MAX],
             len: 0,
+        }
+    }
+}
+
+/// How many cells a full leaf `from` moves to its neighbour `to` (on its
+/// left when `to_left`) so that a cell costing `cost` fits at `index`, and
+/// whether that cell itself goes to `to`: cells move from the edge next to
+/// `to` while the leaf is over `limit` or more than two moved cells
+/// heavier than `to`. `None` when `to` would go over `limit` first.
+fn plan_shift(
+    from: &[u8],
+    to: &[u8],
+    to_left: bool,
+    index: usize,
+    cost: usize,
+    limit: usize,
+) -> Result<Option<(usize, bool)>> {
+    let n = node::count(from);
+    let mut from_used = used(from) + cost;
+    let mut to_used = used(to);
+    let mut moves = 0;
+    // Cells left in `from`, as the range of its original entries.
+    let (mut first, mut end) = (0, n);
+    loop {
+        let fits = from_used <= limit;
+        let edge = if to_left { first } else { end };
+        let at_edge = index == edge;
+        let moving = if at_edge {
+            cost
+        } else {
+            let at = if to_left { first } else { end - 1 };
+            node::cost(node::entry(from, at)?.1)
+        };
+        if fits && from_used <= to_used + 2 * moving {
+            return Ok(Some((moves, false)));
+        }
+        if to_used + moving > limit {
+            return Ok(fits.then_some((moves, false)));
+        }
+        if at_edge {
+            // `cell` goes to `to`; what stays must fit, which it does: it
+            // held all of it before.
+            return Ok((from_used - cost <= limit).then_some((moves, true)));
+        }
+        from_used -= moving;
+        to_used += moving;
+        moves += 1;
+        if to_left {
+            first += 1;
+        } else {
+            end -= 1;
         }
     }
 }

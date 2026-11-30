@@ -44,6 +44,10 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   at open, sized by the declared `max_record_payload_len`.
 - Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
   storage reports it too.
+- Changed: a keyed leaf that overflows moves cells into a neighbour with
+  room before it splits, as SQLite spreads cells over siblings. Leaves stay
+  fuller when records are rewritten with other sizes, so the file grows
+  less.
 - Changed: a freed keyed page is taken again by the next change instead of
   waiting for the ring's mark; its bytes go through the ring until a
   checkpoint. A file rewriting its records grows less, and the writer no

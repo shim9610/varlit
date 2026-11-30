@@ -1189,7 +1189,8 @@ if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
 - **Space.** Records live in a B-tree of 4 KiB pages, one tree per keyed
   block type: a record keeps its key fields once (in the key) and its other
   fields as the value, whole in its leaf up to 1 KiB, else its first bytes
-  there and the rest in overflow pages. Pages are kept at least half full
+  there and the rest in overflow pages. A full leaf moves cells to a
+  neighbour with room before it splits; pages are kept at least half full
   and a leaf under a quarter full merges with a neighbour when both fit one
 page; freed pages are reused once no reader can still show them. Beyond the
   records a file holds the tree's free space, the ring
