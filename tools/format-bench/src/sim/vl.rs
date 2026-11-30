@@ -53,6 +53,10 @@ varlit_format! {
                 cell: u64,
                 data: Vec<u8>,
             }
+            variable Obj(id = 3, key = [key]) {
+                key: u64,
+                data: Vec<u8>,
+            }
         }
     }
 }
@@ -74,6 +78,10 @@ varlit_format! {
             variable Row(id = 1, key = [cell]) {
                 cell: u64,
                 field: [u8; 64],
+                data: Vec<u8>,
+            }
+            variable RowObj(id = 2, key = [key]) {
+                key: u64,
                 data: Vec<u8>,
             }
         }
@@ -106,6 +114,7 @@ fn key(id: u32) -> MatrixKey {
 pub struct W {
     f: VarlitFile,
     list: Particles,
+    obj: Obj,
     loading: bool,
 }
 pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
@@ -113,6 +122,7 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
         return Ok(Box::new(RowsW {
             f: vl_write(rows_spec(cand)).create(p)?,
             row: Row::empty(),
+            obj: RowObj::empty(),
             loading: true,
             batch: cand.starts_with("keyed-batch"),
             rows: Vec::new(),
@@ -124,6 +134,7 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
     Ok(Box::new(W {
         f: vl_write(spec(cand)).create_with_dims(p, dims)?,
         list: Particles::empty(),
+        obj: Obj::empty(),
         loading: true,
     }))
 }
@@ -148,24 +159,38 @@ impl SimWriter for W {
         self.f.sync()?;
         Ok(())
     }
+    fn put_object(&mut self, key: u64, data: &[u8]) -> Result<()> {
+        self.obj.key = key;
+        self.obj.data.clear();
+        self.obj.data.extend_from_slice(data);
+        self.f.put_keyed(&self.obj)?;
+        Ok(())
+    }
+    fn remove_object(&mut self, key: u64) -> Result<()> {
+        self.f.remove_keyed::<Obj>(&key)?;
+        Ok(())
+    }
 }
 
 pub struct R {
     r: VarlitReader,
     field: Field,
     list: Particles,
+    obj: Obj,
 }
 pub fn open(p: &Path, cand: &str) -> Result<Box<dyn SimReader>> {
     if cand.starts_with("keyed") {
         return Ok(Box::new(RowsR {
             r: vl_spec(rows_spec(cand)).open_reader(p)?,
             row: Row::empty(),
+            obj: RowObj::empty(),
         }));
     }
     Ok(Box::new(R {
         r: vl_spec(spec(cand)).open_reader(p)?,
         field: Field::empty(),
         list: Particles::empty(),
+        obj: Obj::empty(),
     }))
 }
 fn retry(e: varlit::Error) -> Box<dyn std::error::Error + Send + Sync> {
@@ -175,6 +200,14 @@ fn retry(e: varlit::Error) -> Box<dyn std::error::Error + Send + Sync> {
     }
 }
 impl SimReader for R {
+    fn read_object(&mut self, key: u64, out: &mut Vec<u8>) -> Result<bool> {
+        if !self.r.get_keyed(&key, &mut self.obj).map_err(retry)? {
+            return Ok(false);
+        }
+        out.clear();
+        out.extend_from_slice(&self.obj.data);
+        Ok(true)
+    }
     fn refresh(&mut self) -> Result<()> {
         self.r.follow().map_err(retry)?;
         Ok(())
@@ -200,6 +233,7 @@ impl SimReader for R {
 pub struct RowsW {
     f: VarlitFile,
     row: Row,
+    obj: RowObj,
     loading: bool,
     /// Whether rows wait in `rows[..used]` for one `put_keyed_many` before
     /// each publication. The rows are kept across steps, so their buffers
@@ -269,13 +303,33 @@ impl SimWriter for RowsW {
         }
         Ok(())
     }
+    fn put_object(&mut self, key: u64, data: &[u8]) -> Result<()> {
+        self.obj.key = key;
+        self.obj.data.clear();
+        self.obj.data.extend_from_slice(data);
+        self.f.put_keyed(&self.obj)?;
+        Ok(())
+    }
+    fn remove_object(&mut self, key: u64) -> Result<()> {
+        self.f.remove_keyed::<RowObj>(&key)?;
+        Ok(())
+    }
 }
 
 pub struct RowsR {
     r: VarlitReader,
     row: Row,
+    obj: RowObj,
 }
 impl SimReader for RowsR {
+    fn read_object(&mut self, key: u64, out: &mut Vec<u8>) -> Result<bool> {
+        if !self.r.get_keyed(&key, &mut self.obj).map_err(retry)? {
+            return Ok(false);
+        }
+        out.clear();
+        out.extend_from_slice(&self.obj.data);
+        Ok(true)
+    }
     fn refresh(&mut self) -> Result<()> {
         self.r.follow().map_err(retry)?;
         Ok(())

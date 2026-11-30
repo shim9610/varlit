@@ -17,6 +17,16 @@
 //! - Objective: steps per second and follower lag. Space growth is reported:
 //!   particle lists change length every step.
 //!
+//! - With `FB_OBJECTS=seq` or `FB_OBJECTS=scatter`, objects also appear and
+//!   disappear: a quarter as many as cells exist after the load, and each
+//!   step creates 512 new ones, updates 256 live ones and removes those
+//!   whose life ends (a third of all objects die, 1 to 200 steps after
+//!   they appear), so their number keeps growing. An object is a record of
+//!   16 to 512 bytes under a 63-bit key: its number (`seq`, new keys at
+//!   the end) or a hash of it (`scatter`, new keys anywhere). Followers
+//!   also check that the step's new objects are there, its removed ones
+//!   are gone, and 32 random objects exist exactly while they live.
+//!
 //! How fields and particle lists are stored, grouped and published is each
 //! adapter's choice (`candidates`).
 use crate::common::*;
@@ -120,6 +130,104 @@ fn check_particles(id: u32, b: &[u8], want: &mut Vec<u8>) -> Result<u64> {
     Ok(v)
 }
 
+/// How new objects are keyed (`FB_OBJECTS`); `None` for no objects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ObjectKeys {
+    Seq,
+    Scatter,
+}
+pub fn objects() -> Option<ObjectKeys> {
+    match std::env::var("FB_OBJECTS").ok()?.as_str() {
+        "seq" => Some(ObjectKeys::Seq),
+        "scatter" => Some(ObjectKeys::Scatter),
+        _ => None,
+    }
+}
+pub const OBJ_BIRTHS: u64 = 512;
+pub const OBJ_UPDATES: usize = 256;
+const OBJ_MAX_LIFE: u64 = 200;
+const OBJ_LOAD_PUBLISH: u64 = 1 << 16;
+fn obj_initial() -> u64 {
+    cells() as u64 / 4
+}
+/// Objects created up to and including step `s` (step 0 is the load).
+pub fn obj_born_by(s: u64) -> u64 {
+    obj_initial() + s * OBJ_BIRTHS
+}
+fn obj_created(o: u64) -> u64 {
+    match o.checked_sub(obj_initial()) {
+        None => 0,
+        Some(after) => after / OBJ_BIRTHS + 1,
+    }
+}
+/// The step that removes object `o`, if it ever dies.
+fn obj_death(o: u64) -> Option<u64> {
+    let r = splitmix(o ^ 0xDEAD_0B1E);
+    r.is_multiple_of(3)
+        .then(|| obj_created(o) + 1 + (r >> 8) % OBJ_MAX_LIFE)
+}
+fn obj_alive(o: u64, s: u64) -> bool {
+    obj_created(o) <= s && obj_death(o).is_none_or(|d| s < d)
+}
+/// The key object `o` is stored under: 63 bits, so a signed 64-bit key
+/// holds it too.
+pub fn obj_key(o: u64, keys: ObjectKeys) -> u64 {
+    match keys {
+        ObjectKeys::Seq => o,
+        ObjectKeys::Scatter => splitmix(o ^ 0x5CA7_7E12) >> 1,
+    }
+}
+/// Object `o` as step `version` wrote it: the version, the object, then
+/// 0 to 496 bytes.
+pub fn fill_object(o: u64, version: u64, out: &mut Vec<u8>) {
+    out.clear();
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&o.to_le_bytes());
+    let mut x = splitmix((o << 20) ^ version ^ 0x0B1E);
+    let len = x % 497;
+    for _ in 0..len {
+        x = splitmix(x);
+        out.push(x as u8);
+    }
+}
+fn check_object(o: u64, b: &[u8], want: &mut Vec<u8>) -> Result<u64> {
+    let v = u64::from_le_bytes(b.get(0..8).ok_or("object too short")?.try_into()?);
+    fill_object(o, v, want);
+    if b != &want[..] {
+        return Err(format!("object {o} mismatch at version {v}").into());
+    }
+    Ok(v)
+}
+/// The objects each step removes, by step.
+fn obj_deaths() -> Vec<Vec<u64>> {
+    let steps = steps();
+    let mut deaths = vec![Vec::new(); steps as usize + 1];
+    for o in 0..obj_born_by(steps) {
+        if let Some(d) = obj_death(o).filter(|&d| d <= steps) {
+            deaths[d as usize].push(o);
+        }
+    }
+    deaths
+}
+/// The live objects step `s` updates: created before it, alive at it.
+fn obj_updates(s: u64) -> Vec<u64> {
+    let born = obj_born_by(s - 1);
+    let mut x = splitmix(s ^ 0x00BD_A7E5);
+    let mut out = Vec::with_capacity(OBJ_UPDATES);
+    let mut seen = std::collections::HashSet::with_capacity(OBJ_UPDATES);
+    for _ in 0..OBJ_UPDATES * 4 {
+        x = splitmix(x);
+        let o = x % born;
+        if obj_alive(o, s) && seen.insert(o) {
+            out.push(o);
+            if out.len() == OBJ_UPDATES {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// What an adapter implements. The harness calls `write` for every cell in
 /// id order and `loaded` once, then `write` and `publish` per step.
 pub trait SimWriter {
@@ -130,6 +238,14 @@ pub trait SimWriter {
     }
     /// One step: atomic and durable.
     fn publish(&mut self) -> Result<()>;
+    /// Stores object `key` (`FB_OBJECTS`), replacing the one there is.
+    fn put_object(&mut self, _key: u64, _data: &[u8]) -> Result<()> {
+        Err("objects are not supported by this adapter".into())
+    }
+    /// Removes object `key`.
+    fn remove_object(&mut self, _key: u64) -> Result<()> {
+        Err("objects are not supported by this adapter".into())
+    }
 }
 pub trait SimReader {
     /// Adopt the latest publication; reads until `end` see one snapshot.
@@ -137,6 +253,10 @@ pub trait SimReader {
     fn read(&mut self, id: u32, field: &mut [u8; FIELD], particles: &mut Vec<u8>) -> Result<()>;
     fn end(&mut self) -> Result<()> {
         Ok(())
+    }
+    /// Reads object `key` into `out`; `false` when there is none.
+    fn read_object(&mut self, _key: u64, _out: &mut Vec<u8>) -> Result<bool> {
+        Err("objects are not supported by this adapter".into())
     }
 }
 
@@ -201,6 +321,18 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
         fill_particles(id, 0, &mut list);
         w.write(id, &field, &list)?;
     }
+    let keys = objects();
+    m.set("objects", format!("{keys:?}").as_str());
+    if let Some(keys) = keys {
+        for o in 0..obj_born_by(0) {
+            fill_object(o, 0, &mut list);
+            w.put_object(obj_key(o, keys), &list)?;
+            if (o + 1) % OBJ_LOAD_PUBLISH == 0 {
+                w.publish()?;
+            }
+        }
+    }
+    let deaths = keys.map(|_| obj_deaths()).unwrap_or_default();
     w.loaded()?;
     m.set("init_s", t.secs());
     let init_bytes = dir_bytes(dir);
@@ -244,6 +376,19 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
                 fill_field(id, s, 0, &mut field);
                 fill_particles(id, s, &mut list);
                 w.write(id, &field, &list)?;
+            }
+            if let Some(keys) = keys {
+                for o in obj_born_by(s - 1)..obj_born_by(s) {
+                    fill_object(o, s, &mut list);
+                    w.put_object(obj_key(o, keys), &list)?;
+                }
+                for o in obj_updates(s) {
+                    fill_object(o, s, &mut list);
+                    w.put_object(obj_key(o, keys), &list)?;
+                }
+                for &o in &deaths[s as usize] {
+                    w.remove_object(obj_key(o, keys))?;
+                }
             }
             fill_field(0, s, mono_ns(), &mut field);
             fill_particles(0, s, &mut list);
@@ -328,6 +473,9 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     let mut lags = Vec::new();
     let (mut field, mut list, mut want) = ([0u8; FIELD], Vec::new(), Vec::new());
     let mut rng = splitmix(idx as u64 + 7);
+    let keys = objects();
+    let deaths = keys.map(|_| obj_deaths()).unwrap_or_default();
+    let (mut object, mut object_want) = (Vec::new(), Vec::new());
     // A cell's field and particle list versions, or why it could not be read.
     enum Got {
         Cell(u64, u64, u64),
@@ -406,6 +554,48 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                     continue 'poll;
                 }
                 Got::Bad => bad = true,
+            }
+        }
+        if let Some(keys) = keys {
+            // The step's new objects (every 32nd), the ones it removed (up
+            // to 16) and 32 random ones: each there exactly while it lives,
+            // at a version from its creation up to the step.
+            let mut picks: Vec<u64> = (obj_born_by(b - 1)..obj_born_by(b)).step_by(32).collect();
+            picks.extend(deaths[b as usize].iter().take(16));
+            picks.extend((0..32).map(|_| {
+                rng = splitmix(rng);
+                rng % obj_born_by(b)
+            }));
+            for o in picks {
+                match r.read_object(obj_key(o, keys), &mut object) {
+                    Ok(found) => {
+                        if found != obj_alive(o, b) {
+                            bad = true;
+                            continue;
+                        }
+                        if !found {
+                            continue;
+                        }
+                        match check_object(o, &object, &mut object_want) {
+                            Ok(v) => bad |= v > b || v < obj_created(o),
+                            Err(e) => {
+                                corrupt += 1;
+                                first_err.get_or_insert_with(|| e.to_string());
+                                bad = true;
+                            }
+                        }
+                    }
+                    Err(e) if e.to_string() == RETRY => {
+                        retries += 1;
+                        let _ = r.end();
+                        continue 'poll;
+                    }
+                    Err(e) => {
+                        corrupt += 1;
+                        first_err.get_or_insert_with(|| e.to_string());
+                        bad = true;
+                    }
+                }
             }
         }
         r.end()?;

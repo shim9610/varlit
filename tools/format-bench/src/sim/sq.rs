@@ -35,7 +35,8 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
     };
     c.execute_batch(&format!(
         "PRAGMA page_size={page}; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-         PRAGMA wal_autocheckpoint=0; {tables} BEGIN;"
+         PRAGMA wal_autocheckpoint=0; {tables}
+         CREATE TABLE objects(id INTEGER PRIMARY KEY, data BLOB NOT NULL); BEGIN;"
     ))?;
     Ok(Box::new(W {
         c,
@@ -93,6 +94,19 @@ impl SimWriter for W {
         self.c.execute_batch("BEGIN")?;
         Ok(())
     }
+    fn put_object(&mut self, key: u64, data: &[u8]) -> Result<()> {
+        self.c
+            .prepare_cached("INSERT OR REPLACE INTO objects VALUES (?1, ?2)")?
+            .execute(params![key as i64, data])?;
+        self.wal += data.len();
+        Ok(())
+    }
+    fn remove_object(&mut self, key: u64) -> Result<()> {
+        self.c
+            .prepare_cached("DELETE FROM objects WHERE id = ?1")?
+            .execute([key as i64])?;
+        Ok(())
+    }
 }
 impl Drop for W {
     fn drop(&mut self) {
@@ -146,5 +160,17 @@ impl SimReader for R {
     fn end(&mut self) -> Result<()> {
         self.c.execute_batch("COMMIT")?;
         Ok(())
+    }
+    fn read_object(&mut self, key: u64, out: &mut Vec<u8>) -> Result<bool> {
+        let mut st = self
+            .c
+            .prepare_cached("SELECT data FROM objects WHERE id = ?1")?;
+        let mut rows = st.query([key as i64])?;
+        let Some(r) = rows.next()? else {
+            return Ok(false);
+        };
+        out.clear();
+        out.extend_from_slice(r.get_ref(0)?.as_blob()?);
+        Ok(true)
     }
 }
