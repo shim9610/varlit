@@ -696,6 +696,15 @@ ring, the matrix's, and both engines publish through it as one generation.
   free-space ratio of the record bytes (at least 1 MiB, at most half the
   change budget), and at the end of every round; readers older than it
   expire.
+- A leaf about to change in a put moves first to a page no published
+  generation points at: a freed page the mark and a checkpoint have both
+  passed, else (while the free pages take less than that allowance) one
+  carved. Its bytes past the link are written there once, straight to the
+  file; only the parent's child pointer (or the root) changes through the
+  ring, and the page it left is freed. A leaf moves once per generation;
+  deletes change leaves in place. Once pages freed since the last
+  checkpoint take half the allowance, the writer checkpoints, so freed
+  pages become ready for the next moves.
 - An overflow page: link (16) | `magic b"VKOV"` | bytes used `u16` | zero
   `u16` | next overflow page `u64` | up to 4064 bytes.
 

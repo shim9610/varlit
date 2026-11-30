@@ -95,10 +95,11 @@ impl RingStore {
     /// does, but with no barrier of its own: it settles on the barriers of
     /// the publications that follow (see [`Settling`]). Until it settles,
     /// the ring space it frees is not reused; a frame that needs it settles
-    /// it at once. Nothing to do while an earlier one settles.
-    pub(crate) fn checkpoint_lazily(&mut self, store: &mut dyn TileStore) -> Result<()> {
+    /// it at once. Nothing to do while an earlier one settles: `false`
+    /// then, or when nothing is published past the last one.
+    pub(crate) fn checkpoint_lazily(&mut self, store: &mut dyn TileStore) -> Result<bool> {
         if self.settling.is_some() || self.header.published == self.header.checkpointed {
-            return Ok(());
+            return Ok(false);
         }
         self.write_held(store)?;
         let before = self.header;
@@ -110,7 +111,7 @@ impl RingStore {
             before,
         });
         self.stats.checkpoints += 1;
-        Ok(())
+        Ok(true)
     }
 
     /// Finishes a settling checkpoint now: a barrier for its pages, its

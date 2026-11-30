@@ -2,10 +2,12 @@
 //! once when the writer is opened (the 256 KiB the bucket page buffers took
 //! before), through which every tree page is read and changed.
 //!
-//! A changed page is staged whole through the ring when it is written back
-//! (when its buffer is needed for another page, or at publication), and
-//! only when its bytes changed since they were read: a reader lays one
-//! range over a page, whatever changed in it.
+//! A changed page is written back when its buffer is needed for another
+//! page, or at publication, and only when its bytes changed since they were
+//! read. A page placed in this generation where nothing published points
+//! (a leaf moved there, or a new page) goes straight to the file past its
+//! link, once; any other page is staged whole through the ring, so a reader
+//! lays one range over it, whatever changed in it.
 
 use super::lookup::View;
 use super::node::NODE_BYTES;
@@ -27,6 +29,10 @@ struct Tag {
     /// The checksum of the page as the file and the ring show it; `None`
     /// for a new page, which is always written.
     shown: Option<u32>,
+    /// Placed in the open generation: no published generation points at it.
+    placed: bool,
+    /// Placed where its bytes past the link may go straight to the file.
+    direct: bool,
 }
 
 pub(crate) struct Nodes {
@@ -139,6 +145,8 @@ impl Nodes {
             dirty: false,
             used: self.clock,
             shown: None,
+            placed: false,
+            direct: false,
         };
         Ok((slot, false))
     }
@@ -163,19 +171,52 @@ impl Nodes {
         Ok(slot)
     }
 
-    /// A buffer for a new page, zeroed.
+    /// A buffer for a new page placed in the open generation, zeroed;
+    /// `direct` when its bytes past the link may go straight to the file.
     pub(crate) fn create(
         &mut self,
         ring: &mut RingStore,
         store: &mut dyn TileStore,
         at: u64,
         keep: &[usize],
+        direct: bool,
     ) -> Result<usize> {
         let (slot, _) = self.take(ring, store, at, keep)?;
         self.bytes[Self::range(slot)].fill(0);
-        self.tags[slot].dirty = true;
-        self.tags[slot].shown = None;
+        let tag = &mut self.tags[slot];
+        tag.dirty = true;
+        tag.shown = None;
+        tag.placed = true;
+        tag.direct = direct;
         Ok(slot)
+    }
+
+    /// Moves the buffered page of `slot` to `to`, placed in the open
+    /// generation: its bytes are written there, the page it was at is left
+    /// as the file and the ring show it.
+    pub(crate) fn move_to(&mut self, slot: usize, to: u64, direct: bool) {
+        let tag = &mut self.tags[slot];
+        tag.at = to;
+        tag.dirty = true;
+        tag.shown = None;
+        tag.placed = true;
+        tag.direct = direct;
+        self.hint[Self::hint_of(to)] = u8::try_from(slot).unwrap_or(0);
+    }
+
+    /// Whether the buffered page of `slot` was placed in the open
+    /// generation.
+    pub(crate) fn placed(&self, slot: usize) -> bool {
+        self.tags[slot].placed
+    }
+
+    /// The open generation was published: the pages placed in it are now
+    /// what it points at.
+    pub(crate) fn published(&mut self) {
+        for tag in &mut self.tags {
+            tag.placed = false;
+            tag.direct = false;
+        }
     }
 
     pub(crate) fn page(&self, slot: usize) -> &[u8] {
@@ -240,7 +281,12 @@ impl Nodes {
         let page = &self.bytes[Self::range(slot)];
         let now = crc32fast::hash(page);
         if tag.shown != Some(now) {
-            ring.stage(store, tag.at, page)?;
+            // Past its link (which a published free list may still follow),
+            // a page placed where nothing published points goes straight to
+            // the file, unless something staged covers it.
+            if !(tag.direct && ring.write_unreferenced(store, tag.at + 16, &page[16..])?) {
+                ring.stage(store, tag.at, page)?;
+            }
             self.written += NODE_BYTES as u64;
         }
         self.tags[slot].dirty = false;
