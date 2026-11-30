@@ -350,6 +350,87 @@ impl VarlitFile {
         result
     }
 
+    /// Stores every block of `blocks` as the one record of its key, as
+    /// [`Self::put_keyed`] would one after another: a key given twice keeps
+    /// its later block. Visible to readers after the same [`Self::sync`].
+    ///
+    /// Every block is encoded and checked against the format's limits
+    /// before any is stored, so a block that cannot be stored leaves the
+    /// file as it was. The batch's size then sets the next heap block the
+    /// file appends: a batch takes one block where puts made one by one
+    /// would append several smaller ones. Blocks pass through the buffer
+    /// the handle reserved at open; nothing is allocated for the batch.
+    /// A failure while storing (an I/O error) may leave the blocks before
+    /// it stored, as a sequence of [`Self::put_keyed`] calls would.
+    pub fn put_keyed_many<T>(&mut self, blocks: &[T]) -> Result<()>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let () = crate::traits::KeyedBlockContract::<T>::OK;
+        self.require_keyed_storage()?;
+        self.ensure_user_block::<T>()?;
+        crate::collections::ensure_registered_block::<T>(self.spec)?;
+        let endian = T::ENDIAN.unwrap_or(self.spec.endian);
+        let mut buffer = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            let mut bytes = 0u64;
+            for block in blocks {
+                encode_keyed_storage_key_into::<T>(self.spec, &block.key(), &mut buffer)?;
+                encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
+                bytes = bytes.saturating_add((buffer.len() - KEY_ENVELOPE) as u64);
+            }
+            let puts = blocks.len() as u64;
+            self.with_keyed_writer(|heap, _, _| {
+                heap.reserve_for(puts, bytes);
+                Ok(())
+            })?;
+            for block in blocks {
+                encode_keyed_storage_key_into::<T>(self.spec, &block.key(), &mut buffer)?;
+                let key_end = buffer.len();
+                encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
+                let (key, payload) = buffer.split_at(key_end);
+                let key = &key[KEY_ENVELOPE..];
+                self.with_keyed_writer(|heap, ring, store| {
+                    heap.put(store, ring, T::ID, key, payload)
+                })?;
+            }
+            Ok(())
+        })();
+        self.record_buffer = buffer;
+        result
+    }
+
+    /// Removes the record of every key of `keys`, as [`Self::remove_keyed`]
+    /// would one after another, and returns how many there were. Every key
+    /// is encoded and checked before any record is removed.
+    pub fn remove_keyed_many<T>(&mut self, keys: &[T::Key]) -> Result<u64>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let () = crate::traits::KeyedBlockContract::<T>::OK;
+        self.require_keyed_storage()?;
+        self.ensure_user_block::<T>()?;
+        let mut buffer = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            for key in keys {
+                encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
+            }
+            let mut removed = 0u64;
+            for key in keys {
+                encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
+                let key = &buffer[KEY_ENVELOPE..];
+                if self
+                    .with_keyed_writer(|heap, ring, store| heap.delete(store, ring, T::ID, key))?
+                {
+                    removed += 1;
+                }
+            }
+            Ok(removed)
+        })();
+        self.record_buffer = buffer;
+        result
+    }
+
     /// Removes the record of `key`; `false` when there is none. Its space is
     /// reused, and no tombstone is written.
     pub fn remove_keyed<T>(&mut self, key: &T::Key) -> Result<bool>

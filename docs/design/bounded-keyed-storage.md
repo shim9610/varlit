@@ -303,7 +303,9 @@ than the record. Keyed storage is now laid out the way SQLite lays out a
 table, inside varlit blocks.
 
 - **Pages.** 4 KiB, carved from blocks the writer appends as it needs them
-  (16 pages, then twice the last, up to 1 MiB). Freed pages go on a free
+  (16 pages, then twice the last, up to the larger of 1 MiB and an eighth
+  of the pages there are; a batch may ask for up to 16 MiB). Blocks are
+  appended as holes, so pages not used yet take no disk space. Freed pages go on a free
   list and are taken again once the ring's mark reaches the generation that
   freed them.
 - **The first branch is the block type.** The metadata holds one root per

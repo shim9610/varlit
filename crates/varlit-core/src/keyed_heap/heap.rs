@@ -33,9 +33,9 @@ use super::node;
 use super::nodes::{HeapView, Nodes};
 use super::tree::{self, Body, KeyLoc, KeySrc, Path};
 use super::{
-    FIRST_BLOCK_PAGES, Fixed, MAX_TYPES, META_FIXED_LEN, META_LEN, META_OVERFLOW_HEAD_AT,
-    META_ROOTS_AT, META_STATE_AT, NEW_BLOCK_PAGES, NO_PAGE, PAGE_BYTES, RESERVED_BLOCK, Roots,
-    State, TypeRoot, corrupt,
+    Fixed, MAX_TYPES, META_FIXED_LEN, META_LEN, META_OVERFLOW_HEAD_AT, META_ROOTS_AT,
+    META_STATE_AT, NO_PAGE, PAGE_BYTES, RESERVED_BLOCK, Roots, State, TypeRoot, corrupt,
+    next_block_pages,
 };
 use crate::matrix_tiles::RecordKind;
 use crate::matrix_tiles::ring_store::RingStore;
@@ -110,6 +110,9 @@ pub(crate) struct KeyedHeap {
     /// mark has not reached: not to be taken yet.
     freed_open: u64,
     freed_waiting: u64,
+    /// Pages a batch asked the next block to hold at least (see
+    /// [`Self::reserve_pages`]); zero when none.
+    wanted: u64,
     pub(crate) stats: HeapStats,
 }
 
@@ -238,6 +241,7 @@ impl KeyedHeap {
             round_bytes: 0,
             freed_open: 0,
             freed_waiting: 0,
+            wanted: 0,
             stats: HeapStats::default(),
         })
     }
@@ -543,6 +547,20 @@ impl KeyedHeap {
     }
 
     // ---- puts and deletes ----
+
+    /// Asks that the next block appended hold at least the pages a batch
+    /// of `puts` records of `bytes` key and value bytes in all may carve
+    /// beyond what the current block has left: its overflow pages and the
+    /// leaves its new cells may split into. Only the size of a block that
+    /// is needed anyway changes; nothing is appended here.
+    pub(crate) fn reserve_for(&mut self, puts: u64, bytes: u64) {
+        let overflow = bytes.div_ceil(tree::OVERFLOW_DATA);
+        let cells = puts.saturating_mul(tree::MAX_LOCAL.min(bytes / puts.max(1)) + 32);
+        let leaves = cells.saturating_mul(2).div_ceil(PAGE_BYTES);
+        let need = overflow.saturating_add(leaves);
+        let left = self.state.block_pages - self.state.block_used;
+        self.wanted = need.saturating_sub(left);
+    }
 
     /// Stores `payload` as the record of `key` of `block_id`, replacing the
     /// one there is.

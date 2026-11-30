@@ -3525,6 +3525,8 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
     let name = singular_method_name(ty);
     let put = format_ident!("put_{}", name);
     let remove = format_ident!("remove_{}", name);
+    let put_many = format_ident!("put_{}_many", name);
+    let remove_many = format_ident!("remove_{}_many", name);
     let get = format_ident!("get_{}", name);
     let get_method = quote! {
         /// Decodes the record of `key` into `out`; `false` when there is
@@ -3562,6 +3564,24 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
             /// Stores `value` as the one record of its key, in place.
             pub fn #put(&mut self, value: &#ty) -> ::varlit::__core::Result<()> {
                 self.inner.put_keyed(value)
+            }
+        },
+        quote! {
+            /// Stores every value of `values` as the one record of its key,
+            /// checking all of them before storing any; a key given twice
+            /// keeps its later value.
+            pub fn #put_many(&mut self, values: &[#ty]) -> ::varlit::__core::Result<()> {
+                self.inner.put_keyed_many(values)
+            }
+        },
+        quote! {
+            /// Removes the record of every key of `keys`; returns how many
+            /// there were.
+            pub fn #remove_many(
+                &mut self,
+                keys: &[<#ty as ::varlit::__core::VarlitKeyedBlock>::Key],
+            ) -> ::varlit::__core::Result<u64> {
+                self.inner.remove_keyed_many::<#ty>(keys)
             }
         },
         quote! {

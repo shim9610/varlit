@@ -1241,7 +1241,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[<Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR])?; assert!(r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let v = <Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[v, v])?; assert!(!r.passed()); assert!(!r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@a08af269a17ca52e", generated "check_file",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@bc3e9e1353a588b3", generated "check_file",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("ok"); { let mut w = QualificationProbe::create(&path)?; w.push(&Probe { value: 1 })?; w.sync()?; } let r = QualificationProbe::check_file_with_resource_limits(&path, varlit::ReadLimits::STANDARD)?; assert!(r.passed(), "{r:#?}"); let r = QualificationProbe::check_file(&path)?; assert!(r.passed()); let file = QualificationProbe::open_readonly(&path)?; let entry = crate::pages::all_entries!(file)[0].clone(); let mut stored = Vec::new(); file.read_payload_into(&entry, &mut stored)?; assert_eq!(QualificationProbe::read_payload(&entry, &path)?, stored); assert_eq!(QualificationProbe::read_payload_limited(&entry, &path, entry.payload_len)?, stored); let mut logical = Vec::new(); file.read_logical_payload_into(&entry, &mut logical)?; assert_eq!(QualificationProbe::read_logical_payload(&entry, &path)?, logical); assert_eq!(QualificationProbe::read_logical_payload_limited(&entry, &path, entry.payload_len, logical.len() as u64)?, logical); assert_eq!(QualificationProbe::read_logical_payload_with_resource_limits(&entry, &path, varlit::ReadLimits::STANDARD)?, logical); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let r = QualificationProbe::check_file(dir.path().join("missing"))?; assert!(!r.passed()); let r = QualificationProbe::check_file_with_resource_limits(dir.path().join("missing"), varlit::ReadLimits::STANDARD)?; assert!(!r.passed()); let path = dir.path().join("ok"); { let mut w = QualificationProbe::create(&path)?; w.push(&Probe { value: 1 })?; w.sync()?; } let entry = crate::pages::all_entries!(QualificationProbe::open_readonly(&path)?)[0].clone(); assert!(entry.payload_len > 0); assert!(matches!(QualificationProbe::read_payload_limited(&entry, &path, entry.payload_len - 1), Err(varlit::Error::LimitExceeded { .. }))); assert!(matches!(QualificationProbe::read_logical_payload_limited(&entry, &path, entry.payload_len, 0), Err(varlit::Error::LimitExceeded { .. }))); assert!(QualificationProbe::read_payload(&entry, dir.path().join("missing")).is_err()); assert!(QualificationProbe::read_logical_payload(&entry, dir.path().join("missing")).is_err()); Ok(()) }
     ),
@@ -1496,6 +1496,30 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; assert!(file.remove_keyed::<KeyedValue>(&3)?); file.sync()?; assert_eq!(file.keyed_storage_stats()?.keys, 2); Ok(()) },
         invalid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; assert!(!file.remove_keyed::<KeyedValue>(&4)?); assert_eq!(file.keyed_storage_stats()?.keys, 3); Ok(()) }
     ),
+    contract!("core/file/keyed_access.rs::file::keyed_access::VarlitFile::fn:put_keyed_many@fe1e6aa13cf16133",
+        valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; file.put_keyed_many(&[KeyedValue { id: 1, bytes: vec![7] }, KeyedValue { id: 9, bytes: vec![9; 5000] }, KeyedValue { id: 1, bytes: vec![8] }])?; file.sync()?; let mut out = keyed_out(); assert!(file.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(out.bytes, vec![8]); assert!(file.get_keyed::<KeyedValue>(&9, &mut out)?); assert_eq!(out.bytes, vec![9; 5000]); assert_eq!(file.keyed_storage_stats()?.keys, 4); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; assert!(matches!(file.put_keyed_many(&[KeyedValue { id: 1, bytes: vec![] }]), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+    ),
+    contract!("core/file/keyed_access.rs::file::keyed_access::VarlitFile::fn:remove_keyed_many@f3cb3791043d0a53",
+        valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; assert_eq!(file.remove_keyed_many::<KeyedValue>(&[1, 3, 4])?, 2); file.sync()?; assert_eq!(file.keyed_storage_stats()?.keys, 1); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; assert!(matches!(file.remove_keyed_many::<KeyedValue>(&[1]), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:put_keyed_many@8e3d15ce39299dcc",
+        valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?.into_inner(); writer.put_keyed_many(&[KeyedValue { id: 5, bytes: vec![5] }])?; assert!(writer.get_keyed::<KeyedValue>(&5, &mut keyed_out())?); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let mut writer = varlit::VarlitWriter::create(ProbeFormat::spec(), dir.path().join("plain"))?; assert!(writer.put_keyed_many(&[KeyedValue { id: 1, bytes: vec![] }]).is_err()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:remove_keyed_many@0e23a5596a322d8a",
+        valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?.into_inner(); assert_eq!(writer.remove_keyed_many::<KeyedValue>(&[2, 2])?, 1); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?.into_inner(); assert_eq!(writer.remove_keyed_many::<KeyedValue>(&[7, 8])?, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::const:MIN_RING_BYTES@91f42273d0aef5a4",
+        valid { let dir = private_tempdir::private_tempdir()?; assert!(varlit::VarlitFile::create(KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(varlit::FormatSpec::MIN_RING_BYTES)), dir.path().join("min")).is_ok()); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let size = |name: &str, ring: u64| -> varlit::Result<u64> { let path = dir.path().join(name); varlit::VarlitFile::create(KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(ring)), &path)?.close()?; Ok(std::fs::metadata(&path)?.len()) }; assert_eq!(size("under", 1)?, size("min", varlit::FormatSpec::MIN_RING_BYTES)?, "a smaller ring is raised to the minimum"); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::const:MAX_RING_BYTES@29e412bc053af51c",
+        valid { assert!(varlit::FormatSpec::MAX_RING_BYTES >= varlit::FormatSpec::MIN_RING_BYTES); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; assert!(varlit::VarlitFile::create(KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(varlit::FormatSpec::MAX_RING_BYTES + 1)), dir.path().join("over")).is_err()); Ok(()) }
+    ),
     contract!("core/format.rs::format::FormatSpec::field:keyed_storage@f2bf0098728ba23d",
         valid { assert_eq!(KeyedStore::spec().keyed_storage, Some(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(2))); Ok(()) },
         invalid { assert_eq!(ProbeFormat::spec().keyed_storage, None); Ok(()) }
@@ -1580,7 +1604,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_d, path) = keyed_fixture()?; let stats: varlit::KeyedStorageStats = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?.keyed_storage_stats()?; assert!(stats.generation >= 1 && stats.leaf_pages >= 1 && stats.free_region_bytes <= stats.heap_bytes && stats.keys == 3 && stats.live_bytes > 0); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::Result<varlit::KeyedStorageStats> = file.keyed_storage_stats(); assert!(stats.map(|s| s.leaf_pages + s.index_pages + s.free_region_bytes + s.generation + s.heap_bytes + s.keys + s.live_bytes).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:keyed_storage_methods@ae87a2c1edeb2e28", generated "put_keyed_value",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:keyed_storage_methods@812b14221dae971b", generated "put_keyed_value",
         valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 5, bytes: vec![5] })?; assert!(writer.remove_keyed_value(&1)?); let mut out = keyed_out(); assert!(writer.get_keyed_value(&5, &mut out)?); assert_eq!(out.bytes, vec![5]); Ok(()) },
         invalid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 6, bytes: vec![] })?; let mut out = keyed_out(); assert!(!writer.get_keyed_value(&5, &mut out)?); assert!(!writer.remove_keyed_value(&5)?); Ok(()) }
     ),

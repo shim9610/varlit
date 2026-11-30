@@ -514,7 +514,9 @@ flowchart TD
 
 - **Pages.** Leaf (`VKLF`) and interior (`VKIN`) pages hold sorted cells;
   records over 1 KiB continue in overflow pages (`VKOV`). Pages are carved from
-  blocks appended as needed (16 pages first, doubling to 1 MiB). Each keyed
+  blocks appended as needed, as holes (16 pages first, then twice the last, up
+  to the larger of 1 MiB and an eighth of the file's pages, or what a batch
+  asks for, up to 16 MiB). Each keyed
   block type has its own tree, found through a slot in the metadata record.
 - **Publication.** Changed pages are staged whole through the same ring,
   publication index and overflow regions as matrix storage. `sync()`

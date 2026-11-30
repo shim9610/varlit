@@ -56,12 +56,29 @@ const ROOT_BYTES: usize = 16;
 
 /// Every page of keyed storage: tree, overflow and free pages.
 pub(crate) const PAGE_BYTES: u64 = node::NODE_BYTES as u64;
-/// The first block, the largest a writer appends (1 MiB: the most a file
-/// carries in pages not used yet), and the largest a file may hold, in
-/// pages.
+/// The first block, in pages. Each later block doubles the one before,
+/// up to the larger of [`NEW_BLOCK_PAGES`] (1 MiB) and an eighth of the
+/// pages the file already holds, so the pages a file carries unused stay
+/// a bounded share of it; a batch may ask for more, up to
+/// [`MAX_BLOCK_PAGES`], the largest block a file may hold. Blocks are
+/// appended as holes, so pages not used yet take no disk space.
 pub(crate) const FIRST_BLOCK_PAGES: u64 = 16;
 pub(crate) const NEW_BLOCK_PAGES: u64 = 256;
 pub(crate) const MAX_BLOCK_PAGES: u64 = 4096;
+
+/// The pages of the next block: twice the last, within the share above,
+/// and at least `wanted` (what a batch asked for), never more than
+/// [`MAX_BLOCK_PAGES`].
+pub(crate) fn next_block_pages(last: u64, pages: u64, wanted: u64) -> u64 {
+    if last == 0 {
+        return FIRST_BLOCK_PAGES.max(wanted).min(MAX_BLOCK_PAGES);
+    }
+    let share = NEW_BLOCK_PAGES.max(pages / 8);
+    last.saturating_mul(2)
+        .min(share)
+        .max(wanted)
+        .clamp(FIRST_BLOCK_PAGES, MAX_BLOCK_PAGES)
+}
 /// The change budget's bounds and default.
 /// The write-ahead ring of a new file's keyed storage when the format
 /// declares none. The ring is a fixed part of the file; the writer ends a
@@ -333,4 +350,23 @@ impl Roots {
 
 pub(crate) const fn corrupt(what: &'static str) -> Error {
     Error::InvalidCanonicalEncoding(what)
+}
+
+#[cfg(test)]
+mod block_growth {
+    use super::*;
+
+    #[test]
+    fn blocks_double_within_a_share_of_the_file_and_grow_for_a_batch() {
+        assert_eq!(next_block_pages(0, 0, 0), FIRST_BLOCK_PAGES);
+        assert_eq!(next_block_pages(16, 16, 0), 32);
+        // A small file carries at most 1 MiB of pages it does not use.
+        assert_eq!(next_block_pages(256, 600, 0), NEW_BLOCK_PAGES);
+        // A large one an eighth of what it holds, up to the largest block.
+        assert_eq!(next_block_pages(256, 8 * 1000, 0), 512);
+        assert_eq!(next_block_pages(4096, 1 << 30, 0), MAX_BLOCK_PAGES);
+        // A batch asks for what it needs, still within the largest block.
+        assert_eq!(next_block_pages(16, 16, 3000), 3000);
+        assert_eq!(next_block_pages(0, 0, 1 << 20), MAX_BLOCK_PAGES);
+    }
 }

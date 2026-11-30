@@ -177,6 +177,16 @@ impl VarlitWriter {
         self.file.put_keyed(block)
     }
 
+    /// See [`VarlitFile::put_keyed_many`].
+    pub fn put_keyed_many<T: VarlitKeyedBlock>(&mut self, blocks: &[T]) -> Result<()> {
+        self.file.put_keyed_many(blocks)
+    }
+
+    /// See [`VarlitFile::remove_keyed_many`].
+    pub fn remove_keyed_many<T: VarlitKeyedBlock>(&mut self, keys: &[T::Key]) -> Result<u64> {
+        self.file.remove_keyed_many::<T>(keys)
+    }
+
     /// See [`VarlitFile::remove_keyed`].
     pub fn remove_keyed<T: VarlitKeyedBlock>(&mut self, key: &T::Key) -> Result<bool> {
         self.file.remove_keyed::<T>(key)

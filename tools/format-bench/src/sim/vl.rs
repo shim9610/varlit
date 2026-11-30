@@ -6,12 +6,22 @@
 //! the writer's checkpoints moved past is run again after a follow.
 //! Candidates: ring size; `keyed`: field and particle list in one keyed
 //! record per cell (keyed storage alone, no matrix), so a changed cell is one
-//! tree page.
+//! tree page; `keyed-batch`: the same records handed to `put_keyed_many`
+//! once per step (and per initial publication) instead of one `put_keyed`
+//! per cell.
 //! app-built: nothing
 use super::*;
 use varlit::{MatrixKey, VarlitEmpty, VarlitFile, VarlitReader, varlit_format};
 
-pub const CANDIDATES: &[&str] = &["ring16m", "ring32m", "ring64m", "keyed", "keyed-ring64m"];
+pub const CANDIDATES: &[&str] = &[
+    "ring16m",
+    "ring32m",
+    "ring64m",
+    "keyed",
+    "keyed-ring64m",
+    "keyed-batch",
+    "keyed-batch-ring64m",
+];
 
 varlit_format! {
     pub format SimGrid {
@@ -71,7 +81,7 @@ varlit_format! {
 }
 
 fn rows_spec(cand: &str) -> varlit::FormatSpec {
-    let ring = if cand == "keyed-ring64m" { 64 << 20 } else { 16 << 20 };
+    let ring = if cand.ends_with("ring64m") { 64 << 20 } else { 16 << 20 };
     SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(ring))
 }
 
@@ -100,6 +110,9 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
             f: vl_write(rows_spec(cand)).create(p)?,
             row: Row::empty(),
             loading: true,
+            batch: cand.starts_with("keyed-batch"),
+            rows: Vec::new(),
+            used: 0,
         }));
     }
     let dims = varlit::MatrixDimensions::from_pairs([("cell", cells() as u64), ("one", 1)]);
@@ -183,27 +196,52 @@ pub struct RowsW {
     f: VarlitFile,
     row: Row,
     loading: bool,
+    /// Whether rows wait in `rows[..used]` for one `put_keyed_many` before
+    /// each publication. The rows are kept across steps, so their buffers
+    /// are reused.
+    batch: bool,
+    rows: Vec<Row>,
+    used: usize,
+}
+impl RowsW {
+    fn sync(&mut self) -> Result<()> {
+        if self.used > 0 {
+            self.f.put_keyed_many(&self.rows[..self.used])?;
+            self.used = 0;
+        }
+        self.f.sync()?;
+        Ok(())
+    }
 }
 impl SimWriter for RowsW {
     fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
-        self.row.cell = u64::from(id);
-        self.row.field = *field;
-        self.row.data.clear();
-        self.row.data.extend_from_slice(particles);
-        self.f.put_keyed(&self.row)?;
+        let row = if self.batch {
+            if self.used == self.rows.len() {
+                self.rows.push(Row::empty());
+            }
+            self.used += 1;
+            &mut self.rows[self.used - 1]
+        } else {
+            &mut self.row
+        };
+        row.cell = u64::from(id);
+        row.field = *field;
+        row.data.clear();
+        row.data.extend_from_slice(particles);
+        if !self.batch {
+            self.f.put_keyed(&self.row)?;
+        }
         if self.loading && (id + 1) % LOAD_PUBLISH == 0 {
-            self.f.sync()?;
+            self.sync()?;
         }
         Ok(())
     }
     fn loaded(&mut self) -> Result<()> {
         self.loading = false;
-        self.f.sync()?;
-        Ok(())
+        self.sync()
     }
     fn publish(&mut self) -> Result<()> {
-        self.f.sync()?;
-        Ok(())
+        self.sync()
     }
 }
 

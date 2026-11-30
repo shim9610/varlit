@@ -524,9 +524,10 @@ impl RingStore {
         self.stats.overflow_appended = self.space.appended;
         self.stats.overflow_reused = self.space.reused;
     }
-    /// Writes `len` bytes of zeros for new keyed heap pages, starting on a
-    /// [`PAGE_ALIGN`] boundary of the file: into free overflow space when a
-    /// region has room, else as a new record. Either way nothing published
+    /// Gives `len` bytes reading as zeros for new keyed heap pages, starting
+    /// on a [`PAGE_ALIGN`] boundary of the file: free overflow space when a
+    /// region has room, zeroed now, else a new record left as a hole, which
+    /// takes disk space only as its pages are written. Either way nothing published
     /// points at it yet, so it is fresh until the next publication.
     pub(crate) fn place_record(
         &mut self,
@@ -558,9 +559,7 @@ impl RingStore {
                 // Room for the pages from the first boundary in the payload,
                 // wherever the record's header puts it.
                 let room = len + (PAGE_ALIGN - 1);
-                let payload = store.append_zeroed(kind, &[], room)?;
-                self.space.requires = self.space.requires.max(payload + room);
-                self.appended = true;
+                let (payload, _) = self.append_hole_record(store, kind, room)?;
                 payload.next_multiple_of(PAGE_ALIGN)
             }
         };

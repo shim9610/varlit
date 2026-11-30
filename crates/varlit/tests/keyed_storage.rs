@@ -245,10 +245,20 @@ fn the_declaration_generates_put_get_and_remove() -> varlit::Result<()> {
     assert!(writer.get_profile(&"ada".to_string(), &mut out)?);
     assert_eq!(out.bio, "second, longer than the first");
     assert!(writer.remove_profile(&"ada".to_string())?);
-    writer.put_profile(&Profile {
-        user: "bob".into(),
-        bio: "b".into(),
-    })?;
+    writer.put_profile_many(&[
+        Profile {
+            user: "bob".into(),
+            bio: "b".into(),
+        },
+        Profile {
+            user: "cy".into(),
+            bio: "c".into(),
+        },
+    ])?;
+    assert_eq!(
+        writer.remove_profile_many(&["cy".to_string(), "dee".to_string()])?,
+        1
+    );
     writer.sync()?;
     drop(writer);
     let reader = Profiles::open_reader(&path)?;
@@ -559,4 +569,79 @@ fn copying_rewrites_refuse_a_keyed_storage_format() -> varlit::Result<()> {
         file.sync()?;
     }
     all_accounts_intact(spec, &path)
+}
+
+#[test]
+fn a_batch_stores_what_the_same_puts_one_by_one_store() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let one = dir.path().join("one.varlit");
+    let many = dir.path().join("many.varlit");
+    let mut state = 7u64;
+    let rounds: Vec<Vec<Account>> = (0..6)
+        .map(|round| {
+            (0..400)
+                .map(|_| {
+                    let id = random(&mut state) % 600;
+                    // Values from a few bytes to several overflow pages.
+                    let len = (random(&mut state) % 9000) as usize;
+                    account(id, len, round * 1000 + id)
+                })
+                .collect()
+        })
+        .collect();
+    let removals: Vec<u64> = (0..600).step_by(7).collect();
+    let mut by_one = VarlitFile::create(spec(), &one)?;
+    let mut by_many = VarlitFile::create(spec(), &many)?;
+    let mut removed_one = 0;
+    for (n, round) in rounds.iter().enumerate() {
+        for value in round {
+            by_one.put_keyed(value)?;
+        }
+        by_many.put_keyed_many(round)?;
+        if n == 3 {
+            for id in &removals {
+                removed_one += u64::from(by_one.remove_keyed::<Account>(id)?);
+            }
+            assert_eq!(
+                by_many.remove_keyed_many::<Account>(&removals)?,
+                removed_one
+            );
+        }
+        by_one.sync()?;
+        by_many.sync()?;
+    }
+    drop(by_one);
+    drop(by_many);
+    let by_one = VarlitFile::open_readonly(spec(), &one)?;
+    let by_many = VarlitFile::open_readonly(spec(), &many)?;
+    for id in 0..600 {
+        assert_eq!(
+            get_account(&by_many, id),
+            get_account(&by_one, id),
+            "key {id}"
+        );
+    }
+    // A key given twice in one batch keeps its later value.
+    let mut file = VarlitFile::open(spec(), &many)?;
+    file.put_keyed_many(&[account(1, 10, 1), account(1, 20, 2)])?;
+    assert_eq!(get_account(&file, 1), Some(account(1, 20, 2)));
+    Ok(())
+}
+
+#[test]
+fn a_batch_with_a_block_over_the_limits_stores_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("limited.varlit");
+    let spec =
+        spec().with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
+    let mut file = VarlitFile::create(spec, &path)?;
+    file.put_keyed(&account(1, 10, 1))?;
+    let batch = [account(1, 30, 2), account(2, 30, 2), account(3, 3 << 20, 3)];
+    assert!(matches!(
+        file.put_keyed_many(&batch),
+        Err(varlit::Error::LimitExceeded { .. })
+    ));
+    assert_eq!(get_account(&file, 1), Some(account(1, 10, 1)));
+    assert_eq!(get_account(&file, 2), None);
+    Ok(())
 }

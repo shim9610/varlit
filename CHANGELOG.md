@@ -44,6 +44,13 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   at open, sized by the declared `max_record_payload_len`.
 - Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
   storage reports it too.
+- Added: keyed batches: `put_keyed_many` and `remove_keyed_many` on
+  `VarlitFile` and `VarlitWriter`, and the generated `put_<block>_many` and
+  `remove_<block>_many`. A batch checks every item before changing
+  anything, and sizes the next heap block for itself.
+- Changed: keyed heap blocks are appended as holes and grow to the larger of
+  1 MiB and an eighth of the file's pages (16 MiB at most), so a growing
+  file appends a block, and pays its barrier, less often.
 - Added: `close()` on `VarlitFile`, `VarlitWriter` and `VarlitStreamWriter`
   syncs and releases the writer, reporting every failure. A debug build warns
   on stderr when a writer is dropped with records appended since its last

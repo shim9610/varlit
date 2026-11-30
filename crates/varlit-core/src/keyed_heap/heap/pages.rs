@@ -186,11 +186,8 @@ impl KeyedHeap {
     /// A page carved from the last block, or from a new one.
     pub(super) fn carve(&mut self, store: &mut dyn TileStore, ring: &mut RingStore) -> Result<u64> {
         if self.state.block_used == self.state.block_pages {
-            let pages = if self.state.block_pages == 0 {
-                FIRST_BLOCK_PAGES
-            } else {
-                (self.state.block_pages * 2).min(NEW_BLOCK_PAGES)
-            };
+            let pages = next_block_pages(self.state.block_pages, self.state.pages, self.wanted);
+            self.wanted = 0;
             let at = ring.place_record(store, RecordKind::Heap, pages * PAGE_BYTES)?;
             self.state.block_at = at;
             self.state.block_pages = pages;

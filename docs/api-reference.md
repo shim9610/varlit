@@ -1148,11 +1148,20 @@ if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
 ```
 
 - **Generated methods.** For each keyed block of such a format the writer has
-  `put_<block>`, `remove_<block>`, `get_<block>` and `range_<block>`, the
-  reader `get_<block>` and `range_<block>`. No `push_`, `delete_` or
-  `replace_` methods are generated for those blocks. The untyped equivalents
-  are `VarlitFile::put_keyed`, `remove_keyed`, `get_keyed` and `range_keyed`
-  (also on `VarlitWriter` and `VarlitReader`).
+  `put_<block>`, `put_<block>_many`, `remove_<block>`,
+  `remove_<block>_many`, `get_<block>` and `range_<block>`, the reader
+  `get_<block>` and `range_<block>`. No `push_`, `delete_` or `replace_`
+  methods are generated for those blocks. The untyped equivalents are
+  `VarlitFile::put_keyed`, `put_keyed_many`, `remove_keyed`,
+  `remove_keyed_many`, `get_keyed` and `range_keyed` (also on
+  `VarlitWriter` and `VarlitReader`).
+- **Batches.** `put_keyed_many(&[T])` and `remove_keyed_many(&[T::Key])`
+  encode and check every item against the format's limits before changing
+  anything, so an item that cannot be stored leaves the file as it was; a
+  key given twice keeps its later value. The batch's size sets the next
+  heap block, so a large batch takes one block instead of several. The
+  batch is applied in the order given, through the handle's buffers; it
+  allocates nothing.
 - **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
   into a buffer the handle reserved at open, then decodes into `out`; it
   allocates nothing. The buffer is sized by the declared
@@ -1184,8 +1193,10 @@ if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
   and a leaf under a quarter full merges with a neighbour when both fit one
 page; freed pages are reused once no reader can still show them. Beyond the
   records a file holds the tree's free space, the ring
-  (`KeyedStorage::ring_bytes`, 2 MiB by default) and at most 1 MiB of pages
-  not yet used; none of these grows with the number of updates. After
+  (`KeyedStorage::ring_bytes`, 2 MiB by default) and pages not yet used:
+  at most the larger of 1 MiB and an eighth of its pages, or what the last
+  batch asked for, up to 16 MiB. These are appended as holes and take disk
+  space only once written; none of these grows with the number of updates. After
   deletes, freed pages wait for new keys; the file does not shrink.
 - **Change budget.** `KeyedStorage::with_change_budget(bytes)` (1 MiB to
   1 TiB, 64 MiB by default) bounds what one round of changes allocates. Past
