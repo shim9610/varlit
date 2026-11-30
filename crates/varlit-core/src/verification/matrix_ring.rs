@@ -163,6 +163,12 @@ fn a_placed_frame_never_overwrites_a_kept_frame() {
             assert!(tail != cursor);
             None
         }
+        FramePlan::Grow => {
+            // Only from the last segment of a ring that does not wrap, with
+            // frames kept: a segment after it is free.
+            assert!(tail < cursor);
+            None
+        }
         FramePlan::TooLarge => {
             assert_eq!(tail, cursor);
             assert!(len >= area);
