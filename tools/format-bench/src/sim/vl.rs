@@ -21,6 +21,8 @@ pub const CANDIDATES: &[&str] = &[
     "keyed-ring64m",
     "keyed-batch",
     "keyed-batch-ring64m",
+    "keyed-grow0",
+    "keyed-grow25",
 ];
 
 varlit_format! {
@@ -91,11 +93,22 @@ varlit_format! {
 fn rows_spec(cand: &str) -> varlit::FormatSpec {
     // `...-ring<N>m` picks an N MiB ring; 16 MiB otherwise.
     let ring = cand
-        .rsplit_once("-ring")
-        .and_then(|(_, n)| n.strip_suffix('m'))
+        .split('-')
+        .find_map(|part| part.strip_prefix("ring"))
+        .and_then(|n| n.strip_suffix('m'))
         .and_then(|n| n.parse::<u64>().ok())
         .map_or(16 << 20, |mib| mib << 20);
-    SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(ring))
+    // `...-grow<N>...` lets the ring grow to N percent of the file.
+    let spec =
+        SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(ring));
+    match cand
+        .split('-')
+        .find_map(|part| part.strip_prefix("grow"))
+        .and_then(|n| n.parse::<u8>().ok())
+    {
+        Some(percent) => spec.with_ring_growth_percent(percent),
+        None => spec,
+    }
 }
 
 const LOAD_PUBLISH: u32 = 1 << 16;

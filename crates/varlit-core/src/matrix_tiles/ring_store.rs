@@ -437,8 +437,11 @@ pub(crate) struct RingStore {
     /// durable yet.
     settling: Option<Settling>,
     pub(crate) stats: WriterStats,
-    /// The most segments the ring may grow to (1: it never grows).
-    max_segments: usize,
+    /// The share of the file, in percent, the ring may grow to.
+    growth_percent: u64,
+    /// A fixed most of segments instead (tests).
+    #[cfg(test)]
+    fixed_max: Option<usize>,
 }
 
 /// A checkpoint that finishes on later barriers instead of its own two: its
@@ -550,7 +553,9 @@ impl RingStore {
             space: Space::new(),
             settling: None,
             stats: WriterStats::default(),
-            max_segments: DEFAULT_MAX_SEGMENTS,
+            growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
+            #[cfg(test)]
+            fixed_max: None,
         })
     }
 
@@ -694,17 +699,35 @@ impl RingStore {
         })
     }
 
-    /// Lets the ring grow to `max_segments` segments (at most
-    /// [`wal::MAX_SEGMENTS`]) instead of checkpointing when it is full.
+    /// Lets the ring grow to a fixed `max_segments` segments (at most
+    /// [`wal::MAX_SEGMENTS`]) instead of a share of the file.
     #[cfg(test)]
     pub(crate) fn set_max_segments(&mut self, max_segments: usize) {
-        self.max_segments = max_segments.clamp(1, wal::MAX_SEGMENTS);
+        self.fixed_max = Some(max_segments.clamp(1, wal::MAX_SEGMENTS));
+    }
+
+    /// Lets the ring grow to `percent` of what the file holds.
+    pub(crate) fn set_growth_percent(&mut self, percent: u8) {
+        self.growth_percent = u64::from(percent.min(100));
+    }
+
+    /// The most segments the ring may have now: as many as fit the share of
+    /// the file it may grow to (the file as of the last publication), at
+    /// least its first record. A file that shrinks lowers it; segments past
+    /// it stay and are reused, but the ring takes no more.
+    fn max_segments(&self) -> usize {
+        #[cfg(test)]
+        if let Some(fixed) = self.fixed_max {
+            return fixed;
+        }
+        let share = self.fresh_floor / 100 * self.growth_percent;
+        crate::width::bounded(share / self.ring.seg_area(), wal::MAX_SEGMENTS).max(1)
     }
 
     /// The ring bytes the published generations may take before a lazy
     /// checkpoint puts them in place: half of what the ring may grow to.
     pub(crate) fn checkpoint_after(&self) -> u64 {
-        self.ring.seg_area() * self.max_segments as u64 / 2
+        self.ring.seg_area() * self.max_segments() as u64 / 2
     }
 
     /// Whether the ring may take another segment: below its most, and the
@@ -712,7 +735,7 @@ impl RingStore {
     /// for the ranges another segment holds.
     fn may_grow(&self) -> bool {
         let overlay = &self.layers.overlay;
-        self.ring.count < self.max_segments && overlay.len() < overlay.capacity() / 4 * 3
+        self.ring.count < self.max_segments() && overlay.len() < overlay.capacity() / 4 * 3
     }
 
     /// Appends a segment after the last one. It is made durable before the
@@ -750,9 +773,6 @@ impl RingStore {
         Ok(())
     }
 }
-
-/// The most segments a ring grows to unless its owner says otherwise.
-pub(crate) const DEFAULT_MAX_SEGMENTS: usize = 8;
 
 /// Where the first header goes in a new ring payload: the slot for sequence 1.
 const HEADER_SLOT_FOR_SEQ1: usize = crate::width::small(wal::HEADER_SLOT);

@@ -1588,6 +1588,12 @@ pub struct FormatSpec {
     /// the default (16 MiB). A reader may fall behind by as many
     /// publications as fit in it before its snapshot expires.
     pub matrix_ring_bytes: Option<u64>,
+    /// How large the write-ahead ring may grow, as a percent of the file:
+    /// past its first record it takes segments up to this share of what the
+    /// file holds, and puts publications in place once they fill half of
+    /// it. `None` for the default ([`FormatSpec::DEFAULT_RING_GROWTH_PERCENT`]).
+    /// Not stored in the file: a writer applies its own.
+    pub ring_growth_percent: Option<u8>,
     /// Bounded keyed storage: keyed blocks are stored once per key in a
     /// record heap inside the file and updated in place, so the file follows
     /// its live data (see `docs/design/bounded-keyed-storage.md`). `None`:

@@ -69,7 +69,7 @@ impl VarlitFile {
         let ring = keyed.ring_bytes.unwrap_or(DEFAULT_RING_BYTES);
         let tuning = self.keyed_tuning();
         let mut store = FileTiles::new(self);
-        let (heap, ring) = KeyedHeap::create(
+        let (heap, mut ring) = KeyedHeap::create(
             &mut store,
             ring,
             keyed.free_space_permille,
@@ -81,6 +81,7 @@ impl VarlitFile {
                 "keyed storage metadata is not the first record",
             ));
         }
+        ring.set_growth_percent(self.spec.ring_growth_percent());
         let _ = self.keyed.set(KeyedEngine::Writer(Box::new(KeyedWriter {
             heap,
             ring: Some(ring),
@@ -258,7 +259,8 @@ impl VarlitFile {
     fn open_keyed_writer(&mut self, meta: u64) -> Result<KeyedWriter> {
         let tuning = self.keyed_tuning();
         if !self.keyed_shares_ring() {
-            let (heap, ring) = KeyedHeap::open(&mut FileTiles::new(self), meta, tuning)?;
+            let (heap, mut ring) = KeyedHeap::open(&mut FileTiles::new(self), meta, tuning)?;
+            ring.set_growth_percent(self.spec.ring_growth_percent());
             return Ok(KeyedWriter {
                 heap,
                 ring: Some(ring),

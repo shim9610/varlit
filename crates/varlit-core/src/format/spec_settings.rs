@@ -54,6 +54,7 @@ impl FormatSpec {
             growing_matrix: None,
             chunk_compression: None,
             matrix_ring_bytes: None,
+            ring_growth_percent: None,
             keyed_storage: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
@@ -252,6 +253,27 @@ impl FormatSpec {
     pub const fn with_matrix_ring_bytes(mut self, bytes: u64) -> Self {
         self.matrix_ring_bytes = Some(bytes);
         self
+    }
+
+    /// How large a write-ahead ring may grow by default: this percent of
+    /// what the file holds.
+    pub const DEFAULT_RING_GROWTH_PERCENT: u8 = 12;
+
+    /// Lets the write-ahead ring grow to `percent` of what the file holds
+    /// (0 to 100; 0 keeps it at its first record). A larger share puts
+    /// publications in place in fewer, larger batches, at the cost of the
+    /// disk the ring takes.
+    pub const fn with_ring_growth_percent(mut self, percent: u8) -> Self {
+        self.ring_growth_percent = Some(if percent > 100 { 100 } else { percent });
+        self
+    }
+
+    /// The share of the file the write-ahead ring may grow to, in percent.
+    pub const fn ring_growth_percent(&self) -> u8 {
+        match self.ring_growth_percent {
+            Some(percent) => percent,
+            None => Self::DEFAULT_RING_GROWTH_PERCENT,
+        }
     }
 
     /// The ring size new matrix files get, when declared.
