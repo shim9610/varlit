@@ -700,12 +700,13 @@ ring, the matrix's, and both engines publish through it as one generation.
 - A page's first 16 bytes are its link while it is free (`next free page
   u64 | the generation that freed it u64`); the tree and overflow pages
   leave them zero.
-- A free page is taken again once the ring's `mark` reaches the generation
-  that freed it. The writer raises `mark` to its last publication without
-  putting anything in place when freed pages have waited past the
-  free-space ratio of the record bytes (at least 1 MiB, at most half the
-  change budget), and at the end of every round; readers older than it
-  expire.
+- A free page may be taken again at once. Until a checkpoint passes the
+  generation that freed it, its new bytes go through the ring; a
+  checkpoint raises `mark` before it writes anything in place, so no
+  reader older than that sees them. Once the checkpoint has passed it, the
+  bytes past its link may be written straight to the file. The writer also
+  raises `mark` to its last publication at the end of every round; readers
+  older than it expire.
 - An overflow page: link (16) | `magic b"VKOV"` | bytes used `u16` | zero
   `u16` | next overflow page `u64` | up to 4064 bytes.
 

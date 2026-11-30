@@ -525,9 +525,10 @@ flowchart TD
 - **Reading.** `get_user(&key, &mut out)` reads only the pages on
   the path; `range_user(..)` walks leaves in key order. A reader keeps up to
   512 pages of its generation in memory. The writer raises the ring's mark
-  at the end of every round so it can reuse freed pages; a reader whose
+  at the end of every round and at each checkpoint; a reader whose
   snapshot is older gets `SnapshotExpired` and calls `follow()`.
-- **Space.** Freed pages are reused once no reader can still see them. The file
+- **Space.** Freed pages are reused by the next change, through the ring
+  until a checkpoint, so no reader still sees their new bytes. The file
   is never shrunk; rebuild it to reclaim space.
 - **With a matrix.** In a format that also declares matrix blocks, keyed
   storage publishes through the matrix's ring and only `sync` publishes:

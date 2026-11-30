@@ -306,8 +306,10 @@ table, inside varlit blocks.
   (16 pages, then twice the last, up to the larger of 1 MiB and an eighth
   of the pages there are; a batch may ask for up to 16 MiB). Blocks are
   appended as holes, so pages not used yet take no disk space. Freed pages go on a free
-  list and are taken again once the ring's mark reaches the generation that
-  freed them.
+  list and are taken again by the next change that needs one: through the
+  ring until a checkpoint passes the generation that freed them, which
+  expires older readers before it writes anything in place, and straight
+  to the file after.
 - **The first branch is the block type.** The metadata holds one root per
   keyed block type (up to 64), so a key is stored without its type: a
   lookup goes to its type's tree, whose keys are the declared key fields

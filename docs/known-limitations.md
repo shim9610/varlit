@@ -86,10 +86,10 @@ flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
   in half, and a leaf under a quarter full merges with a neighbour when both
   fit one page, so a leaf may hold as little as a quarter of a page; values
   over 1 KiB fill overflow pages but the last.
-- **Readers expire more often.** To reuse freed pages without putting the
-  ring in place, the writer raises the ring's mark to its last publication
-  once freed pages wait past the ratio, and at the end of every round: a
-  reader older than that gets `SnapshotExpired` and must `follow`.
+- **Readers expire at rounds and checkpoints.** The writer raises the
+  ring's mark to its last publication at the end of every round and at each
+  checkpoint: a reader older than that gets `SnapshotExpired` and must
+  `follow`.
 - **Deletes leave pages in the file.** Freed pages wait in a free list that
   new keys take from before the file grows; the file itself does not
   shrink. To reclaim it, copy the keys into a new file with `range_*` and

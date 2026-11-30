@@ -628,6 +628,56 @@ fn a_reader_never_sees_pages_taken_again() {
     );
 }
 
+/// A page freed by one publication is taken again by the next, before
+/// any checkpoint: its new bytes go through the ring, so a reader holding
+/// an older generation still reads that generation's values, without
+/// expiring, and the storage does not grow with the rewrites.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn freed_pages_are_taken_again_at_once_under_an_older_reader() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    for key in 0..8u64 {
+        heap.put(&mut store, 1, &key.to_le_bytes(), &value(9000, key))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
+    let pages = heap.heap.state().pages;
+    for round in 1..4u64 {
+        for key in 0..8u64 {
+            heap.put(
+                &mut store,
+                1,
+                &key.to_le_bytes(),
+                &value(9000, key + 1000 * round),
+            )
+            .unwrap();
+        }
+        heap.publish(&mut store).unwrap();
+        assert_eq!(heap.ring.stats.checkpoints, 0, "round {round}");
+        for key in 0..8u64 {
+            assert_eq!(
+                read(&mut reader, &store, &key.to_le_bytes()).unwrap(),
+                Some(value(9000, key)),
+                "round {round}, key {key}"
+            );
+        }
+    }
+    assert!(heap.heap.stats.pages_reused > 0, "{:?}", heap.heap.stats);
+    // Each rewrite frees what the one before took: two generations' pages.
+    assert!(
+        heap.heap.state().pages <= 2 * pages + 4,
+        "{pages} -> {}",
+        heap.heap.state().pages
+    );
+    reader.follow(&store).unwrap();
+    assert_eq!(
+        read(&mut reader, &store, &3u64.to_le_bytes()).unwrap(),
+        Some(value(9000, 3 + 3000))
+    );
+}
+
 /// Random puts, deletes, publications and reopens: the storage is
 /// consistent and every key reads back.
 #[test]

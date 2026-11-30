@@ -165,15 +165,12 @@ impl KeyedHeap {
         self.read(store, ring, head, &mut link)?;
         let next = u64::from_le_bytes(link[..8].try_into().expect("eight"));
         let freed_by = u64::from_le_bytes(link[8..].try_into().expect("eight"));
-        if freed_by > ring.mark() {
-            // Waiting for the mark: raise it when the free pages are worth
-            // more than the patience and their generation is published.
-            if freed_by <= ring.published() && self.state.free * PAGE_BYTES > self.patience() {
-                self.raise(store, ring)?;
-            } else {
-                return Ok(None);
-            }
-        }
+        // No wait for the mark: until a checkpoint puts it in place, the
+        // page's new bytes are in the ring, which no older snapshot reads,
+        // and a checkpoint raises the mark, expiring older readers, before
+        // it writes anything in place. A crash shows the last publication,
+        // whose free list still holds the page. Only bytes written straight
+        // to the file wait, for the checkpoint (`alloc_page_placed`).
         self.state.free_head = next;
         if next == NO_PAGE {
             self.state.free_tail = NO_PAGE;
@@ -235,7 +232,6 @@ impl KeyedHeap {
         }
         self.state.free_tail = page;
         self.state.free += 1;
-        self.freed_open += 1;
         Ok(())
     }
 

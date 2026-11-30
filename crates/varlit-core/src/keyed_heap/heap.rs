@@ -106,10 +106,6 @@ pub(crate) struct KeyedHeap {
     /// Bytes the open round wrote, against the change budget: what it wrote
     /// back, not what each change might touch.
     round_bytes: u64,
-    /// Pages freed by the open generation, and by published generations the
-    /// mark has not reached: not to be taken yet.
-    freed_open: u64,
-    freed_waiting: u64,
     /// Pages a batch asked the next block to hold at least (see
     /// [`Self::reserve_pages`]); zero when none.
     wanted: u64,
@@ -239,8 +235,6 @@ impl KeyedHeap {
             nodes: Nodes::new()?,
             tuning,
             round_bytes: 0,
-            freed_open: 0,
-            freed_waiting: 0,
             wanted: 0,
             stats: HeapStats::default(),
         })
@@ -355,7 +349,6 @@ impl KeyedHeap {
     ) -> Result<()> {
         self.round_bytes = 0;
         self.nodes.take_written();
-        self.freed_waiting += core::mem::take(&mut self.freed_open);
         // Once publications fill half the ring, put all of them in place in
         // one pass, before a frame finds no room and checkpoints a few of
         // them: one read of the ring per half ring, and a page changed by
@@ -376,17 +369,7 @@ impl KeyedHeap {
             ring.raise_mark(store)?;
             self.stats.marks += 1;
         }
-        self.freed_waiting = 0;
         Ok(())
-    }
-
-    /// Bytes of freed pages that may wait for the mark: the free-space
-    /// ratio of the record bytes, at least 1 MiB, at most half the change
-    /// budget.
-    fn patience(&self) -> u64 {
-        (self.state.record_bytes / 1000 * u64::from(self.fixed.ratio_permille))
-            .max(1 << 20)
-            .min(self.fixed.budget / 2)
     }
 
     /// Publishes the open round and raises the mark to it.
@@ -409,8 +392,7 @@ impl KeyedHeap {
 
     /// Ends the round when it has written the budget's worth (tree pages
     /// written back, overflow pages, free-list links) or filled the ring but
-    /// the reserve, and raises the mark when freed pages have waited past
-    /// the patience. On a shared ring no round ends here: a publication
+    /// the reserve. On a shared ring no round ends here: a publication
     /// would publish the other engine's open changes too, so changes are
     /// published by `sync` alone and a large one streams past the ring.
     fn after_change(&mut self, store: &mut dyn TileStore, ring: &mut RingStore) -> Result<()> {
@@ -420,9 +402,6 @@ impl KeyedHeap {
                 || ring.ring_room() < Self::ring_reserve(ring))
         {
             return self.end_round(store, ring);
-        }
-        if self.freed_waiting * PAGE_BYTES > self.patience() {
-            self.raise(store, ring)?;
         }
         Ok(())
     }

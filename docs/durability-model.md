@@ -529,9 +529,12 @@ once and to readers once it is published:
   replays the same bytes from the ring. The ring space it frees is reused
   only once that header is durable; a frame that needs the space sooner
   finishes the checkpoint at once (one or two barriers).
-- To reuse freed pages, the writer raises the ring's mark at the end of every
-  round and when freed pages have waited past the free-space ratio. A reader
-  whose snapshot is older than the mark gets `SnapshotExpired` and must
+- A freed page is taken again by the next change that needs one. Its new
+  bytes go through the ring until a checkpoint, which raises the ring's mark
+  before it writes anything in place; only bytes written straight to the
+  file wait for the checkpoint to pass the generation that freed the page.
+  The writer also raises the mark at the end of every round. A reader whose
+  snapshot is older than the mark gets `SnapshotExpired` and must
   `follow()`.
 
 A crash before a publication's commit frame leaves readers and the next open

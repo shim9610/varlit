@@ -153,10 +153,11 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
     }
     let stats = file.keyed_storage_stats()?;
     let len = std::fs::metadata(&path)?.len();
-    // One more heap region (a 1 MiB record) may still be taken while the
-    // holes and free regions settle; nothing past that.
+    // One more heap block (a 1 MiB record, with the room that aligns its
+    // pages and its framing) may still be taken while the tree settles;
+    // nothing past that.
     assert!(
-        len <= settled + (1 << 20) + 4096,
+        len <= settled + (1 << 20) + 8192,
         "the file grew from {settled} to {len} bytes between rounds 20 and {rounds}: {stats:?}"
     );
     // Forty more rounds of about `live` bytes each wrote 40 times the live

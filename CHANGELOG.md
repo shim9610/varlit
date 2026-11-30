@@ -44,6 +44,11 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   at open, sized by the declared `max_record_payload_len`.
 - Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
   storage reports it too.
+- Changed: a freed keyed page is taken again by the next change instead of
+  waiting for the ring's mark; its bytes go through the ring until a
+  checkpoint. A file rewriting its records grows less, and the writer no
+  longer expires readers to reuse pages. The free-space ratio no longer
+  delays reuse.
 - Added: keyed batches: `put_keyed_many` and `remove_keyed_many` on
   `VarlitFile` and `VarlitWriter`, and the generated `put_<block>_many` and
   `remove_<block>_many`. A batch checks every item before changing
