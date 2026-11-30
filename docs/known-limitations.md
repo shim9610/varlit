@@ -100,11 +100,12 @@ flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
   only the append log, so they refuse a keyed-storage format rather than
   lose or corrupt its keyed pages. An equal-size `replace_fixed` of an
   ordinary block still works.
-- **Two barriers per publication with updates.** New values written straight
-  to the file are made durable before the commit frame, so a `sync` that
-  wrote any costs two barriers instead of one. Keyed checkpoints ride on the
-  next publications' barriers, but one whose ring space is needed sooner
-  adds one or two.
+- **Two barriers for a publication that grows the file.** Values written
+  straight into space the file already held are checked by CRC, so most
+  publications pay one barrier; one that appended a record (a new block of
+  pages, a new tile region), wrote more than 256 such ranges, or restaged one
+  of them pays two. Keyed checkpoints ride on the next publications'
+  barriers, but one whose ring space is needed sooner adds one or two.
 - **Records larger than the change budget** are written in one round for
   now; the streamed replacement and the `Refuse` policy are not implemented
   yet ([design](design/bounded-keyed-storage.md#bounds-at-the-extremes)).

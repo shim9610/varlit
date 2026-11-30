@@ -39,6 +39,12 @@ pub(crate) const FRAME_WRAP: u32 = 2;
 /// The frame names the root of the generation's on-disk index instead of
 /// holding entries; its body is an [`IndexRoot`].
 pub(crate) const FRAME_INDEX: u32 = 4;
+/// A frame of checks: for bytes its generation wrote straight to the file
+/// instead of through the ring, where they are and their CRC32. Each entry
+/// is `target u64 | len u32 | crc u32`, with no bytes after it.
+pub(crate) const FRAME_CHECKS: u32 = 8;
+/// One check entry.
+pub(crate) const CHECK_ENTRY: u64 = 16;
 /// An index frame: header, descriptor, four bytes of padding, CRC.
 pub(crate) const INDEX_FRAME_LEN: u64 = FRAME_HEADER + INDEX_DESCRIPTOR + 8;
 /// Root page (u64), height (u32), zero (u32), range count (u64).
@@ -334,6 +340,9 @@ pub(crate) enum ScanEvent {
     Index(u64, IndexRoot),
     /// Generation `.0` committed; its last frame ends at ring offset `.1`.
     Committed(u64, u64),
+    /// Generation `.0` wrote `.2` bytes straight to the file at `.1`, whose
+    /// CRC32 is `.3`.
+    Check(u64, u64, u32, u32),
 }
 
 /// One entry of a scanned frame: where its bytes go and where they are.
@@ -352,6 +361,8 @@ pub(crate) struct ScanEnd {
     pub published: u64,
     /// Ring offset just past its commit frame.
     pub head: u64,
+    /// Ring offset of its first frame.
+    pub start: u64,
 }
 
 /// Reads `[pos, end)` front to back through a caller's buffer, hashing every
@@ -484,7 +495,9 @@ fn check_frame<S: TileSource + ?Sized>(
     // A frame pointing past the end of the file depends on records that are
     // not there: a recovery cut them off (a primary is cut back to its last
     // acknowledged sync), so the frame never counted.
-    if requires > available || flags & !(FRAME_COMMIT | FRAME_WRAP | FRAME_INDEX) != 0 {
+    if requires > available
+        || flags & !(FRAME_COMMIT | FRAME_WRAP | FRAME_INDEX | FRAME_CHECKS) != 0
+    {
         return Ok(None);
     }
     let Some(next) = ring.after_frame(at, len) else {
@@ -513,6 +526,28 @@ fn check_frame<S: TileSource + ?Sized>(
             return Ok(None);
         };
         index = Some(root);
+    } else if flags & FRAME_CHECKS != 0 {
+        if flags != FRAME_CHECKS {
+            return Ok(None);
+        }
+        for _ in 0..count {
+            let mut entry = [0u8; crate::width::small(CHECK_ENTRY)];
+            if !stream.take(&*source, &mut entry) {
+                return Ok(None);
+            }
+            let target = u64::from_le_bytes(entry[..8].try_into().expect("eight"));
+            let len = u32::from_le_bytes(entry[8..12].try_into().expect("four"));
+            let crc = u32::from_le_bytes(entry[12..16].try_into().expect("four"));
+            if target
+                .checked_add(u64::from(len))
+                .is_none_or(|end| end > available)
+            {
+                return Ok(None);
+            }
+            if let Some(report) = report.as_deref_mut() {
+                report(source, ScanEvent::Check(generation, target, len, crc))?;
+            }
+        }
     } else {
         for _ in 0..count {
             let mut entry = [0u8; crate::width::small(ENTRY_HEADER)];
@@ -593,6 +628,7 @@ pub(crate) fn scan<S: TileSource + ?Sized>(
     let mut at = from;
     let mut published = first_gen.saturating_sub(1);
     let mut head = from;
+    let mut start = from;
     let mut current: Option<u64> = None;
     // Where the generation being read started, and how far the scan had
     // walked then.
@@ -635,6 +671,7 @@ pub(crate) fn scan<S: TileSource + ?Sized>(
                     }
                     visit(source, ScanEvent::Committed(generation, at))?;
                     published = generation;
+                    start = gen_start;
                     head = at;
                     current = None;
                 } else {
@@ -646,7 +683,11 @@ pub(crate) fn scan<S: TileSource + ?Sized>(
             break;
         }
     }
-    Ok(ScanEnd { published, head })
+    Ok(ScanEnd {
+        published,
+        head,
+        start,
+    })
 }
 
 /// Reads the frames of `generation` from `start` up to `end` again,
@@ -822,6 +863,11 @@ pub(crate) fn copy_committed<S: TileSource + ?Sized>(
             return Err(bad());
         }
         let next = ring.after_frame(at, len).ok_or_else(bad)?;
+        // Checks name bytes already in place.
+        if flags & FRAME_CHECKS != 0 {
+            at = next;
+            continue;
+        }
         let start = ring.at(at);
         let mut stream = Stream::new(start + FRAME_HEADER, start + len - 4, scratch);
         for _ in 0..count {

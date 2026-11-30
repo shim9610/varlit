@@ -1,4 +1,5 @@
 use super::geometry::{BlockGeom, Geometry, Region};
+use super::store::TileSource;
 use super::store::memory::MemStore;
 use super::{TileReader, TileWriter};
 use crate::{Error, MatrixKey};
@@ -943,6 +944,96 @@ fn keyed_pages_are_placed_on_page_boundaries() {
         placed.push((at, pages * align));
     }
     assert!(w.engine.stats.carved > 0, "no pages were carved");
+}
+
+/// Bytes a publication writes straight into space the file held are checked
+/// instead of paid for with a barrier before the commit frame: one barrier
+/// per publication. A crash that keeps the commit frame but not those bytes
+/// loses the publication, which never returned; one that keeps them keeps
+/// it, even when its header did not reach the disk.
+#[test]
+fn direct_writes_into_held_space_are_checked_not_ordered() {
+    let align = super::ring_store::PAGE_ALIGN;
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    // Space the file holds once published: a page appended and published.
+    let page = w
+        .engine
+        .place_record(&mut store.clone(), super::RecordKind::Heap, align)
+        .unwrap();
+    w.engine.stage(&mut store.clone(), 4096, &[1; 8]).unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    let published = w.engine.published();
+    let barriers = w.engine.stats.barriers;
+    // The next publication writes the page straight to the file.
+    assert!(
+        w.engine
+            .write_unreferenced(&mut store.clone(), page + 16, &[0xAB; 4080])
+            .unwrap()
+    );
+    w.engine.stage(&mut store.clone(), 4096, &[2; 8]).unwrap();
+    // Its one barrier fails: the crash leaves any of the writes since.
+    store.fail_sync_in(1);
+    assert!(w.engine.publish(&mut store.clone()).is_err());
+    assert_eq!(
+        w.engine.stats.barriers, barriers,
+        "a barrier before the commit"
+    );
+    assert_eq!(w.engine.stats.checked_publications, 1);
+    let ring = (w.engine.ring.base, w.engine.ring.len);
+    let pending = store.writes_since_sync();
+    let mut both = false;
+    for skip in 0..pending {
+        let crashed = store.crashed_keeping(&|i| i != skip);
+        let reopened = super::ring_store::RingStore::open(&mut crashed.clone(), ring, 0).unwrap();
+        let mut bytes = [0u8; 4080];
+        crashed.read_at(page + 16, &mut bytes).unwrap();
+        if reopened.published() == published + 1 {
+            assert_eq!(
+                bytes, [0xAB; 4080],
+                "crash {skip}: the publication shows torn bytes"
+            );
+            both = true;
+        } else {
+            assert_eq!(reopened.published(), published, "crash {skip}");
+        }
+    }
+    assert!(both, "no crash kept the publication");
+    // A range staged over checked bytes in the same generation gives the
+    // checks up: a checkpoint would copy it over them.
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [8; 16],
+    )
+    .unwrap();
+    let page = w
+        .engine
+        .place_record(&mut store.clone(), super::RecordKind::Heap, align)
+        .unwrap();
+    w.engine.stage(&mut store.clone(), 4096, &[1; 8]).unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    let barriers = w.engine.stats.barriers;
+    w.engine
+        .write_unreferenced(&mut store.clone(), page + 16, &[0xCD; 4080])
+        .unwrap();
+    w.engine
+        .stage(&mut store.clone(), page + 16, &[0; 16])
+        .unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    assert_eq!(
+        w.engine.stats.barriers,
+        barriers + 2,
+        "the overlap paid the barrier"
+    );
 }
 
 #[test]

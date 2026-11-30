@@ -434,7 +434,7 @@ circularly.
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VWFR"` |
-  | 4..8 | flags `u32`: `1` commit, `2` wrap, `4` index |
+  | 4..8 | flags `u32`: `1` commit, `2` wrap, `4` index, `8` checks |
   | 8..16 | generation `u64` |
   | 16..20 | frame length `u32`, CRC32 included |
   | 20..24 | entry count `u32` |
@@ -445,7 +445,12 @@ circularly.
   entry count of 0 and holds, instead of entries, the root of the
   generation's on-disk index (see Publication Indexes): root page offset
   `u64`, height `u32` (at most 16), four zero bytes, range count `u64`, then
-  four zero bytes before the frame CRC32. A wrap marker is a 40-byte frame with the wrap
+  four zero bytes before the frame CRC32. A checks frame (flag `8`, alone)
+  holds `count` 16-byte entries, `target u64 | len u32 | crc32 u32`, and no
+  bytes after them: bytes its generation wrote straight to the file, in space
+  the file held at the last publication, instead of through the ring. It
+  comes before the generation's commit frame, and a checkpoint copies nothing
+  from it. A wrap marker is a 40-byte frame with the wrap
   flag and no entries; it sends the scan to ring offset 0. With fewer than 40
   bytes left before the end of the ring, the scan wraps without a marker.
 - A publication is one generation: one or more frames carrying the same
@@ -468,7 +473,12 @@ circularly.
   magic, unknown flags, a `requires` past the file's current length, a length
   under 36, not a multiple of 8 or past the end of the ring, a generation
   other than the expected next one, a CRC32 mismatch, entries that overrun the
-  frame, or an index frame whose length, count or descriptor is wrong.
+  frame, a check whose range lies past the file's length, or an index frame
+  whose length, count or descriptor is wrong. A writer's recovery then reads
+  back the checks of the newest generation the ring header does not name as
+  published: if any range no longer matches its CRC32, that generation never
+  completed (its barrier did not return) and the recovery shows the one
+  before it.
   Entries of a generation count only once its commit frame is read; frames of
   a generation that never committed are ignored
   (`unpublished_and_torn_publications_never_reach_a_reopen`). A scan streams

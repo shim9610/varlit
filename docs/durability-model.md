@@ -511,8 +511,16 @@ once and to readers once it is published:
   (`KeyedStorage::with_change_budget`, default 64 MiB) or the ring — publishes
   everything staged up to and including it before `sync`. A large load is
   therefore several publications, each atomic.
-- A publication whose new values were written straight to the file makes them
-  durable before its commit frame, so it costs two barriers instead of one.
+- A publication pays one barrier. Values it writes straight into space the
+  file already held (overflow pages, pages carved from free space) are named
+  with their CRC32s in a frame of checks before its commit frame instead of
+  being made durable first; a recovery that finds the newest publication
+  unconfirmed by the ring header reads them back and drops the publication if
+  any did not arrive. Such a publication never returned from its barrier, so
+  nothing acknowledged is lost. A publication that appended a record (a new
+  block of pages), wrote more than 256 such ranges, or staged a range over
+  one of them in the same generation still makes them durable before its
+  commit frame: two barriers.
   Once publications fill half the ring, the writer puts them all in place in
   one pass. That checkpoint has no barriers of its own: its pages become
   durable with the next publication's barrier, the header that moves the

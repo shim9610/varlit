@@ -29,9 +29,16 @@ use crate::{Error, Result};
 /// few writes as fit.
 pub(crate) const COALESCE_BYTES: usize = 64 * 1024;
 
+/// Direct writes one publication records as checks; past them it pays the
+/// barrier before its commit frame instead.
+const MAX_CHECKS: usize = 256;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WriterStats {
     pub barriers: u64,
+    /// Publications whose direct writes a frame of checks covered instead of
+    /// a barrier before the commit frame.
+    pub checked_publications: u64,
     pub checkpoints: u64,
     pub frames: u64,
     pub in_place_writes: u64,
@@ -405,9 +412,16 @@ pub(crate) struct RingStore {
     /// Whether the open generation staged anything through the ring or an
     /// index.
     spilled: bool,
-    /// Records appended, or written directly, since the last barrier: they
-    /// must be durable before a frame that points at them.
+    /// Records appended, or bytes written directly with no check, since the
+    /// last barrier: they must be durable before a frame that points at
+    /// them, so the publication pays a barrier before its commit frame.
     appended: bool,
+    /// Bytes the open generation wrote straight into space the file already
+    /// held, each `(target, len, crc32)`: a frame of checks before the commit
+    /// frame records them, and a recovery that finds the publication
+    /// unconfirmed reads them back, so they need no barrier of their own.
+    checks: [(u64, u32, u32); MAX_CHECKS],
+    checked: usize,
     /// The file's logical length at the last publication: records appended
     /// since lie at or past it. Nothing published points at them, so no
     /// reader can reach them, and bytes staged into them are written in place
@@ -522,6 +536,8 @@ impl RingStore {
             building: None,
             spilled: false,
             appended: false,
+            checks: [(0, 0, 0); MAX_CHECKS],
+            checked: 0,
             fresh_floor: store.len()?,
             open_ring_bytes: 0,
             space: Space::new(),
@@ -585,11 +601,18 @@ impl RingStore {
                 .flush(store)?;
         }
         // Everything a commit frame points at, appended records, overflow
-        // data and index pages alike, is durable before it is written.
+        // data and index pages alike, is durable before it is written, or
+        // checked: bytes written straight into space the file held are named
+        // with their CRCs in a frame before the commit frame, and a recovery
+        // that finds this publication unconfirmed verifies them.
+        if !self.appended && self.checked > 0 && !self.write_checks(store)? {
+            self.appended = true;
+        }
         if self.appended {
             self.barrier(store)?;
             self.appended = false;
         }
+        self.checked = 0;
         if let Some(building) = self.building.take() {
             let frame = wal::index_frame(
                 FRAME_COMMIT,

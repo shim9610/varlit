@@ -265,7 +265,7 @@ impl RingStore {
                                 Io::Read(_) => Err(Error::InvalidMatrixLayout),
                             },
                         ),
-                        ScanEvent::Committed(..) => Ok(()),
+                        ScanEvent::Committed(..) | ScanEvent::Check(..) => Ok(()),
                     },
                 )?;
             }
@@ -288,14 +288,44 @@ impl RingStore {
     /// are simply overwritten by the next one.
     fn recover(&mut self, store: &mut dyn TileStore) -> Result<()> {
         let header = self.header;
+        let mut end = self.adopt_published(store, u64::MAX)?;
+        // The newest publication the header does not confirm may have been
+        // cut short by the crash: bytes it wrote straight to the file are
+        // checked against the CRCs its frames recorded, and a publication
+        // whose bytes did not all arrive never happened.
+        if end.published > header.published.max(header.checkpointed)
+            && !self.checks_hold(store, end.start, end.published)?
+        {
+            end = self.adopt_published(store, end.published - 1)?;
+        }
+        // The frames are the authority on what was published; a header
+        // written after them may not have reached the disk.
+        let mut found = header;
+        found.published = end.published.max(header.checkpointed);
+        found.head = if end.published > header.checkpointed {
+            end.head
+        } else {
+            header.tail
+        };
+        self.cursor = found.head;
+        if found != header {
+            self.write_header(store, found)?;
+        }
+        Ok(())
+    }
+
+    /// Scans the ring from the header's tail into this writer's overlay,
+    /// up to generation `max_gen`.
+    fn adopt_published(&mut self, store: &mut dyn TileStore, max_gen: u64) -> Result<wal::ScanEnd> {
+        let header = self.header;
         self.layers.clear();
         let layers = &mut self.layers;
-        let end = wal::scan(
+        wal::scan(
             store,
             self.ring,
             header.tail,
             header.checkpointed + 1,
-            u64::MAX,
+            max_gen,
             &mut self.scratch,
             &mut |_, event| match event {
                 ScanEvent::Entry(generation, entry) => {
@@ -315,23 +345,44 @@ impl RingStore {
                     }
                 }
                 ScanEvent::Index(generation, root) => layers.push_index(generation, root),
-                ScanEvent::Committed(..) => Ok(()),
+                ScanEvent::Committed(..) | ScanEvent::Check(..) => Ok(()),
+            },
+        )
+    }
+
+    /// Whether every check of `generation`, whose frames start at ring
+    /// offset `start`, matches the bytes in the file now.
+    fn checks_hold(&mut self, store: &mut dyn TileStore, start: u64, generation: u64) -> Result<bool> {
+        let mut hold = true;
+        wal::scan(
+            store,
+            self.ring,
+            start,
+            generation,
+            generation,
+            &mut self.scratch,
+            &mut |source, event| {
+                if let ScanEvent::Check(_, target, len, crc) = event
+                    && hold
+                {
+                    let mut hasher = crc32fast::Hasher::new();
+                    let mut buf = [0u8; 4096];
+                    let mut done = 0u64;
+                    while done < u64::from(len) {
+                        let n = crate::width::bounded(u64::from(len) - done, buf.len());
+                        if source.read_at(target + done, &mut buf[..n]).is_err() {
+                            hold = false;
+                            return Ok(());
+                        }
+                        hasher.update(&buf[..n]);
+                        done += n as u64;
+                    }
+                    hold = hasher.finalize() == crc;
+                }
+                Ok(())
             },
         )?;
-        // The frames are the authority on what was published; a header
-        // written after them may not have reached the disk.
-        let mut found = header;
-        found.published = end.published.max(header.checkpointed);
-        found.head = if end.published > header.checkpointed {
-            end.head
-        } else {
-            header.tail
-        };
-        self.cursor = found.head;
-        if found != header {
-            self.write_header(store, found)?;
-        }
-        Ok(())
+        Ok(hold)
     }
 
     /// Finds the overflow regions a reopened matrix already has, walking the

@@ -139,6 +139,8 @@ impl KeyedHeap {
         use_: Use,
     ) -> Result<(u64, bool)> {
         let (page, in_place) = match self.take_free(store, ring)? {
+            // A checkpoint durably past the generation that freed it also
+            // confirmed that generation: a recovery never checks its writes.
             Some((page, freed_by)) => (page, freed_by <= ring.checkpointed()),
             None => (self.carve(store, ring)?, true),
         };

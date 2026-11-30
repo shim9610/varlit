@@ -22,10 +22,15 @@ impl RingStore {
     fn stage_src(&mut self, store: &mut dyn TileStore, target: u64, src: Src<'_>) -> Result<()> {
         if self.is_fresh(target, src.len()) {
             self.write_src(store, target, src, false)?;
-            self.appended = true;
+            let Src::Bytes(bytes) = src;
+            self.written_direct(target, src.len(), crc32fast::hash(bytes));
             return Ok(());
         }
         self.spilled = true;
+        // A range staged over bytes this generation wrote and checked would
+        // be copied over them by a checkpoint before this publication is
+        // confirmed: its check would then fail a recovery that needs it.
+        self.uncheck(target, src.len());
         if self.building.is_none() && !self.stage_in_ring(store, target, src)? {
             self.start_index(store)?;
         }
@@ -136,7 +141,102 @@ impl RingStore {
             return Ok(false);
         }
         store.write_at(target, bytes)?;
-        self.appended = true;
+        self.written_direct(target, len, crc32fast::hash(bytes));
+        Ok(true)
+    }
+
+    /// Notes `len` bytes whose CRC32 is `crc`, written straight to the file
+    /// at `target` by the open generation. In space the file held at the
+    /// last publication they become a check, which spares the publication
+    /// its barrier before the commit frame; a record appended since, or more
+    /// checks than fit, or a write over part of an earlier one, needs that
+    /// barrier. A second write of the same range replaces its check.
+    fn written_direct(&mut self, target: u64, len: u64, crc: u32) {
+        if self.appended {
+            return;
+        }
+        let Ok(len) = u32::try_from(len) else {
+            self.appended = true;
+            return;
+        };
+        if target.saturating_add(u64::from(len)) > self.fresh_floor {
+            self.appended = true;
+            return;
+        }
+        let end = target + u64::from(len);
+        for check in &mut self.checks[..self.checked] {
+            if check.0 == target && check.1 == len {
+                check.2 = crc;
+                return;
+            }
+            if check.0 < end && target < check.0 + u64::from(check.1) {
+                self.appended = true;
+                return;
+            }
+        }
+        if self.checked == MAX_CHECKS {
+            self.appended = true;
+            return;
+        }
+        self.checks[self.checked] = (target, len, crc);
+        self.checked += 1;
+    }
+
+    /// Gives up the open generation's checks (it pays the barrier instead)
+    /// when `[target, target + len)` overlaps one.
+    fn uncheck(&mut self, target: u64, len: u64) {
+        if self.appended || self.checked == 0 {
+            return;
+        }
+        let end = target.saturating_add(len);
+        if self.checks[..self.checked]
+            .iter()
+            .any(|check| check.0 < end && target < check.0 + u64::from(check.1))
+        {
+            self.appended = true;
+        }
+    }
+
+    /// Writes the open generation's checks as a frame before its commit
+    /// frame. `false`, writing nothing, when they do not fit a frame: the
+    /// publication pays the barrier instead.
+    pub(super) fn write_checks(&mut self, store: &mut dyn TileStore) -> Result<bool> {
+        let count = self.checked as u64;
+        let len = (FRAME_HEADER + wal::CHECK_ENTRY * count + 4).next_multiple_of(8);
+        if len > self.frame_limit() || crate::width::index(len)? > self.copy.len() {
+            return Ok(false);
+        }
+        self.close_frame(store, false)?;
+        self.write_held(store)?;
+        let at = self.place(store, len)?;
+        let header = frame_header(
+            wal::FRAME_CHECKS,
+            self.header.published + 1,
+            len,
+            u32::try_from(count).map_err(|_| Error::InvalidMatrixLayout)?,
+            self.space.requires,
+        );
+        let bytes = &mut self.copy[..crate::width::index(len)?];
+        bytes.fill(0);
+        bytes[..header.len()].copy_from_slice(&header);
+        let mut pos = header.len();
+        for &(target, n, crc) in &self.checks[..self.checked] {
+            bytes[pos..pos + 8].copy_from_slice(&target.to_le_bytes());
+            bytes[pos + 8..pos + 12].copy_from_slice(&n.to_le_bytes());
+            bytes[pos + 12..pos + 16].copy_from_slice(&crc.to_le_bytes());
+            pos += crate::width::small(wal::CHECK_ENTRY);
+        }
+        let body = bytes.len() - 4;
+        let crc = crc32fast::hash(&bytes[..body]);
+        bytes[body..].copy_from_slice(&crc.to_le_bytes());
+        store.write_at(self.ring.at(at), bytes)?;
+        self.stats.frames += 1;
+        self.stats.checked_publications += 1;
+        self.open_ring_bytes += len;
+        self.cursor = at + len;
+        if self.cursor == self.ring.area() {
+            self.cursor = 0;
+        }
         Ok(true)
     }
 
@@ -444,6 +544,14 @@ impl RingStore {
                     done += n as u64;
                 }
                 self.stats.carved += 1;
+                let mut crc = crc32fast::Hasher::new();
+                let mut done = 0u64;
+                while done < len {
+                    let n = crate::width::bounded(len - done, ZEROS.len());
+                    crc.update(&ZEROS[..n]);
+                    done += n as u64;
+                }
+                self.written_direct(at, len, crc.finalize());
                 at
             }
             None => {
@@ -452,10 +560,10 @@ impl RingStore {
                 let room = len + (PAGE_ALIGN - 1);
                 let payload = store.append_zeroed(kind, &[], room)?;
                 self.space.requires = self.space.requires.max(payload + room);
+                self.appended = true;
                 payload.next_multiple_of(PAGE_ALIGN)
             }
         };
-        self.appended = true;
         Ok(at)
     }
     /// Writes `bytes` at `target` in place now, outside the ring: for bytes
@@ -575,6 +683,7 @@ impl RingStore {
         self.held = 0;
         self.building = None;
         self.spilled = false;
+        self.checked = 0;
         self.cursor = self.header.head;
         self.open_ring_bytes = 0;
         self.space.filling = None;

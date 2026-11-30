@@ -429,7 +429,7 @@ impl RingReader {
                 }
             }
             ScanEvent::Index(generation, root) => layers.push_index(generation, root),
-            ScanEvent::Committed(..) => Ok(()),
+            ScanEvent::Committed(..) | ScanEvent::Check(..) => Ok(()),
         }
     }
 

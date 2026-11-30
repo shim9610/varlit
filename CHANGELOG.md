@@ -74,6 +74,15 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   crash, and a reader reads both at one generation. In such a format no put or
   remove ends a round on its own; a `sync` larger than the ring streams past
   it. Formats that declare only one of them are unchanged.
+- Changed: a publication pays one barrier when what it wrote straight to the
+  file went into space the file already held (keyed overflow pages, pages
+  carved from free space). A frame of checks before the commit frame names
+  those bytes with their CRC32s, and a recovery that finds the newest
+  publication unconfirmed reads them back and drops it if any did not
+  arrive; before, every such publication made them durable first, a second
+  barrier. The ring gains a frame kind (flag 8): an earlier build stops its
+  scan at the first such frame and shows the publication before it.
+  Publications that append a record still pay two barriers.
 - Fixed: a keyed-storage file whose create stopped after the file header (the
   create failed, or the process died) opened, and failed only at the first
   keyed call. Every open now refuses it at once: the keyed metadata must
