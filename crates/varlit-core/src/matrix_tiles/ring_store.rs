@@ -621,9 +621,13 @@ impl RingStore {
     fn place(&mut self, store: &mut dyn TileStore, len: u64) -> Result<u64> {
         for _ in 0..5 {
             let plan = self.ring.plan_frame(self.kept_tail(), self.cursor, len);
-            if self.settling.is_some() && plan != FramePlan::AtCursor {
-                // The space a settling checkpoint frees is reusable once it
-                // settles.
+            // Room at the cursor and at the start is counted from the tail a
+            // crash may still show. More room, or a ring restarted from its
+            // start, needs the space a settling checkpoint frees: it settles
+            // first.
+            if self.settling.is_some()
+                && matches!(plan, FramePlan::Checkpoint | FramePlan::Restart)
+            {
                 self.settle(store)?;
                 continue;
             }
