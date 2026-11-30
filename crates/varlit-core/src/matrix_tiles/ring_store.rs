@@ -49,6 +49,8 @@ pub(crate) struct WriterStats {
     pub carved: u64,
     /// Publications that streamed past the ring into an index.
     pub indexed: u64,
+    /// Segments the ring grew by.
+    pub segments: u64,
 }
 
 /// The header at the start of every overflow region's payload.
@@ -435,6 +437,8 @@ pub(crate) struct RingStore {
     /// durable yet.
     settling: Option<Settling>,
     pub(crate) stats: WriterStats,
+    /// The most segments the ring may grow to (1: it never grows).
+    max_segments: usize,
 }
 
 /// A checkpoint that finishes on later barriers instead of its own two: its
@@ -488,10 +492,7 @@ impl RingStore {
         slots[HEADER_SLOT_FOR_SEQ1..HEADER_SLOT_FOR_SEQ1 + crate::width::small(wal::HEADER_SLOT)]
             .copy_from_slice(&header.encode());
         let base = store.append_zeroed(RecordKind::Ring, &slots, ring_len)?;
-        let ring = Ring {
-            base,
-            len: ring_len,
-        };
+        let ring = Ring::single(base, ring_len);
         Self::with_parts(store, head_at, ring, header)
     }
     /// Opens the engine over the ring at `ring` (payload offset, length).
@@ -502,6 +503,12 @@ impl RingStore {
     pub(crate) fn open(store: &mut dyn TileStore, ring: (u64, u64), head_at: u64) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, store)?;
         let header = ring.read_header(store)?;
+        // The header names offsets only in segments the table held before
+        // it was written: anything else is a damaged file, and writing there
+        // would land outside the ring.
+        if !header.fits(ring.area()) {
+            return Err(Error::InvalidMatrixLayout);
+        }
         let mut engine = Self::with_parts(store, head_at, ring, header)?;
         engine.recover(store)?;
         engine.adopt_overflow(store)?;
@@ -543,6 +550,7 @@ impl RingStore {
             space: Space::new(),
             settling: None,
             stats: WriterStats::default(),
+            max_segments: DEFAULT_MAX_SEGMENTS,
         })
     }
 
@@ -665,7 +673,7 @@ impl RingStore {
                 FramePlan::AtCursor => return Ok(self.cursor),
                 FramePlan::AtStart => {
                     self.wrap(store)?;
-                    return Ok(0);
+                    return Ok(self.cursor);
                 }
                 FramePlan::Restart => {
                     let mut header = self.header;
@@ -674,7 +682,8 @@ impl RingStore {
                     self.write_header(store, header)?;
                     self.cursor = 0;
                 }
-                FramePlan::Checkpoint => self.checkpoint(store, len)?,
+                FramePlan::Grow if self.may_grow() => self.grow(store)?,
+                FramePlan::Grow | FramePlan::Checkpoint => self.checkpoint(store, len)?,
                 FramePlan::TooLarge => break,
             }
         }
@@ -685,8 +694,49 @@ impl RingStore {
         })
     }
 
+    /// Lets the ring grow to `max_segments` segments (at most
+    /// [`wal::MAX_SEGMENTS`]) instead of checkpointing when it is full.
+    #[cfg(test)]
+    pub(crate) fn set_max_segments(&mut self, max_segments: usize) {
+        self.max_segments = max_segments.clamp(1, wal::MAX_SEGMENTS);
+    }
+
+    /// The ring bytes the published generations may take before a lazy
+    /// checkpoint puts them in place: half of what the ring may grow to.
+    pub(crate) fn checkpoint_after(&self) -> u64 {
+        self.ring.seg_area() * self.max_segments as u64 / 2
+    }
+
+    /// Whether the ring may take another segment: below its most, and the
+    /// overlay (sized by the first segment, as every reader's is) has room
+    /// for the ranges another segment holds.
+    fn may_grow(&self) -> bool {
+        let overlay = &self.layers.overlay;
+        self.ring.count < self.max_segments && overlay.len() < overlay.capacity() / 4 * 3
+    }
+
+    /// Appends a segment after the last one. It is made durable before the
+    /// table names it, so an entry that checks out always names a segment
+    /// the file holds; the entry itself becomes durable with the barrier
+    /// before the commit frame of the first publication that writes in the
+    /// segment (an appended record calls for one).
+    fn grow(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        let area = self.ring.seg_area();
+        let room = wal::SEGMENT_STAMP + area + (PAGE_ALIGN - 1);
+        let (payload, _) = self.append_hole_record(store, RecordKind::Ring, room)?;
+        let at = (payload + wal::SEGMENT_STAMP).next_multiple_of(PAGE_ALIGN);
+        let index = self.ring.count;
+        store.write_at(at - wal::SEGMENT_STAMP, &self.ring.segment_stamp(index))?;
+        store.sync()?;
+        store.write_at(self.ring.table_slot(index), &Ring::table_entry(index, at))?;
+        self.ring.segs[index] = at;
+        self.ring.count += 1;
+        self.stats.segments += 1;
+        Ok(())
+    }
+
     fn wrap(&mut self, store: &mut dyn TileStore) -> Result<()> {
-        let remaining = self.ring.area() - self.cursor;
+        let remaining = self.ring.seg_end(self.cursor) - self.cursor;
         if remaining >= FRAME_MIN {
             let generation = self.header.published + 1;
             let mut marker = [0u8; crate::width::small(FRAME_MIN)];
@@ -696,10 +746,13 @@ impl RingStore {
             marker[crate::width::small(FRAME_MIN) - 4..].copy_from_slice(&crc.to_le_bytes());
             store.write_at(self.ring.at(self.cursor), &marker)?;
         }
-        self.cursor = 0;
+        self.cursor = self.ring.next_start(self.cursor);
         Ok(())
     }
 }
+
+/// The most segments a ring grows to unless its owner says otherwise.
+pub(crate) const DEFAULT_MAX_SEGMENTS: usize = 8;
 
 /// Where the first header goes in a new ring payload: the slot for sequence 1.
 const HEADER_SLOT_FOR_SEQ1: usize = crate::width::small(wal::HEADER_SLOT);

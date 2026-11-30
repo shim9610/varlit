@@ -356,12 +356,12 @@ impl KeyedHeap {
     ) -> Result<()> {
         self.round_bytes = 0;
         self.nodes.take_written();
-        // Once publications fill half the ring, put all of them in place in
-        // one pass, before a frame finds no room and checkpoints a few of
-        // them: one read of the ring per half ring, and a page changed by
-        // several publications copied once. The checkpoint settles on the
+        // Once publications fill half of what the ring may grow to, put all
+        // of them in place in one pass, before a frame finds no room and
+        // checkpoints a few of them: one read of the ring per half ring, and
+        // a page changed by several publications copied once. The checkpoint settles on the
         // next publications' barriers instead of two of its own.
-        if ring.published_ring_bytes() * 2 >= ring.ring_area() {
+        if ring.published_ring_bytes() >= ring.checkpoint_after() {
             ring.checkpoint_lazily(store, 0)?;
             self.stats.checkpoints += 1;
             self.raise(store, ring)?;

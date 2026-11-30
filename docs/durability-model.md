@@ -521,8 +521,10 @@ once and to readers once it is published:
   block of pages), wrote more than 256 such ranges, or staged a range over
   one of them in the same generation still makes them durable before its
   commit frame: two barriers.
-  Once publications fill half the ring, the writer puts them all in place in
-  one pass. That checkpoint has no barriers of its own: its pages become
+  The ring grows by segments (8 at most by default) before it checkpoints,
+  and once publications fill half of what it may grow to, the writer puts
+  them all in place in one pass: a few large checkpoints instead of many
+  small ones. That checkpoint has no barriers of its own: its pages become
   durable with the next publication's barrier, the header that moves the
   ring's tail is written after it and becomes durable with the barrier after
   that, and until then a crash still shows the header from before, which

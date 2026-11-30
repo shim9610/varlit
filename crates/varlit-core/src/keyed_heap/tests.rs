@@ -516,9 +516,12 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
     const GENERATIONS: u64 = 24;
     // `fail` crashes inside that generation's publication, at its first
     // barrier, and ends the history there.
-    let history = |fail: Option<u64>| {
+    // A ring of one segment checkpoints and settles; one that may grow to
+    // four takes segments first, and crashes land while it grows too.
+    let history = |fail: Option<u64>, segments: usize| {
         let mut store = MemStore::new();
         let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
+        heap.ring.set_max_segments(segments);
         let meta = heap.meta;
         let (mut model, mut last, mut seed) = (Model::new(), Model::new(), 7u64);
         for generation in 0..GENERATIONS {
@@ -541,15 +544,21 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
             }
             last = model.clone();
         }
-        assert!(
-            heap.ring.stats.checkpoints >= 4,
-            "too few checkpoints to settle: {:?}",
-            heap.ring.stats
-        );
+        if segments == 1 {
+            assert!(
+                heap.ring.stats.checkpoints >= 4,
+                "too few checkpoints to settle: {:?}",
+                heap.ring.stats
+            );
+        } else {
+            assert!(heap.ring.stats.segments > 0, "{:?}", heap.ring.stats);
+        }
     };
-    history(None);
-    for generation in 0..GENERATIONS {
-        history(Some(generation));
+    for segments in [1, 4] {
+        history(None, segments);
+        for generation in 0..GENERATIONS {
+            history(Some(generation), segments);
+        }
     }
 }
 

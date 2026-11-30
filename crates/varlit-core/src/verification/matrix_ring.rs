@@ -14,7 +14,7 @@ fn any_ring() -> Ring {
     // is an offset in a file.
     kani::assume((MIN_RING..=MAX_RING_BYTES).contains(&len));
     kani::assume(base.checked_add(len).is_some());
-    Ring { base, len }
+    Ring::single(base, len)
 }
 
 /// A stored header is believed exactly when its generations are ordered as

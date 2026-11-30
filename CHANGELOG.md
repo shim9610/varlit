@@ -44,6 +44,12 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   at open, sized by the declared `max_record_payload_len`.
 - Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
   storage reports it too.
+- Changed: the write-ahead ring grows by segments (records appended as
+  holes, 8 segments at most by default) instead of checkpointing whenever
+  its first record is full, and checkpoints once publications fill half of
+  what it may grow to. Checkpoints are fewer and larger; a reader's memory
+  stays sized by the first record. Ring header version 2; a version 1 ring
+  reads as one segment.
 - Fixed: a matrix or keyed reader that read while the writer streamed a
   publication larger than the ring past it, and then followed, kept the
   index of every such publication even after it was in place; after eight

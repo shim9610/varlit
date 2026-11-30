@@ -703,10 +703,10 @@ fn a_damaged_page_is_an_error_unless_the_file_is_trusted() -> varlit::Result<()>
         }
         file.sync()?;
         // Rewrites of other keys, past every key checked, with the same
-        // short values: no tree shape changes, and they fill the ring until
-        // checkpoints put the checked keys' pages, the root included, in
-        // place.
-        for _ in 0..40 {
+        // short values: no tree shape changes, and they fill the ring (grown
+        // to its most) until checkpoints put the checked keys' pages, the
+        // root included, in place.
+        for _ in 0..400 {
             for id in 10_000..10_200 {
                 file.put_keyed(&account(id, 60, 0))?;
             }

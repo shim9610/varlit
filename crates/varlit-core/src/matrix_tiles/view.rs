@@ -443,6 +443,10 @@ impl RingReader {
         // slow reader (a loaded machine) may need several passes.
         for _ in 0..REBUILD_ATTEMPTS {
             let header = self.ring.read_header(source)?;
+            self.ring.load_segments(source)?;
+            if !header.fits(self.ring.area()) {
+                return Err(Error::InvalidMatrixLayout);
+            }
             self.layers.clear();
             let layers = &mut self.layers;
             let mut src = source;
@@ -478,6 +482,12 @@ impl RingReader {
     /// Adopts the newest published generation. Returns whether it changed.
     pub(crate) fn follow(&mut self, source: &dyn TileSource) -> Result<bool> {
         let header = self.ring.read_header(source)?;
+        // Segments the writer added before writing this header: read after
+        // it, the table names every segment it points into.
+        self.ring.load_segments(source)?;
+        if !header.fits(self.ring.area()) {
+            return Err(Error::InvalidMatrixLayout);
+        }
         if header.published == self.snapshot {
             self.seen = header;
             return Ok(false);

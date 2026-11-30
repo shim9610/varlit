@@ -405,15 +405,33 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 ### Write-Ahead Ring
 
 The ring record's payload holds two 128-byte header slots at offsets 0 and
-128, and frames from offset 4096 to the end of the payload, written
-circularly.
+128, the segment table from offset 256, and frames from offset 4096 to the
+end of the payload. The ring grows by segments: internal records (kind 5,
+like the ring record) appended later, each holding as many frame bytes as
+the first record. Frames are written circularly through the segments.
+
+- Segment table: an entry of 16 bytes for each segment after the first, at
+  `256 + 16 * (index - 1)`: the file offset of the segment's frame area
+  `u64`, the CRC32 of the index `u64` and that offset `u64` `u32`, four zero
+  bytes. Just before each such frame area is the segment's 24-byte stamp:
+  `magic b"VRSG" | index u32 | ring record payload offset u64 | CRC32 of
+  those 16 bytes u32 | four zero bytes`. The segments are the first record
+  and then the longest run of entries that check out, whose frame area lies
+  after the first record and inside the file, and whose stamp is in place.
+  A writer appends a segment, writes its stamp and makes both durable before
+  it writes the entry; the entry becomes durable with the barrier before the
+  commit frame of the first publication that writes in the segment. An entry
+  is never changed.
+- Ring offsets run through the segments in table order: offset `x` is byte
+  `x mod S` of segment `x / S`, `S` being the frame bytes of one segment. A
+  frame never crosses from one segment to the next.
 
 - Ring header:
 
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VRNG"` |
-  | 4..6 | version `u16` = 1 |
+  | 4..6 | version `u16`: 2 (1, written before rings grew, reads the same) |
   | 8..16 | `seq` |
   | 16..24 | `checkpointed`: every generation up to it is in place and durable |
   | 24..32 | `mark`: the file may hold values of generations up to it |
@@ -424,7 +442,11 @@ circularly.
   | 64..72 | `published`: newest committed generation |
   | 72..76 | CRC32 of bytes 0..72 |
 
-  Ring offsets are relative to the start of the frame area. A header with
+  Ring offsets are relative to the start of the frame area. A header is
+  believed when its offsets lie anywhere the ring may grow to (32
+  segments); a writer or reader that has read the segment table refuses one
+  whose `tail` or `head` lies outside the segments the table names
+  (`InvalidMatrixLayout`). A header with
   sequence `seq` is written to slot `seq % 2`. A slot is valid when its magic,
   version and CRC32 match and `reclaimed <= checkpointed <= published`. The
   current header is the valid slot with the higher `seq`; when neither slot is
@@ -452,8 +474,9 @@ circularly.
   the file held at the last publication, instead of through the ring. It
   comes before the generation's commit frame, and a checkpoint copies nothing
   from it. A wrap marker is a 40-byte frame with the wrap
-  flag and no entries; it sends the scan to ring offset 0. With fewer than 40
-  bytes left before the end of the ring, the scan wraps without a marker.
+  flag and no entries; it sends the scan to the start of the next segment,
+  or to ring offset 0 after the last. With fewer than 40 bytes left before
+  the end of a segment, the scan goes on there without a marker.
 - A publication is one generation: one or more frames carrying the same
   generation number, the last with the commit flag. The writer keeps each frame
   at most a quarter of the ring. Once a publication's frames would take more
@@ -501,9 +524,14 @@ circularly.
   area. Every range staged at one place is the same range, so a read inside
   one is served by the newest copy covering it, in the ring or in an index,
   with one read.
-- Checkpoint: when a frame does not fit, the writer puts the oldest committed
-  generations in place until the frame fits and at least half the ring is
-  free. It first writes a header raising `mark` to the last generation being
+- Growth: when a frame fits nowhere, the cursor is in the last segment and
+  the kept frames do not wrap, a writer below its most segments (8 by
+  default) whose overlay is under three quarters full appends a segment
+  instead of checkpointing. A publication may likewise grow the ring before
+  its frames would take more than half of it.
+- Checkpoint: when a frame does not fit and the ring may not grow, the
+  writer puts the oldest committed generations in place until the frame
+  fits and at least half the ring is free. It first writes a header raising `mark` to the last generation being
   applied, then writes the ranges of those generations in place in ring
   order (each generation's ring entries, then its index in key order, so the
   newest bytes of each target land last), syncs, writes
@@ -768,8 +796,8 @@ ring, the matrix's, and both engines publish through it as one generation.
   page buffers: past either, the writer publishes the round and raises the
   mark to it, so a `sync` that changes more is several publications, each
   atomic. The ring is 2 MiB unless the format declares another size.
-- After a publication that leaves half the ring or more taken by
-  publications, the writer puts all of them in place (raising `mark` to the
+- After a publication that leaves publications taking half of what the
+  ring may grow to or more, the writer puts all of them in place (raising `mark` to the
   last), so a frame rarely finds no room and checkpoints only some.
 - A reader keeps up to 512 tree pages (2 MiB, allocated when it opens) of
   its generation in memory and empties them when it follows. A lookup whose

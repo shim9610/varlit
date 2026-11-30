@@ -5,7 +5,15 @@
 //! - two header slots of [`HEADER_SLOT`] bytes at 0 and [`HEADER_SLOT`]; the
 //!   valid one with the higher sequence is current, so a torn header write
 //!   leaves the previous one in force;
+//! - the segment table at [`TABLE_AT`]: where each later segment is;
 //! - frames from [`FRAMES_AT`] to the end of the record, written circularly.
+//!
+//! The ring grows by segments: internal records appended later, each with
+//! as many frame bytes as the first record has. Ring offsets run through
+//! the segments in table order, and a frame never crosses from one segment
+//! to the next; past the last segment the ring wraps to offset 0. A table
+//! entry is written once, after its segment is durable in the file, and
+//! never changed: the segments are the longest prefix of valid entries.
 //!
 //! A frame is a header, `count` entries of `(target, len, bytes)`, and a
 //! CRC32 of all of it. A publication is one or more frames of one generation,
@@ -56,6 +64,25 @@ pub(crate) const MIN_RING: u64 = FRAMES_AT + 64 * 1024;
 /// The largest ring a matrix may have: a format constant, so a ring length
 /// read from a file is bounded without any limit the user declares.
 pub(crate) const MAX_RING_BYTES: u64 = 64 << 20;
+/// Where the segment table starts, after the two header slots.
+pub(crate) const TABLE_AT: u64 = 2 * HEADER_SLOT;
+/// One table entry: the segment's frame area offset `u64`, the CRC32 of the
+/// entry's index and offset `u32`, four zero bytes.
+pub(crate) const TABLE_ENTRY: u64 = 16;
+/// The most segments a ring has, its first record included.
+pub(crate) const MAX_SEGMENTS: usize = 32;
+/// The stamp just before a later segment's frame area: magic `b"VRSG"`,
+/// the segment's index `u32`, the ring record's payload offset `u64`, the
+/// CRC32 of those 16 bytes `u32`, four zero bytes. A table entry counts only
+/// when its segment carries this stamp, so an entry left naming space the
+/// file was later cut back from and reused never passes for a segment.
+pub(crate) const SEGMENT_STAMP: u64 = 24;
+const SEGMENT_MAGIC: &[u8; 4] = b"VRSG";
+const _: () = assert!(TABLE_AT + (MAX_SEGMENTS as u64 - 1) * TABLE_ENTRY <= FRAMES_AT);
+
+/// The header version a writer stores: 2 since rings grow by segments. A
+/// version 1 header is a ring of one segment, read the same way.
+const HEADER_VERSION: u16 = 2;
 
 /// The ring's state. Every generation number is a publication count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,7 +111,7 @@ impl RingHeader {
     pub(crate) fn encode(&self) -> [u8; crate::width::small(HEADER_SLOT)] {
         let mut out = [0u8; crate::width::small(HEADER_SLOT)];
         out[0..4].copy_from_slice(RING_MAGIC);
-        out[4..6].copy_from_slice(&1u16.to_le_bytes());
+        out[4..6].copy_from_slice(&HEADER_VERSION.to_le_bytes());
         let fields = [
             self.seq,
             self.checkpointed,
@@ -105,7 +132,7 @@ impl RingHeader {
 
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         if &bytes[0..4] != RING_MAGIC
-            || u16::from_le_bytes([bytes[4], bytes[5]]) != 1
+            || !(1..=HEADER_VERSION).contains(&u16::from_le_bytes([bytes[4], bytes[5]]))
             || crc32fast::hash(&bytes[..72])
                 != u32::from_le_bytes(bytes[72..76].try_into().expect("four"))
         {
@@ -172,8 +199,12 @@ impl RingHeader {
 pub(crate) struct Ring {
     /// Logical offset of the ring record's payload.
     pub base: u64,
-    /// Payload length.
+    /// Payload length of the first record.
     pub len: u64,
+    /// Segments in use, the first record included (at least 1).
+    pub count: usize,
+    /// Where the frame area of each segment after the first starts.
+    pub segs: [u64; MAX_SEGMENTS],
 }
 
 impl Ring {
@@ -184,15 +215,116 @@ impl Ring {
         if !(MIN_RING..=MAX_RING_BYTES).contains(&len) || end > source.len()? {
             return Err(Error::InvalidMatrixLayout);
         }
-        Ok(Self { base, len })
+        let mut ring = Self::single(base, len);
+        ring.load_segments(source)?;
+        Ok(ring)
     }
 
-    pub(crate) const fn area(&self) -> u64 {
+    /// A ring of its first record only, as created.
+    pub(crate) const fn single(base: u64, len: u64) -> Self {
+        Self {
+            base,
+            len,
+            count: 1,
+            segs: [0; MAX_SEGMENTS],
+        }
+    }
+
+    /// The table entry naming segment `index` at `at`.
+    pub(crate) fn table_entry(index: usize, at: u64) -> [u8; crate::width::small(TABLE_ENTRY)] {
+        let mut out = [0u8; crate::width::small(TABLE_ENTRY)];
+        out[..8].copy_from_slice(&at.to_le_bytes());
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(&(index as u64).to_le_bytes());
+        crc.update(&at.to_le_bytes());
+        out[8..12].copy_from_slice(&crc.finalize().to_le_bytes());
+        out
+    }
+
+    /// The stamp segment `index` of this ring carries.
+    pub(crate) fn segment_stamp(&self, index: usize) -> [u8; crate::width::small(SEGMENT_STAMP)] {
+        let mut out = [0u8; crate::width::small(SEGMENT_STAMP)];
+        out[..4].copy_from_slice(SEGMENT_MAGIC);
+        #[allow(clippy::cast_possible_truncation, reason = "below MAX_SEGMENTS")]
+        let index = index as u32;
+        out[4..8].copy_from_slice(&index.to_le_bytes());
+        out[8..16].copy_from_slice(&self.base.to_le_bytes());
+        let crc = crc32fast::hash(&out[..16]);
+        out[16..20].copy_from_slice(&crc.to_le_bytes());
+        out
+    }
+
+    /// Where the table entry of segment `index` is.
+    pub(crate) const fn table_slot(&self, index: usize) -> u64 {
+        self.base + TABLE_AT + (index as u64 - 1) * TABLE_ENTRY
+    }
+
+    /// Reads the segment table: the segments are the longest prefix of
+    /// entries that check out and whose frame area lies inside the file,
+    /// after the first record.
+    pub(crate) fn load_segments(&mut self, source: &dyn TileSource) -> Result<()> {
+        let mut table = [0u8; crate::width::small((MAX_SEGMENTS as u64 - 1) * TABLE_ENTRY)];
+        source.read_at(self.base + TABLE_AT, &mut table)?;
+        let file_len = source.len()?;
+        let first_end = self.base + self.len;
+        let mut count = 1;
+        for index in 1..MAX_SEGMENTS {
+            let entry = &table[(index - 1) * crate::width::small(TABLE_ENTRY)..]
+                [..crate::width::small(TABLE_ENTRY)];
+            let at = u64::from_le_bytes(entry[..8].try_into().expect("eight"));
+            let fits = at >= first_end + SEGMENT_STAMP
+                && at
+                    .checked_add(self.seg_area())
+                    .is_some_and(|end| end <= file_len);
+            if !fits || entry != Self::table_entry(index, at) {
+                break;
+            }
+            // A segment already checked keeps its place: entries never
+            // change, so only a new one is read for its stamp.
+            if !(index < self.count && self.segs[index] == at) {
+                let mut stamp = [0u8; crate::width::small(SEGMENT_STAMP)];
+                source.read_at(at - SEGMENT_STAMP, &mut stamp)?;
+                if stamp != self.segment_stamp(index) {
+                    break;
+                }
+            }
+            self.segs[index] = at;
+            count = index + 1;
+        }
+        self.count = count;
+        Ok(())
+    }
+
+    /// Frame bytes of one segment.
+    pub(crate) const fn seg_area(&self) -> u64 {
         self.len - FRAMES_AT
+    }
+    /// Frame bytes of all segments in use.
+    pub(crate) const fn area(&self) -> u64 {
+        self.seg_area() * self.count as u64
     }
     /// Logical offset of ring offset `at`.
     pub(crate) const fn at(&self, at: u64) -> u64 {
-        self.base + FRAMES_AT + at
+        // Callers pass offsets inside the segments in use (checked against
+        // `area`), so the segment index is below MAX_SEGMENTS.
+        #[allow(clippy::cast_possible_truncation, reason = "below MAX_SEGMENTS")]
+        let seg = (at / self.seg_area()) as usize;
+        let within = at % self.seg_area();
+        if seg == 0 {
+            self.base + FRAMES_AT + within
+        } else {
+            self.segs[seg] + within
+        }
+    }
+    /// Ring offset where the segment holding `at` ends.
+    pub(crate) const fn seg_end(&self, at: u64) -> u64 {
+        (at / self.seg_area() + 1) * self.seg_area()
+    }
+    /// Where the ring goes on after the segment holding `at`: the next
+    /// segment's start, or 0 after the last.
+    pub(crate) const fn next_start(&self, at: u64) -> u64 {
+        let end = self.seg_end(at);
+        if end >= self.area() { 0 } else { end }
     }
     /// Bytes the frames between `tail` and `head` occupy. `full` tells an
     /// empty ring (tail == head) from a full one, which the writer never
@@ -211,7 +343,11 @@ impl Ring {
         let mut bytes = [0u8; 2 * crate::width::small(HEADER_SLOT)];
         for _ in 0..8 {
             source.read_at(self.base, &mut bytes)?;
-            let area = self.area();
+            // Offsets anywhere the ring may grow to: a reader that has not
+            // read the segment table since the writer grew still believes
+            // the header, and a scan stops at the end of the segments it
+            // knows.
+            let area = self.seg_area() * MAX_SEGMENTS as u64;
             let valid = |slot: &[u8]| RingHeader::decode(slot).filter(|header| header.fits(area));
             let first = valid(&bytes[..crate::width::small(HEADER_SLOT)]);
             let second = valid(&bytes[crate::width::small(HEADER_SLOT)..]);
@@ -230,42 +366,75 @@ impl Ring {
     /// exactly at the end of the area is followed by offset 0.
     pub(crate) const fn after_frame(&self, at: u64, len: u64) -> Option<u64> {
         let area = self.area();
-        if at >= area || len < FRAME_HEADER + 4 || len > area - at || !len.is_multiple_of(8) {
+        if at >= area
+            || len < FRAME_HEADER + 4
+            || len > self.seg_end(at) - at
+            || !len.is_multiple_of(8)
+        {
             return None;
         }
         let next = at + len;
         Some(if next == area { 0 } else { next })
     }
 
-    /// Contiguous room for one frame while the frames from `tail` up to
-    /// `cursor` are kept: at the cursor, and at the start of the ring after
-    /// wrapping. One byte always stays free, so `tail == cursor` only ever
-    /// means an empty ring.
-    pub(crate) const fn room(&self, tail: u64, cursor: u64) -> (u64, u64) {
+    /// Contiguous room for one frame from ring offset `from` while the
+    /// frames from `tail` up to `cursor` are kept: up to the end of `from`'s
+    /// segment and short of the kept frames, 0 inside them. One byte always
+    /// stays free before the tail, so `tail == cursor` only ever means an
+    /// empty ring.
+    const fn room_from(&self, tail: u64, cursor: u64, from: u64) -> u64 {
         let area = self.area();
-        if tail > cursor {
-            (tail - cursor - 1, 0)
-        } else if tail == 0 {
-            (area - cursor - 1, 0)
+        let limit = if tail <= cursor {
+            // Kept: [tail, cursor). Free: [cursor, area) and [0, tail).
+            if from >= cursor {
+                if tail == 0 { area - 1 } else { area }
+            } else if from < tail {
+                tail - 1
+            } else {
+                return 0;
+            }
+        } else if from >= cursor && from < tail {
+            // Wrapped. Kept: [tail, area) and [0, cursor).
+            tail - 1
         } else {
-            (area - cursor, tail - 1)
-        }
+            return 0;
+        };
+        let end = self.seg_end(from);
+        let end = if end < limit { end } else { limit };
+        end.saturating_sub(from)
+    }
+
+    /// Contiguous room for one frame while the frames from `tail` up to
+    /// `cursor` are kept: at the cursor, and where the ring goes on after
+    /// the cursor's segment (the next segment, or the ring's start).
+    pub(crate) const fn room(&self, tail: u64, cursor: u64) -> (u64, u64) {
+        let next = self.next_start(cursor);
+        let at_next = if next == 0 && tail == 0 {
+            0
+        } else {
+            self.room_from(tail, cursor, next)
+        };
+        (self.room_from(tail, cursor, cursor), at_next)
     }
 
     /// Where a frame of `len` bytes goes, given the frames kept.
     pub(crate) const fn plan_frame(&self, tail: u64, cursor: u64, len: u64) -> FramePlan {
-        let (at_cursor, at_start) = self.room(tail, cursor);
+        let (at_cursor, at_next) = self.room(tail, cursor);
         if len <= at_cursor {
             FramePlan::AtCursor
         } else if tail == cursor {
-            // Nothing is kept: the whole ring is available from its start.
-            if len > self.area() - 1 {
+            // Nothing is kept: the whole first segment is available.
+            if len > self.seg_area() - 1 {
                 FramePlan::TooLarge
             } else {
                 FramePlan::Restart
             }
-        } else if len <= at_start {
+        } else if len <= at_next {
             FramePlan::AtStart
+        } else if tail <= cursor && self.next_start(cursor) == 0 {
+            // At the last segment and not wrapped: another segment after it
+            // would take the frame, if the writer may add one.
+            FramePlan::Grow
         } else {
             FramePlan::Checkpoint
         }
@@ -282,9 +451,14 @@ impl Ring {
 pub(crate) enum FramePlan {
     /// The frame fits at the cursor.
     AtCursor,
-    /// The frame fits at the start of the ring, before the oldest kept
-    /// frame: wrap, then write it at offset 0.
+    /// The frame fits where the ring goes on after the cursor's segment
+    /// (the next segment, or the start before the oldest kept frame): write
+    /// a wrap marker, then the frame there.
     AtStart,
+    /// The frame fits nowhere, the cursor is in the last segment and the
+    /// ring is not wrapped: a new segment after it takes the frame, else
+    /// checkpoint.
+    Grow,
     /// The ring is empty: move tail and cursor to offset 0 and plan again.
     Restart,
     /// Kept frames are in the way: checkpoint the oldest and plan again.
@@ -484,7 +658,10 @@ fn check_frame<S: TileSource + ?Sized>(
 ) -> Result<Option<Checked>> {
     let Frames { ring, available } = frames;
     let mut header = [0u8; crate::width::small(FRAME_HEADER)];
-    if source.read_at(ring.at(at), &mut header).is_err() || &header[0..4] != FRAME_MAGIC {
+    if at >= ring.area()
+        || source.read_at(ring.at(at), &mut header).is_err()
+        || &header[0..4] != FRAME_MAGIC
+    {
         return Ok(None);
     }
     let flags = u32::from_le_bytes(header[4..8].try_into().expect("four"));
@@ -638,9 +815,9 @@ pub(crate) fn scan<S: TileSource + ?Sized>(
         if walked >= ring.area() {
             break;
         }
-        if ring.area() - at < FRAME_MIN {
-            walked += ring.area() - at;
-            at = 0;
+        if ring.seg_end(at) - at < FRAME_MIN {
+            walked += ring.seg_end(at) - at;
+            at = ring.next_start(at);
             continue;
         }
         let expected = current.unwrap_or(published + 1);
@@ -650,8 +827,8 @@ pub(crate) fn scan<S: TileSource + ?Sized>(
         };
         match checked {
             Checked::Wrap => {
-                walked += ring.area() - at;
-                at = 0;
+                walked += ring.seg_end(at) - at;
+                at = ring.next_start(at);
                 continue;
             }
             Checked::Frame {
@@ -708,8 +885,8 @@ fn replay<S: TileSource + ?Sized>(
         if at == end {
             return Ok(true);
         }
-        if ring.area() - at < FRAME_MIN {
-            at = 0;
+        if ring.seg_end(at) - at < FRAME_MIN {
+            at = ring.next_start(at);
             continue;
         }
         let report: &mut ScanVisit<'_, S> = &mut *visit;
@@ -723,7 +900,7 @@ fn replay<S: TileSource + ?Sized>(
             Some(report),
         )? {
             None => return Ok(false),
-            Some(Checked::Wrap) => at = 0,
+            Some(Checked::Wrap) => at = ring.next_start(at),
             Some(Checked::Frame { next, .. }) => at = next,
         }
     }
@@ -842,8 +1019,8 @@ pub(crate) fn copy_committed<S: TileSource + ?Sized>(
         if at == end {
             return Ok(());
         }
-        if ring.area() - at < FRAME_MIN {
-            at = 0;
+        if ring.seg_end(at) - at < FRAME_MIN {
+            at = ring.next_start(at);
             continue;
         }
         let mut header = [0u8; crate::width::small(FRAME_HEADER)];
@@ -856,7 +1033,7 @@ pub(crate) fn copy_committed<S: TileSource + ?Sized>(
         let len = u64::from(u32::from_le_bytes(header[16..20].try_into().expect("four")));
         let count = u32::from_le_bytes(header[20..24].try_into().expect("four"));
         if flags & FRAME_WRAP != 0 {
-            at = 0;
+            at = ring.next_start(at);
             continue;
         }
         if flags & FRAME_INDEX != 0 {

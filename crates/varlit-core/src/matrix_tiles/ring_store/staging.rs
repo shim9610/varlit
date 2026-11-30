@@ -62,7 +62,19 @@ impl RingStore {
     /// Ring bytes the open generation may still take before the rest of it
     /// streams into an index appended to the file.
     pub(crate) fn ring_room(&self) -> u64 {
-        (self.ring.area() / 2).saturating_sub(self.open_ring_bytes)
+        let half = if self.can_grow_now() {
+            self.checkpoint_after()
+        } else {
+            self.ring.area() / 2
+        };
+        half.saturating_sub(self.open_ring_bytes)
+    }
+
+    /// Whether the ring may take a segment now: below its most, its overlay
+    /// with room, and not wrapped (a segment goes after the last one, past
+    /// the frames kept).
+    fn can_grow_now(&self) -> bool {
+        self.may_grow() && self.kept_tail() <= self.cursor
     }
 
     /// The bytes of the ring's frame area.
@@ -286,7 +298,7 @@ impl RingStore {
     /// The largest frame: a quarter of the ring, so a checkpoint can always
     /// make room for the next one.
     fn frame_limit(&self) -> u64 {
-        (self.ring.area() / 4).max(FRAME_MIN * 2)
+        (self.ring.seg_area() / 4).max(FRAME_MIN * 2)
     }
 
     /// Writes the range into the open ring frame. `false` when it belongs in
@@ -302,8 +314,17 @@ impl RingStore {
         let need = ENTRY_HEADER + len;
         // Room for the entry, a header, padding and the checksum.
         let whole = FRAME_HEADER + need + 12;
-        if whole > self.frame_limit() || self.open_ring_bytes + whole > self.ring.area() / 2 {
+        if whole > self.frame_limit() {
             return Ok(false);
+        }
+        // The open generation takes at most half the ring, so a checkpoint
+        // of everything published always makes room for it; a ring that may
+        // grow grows first.
+        while self.open_ring_bytes + whole > self.ring.area() / 2 {
+            if !self.can_grow_now() {
+                return Ok(false);
+            }
+            self.grow(store)?;
         }
         let in_place = self.checkpointed();
         let overlay = &mut self.layers.overlay;
