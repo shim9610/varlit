@@ -3,6 +3,9 @@
 //! updates the grid's cells and the per-cell particle lists is seen whole or
 //! not at all, by readers and after a crash.
 
+// The matrix and keyed storage verify their data with CRCs.
+#![cfg(feature = "integrity")]
+
 use varlit::{FormatSpec, MatrixDimensions, MatrixKey, VarlitEmpty, varlit_format};
 
 varlit_format! {
@@ -176,7 +179,7 @@ const CRASH_CHILD: &str = "VARLIT_MATRIX_KEYED_CRASH_CHILD";
 /// A small ring, so kills land in checkpoints and in steps streamed past the
 /// ring as well as in publications.
 fn crash_spec() -> FormatSpec {
-    spec().with_matrix_ring_bytes(4096 + 64 * 1024)
+    spec().with_ring_bytes(4096 + 64 * 1024)
 }
 
 fn acked(path: &std::path::Path) -> u64 {

@@ -29,7 +29,9 @@ varlit_format! { struct Format {
 } }
 
 fn spec() -> FormatSpec {
-    Format::spec().with_keyed_storage(KeyedStorage::IN_PLACE.with_ring_bytes(1 << 20))
+    Format::spec()
+        .with_keyed_storage(KeyedStorage::IN_PLACE)
+        .with_ring_bytes(1 << 20)
 }
 
 fn account(id: u64, len: usize, fill: u64) -> Account {
@@ -454,7 +456,8 @@ varlit_format! { struct MaintenanceFormat {
 
 fn maintenance_spec(record_footer: bool) -> FormatSpec {
     let spec = MaintenanceFormat::spec()
-        .with_keyed_storage(KeyedStorage::IN_PLACE.with_ring_bytes(1 << 20));
+        .with_keyed_storage(KeyedStorage::IN_PLACE)
+        .with_ring_bytes(1 << 20);
     if record_footer {
         spec.with_commit_policy(CommitPolicy::RecordFooter)
             .with_liveness_policy(LivenessPolicy::FooterFlags)

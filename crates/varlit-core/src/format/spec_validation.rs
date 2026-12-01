@@ -240,6 +240,13 @@ impl FormatSpec {
                 "header_tails requires a transaction_marker commit policy",
             ));
         }
+        // A share of the file above all of it is a mistake, not a request
+        // for the most: refused rather than read as 100.
+        if self.ring_growth_percent.is_some_and(|percent| percent > 100) {
+            return Err(Error::InvalidFormatSpec(
+                "ring growth must be 0 to 100 percent of the file",
+            ));
+        }
         if let Some(keyed) = self.keyed_storage {
             keyed.validate()?;
             if self.index_policy.keyed_offset_chain {

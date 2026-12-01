@@ -371,22 +371,22 @@ impl TiledMatrix {
                     .saturating_mul(block.slot_len()),
             )
         });
-        let ring = match spec.matrix_ring_bytes() {
+        // A declared ring is the ring, shared with keyed storage when the
+        // format declares both. The default: the matrix default, and when
+        // keyed storage publishes through this ring too, at least the ring
+        // keyed storage alone would have had.
+        let ring = match spec.ring_bytes() {
             Some(declared) => declared,
-            None => cell_bytes
-                .saturating_mul(2)
-                .clamp(MIN_DEFAULT_RING_BYTES, DEFAULT_RING_BYTES)
-                .min(payload_limit),
-        };
-        // Keyed storage in the same format publishes through this ring: it
-        // gets at least the ring keyed storage would have had.
-        let ring = match spec.keyed_storage {
-            Some(keyed) => ring.max(
-                keyed
-                    .ring_bytes
-                    .unwrap_or(crate::keyed_heap::DEFAULT_RING_BYTES),
-            ),
-            None => ring,
+            None => {
+                let matrix = cell_bytes
+                    .saturating_mul(2)
+                    .clamp(MIN_DEFAULT_RING_BYTES, DEFAULT_RING_BYTES)
+                    .min(payload_limit);
+                match spec.keyed_storage {
+                    Some(_) => matrix.max(crate::keyed_heap::DEFAULT_RING_BYTES),
+                    None => matrix,
+                }
+            }
         };
         if ring > super::wal::MAX_RING_BYTES {
             return Err(Error::LimitExceeded {

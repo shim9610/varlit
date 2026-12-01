@@ -7,5 +7,5 @@ error[E0080]: evaluation panicked: assertion failed: <A as ::varlit::__core::Var
 17 | |         magic: b"BAD";
 18 | |         version: 1;
 ...  |
-40 | | }
+39 | | }
    | |_^ evaluation of `_` failed here

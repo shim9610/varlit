@@ -1,0 +1,5 @@
+error: change_budget must be 1 MiB to 1 TiB (1_048_576 to 1_099_511_627_776 bytes)
+ --> tests/ui/fail_keyed_storage_change_budget.rs:7:49
+  |
+7 |         keyed_storage: in_place(change_budget = 4096);
+  |                                                 ^^^^

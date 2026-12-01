@@ -14,11 +14,13 @@ pub(super) struct FormatInput {
     pub(super) integrity: IntegrityChoice,
     pub(super) liveness: LivenessChoice,
     pub(super) header_slots: Option<HeaderSlotsChoice>,
-    /// `keyed_storage: in_place(free_space = N%)`: the free-space percent.
-    pub(super) keyed_storage: Option<u16>,
+    /// `keyed_storage: in_place(free_space = N%, change_budget = B)`.
+    pub(super) keyed_storage: Option<KeyedStorageChoice>,
     /// `ring_bytes: N`: the write-ahead ring of new files, for the matrix
     /// (shared with keyed storage) or for keyed storage alone.
     pub(super) ring_bytes: Option<LitInt>,
+    /// `ring_growth: P`: the percent of the file the ring may grow to.
+    pub(super) ring_growth: Option<LitInt>,
     /// `device_flush: full|os`: `true` for `os`.
     pub(super) device_flush_os: bool,
     pub(super) recovery: RecoveryChoice,
@@ -34,6 +36,14 @@ pub(super) struct FormatInput {
     pub(super) layout_file_header: Option<LayoutFileHeader>,
     pub(super) layout_segments: Vec<LayoutSegment>,
     pub(super) typed_api: bool,
+}
+
+/// The options of `keyed_storage: in_place(...)`.
+pub(super) struct KeyedStorageChoice {
+    /// `free_space = N%`: 1 to 5, 5 when not given.
+    pub(super) free_space: u16,
+    /// `change_budget = B`: bytes one round of changes may allocate.
+    pub(super) change_budget: Option<LitInt>,
 }
 
 pub(super) enum EndianChoice {

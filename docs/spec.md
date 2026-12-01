@@ -541,9 +541,11 @@ the first record. Frames are written circularly through the segments.
   frames again (the writer published or checked them), and skips a range
   whose target a later range of the same checkpoint rewrites whole. No publication is refused for its size: a range too large
   for a frame, like a publication too large for the ring, goes to an index.
-- Ring size: `FormatSpec::with_matrix_ring_bytes`, or by default twice the
+- Ring size: `FormatSpec::with_ring_bytes` (one setting for the matrix's
+  ring and the keyed storage that shares it), or by default twice the
   slot bytes of the create-time extents over all blocks, clamped to
-  `[256 KiB, 16 MiB]` and to the record payload limit. A declared size over
+  `[256 KiB, 16 MiB]` and to the record payload limit, and at least 2 MiB
+  when the format also declares keyed storage. A declared size over
   `MAX_RING_BYTES` (64 MiB) is `LimitExceeded`. The writer raises a size below
   `MIN_RING` to `MIN_RING` and rounds it up to a multiple of 8.
 
@@ -938,7 +940,7 @@ ring, the matrix's, and both engines publish through it as one generation.
 - Duplicate key fields, missing key fields, duplicate block ids, and reserved block ids fail at compile time where macro input makes that possible.
 - `varlit_format!` supports the legacy registry form `pub struct Format { blocks: [A, B]; }` and the format-first form `pub format Format { blocks { fixed A(...) { ... } } }`.
 - In format-first form, block structs, `VarlitBlock` implementations, typed reader/writer wrappers, and typed read/write traits are generated from the format declaration.
-- `varlit_format!` supports `magic`, `version`, optional `limits`, `endian`, optional `schema_hash`, optional `commit`, optional `integrity`, optional `index`, optional `recovery`, optional `manifest`, optional `liveness` (`none` or `footer_flags`), optional `keyed_storage` (`in_place` or `in_place(free_space = N%)`, N from 1 to 5), optional `ring_bytes` (the write-ahead ring of new files, for keyed storage alone or a matrix's shared ring, from `FormatSpec::MIN_RING_BYTES` to `FormatSpec::MAX_RING_BYTES`, checked at compile time; not part of the schema hash), optional `header_slots { .. }`, optional `extension`, optional `compression`, optional `preset` / `layout`, optional `dims` / `aux` for matrices, and `blocks`.
+- `varlit_format!` supports `magic`, `version`, optional `limits`, `endian`, optional `schema_hash`, optional `commit`, optional `integrity`, optional `index`, optional `recovery`, optional `manifest`, optional `liveness` (`none` or `footer_flags`), optional `keyed_storage` (`in_place` or `in_place(free_space = N%, change_budget = B)`, each option optional and at most once, N from 1 to 5, B from 1 MiB to 1 TiB; `change_budget` is not part of the schema hash), optional `ring_bytes` (the one write-ahead ring of new files, `FormatSpec::with_ring_bytes`: keyed storage's alone, a matrix's, or the ring they share, from `FormatSpec::MIN_RING_BYTES` to `FormatSpec::MAX_RING_BYTES`, checked at compile time; not part of the schema hash), optional `ring_growth` (`FormatSpec::with_ring_growth_percent`, 0 to 100, checked at compile time; not part of the schema hash; `ring_bytes` and `ring_growth` are refused in a format with neither matrix blocks nor keyed storage), optional `header_slots { .. }`, optional `extension`, optional `compression`, optional `preset` / `layout`, optional `dims` / `aux` for matrices, and `blocks`.
 - `limits { ... }` is an optional, partial set of operational defaults. Unknown
   and duplicate keys are compile errors. Limits do not affect wire bytes,
   schema hashes, or manifests. Ordinary handles fill missing fields from

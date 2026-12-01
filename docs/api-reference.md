@@ -202,7 +202,8 @@ does:
 | `with_header_slots(slots)` | reserve an [editable header region](#an-editable-region-in-the-header); changes the computed schema hash |
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
 | `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)) |
-| `with_matrix_ring_bytes(bytes)` | write-ahead ring size for new matrix files |
+| `with_ring_bytes(bytes)`, `ring_bytes()` | the one write-ahead ring size of new files: the matrix's, keyed storage's, or the ring they share (`ring_bytes: N;`). Unset: with matrix blocks, two rewrites of the declared cells within 256 KiB to 16 MiB (at least 2 MiB when keyed storage shares it); keyed storage alone, 2 MiB. Past `MAX_RING_BYTES` the create fails; under `MIN_RING_BYTES` it is rounded up. Not part of the schema hash |
+| `with_ring_growth_percent(percent)`, `ring_growth_percent()` | the share of the file (0 to 100, default 12) the ring may grow to (`ring_growth: P;`); `validate()` refuses a value above 100 |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |
 | `with_layout(layout)` | custom physical layout ([physical layout API](#physical-layout-api)) |
 | `with_resource_defaults(defaults)` | operational defaults (not wire-format ceilings) |
@@ -1135,6 +1136,8 @@ varlit_format! {
         schema_hash: computed;
         integrity: crc32;
         keyed_storage: in_place(free_space = 3%); // 1% to 5%; `in_place` alone is 5%
+        // optional: in_place(free_space = 3%, change_budget = 16_777_216)
+        // optional: ring_bytes: 4_194_304; ring_growth: 25;
         blocks {
             variable Profile(id = 1, key = [user]) { user: String, bio: String, }
             fixed Visit(id = 2) { at: u64, }
@@ -1200,13 +1203,13 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   and a leaf under a quarter full merges with a neighbour when both fit one
 page; freed pages are reused once no reader can still show them. Beyond the
   records a file holds the tree's free space, the ring
-  (`KeyedStorage::ring_bytes`, 2 MiB by default) and pages not yet used:
+  (`FormatSpec::with_ring_bytes`, 2 MiB by default) and pages not yet used:
   at most the larger of 1 MiB and an eighth of its pages, or what the last
   batch asked for, up to 16 MiB. These are appended as holes and take disk
   space only once written; none of these grows with the number of updates. After
   deletes, freed pages wait for new keys; the file does not shrink.
-- **Change budget.** `KeyedStorage::with_change_budget(bytes)` (1 MiB to
-  1 TiB, 64 MiB by default) bounds what one round of changes allocates. Past
+- **Change budget.** `KeyedStorage::with_change_budget(bytes)`, or
+  `change_budget = B` in `in_place(..)` (1 MiB to 1 TiB, 64 MiB by default) bounds what one round of changes allocates. Past
   it the writer publishes the round by itself: changes before a `sync` may
   become visible, and survive a crash, in rounds of at most the budget.
 - **Refusals.** In a keyed-storage format, appending a keyed block to the log
@@ -1332,8 +1335,8 @@ Matrix files written with the removed `VMAT` layout are refused. `matrix_generat
 the handle shows; `follow()` returns record bytes, so a matrix-only
 publication returns zero from it. A tiled matrix keeps its write-ahead ring in
 the primary file; there is no companion file, and `path()` names the file that
-holds the matrix. `FormatSpec::with_matrix_ring_bytes(bytes)` sets the ring
-size of new matrix files. `compact_matrix()` was removed in 0.13.0: overwrites
+holds the matrix. `FormatSpec::with_ring_bytes(bytes)` sets the ring
+size of new files; keyed storage in the same format shares it. `compact_matrix()` was removed in 0.13.0: overwrites
 do not grow the file, so there is nothing to reclaim. See [durability](durability-model.md#matrix-storage-and-publication).
 
 | API | Meaning |

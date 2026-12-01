@@ -66,7 +66,7 @@ impl VarlitFile {
             return Ok(());
         }
         let expected = self.keyed_meta_offset()?;
-        let ring = keyed.ring_bytes.unwrap_or(DEFAULT_RING_BYTES);
+        let ring = self.spec.ring_bytes().unwrap_or(DEFAULT_RING_BYTES);
         let tuning = self.keyed_tuning();
         let mut store = FileTiles::new(self);
         let (heap, mut ring) = KeyedHeap::create(

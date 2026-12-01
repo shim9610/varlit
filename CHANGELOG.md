@@ -82,6 +82,27 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   and the `chunk_compression` field are removed. Every spec that set them was
   refused by validation: matrix tiles are rewritten in place and cannot be
   compressed.
+- Breaking: one write-ahead ring setting. `FormatSpec::with_ring_bytes(bytes)`
+  and `FormatSpec::ring_bytes()` (field `ring_bytes`) size the ring of new
+  files whatever uses it: matrix blocks, keyed storage, or both sharing it.
+  `FormatSpec::with_matrix_ring_bytes`, `matrix_ring_bytes()` and the
+  `matrix_ring_bytes` field, and `KeyedStorage::with_ring_bytes` and the
+  `KeyedStorage::ring_bytes` field are removed. Unset, each kind keeps its
+  default (a matrix: two rewrites of its declared cells within 256 KiB to
+  16 MiB, at least 2 MiB when keyed storage shares it; keyed storage alone:
+  2 MiB). A declared ring in a format with both is now exactly that ring;
+  before, the API raised a matrix ring to keyed storage's (2 MiB by
+  default). Schema hashes and file layouts are unchanged.
+- Breaking: `FormatSpec::with_ring_growth_percent` no longer clamps a value
+  above 100 to 100: `validate()` (and so every create and open) refuses it
+  with `InvalidFormatSpec`.
+- Added: `varlit_format!` keys `ring_growth: P;` (0 to 100, emits
+  `with_ring_growth_percent`) and `change_budget = B` in
+  `keyed_storage: in_place(..)` (1 MiB to 1 TiB, emits
+  `KeyedStorage::with_change_budget`), checked when the crate compiles.
+  `ring_bytes: N;` now emits `FormatSpec::with_ring_bytes` once;
+  `ring_growth` without matrix blocks or keyed storage is refused, like
+  `ring_bytes`.
 - Changed: `push_with_prev_key_info` and `delete_with_prev_key_info` refuse a
   previous same-key offset with `Error::KeyedChainNotDeclared` when the format
   does not chain keyed offsets, instead of dropping it silently.
@@ -191,7 +212,7 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   new files (keyed storage alone, or a matrix's ring shared with keyed
   storage), checked at compile time against the new
   `FormatSpec::MIN_RING_BYTES` and `FormatSpec::MAX_RING_BYTES`. A ring past
-  the bound given through `KeyedStorage::with_ring_bytes` is refused at create
+  the bound given through the API (now `FormatSpec::with_ring_bytes`) is refused at create
   with `LimitExceeded` instead of by the record payload limit.
 - Fixed: keyed storage pages start on 4096-byte boundaries of the file again.
   The 0.12 matrix layout aligned its pages; the record-based storage that

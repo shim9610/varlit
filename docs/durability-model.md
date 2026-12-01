@@ -347,9 +347,11 @@ use `commit_durable()`, or `flush()` followed by `sync()` for `OnFlush` markers.
 ### The ring and checkpoints
 
 The ring size is fixed when the matrix is created.
-`FormatSpec::with_matrix_ring_bytes(bytes)` declares it; otherwise it is twice
+`FormatSpec::with_ring_bytes(bytes)` (`ring_bytes` in `varlit_format!`)
+declares it, for keyed storage sharing the ring too; otherwise it is twice
 the slot bytes of the declared extents, kept between 256 KiB and 16 MiB and no
-larger than the `RecordPayloadLen` limit. A ring larger than 64 MiB is refused
+larger than the `RecordPayloadLen` limit, and at least 2 MiB when keyed
+storage shares it. A ring larger than 64 MiB is refused
 with `LimitExceeded`. A frame holds at most a quarter of the ring.
 
 ### Publications larger than the ring

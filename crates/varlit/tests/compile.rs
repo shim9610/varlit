@@ -52,6 +52,7 @@ fn macro_compile_contracts() {
     tests.compile_fail("tests/ui/fail_builtin_codec_evidence_reuse.rs");
     tests.compile_fail("tests/ui/fail_ring_bytes_without_ring.rs");
     tests.compile_fail("tests/ui/fail_ring_bytes_out_of_range.rs");
+    tests.compile_fail("tests/ui/fail_ring_growth_without_ring.rs");
     tests.compile_fail("tests/ui/fail_finite_key_limit.rs");
     tests.compile_fail("tests/ui/fail_finite_key_hash.rs");
     tests.compile_fail("tests/ui/fail_finite_key_raw_fields.rs");
@@ -134,6 +135,7 @@ fn high_cardinality_compile_contracts() {
     tests.pass("tests/ui/pass_petabyte_plan_batch.rs");
     tests.compile_fail("tests/ui/fail_key_index_removed.rs");
     tests.compile_fail("tests/ui/fail_keyed_storage_free_space.rs");
+    tests.compile_fail("tests/ui/fail_keyed_storage_change_budget.rs");
     tests.compile_fail("tests/ui/fail_petabyte_chain_stream_keyed_batch.rs");
     tests.compile_fail("tests/ui/fail_manual_block_missing_keyedness.rs");
     tests.compile_fail("tests/ui/fail_keyed_contradiction_stream_delete.rs");

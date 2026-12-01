@@ -32,8 +32,9 @@ impl Parse for FormatInput {
         let mut integrity = IntegrityChoice::None;
         let mut liveness = LivenessChoice::None;
         let mut header_slots: Option<HeaderSlotsChoice> = None;
-        let mut keyed_storage: Option<u16> = None;
+        let mut keyed_storage: Option<KeyedStorageChoice> = None;
         let mut ring_bytes: Option<LitInt> = None;
+        let mut ring_growth: Option<LitInt> = None;
         let mut device_flush_os: Option<bool> = None;
         let mut recovery = RecoveryChoice::Strict;
         let mut manifest = ManifestChoice::None;
@@ -153,6 +154,16 @@ impl Parse for FormatInput {
                 let value: LitInt = content.parse()?;
                 value.base10_parse::<u64>()?;
                 ring_bytes = Some(value);
+            } else if key == "ring_growth" {
+                let value: LitInt = content.parse()?;
+                let percent = value.base10_parse::<u64>()?;
+                if percent > 100 {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "ring_growth is a percent of the file, 0 to 100",
+                    ));
+                }
+                ring_growth = Some(value);
             } else if key == "extension" {
                 extension = Some(content.parse()?);
             } else if key == "index" {
@@ -317,6 +328,15 @@ impl Parse for FormatInput {
                 "ring_bytes sizes the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
             ));
         }
+        if let Some(value) = &ring_growth
+            && dims.is_empty()
+            && keyed_storage.is_none()
+        {
+            return Err(syn::Error::new_spanned(
+                value,
+                "ring_growth bounds the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
+            ));
+        }
 
         Ok(Self {
             vis,
@@ -333,6 +353,7 @@ impl Parse for FormatInput {
             header_slots,
             keyed_storage,
             ring_bytes,
+            ring_growth,
             device_flush_os: device_flush_os.unwrap_or(false),
             recovery,
             manifest,

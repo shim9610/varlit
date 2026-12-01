@@ -363,9 +363,10 @@ pub(super) fn parse_variable_compression_choice(
     })
 }
 
-/// `in_place` or `in_place(free_space = N%)`, N from 1 to 5: the free-space
-/// percent, 5 when not given.
-pub(super) fn parse_keyed_storage(input: ParseStream<'_>) -> Result<u16> {
+/// `in_place` or `in_place(free_space = N%, change_budget = B)`, each option
+/// at most once and in any order: N from 1 to 5 (5 when not given), B from
+/// 1 MiB to 1 TiB (the default when not given).
+pub(super) fn parse_keyed_storage(input: ParseStream<'_>) -> Result<KeyedStorageChoice> {
     let kind: Ident = input.parse()?;
     if kind != "in_place" {
         return Err(syn::Error::new_spanned(
@@ -373,24 +374,55 @@ pub(super) fn parse_keyed_storage(input: ParseStream<'_>) -> Result<u16> {
             "expected in_place: keyed blocks stored once per key and updated in place",
         ));
     }
-    if !input.peek(syn::token::Paren) {
-        return Ok(5);
+    let mut free_space = None;
+    let mut change_budget = None;
+    if input.peek(syn::token::Paren) {
+        let inner;
+        parenthesized!(inner in input);
+        while !inner.is_empty() {
+            let name: Ident = inner.parse()?;
+            inner.parse::<Token![=]>()?;
+            if name == "free_space" {
+                if free_space.is_some() {
+                    return Err(syn::Error::new_spanned(name, "duplicate free_space"));
+                }
+                let value: LitInt = inner.parse()?;
+                inner.parse::<Token![%]>()?;
+                let percent = value.base10_parse::<u16>()?;
+                if !(1..=5).contains(&percent) {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "free_space must be 1% to 5%",
+                    ));
+                }
+                free_space = Some(percent);
+            } else if name == "change_budget" {
+                if change_budget.is_some() {
+                    return Err(syn::Error::new_spanned(name, "duplicate change_budget"));
+                }
+                let value: LitInt = inner.parse()?;
+                let bytes = value.base10_parse::<u64>()?;
+                if !(1 << 20..=1 << 40).contains(&bytes) {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "change_budget must be 1 MiB to 1 TiB (1_048_576 to 1_099_511_627_776 bytes)",
+                    ));
+                }
+                change_budget = Some(value);
+            } else {
+                return Err(syn::Error::new_spanned(
+                    name,
+                    "expected free_space = N% or change_budget = BYTES",
+                ));
+            }
+            if inner.is_empty() {
+                break;
+            }
+            inner.parse::<Token![,]>()?;
+        }
     }
-    let inner;
-    parenthesized!(inner in input);
-    let name: Ident = inner.parse()?;
-    if name != "free_space" {
-        return Err(syn::Error::new_spanned(name, "expected free_space = N%"));
-    }
-    inner.parse::<Token![=]>()?;
-    let value: LitInt = inner.parse()?;
-    inner.parse::<Token![%]>()?;
-    let percent = value.base10_parse::<u16>()?;
-    if !(1..=5).contains(&percent) {
-        return Err(syn::Error::new_spanned(
-            value,
-            "free_space must be 1% to 5%",
-        ));
-    }
-    Ok(percent)
+    Ok(KeyedStorageChoice {
+        free_space: free_space.unwrap_or(5),
+        change_budget,
+    })
 }

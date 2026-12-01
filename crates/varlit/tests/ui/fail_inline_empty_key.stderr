@@ -1,5 +1,5 @@
 error: key list must not be empty
-  --> tests/ui/fail_inline_empty_key.rs:27:38
+  --> tests/ui/fail_inline_empty_key.rs:26:38
    |
-27 |             variable BadUser(id = 1, key = []) {
+26 |             variable BadUser(id = 1, key = []) {
    |                                      ^^^

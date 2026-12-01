@@ -22,7 +22,8 @@ then overwritten in place. Each publication goes through a write-ahead ring in
 the same file and syncs the file once (twice when it appended tiles) before it
 is visible; a publication that needs ring space also runs a checkpoint, which
 syncs twice more. A reader that falls further behind than the ring holds gets
-`SnapshotExpired` and must `follow()`. `verify_matrix_metadata()` visits the tiles that exist; its cost is
+`SnapshotExpired` and must `follow()`; the ring is sized once per format
+(`ring_bytes`, `FormatSpec::with_ring_bytes`), at most 64 MiB. `verify_matrix_metadata()` visits the tiles that exist; its cost is
 proportional to written tiles, not to the cells a reader intends to access.
 
 `ReadLimits` has no matrix residency, verification or cache-size settings; they

@@ -52,7 +52,7 @@ impl FormatSpec {
             matrix_blocks: &[],
             matrix_aux: &[],
             growing_matrix: None,
-            matrix_ring_bytes: None,
+            ring_bytes: None,
             ring_growth_percent: None,
             keyed_storage: None,
             block_identities: &[],
@@ -211,9 +211,9 @@ impl FormatSpec {
 
 
     /// The smallest write-ahead ring a file may declare
-    /// ([`Self::with_matrix_ring_bytes`], [`KeyedStorage::with_ring_bytes`],
-    /// `ring_bytes` in `varlit_format!`): its header page and room for a few
-    /// frames.
+    /// ([`Self::with_ring_bytes`], `ring_bytes` in `varlit_format!`): its
+    /// header page and room for a few frames. A smaller declared ring is
+    /// rounded up to it when the file is created.
     pub const MIN_RING_BYTES: u64 = crate::matrix_tiles::wal::MIN_RING;
 
     /// The largest write-ahead ring a file may declare: a format constant,
@@ -222,10 +222,16 @@ impl FormatSpec {
     /// ring, about a fifth of its bytes.
     pub const MAX_RING_BYTES: u64 = crate::matrix_tiles::wal::MAX_RING_BYTES;
 
-    /// Reserves `bytes` of write-ahead ring in new matrix files. A reader can
-    /// keep a snapshot across as many publications as fit in it.
-    pub const fn with_matrix_ring_bytes(mut self, bytes: u64) -> Self {
-        self.matrix_ring_bytes = Some(bytes);
+    /// Reserves `bytes` of write-ahead ring in new files: the one ring that
+    /// matrix blocks, keyed storage, or both publish through. A reader can
+    /// keep a snapshot across as many publications as fit in it. A ring
+    /// past [`Self::MAX_RING_BYTES`] (or the declared record payload limit)
+    /// fails the create; one under [`Self::MIN_RING_BYTES`] is rounded up.
+    /// Unset, each kind keeps its default: with matrix blocks, room for two
+    /// rewrites of every declared cell, from 256 KiB to 16 MiB (at least
+    /// 2 MiB when keyed storage shares the ring); keyed storage alone, 2 MiB.
+    pub const fn with_ring_bytes(mut self, bytes: u64) -> Self {
+        self.ring_bytes = Some(bytes);
         self
     }
 
@@ -236,13 +242,14 @@ impl FormatSpec {
     /// Lets the write-ahead ring grow to `percent` of what the file holds
     /// (0 to 100; 0 keeps it at its first record). A larger share puts
     /// publications in place in fewer, larger batches, at the cost of the
-    /// disk the ring takes.
+    /// disk the ring takes. [`Self::validate`] refuses a value above 100.
     pub const fn with_ring_growth_percent(mut self, percent: u8) -> Self {
-        self.ring_growth_percent = Some(if percent > 100 { 100 } else { percent });
+        self.ring_growth_percent = Some(percent);
         self
     }
 
-    /// The share of the file the write-ahead ring may grow to, in percent.
+    /// The share of the file the write-ahead ring may grow to, in percent:
+    /// the declared value, or [`Self::DEFAULT_RING_GROWTH_PERCENT`].
     pub const fn ring_growth_percent(&self) -> u8 {
         match self.ring_growth_percent {
             Some(percent) => percent,
@@ -250,9 +257,10 @@ impl FormatSpec {
         }
     }
 
-    /// The ring size new matrix files get, when declared.
-    pub const fn matrix_ring_bytes(&self) -> Option<u64> {
-        self.matrix_ring_bytes
+    /// The write-ahead ring size new files get, when declared; `None` for
+    /// the default of the format's kind.
+    pub const fn ring_bytes(&self) -> Option<u64> {
+        self.ring_bytes
     }
 
     /// Stores keyed blocks in place (see [`KeyedStorage`]).

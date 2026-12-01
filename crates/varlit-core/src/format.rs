@@ -1170,10 +1170,15 @@ pub struct FormatSpec {
     pub matrix_aux: &'static [MatrixAuxDescriptor],
     /// The dimension that grows past its declared extent, if any.
     pub growing_matrix: Option<GrowingMatrixDimension>,
-    /// Bytes of the write-ahead ring a new matrix file reserves; `None` for
-    /// the default (16 MiB). A reader may fall behind by as many
-    /// publications as fit in it before its snapshot expires.
-    pub matrix_ring_bytes: Option<u64>,
+    /// Bytes of the write-ahead ring a new file reserves, for matrix blocks,
+    /// keyed storage, or both (they share one ring). `None` for the default
+    /// of the kind: with matrix blocks, room for two rewrites of every cell
+    /// the declared extents hold, from 256 KiB to 16 MiB and within the
+    /// record payload limit (at least 2 MiB when the format also declares
+    /// keyed storage); with keyed storage alone, 2 MiB. A reader may fall
+    /// behind by as many publications as fit in it before its snapshot
+    /// expires. Not part of the schema hash: the file records its ring.
+    pub ring_bytes: Option<u64>,
     /// How large the write-ahead ring may grow, as a percent of the file:
     /// past its first record it takes segments up to this share of what the
     /// file holds, and puts publications in place once they fill half of
@@ -1231,9 +1236,6 @@ pub struct KeyedStorage {
     /// Free space allowed in the heap before the writer compacts, in
     /// thousandths of live bytes: 10 to 50 (1 to 5 %).
     pub free_space_permille: u16,
-    /// Bytes of write-ahead ring a new file reserves; `None` for the default
-    /// (2 MiB). A reader may fall behind by as many publications as fit.
-    pub ring_bytes: Option<u64>,
     /// Bytes one round of changes may allocate before the writer publishes
     /// it; `None` for the default (64 MiB). A `sync` that changes more is
     /// several publications, each atomic. 1 MiB to 1 TiB.
@@ -1241,22 +1243,16 @@ pub struct KeyedStorage {
 }
 
 impl KeyedStorage {
-    /// The default: 5 % free space, the default ring and change budget.
+    /// The default: 5 % free space and the default change budget. The ring
+    /// is the format's ([`FormatSpec::with_ring_bytes`]).
     pub const IN_PLACE: Self = Self {
         free_space_permille: 50,
-        ring_bytes: None,
         change_budget: None,
     };
 
     /// Allows `percent` (1 to 5) of free space before compaction.
     pub const fn with_free_space_percent(mut self, percent: u16) -> Self {
         self.free_space_permille = percent.saturating_mul(10);
-        self
-    }
-
-    /// Reserves `bytes` of write-ahead ring in new files.
-    pub const fn with_ring_bytes(mut self, bytes: u64) -> Self {
-        self.ring_bytes = Some(bytes);
         self
     }
 

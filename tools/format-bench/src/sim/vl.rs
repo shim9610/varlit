@@ -98,8 +98,9 @@ fn rows_spec(cand: &str) -> varlit::FormatSpec {
         .and_then(|n| n.parse::<u64>().ok())
         .map_or(16 << 20, |mib| mib << 20);
     // `...-grow<N>...` lets the ring grow to N percent of the file.
-    let spec =
-        SimRows::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_ring_bytes(ring));
+    let spec = SimRows::spec()
+        .with_keyed_storage(varlit::KeyedStorage::IN_PLACE)
+        .with_ring_bytes(ring);
     match cand
         .split('-')
         .find_map(|part| part.strip_prefix("grow"))
@@ -118,7 +119,7 @@ fn spec(cand: &str) -> varlit::FormatSpec {
         "ring32m" => 32 << 20,
         _ => 16 << 20,
     };
-    SimGrid::spec().with_matrix_ring_bytes(ring)
+    SimGrid::spec().with_ring_bytes(ring)
 }
 fn key(id: u32) -> MatrixKey {
     MatrixKey::new(u64::from(id), 0)

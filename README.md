@@ -135,8 +135,8 @@ fn main() -> varlit::Result<()> {
 ### Overwrite cells of a matrix
 
 Matrix blocks address fixed-size cells by their dimensions. Cells are
-overwritten in place through a write-ahead ring inside the file (16 MiB by
-default); a reader keeps the generation it opened until it calls `follow()`.
+overwritten in place through a write-ahead ring inside the file (at most
+16 MiB by default, or `ring_bytes: N;`); a reader keeps the generation it opened until it calls `follow()`.
 
 ```rust
 use varlit::{MatrixDimensions, MatrixKey, VarlitEmpty, varlit_format};

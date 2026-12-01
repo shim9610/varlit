@@ -194,7 +194,8 @@ sequence of operations; the writer checks them in tests and the space policy
 is verified as a state machine.
 
 **Change budget `B`.** A format declares how many bytes one round may
-allocate (`KeyedStorage::change_budget`, 64 MiB by default, recorded in the
+allocate (`KeyedStorage::change_budget`, or `change_budget = B` in
+`keyed_storage: in_place(..)`, 64 MiB by default, recorded in the
 metadata). Puts accumulate in a round; when the next allocation would pass
 `B`, the writer publishes the round and checkpoints it, so the space the
 round freed is reused by the next one. A `sync` that changes more than `B`
@@ -327,7 +328,10 @@ table, inside varlit blocks.
 - **Changes go through the ring**: a changed page is staged whole, so a
   publication is atomic. Overflow pages no generation uses yet are written
   in place.
-- **The ring is small** (2 MiB by default, a fixed part of the file): a
+- **The ring is small** (2 MiB by default, a fixed part of the file, sized
+  with the format's one ring setting, `FormatSpec::with_ring_bytes` or
+  `ring_bytes` in `varlit_format!`, shared with matrix blocks when the
+  format has both): a
   round ends before its publication would outgrow half the ring and stream
   into an index appended to the file, so bulk loads publish more often
   instead of growing the file.

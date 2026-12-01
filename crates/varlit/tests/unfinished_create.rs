@@ -89,9 +89,7 @@ fn a_keyed_file_whose_create_stopped_is_refused_by_every_open() -> varlit::Resul
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("keyed");
     // A ring past the bound fails the create after the file header.
-    let failing = Keyed::spec().with_keyed_storage(
-        varlit::KeyedStorage::IN_PLACE.with_ring_bytes(FormatSpec::MAX_RING_BYTES + 8),
-    );
+    let failing = Keyed::spec().with_ring_bytes(FormatSpec::MAX_RING_BYTES + 8);
     assert!(failing.create_writer(&path).is_err());
     assert!(path.exists(), "the create left no file to check");
     assert_refused(Keyed::spec(), &path, "keyed");
@@ -108,7 +106,7 @@ fn a_matrix_file_whose_create_stopped_is_refused_by_every_open() -> varlit::Resu
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("grid");
     let dims = || MatrixDimensions::from_pairs([("cell", 64), ("one", 1)]);
-    let failing = Grid::spec().with_matrix_ring_bytes(FormatSpec::MAX_RING_BYTES + 8);
+    let failing = Grid::spec().with_ring_bytes(FormatSpec::MAX_RING_BYTES + 8);
     assert!(failing.create_writer_with_dims(&path, dims()).is_err());
     assert!(path.exists(), "the create left no file to check");
     assert_refused(Grid::spec(), &path, "matrix");
