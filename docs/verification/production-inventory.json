@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "aada423b11620dcc",
-    "count": 3609
+    "catalogue": "898bbcd99e34febe",
+    "count": 3611
   },
   "schema": 1,
   "sources": {
@@ -400,7 +400,7 @@
     "crates/varlit-core/src/file/append/durability.rs": "9565f72cc0cc3dfc",
     "crates/varlit-core/src/file/append/probes.rs": "5858ffc446d3c9da",
     "crates/varlit-core/src/file/bypass_catalogue.rs": "e87467379d7cff3a",
-    "crates/varlit-core/src/file/directory.rs": "8d52f95f63413e2a",
+    "crates/varlit-core/src/file/directory.rs": "2ca059fdcfc7f6d3",
     "crates/varlit-core/src/file/directory/blocks.rs": "528d6c83a5035d34",
     "crates/varlit-core/src/file/directory/scan.rs": "ad053784b6072ab2",
     "crates/varlit-core/src/file/follow.rs": "0e39fe73a8e1f26d",
@@ -433,7 +433,7 @@
     "crates/varlit-core/src/file/record_file.rs": "2525fee152c51ff7",
     "crates/varlit-core/src/file/record_index_entry.rs": "84c8dd24ea51982e",
     "crates/varlit-core/src/file/record_io.rs": "2778212b7b5d6376",
-    "crates/varlit-core/src/file/record_maps.rs": "e967cc102a984bdc",
+    "crates/varlit-core/src/file/record_maps.rs": "c9eab7c0c2543d40",
     "crates/varlit-core/src/file/record_read.rs": "232c9f1ee318f03f",
     "crates/varlit-core/src/file/record_view.rs": "ffd66dbd5b498a9c",
     "crates/varlit-core/src/file/replacement_target.rs": "b33cd9e2bbc2f2bf",

@@ -75,7 +75,8 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   (`read_<segment>_metadata`, ...) become `*_into` taking `&mut Vec<u8>`.
   The buffer is cleared and ends exactly the bytes read; the same read limits
   apply, and growth fails with `AllocationFailed` rather than aborting.
-  `VarlitFile::metadata_into` and `VarlitReader::metadata_into` are new
+  `VarlitFile::metadata_into`, `VarlitReader::metadata_into` and
+  `with_directory(&dir)?.metadata_into` are new
   (`metadata` stays). Generated readers', layout handles' and stream
   handles' `from_inner` now return `Result`, and every generated reader's and
   writer's `from_inner` (file, layout and stream) refuses a handle whose spec

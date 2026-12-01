@@ -945,7 +945,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/directory.rs>::metadata_into(_1: &file::VarlitFile, _2: &str, _3: &mut Vec<u8>) -> std::result::Result<bool, error::Error> [body:814669c9c13c8fd8]",
+            "caller": "file::<impl at crates/varlit-core/src/file/directory.rs>::metadata_value_into(_1: &file::VarlitFile, _2: &file::RecordIndexEntry, _3: &mut Vec<u8>) -> std::result::Result<(), error::Error> [body:df91c496f8be5fc3]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
@@ -1147,7 +1147,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/directory.rs>::metadata_into(_1: &file::VarlitFile, _2: &str, _3: &mut Vec<u8>) -> std::result::Result<bool, error::Error> [body:814669c9c13c8fd8]",
+            "caller": "file::<impl at crates/varlit-core/src/file/directory.rs>::metadata_value_into(_1: &file::VarlitFile, _2: &file::RecordIndexEntry, _3: &mut Vec<u8>) -> std::result::Result<(), error::Error> [body:df91c496f8be5fc3]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },

@@ -154,7 +154,7 @@ wrappers reach the same things:
 | `VarlitReader::keyed_storage_stats`, `VarlitWriter::keyed_storage_stats`, generated reader and writer `keyed_storage_stats` (keyed-storage formats) | As `VarlitFile::keyed_storage_stats`, without going through `file()` |
 | Generated reader `inner(&self) -> &VarlitReader` | Borrow the wrapped reader, as the generated writer's `inner()` does |
 | `VarlitStreamReader::spec()`, `VarlitStreamWriter::spec()` | The spec a stream handle was opened with, as `VarlitReader::spec()` and `LayoutReader::spec()` return theirs |
-| `VarlitFile::metadata_into(key, &mut out)`, `VarlitReader::metadata_into` | `metadata(key)` into the caller's buffer; `false` with `out` empty when the key has no value |
+| `VarlitFile::metadata_into(key, &mut out)`, `VarlitReader::metadata_into`, `with_directory(&dir)?.metadata_into` | `metadata(key)` into the caller's buffer; `false` with `out` empty when the key has no value |
 
 ### Caller-owned decoding
 

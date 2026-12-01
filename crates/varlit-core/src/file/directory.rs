@@ -44,9 +44,21 @@ impl VarlitFile {
         let Some(entry) = self.newest_metadata_entry(key)? else {
             return Ok(false);
         };
+        self.metadata_value_into(&entry, out)?;
+        Ok(true)
+    }
+
+    /// Appends the value of metadata record `entry` to `out`, charging the
+    /// record and the value against `max_materialized_bytes`. `out` grows
+    /// only past its capacity, and growth fails with `AllocationFailed`.
+    pub(super) fn metadata_value_into(
+        &self,
+        entry: &RecordIndexEntry,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
         let mut budget = MaterializationBudget::new(self.spec);
         let mut payload = ScratchLoan::new(&self.record_cache);
-        self.read_metadata_record(&entry, &mut budget, &mut payload)?;
+        self.read_metadata_record(entry, &mut budget, &mut payload)?;
         let (_, value) = split_metadata_payload(&payload, self.spec.endian)?;
         budget.consume(value.len() as u64)?;
         out.try_reserve(value.len())
@@ -55,7 +67,7 @@ impl VarlitFile {
                 requested: value.len() as u64,
             })?;
         out.extend_from_slice(value);
-        Ok(true)
+        Ok(())
     }
 
     /// Reads metadata record `entry` into `payload`, charging its logical

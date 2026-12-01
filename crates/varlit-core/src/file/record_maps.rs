@@ -791,6 +791,18 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
         Ok(Some(value))
     }
 
+    /// [`Self::metadata`] into the caller's buffer: `out` is cleared and
+    /// holds the newest value for `key`; `false` with `out` empty when no
+    /// record in this directory carries `key`. The same limits apply.
+    pub fn metadata_into(&self, key: &str, out: &mut Vec<u8>) -> Result<bool> {
+        out.clear();
+        let Some(entry) = self.file.metadata_in(self.directory, key)? else {
+            return Ok(false);
+        };
+        self.file.metadata_value_into(&entry, out)?;
+        Ok(true)
+    }
+
     pub fn all_metadata_into(&self, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
         self.file.all_metadata_into_in(self.directory, out)
     }

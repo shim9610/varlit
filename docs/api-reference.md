@@ -656,6 +656,9 @@ let file = VarlitFile::open_readonly_with_scratch(spec, path, &mut index)?;
 let points = file.with_directory(&index)?.blocks::<Point>()?;
 ```
 
+The directory read has `metadata(key)` and `metadata_into(key, &mut out)` too,
+answered from the metadata records in that directory.
+
 `open_readonly_without_directory(spec, path, &mut index)` opens a handle that
 keeps **no** directory — nothing that scales with the file — and hands you the
 one the scan produced. The `index` parameter is output, not scratch, and is not
