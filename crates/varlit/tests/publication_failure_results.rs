@@ -512,7 +512,7 @@ mod enabled {
     // --- round 12, : when a native append fails and the truncate-or-seek
     // that rolls it back fails too, the writer poisons itself and returns
     // `WriteRollbackFailed`. The public contract is that *every* later
-    // mutation is refused. The defect was that the indexed writer kept a
+    // mutation is refused. The defect was that a wrapping writer kept a
     // second poison flag, passed its own guard, and then called the stream's
     // `append_prepared_chunk` directly - a method that consulted no flag at
     // all - so a single-record put or delete was accepted after the rollback

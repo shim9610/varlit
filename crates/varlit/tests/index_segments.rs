@@ -651,25 +651,14 @@ fn a_recovery_open_still_scans() -> varlit::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// A matrix file: the append log does not start at the header
+// A matrix file: its storage records lead the append log
 // ---------------------------------------------------------------------------
 //
-// Every other test here writes a file whose append log begins immediately after
-// the file header. A matrix file does not: the matrix region — commit map,
-// bitmaps, slot region — sits between them, and the append log starts at
-// `MatrixLayout::append_log_start()`.
-//
-// That offset is load-bearing on both sides of the chain and in a way that is
-// invisible if it is only ever `header_len`. The writer resolves the first
-// segment's `covered_start` from it, and the walk demands that the oldest link
-// reach it exactly — `expected_end != append_start` refuses the chain. So a
-// mismatch does not corrupt anything and does not raise anything: the walk
-// fails, `load_index_from_segments` answers `Ok(None)`, and open falls back to
-// the full scan. A matrix file would silently never take the chain, and the
-// only symptom would be the speed.
-//
-// Every existing matrix test declares `IndexPolicy::ScanOnOpen`, so nothing
-// crossed these two features before this test.
+// A matrix's metadata, ring and tile regions are internal records written
+// first in the append log, before any user record. The segment chain must
+// cover them as it covers every record, and the walk must still reach the
+// start of the log exactly, or open would fall back to the full scan with
+// speed as the only symptom.
 
 #[derive(Clone, Debug, PartialEq, Eq, VarlitBlock)]
 #[varlit(id = 61, version = 1, kind = "matrix")]

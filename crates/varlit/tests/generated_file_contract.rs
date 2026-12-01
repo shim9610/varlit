@@ -162,16 +162,6 @@ fn successful_native_files_keep_values_across_reopen_and_read_policies() -> varl
     Ok(())
 }
 
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
-}
-
 /// Runs a caller-owned-output read that reports presence; `None` when absent.
 #[allow(dead_code)]
 fn filled<T: varlit::VarlitEmpty>(

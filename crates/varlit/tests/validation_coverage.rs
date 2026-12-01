@@ -3693,8 +3693,9 @@ fn every_new_interface_has_executed_validation_contracts() -> TestResult {
         .collect();
     assert_eq!(
         source_audit::fingerprint(&(lines.join("\n") + "\n")),
-        "ce0dd9b2f5f3ee70",
-        "the legacy inventory is frozen; register executable contracts instead of refreshing it"
+        "d9ed3d4737f0430d",
+        "the legacy inventory is frozen (entries are only removed when their source is gone); \
+         register executable contracts instead of refreshing it"
     );
     let legacy: BTreeSet<_> = lines.into_iter().map(str::to_owned).collect();
     verify_policy_domains(&current)?;

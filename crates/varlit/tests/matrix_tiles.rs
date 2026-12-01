@@ -995,9 +995,10 @@ fn one_round(reader: &impl CellRead, context: &str) -> varlit::Result<u64> {
     Ok(round)
 }
 
-/// The writer the parent test kills. On its own (no environment variable)
-/// it does nothing; `a_killed_writer_leaves_whole_publications` runs it.
+/// The writer the parent test kills; `a_killed_writer_leaves_whole_publications`
+/// runs it with `--ignored`.
 #[test]
+#[ignore = "subprocess entry point; run by a_killed_writer_leaves_whole_publications"]
 fn crash_child_publishes_rounds_until_killed() -> varlit::Result<()> {
     let Some(path) = std::env::var_os(CRASH_CHILD) else {
         return Ok(());
@@ -1045,6 +1046,7 @@ fn a_killed_writer_leaves_whole_publications() -> varlit::Result<()> {
             .args([
                 "--exact",
                 "crash_child_publishes_rounds_until_killed",
+                "--ignored",
                 "--test-threads=1",
             ])
             .env(CRASH_CHILD, &path)

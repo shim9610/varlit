@@ -643,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn keyed_blocks_generate_only_stream_api() {
+    fn keyed_blocks_generate_a_stream_reader() {
         let block = parse_inline_test_block(quote! {
             variable Item(id = 1, key = [id]) { id: u64 }
         })
@@ -657,7 +657,6 @@ mod tests {
         let tokens = format!("{constructors} {api}");
 
         assert!(tokens.contains("TestStreamReader"));
-        assert!(!tokens.contains("TestIndexedReader"));
     }
 
     #[test]

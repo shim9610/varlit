@@ -69,12 +69,3 @@ fn filled_out<T: varlit::VarlitEmpty, R>(
     read(&mut out)?;
     Ok(out)
 }
-
-/// Runs a caller-owned-output read that reports presence; `None` when absent.
-#[allow(dead_code)]
-fn filled<T: varlit::VarlitEmpty>(
-    read: impl FnOnce(&mut T) -> varlit::Result<bool>,
-) -> varlit::Result<Option<T>> {
-    let mut out = T::empty();
-    Ok(read(&mut out)?.then_some(out))
-}

@@ -1,15 +1,10 @@
-//! A followed handle must not keep a chunk directory built before the follow.
+//! A followed handle must see matrix chunks written after it opened.
 //!
 //! `VarlitFile::follow` extends a handle along the append log, and a matrix
-//! chunk record is an ordinary append-log record — so a run can bring new
-//! chunks. The chunk directory is built once on the first chunked read and
-//! cached in a `OnceLock`, which nothing in the tree invalidates. Caching it
-//! forever was sound only while a handle's snapshot could not grow.
-//!
-//! Measured before the fix: the followed handle answered `MatrixNotCommitted`
-//! for a cell that a fresh open of the same file read back as `Sample { value:
-//! 80 }`. The handle had the chunk's record in its index and no entry for it in
-//! its directory.
+//! chunk record is an ordinary append-log record, so a run can bring new
+//! chunks. A handle that resolved chunks once at open and never again would
+//! answer `MatrixNotCommitted` for a cell that a fresh open of the same file
+//! reads back; this pins that the followed handle answers like the fresh one.
 
 #![cfg(feature = "integrity")]
 use varlit::{

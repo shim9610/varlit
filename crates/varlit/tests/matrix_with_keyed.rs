@@ -190,8 +190,9 @@ fn acked(path: &std::path::Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// The writer the parent test kills; on its own it does nothing.
+/// The writer the parent test kills, run by its parent with `--ignored`.
 #[test]
+#[ignore = "subprocess entry point; run by a_killed_writer_leaves_whole_steps"]
 fn crash_child_writes_steps_until_killed() -> varlit::Result<()> {
     let Some(path) = std::env::var_os(CRASH_CHILD) else {
         return Ok(());
@@ -232,6 +233,7 @@ fn a_killed_writer_leaves_whole_steps() -> varlit::Result<()> {
             .args([
                 "--exact",
                 "crash_child_writes_steps_until_killed",
+                "--ignored",
                 "--test-threads=1",
             ])
             .env(CRASH_CHILD, &path)

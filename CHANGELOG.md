@@ -25,6 +25,8 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Changed: `check_file` reports no `sidecar.coherence` check. It only ever
+  reported `NotApplicable` once the disk-index companion was removed.
 - Changed: the default native open starts from an anchor in more cases
   instead of walking the whole file. It now searches every anchor from the
   newest back (past damaged summaries, and past an uncommitted tail in a

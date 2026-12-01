@@ -74,8 +74,8 @@ static IDENTITIES: &[(u32, Option<Endian>, bool, u64)] = &[(
     Item::SCHEMA_FINGERPRINT,
 )];
 
-/// Stream state sidecars index no keys, so the stream probe uses a spec whose
-/// index policy the streaming writer supports for this block.
+/// The stream probe uses a spec whose index policy the streaming writer
+/// supports for this block.
 fn stream_spec() -> FormatSpec {
     FormatSpec::new(
         b"VIDS",
@@ -168,23 +168,4 @@ fn every_create_stamps_a_distinct_nonce_inside_the_primary() -> Result<()> {
         "two creates produced the same creation nonce"
     );
     Ok(())
-}
-
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
-}
-
-/// Runs a caller-owned-output read that reports presence; `None` when absent.
-#[allow(dead_code)]
-fn filled<T: varlit::VarlitEmpty>(
-    read: impl FnOnce(&mut T) -> varlit::Result<bool>,
-) -> varlit::Result<Option<T>> {
-    let mut out = T::empty();
-    Ok(read(&mut out)?.then_some(out))
 }

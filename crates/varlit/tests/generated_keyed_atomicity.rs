@@ -510,16 +510,6 @@ fn the_writer_still_deletes_after_a_key_trait_panic() -> varlit::Result<()> {
     Ok(())
 }
 
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
-}
-
 /// Runs a caller-owned-output read that reports presence; `None` when absent.
 #[allow(dead_code)]
 fn filled<T: varlit::VarlitEmpty>(
