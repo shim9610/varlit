@@ -2,6 +2,25 @@
 use quote::ToTokens;
 use serde_json::Value;
 use std::{fs, path::Path};
+
+/// Parses `path` and the files its top-level `include!` items name, in
+/// order, as one item list: a module split across included files is one
+/// module.
+fn module_items(path: &Path) -> Vec<syn::Item> {
+    let source = syn::parse_file(&fs::read_to_string(path).unwrap()).unwrap();
+    let mut items = Vec::new();
+    for item in source.items {
+        if let syn::Item::Macro(m) = &item
+            && m.mac.path.is_ident("include")
+        {
+            let name: syn::LitStr = m.mac.parse_body().unwrap();
+            items.extend(module_items(&path.parent().unwrap().join(name.value())));
+        } else {
+            items.push(item);
+        }
+    }
+    items
+}
 #[test]
 fn state_owner_schema_cannot_change_without_its_transition_contracts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -21,11 +40,9 @@ fn state_owner_schema_cannot_change_without_its_transition_contracts() {
         .map(|h| h.as_str().unwrap())
         .collect();
     for owner in manifest["owners"].as_object().unwrap().values() {
-        let text = fs::read_to_string(root.join(owner["source"].as_str().unwrap())).unwrap();
-        let source = syn::parse_file(&text).unwrap();
+        let items = module_items(&root.join(owner["source"].as_str().unwrap()));
         let name = owner["struct"].as_str().unwrap();
-        let item = source
-            .items
+        let item = items
             .iter()
             .find_map(|i| match i {
                 syn::Item::Struct(s) if s.ident == name => Some(s),
@@ -86,11 +103,9 @@ fn state_owner_schema_cannot_change_without_its_transition_contracts() {
 #[test]
 fn callback_adapters_are_private_and_exhaustively_sealed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source =
-        syn::parse_file(&fs::read_to_string(root.join("crates/varlit-core/src/codec.rs")).unwrap())
-            .unwrap();
+    let items = module_items(&root.join("crates/varlit-core/src/codec.rs"));
     let mut adapters = std::collections::BTreeSet::new();
-    for item in source.items {
+    for item in items {
         match item {
             syn::Item::Trait(t) if t.ident == "VarlitDecode" => {
                 let evidence = t

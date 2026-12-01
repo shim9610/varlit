@@ -40,6 +40,20 @@ MUTATIONS = [
 ]
 
 
+def module_text(path):
+    """`path`'s text with every top-level `include!("...");` line replaced by
+    the included file, recursively: a module split across included files is
+    read as one source, in the order the compiler sees it."""
+    lines = []
+    for line in Path(path).read_text().splitlines(keepends=True):
+        match = re.fullmatch(r'include!\("([^"]+)"\);\n?', line)
+        if match:
+            lines.append(module_text(Path(path).parent / match.group(1)))
+        else:
+            lines.append(line)
+    return ''.join(lines)
+
+
 def check_bindings():
     # This wiring guard prevents accidentally testing an orphaned copy. It is
     # not a Rust semantic/refinement proof of callbacks or arbitrary future APIs.
@@ -50,7 +64,7 @@ def check_bindings():
         ("primary_file.rs", "pub(crate) fn write_published_end(", "slot_after"),
     ]
     for path, signature, driver in bindings:
-        source = (ROOT / "crates/varlit-core/src" / path).read_text()
+        source = module_text(ROOT / "crates/varlit-core/src" / path)
         start = source.index(signature)
         next_method = re.search(r"\n    (?:pub[^\n]* )?fn ", source[start + len(signature):])
         end = start + len(signature) + next_method.start() if next_method else len(source)
@@ -58,7 +72,7 @@ def check_bindings():
         if body.count(f"crate::publication_protocol::{driver}(") != 1:
             raise ValueError(f"production binding missing/ambiguous: {path}: {signature}")
     # Public entry points must reach the private drivers bound above.
-    source = (ROOT / "crates/varlit-core/src/stream.rs").read_text()
+    source = module_text(ROOT / "crates/varlit-core/src/stream.rs")
     writer = source.index("impl VarlitStreamWriter {")
     for public, helper, scope in [("pub fn sync(&mut self)", "sync_with", 0),
                                   ("pub fn follow(&mut self)", "follow_records", 0),

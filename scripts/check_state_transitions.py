@@ -192,7 +192,7 @@ def inspect(text,manifest,proofs):
             if end<0:raise ValueError('unterminated evidence constant')
             body=text[m.end():end]
             if re.search(r'BuiltinCodec(?:::<.*>)? \{',body):
-                if not re.fullmatch(r'codec::<impl at crates/varlit-core/src/codec.rs>::__VARLIT_BUILTIN: Option<BuiltinCodec<.*>>',normalize(m[1])):
+                if not re.fullmatch(r'codec::<impl at crates/varlit-core/src/codec(?:/\w+)?\.rs>::__VARLIT_BUILTIN: Option<BuiltinCodec<.*>>',normalize(m[1])):
                     raise ValueError('builtin evidence constructed outside a codec associated constant')
                 evidence_constants+=1
             spans.append((m.start(),end+2))
