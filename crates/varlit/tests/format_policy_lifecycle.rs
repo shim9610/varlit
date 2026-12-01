@@ -75,7 +75,7 @@ fn stream_case(spec: FormatSpec) -> TestResult {
     drop(reader);
     // The creation nonce, three items and the three sync markers that closed
     // them, plus an embedded manifest.
-    let expected = 7 + u64::from(spec.manifest_policy == ManifestPolicy::Embedded);
+    let expected = 7 + u64::from(spec.manifest_policy() == ManifestPolicy::Embedded);
     let reader = VarlitStreamReader::open(spec, &path, options)?;
     assert_eq!(
         collect_rest(&mut reader.blocks::<Item>()?)?,
@@ -90,7 +90,7 @@ fn stream_case(spec: FormatSpec) -> TestResult {
         Err(Error::LimitExceeded { .. })
     ));
     let wrong = spec
-        .with_integrity_policy(if spec.integrity_policy == IntegrityPolicy::None {
+        .with_integrity_policy(if spec.integrity_policy() == IntegrityPolicy::None {
             IntegrityPolicy::Crc32
         } else {
             IntegrityPolicy::None
@@ -118,7 +118,7 @@ fn format_policies_survive_stream_lifecycles() -> TestResult {
                             .with_manifest_policy(manifest)
                             .with_index_policy(IndexPolicy::BlockOffsetChain)
                             .with_compression_policy(compression);
-                        spec.endian = endian;
+                        spec = spec.with_endian(endian);
                         let spec = spec.with_computed_schema_hash();
                         assert_eq!(
                             spec.computed_schema_hash(),

@@ -494,8 +494,8 @@ fn explicit_varlit_native_preset_preserves_native_bytes() -> varlit::Result<()> 
     }
 
     assert_eq!(
-        NativeDefaultFormat::spec().schema_hash,
-        NativeExplicitFormat::spec().schema_hash
+        NativeDefaultFormat::spec().schema_hash(),
+        NativeExplicitFormat::spec().schema_hash()
     );
     assert_eq!(read(&default_path)?, read(&explicit_path)?);
 
@@ -507,7 +507,7 @@ fn explicit_varlit_native_preset_preserves_native_bytes() -> varlit::Result<()> 
     assert_eq!(default_bytes[13], DEFAULT_ANCHOR_FLAGS);
     assert_eq!(
         u64_at(&default_bytes, 14),
-        NativeDefaultFormat::spec().schema_hash
+        NativeDefaultFormat::spec().schema_hash()
     );
 
     let inspected = NativeDefaultFormat::inspect_layout_file(&default_path)?;
@@ -619,7 +619,7 @@ fn native_file_header_layout_codec_preserves_varlit3_extension_len_zero() -> var
     assert_eq!(u16_at(&bytes, 11), 1);
     assert_eq!(bytes[13], 1);
     assert_eq!(bytes[14], DEFAULT_ANCHOR_FLAGS);
-    assert_eq!(u64_at(&bytes, 15), NativeFooterFormat::spec().schema_hash);
+    assert_eq!(u64_at(&bytes, 15), NativeFooterFormat::spec().schema_hash());
     assert_eq!(u32_at(&bytes, 23), 0);
 
     let inspected = NativeFooterFormat::inspect_layout_file(&path)?;
@@ -1262,7 +1262,7 @@ fn custom_layout_declaration_defaults_to_byte_zero_physical_layout() -> varlit::
     cleanup(&path);
 
     assert_eq!(
-        ImplicitPhysicalFormat::spec().layout.preset,
+        ImplicitPhysicalFormat::spec().layout().preset,
         LayoutPreset::None
     );
     {

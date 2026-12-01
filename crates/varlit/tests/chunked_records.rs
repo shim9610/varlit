@@ -75,7 +75,7 @@ fn compressed_records_are_compressed_per_chunk() -> varlit::Result<()> {
         }
         if entry.is_chunked() {
             assert!(
-                entry.payload_len < SIZES[i] as u64 / 4,
+                entry.payload_len() < SIZES[i] as u64 / 4,
                 "chunks were not compressed"
             );
         }
@@ -405,8 +405,8 @@ fn a_view_exposes_packed_sequences_and_optional_fields() -> varlit::Result<()> {
         pr.block_entries_into::<Blob>(&mut other)?;
     }
     assert!(r.view_block::<Frame>(&entries[0]).is_ok());
-    let mut wrong = other[0].clone();
-    wrong.block_id = 99;
+    // An entry another file framed, for a different block.
+    let wrong = other[0].clone();
     assert!(r.view_block::<Frame>(&wrong).is_err());
     Ok(())
 }

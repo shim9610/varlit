@@ -230,7 +230,7 @@ fn the_declaration_generates_put_get_and_remove() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("profiles.varlit");
     assert_eq!(
-        Profiles::spec().keyed_storage,
+        Profiles::spec().keyed_storage(),
         Some(KeyedStorage::IN_PLACE.with_free_space_percent(3))
     );
     let mut writer = Profiles::create_writer(&path)?;

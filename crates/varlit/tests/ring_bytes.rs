@@ -83,6 +83,21 @@ fn a_ring_past_the_format_bound_is_refused_at_create() {
     }
 }
 
+// `BigShared` without a declared ring: the default a shared format gets.
+varlit_format! {
+    pub format DefaultShared {
+        magic: b"RINGSHR0";
+        version: 1;
+        keyed_storage: in_place;
+        dims { cell: u32, one: u32, }
+        commit: cell_bitmap { keyspace = [cell, one]; categories = [field]; };
+        blocks {
+            matrix DefaultSharedField(id = 1, dims = [cell, one], category = field, tile = [64, 1]) { v: u64, }
+            variable DefaultSharedEntry(id = 2, key = [key]) { key: u64, value: Vec<u8>, }
+        }
+    }
+}
+
 varlit_format! {
     pub format BigShared {
         magic: b"RINGSHR1";
@@ -134,8 +149,8 @@ fn a_shared_format_has_one_ring() -> varlit::Result<()> {
     let big = dir.path().join("big");
     let default = dir.path().join("default");
     drop(BigShared::spec().create_writer_with_dims(&big, dims())?);
-    let mut unset = BigShared::spec();
-    unset.ring_bytes = None;
+    let unset = DefaultShared::spec();
+    assert_eq!(unset.ring_bytes(), None);
     drop(unset.create_writer_with_dims(&default, dims())?);
     assert!(len(&default) >= 2 << 20, "{} bytes", len(&default));
     let grown = len(&big) - len(&default);
@@ -192,9 +207,9 @@ fn dsl_ring_options_reach_the_spec() -> varlit::Result<()> {
     let spec = TunedKeyed::spec();
     assert_eq!(spec.ring_bytes(), Some(1 << 20));
     assert_eq!(spec.ring_growth_percent(), 30);
-    let keyed = spec.keyed_storage.expect("keyed storage");
-    assert_eq!(keyed.free_space_permille, 20);
-    assert_eq!(keyed.budget(), 8 << 20);
+    let keyed = spec.keyed_storage().expect("keyed storage");
+    assert_eq!(keyed.free_space_percent(), 2);
+    assert_eq!(keyed.change_budget(), 8 << 20);
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("tuned");
     let mut writer = spec.create_writer(&path)?;

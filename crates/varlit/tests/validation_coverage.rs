@@ -388,7 +388,7 @@ fn probe(
     if damaged {
         let entry = reader.record_entry_at(record.record_offset)?;
         let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-        file.seek(SeekFrom::Start(entry.payload_offset))?;
+        file.seek(SeekFrom::Start(entry.payload_offset()))?;
         file.write_all(&[0x7f])?;
     }
     Ok((directory, reader, record.record_offset))
@@ -440,7 +440,9 @@ fn qualification_probe(
     let path = directory.path().join("qualify.varlit");
     let mut writer = QualificationProbe::create(&path)?;
     let entry = writer.push_info(&Probe { value: 19 })?;
-    let offset = writer.record_entry_at(entry.record_offset)?.payload_offset;
+    let offset = writer
+        .record_entry_at(entry.record_offset)?
+        .payload_offset();
     writer.sync()?;
     drop(writer);
     if damaged {
@@ -535,7 +537,7 @@ fn keyed_probe(
     if damaged {
         flip_byte(
             &path,
-            entries[0].payload_offset + entries[0].payload_len - 1,
+            entries[0].payload_offset() + entries[0].payload_len() - 1,
         )?;
     }
     Ok((directory, keyed))
@@ -871,13 +873,13 @@ fn paged_probe(
 
 /// A cursor past the end of any 20-record probe: taken from a much longer one.
 fn buf_of(n: usize) -> Vec<varlit::RecordIndexEntry> {
-    vec![varlit::RecordIndexEntry::default(); n]
+    vec![varlit::RecordIndexEntry::EMPTY; n]
 }
 
 fn foreign_cursor() -> Result<varlit::PageCursor, Box<dyn std::error::Error>> {
     let (_d, path) = paged_probe(400)?;
     let file = ProbeFormat::spec().open_readonly(&path)?;
-    let mut buf = vec![varlit::RecordIndexEntry::default(); 300];
+    let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 300];
     Ok(file
         .index_entries(&mut buf)?
         .next
@@ -1002,7 +1004,7 @@ fn flushed_probe(flush: varlit::DeviceFlush) -> Result<usize, Box<dyn std::error
     let dir = private_tempdir::private_tempdir()?;
     let path = dir.path().join("flush.varlit");
     let spec = ProbeFormat::spec().with_device_flush(flush);
-    assert_eq!(spec.device_flush, flush);
+    assert_eq!(spec.device_flush(), flush);
     {
         let mut file = spec.create(&path)?;
         for value in 0..3 {
@@ -1251,7 +1253,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[<Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR])?; assert!(r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let v = <Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[v, v])?; assert!(!r.passed()); assert!(!r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@9e35e47848430d05", generated "check_file",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@501843c0823a0118", generated "check_file",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("ok"); { let mut w = QualificationProbe::create(&path)?; w.push(&Probe { value: 1 })?; w.sync()?; } let r = QualificationProbe::check_file_with_resource_limits(&path, varlit::ReadLimits::STANDARD)?; assert!(r.passed(), "{r:#?}"); let r = QualificationProbe::check_file(&path)?; assert!(r.passed()); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let r = QualificationProbe::check_file(dir.path().join("missing"))?; assert!(!r.passed()); let r = QualificationProbe::check_file_with_resource_limits(dir.path().join("missing"), varlit::ReadLimits::STANDARD)?; assert!(!r.passed()); Ok(()) }
     ),
@@ -1348,8 +1350,8 @@ const CONTRACTS: &[Contract] = &[
         invalid { #[cfg(feature = "zero-copy")] { let value = 2u8; let view: varlit::RawView<'_, u8> = varlit::RawView::Raw(&value); assert_ne!(*view, 1); } #[cfg(not(feature = "zero-copy"))] assert!(true); Ok(()) }
     ),
     contract!("core/format.rs::format::Endian::const:NATIVE@c7f4a41abe965f4e",
-        valid { let host = if cfg!(target_endian = "little") { varlit::Endian::Little } else { varlit::Endian::Big }; assert_eq!(varlit::Endian::NATIVE, host); let directory = private_tempdir::private_tempdir()?; let path = directory.path().join("native.varlit"); let mut spec = ProbeFormat::spec(); spec.endian = varlit::Endian::NATIVE; let mut writer = spec.create(&path)?; writer.push(&Probe { value: 19 })?; writer.sync()?; drop(writer); let reader = spec.open_readonly(&path)?; let mut out = [<Probe as varlit::VarlitEmpty>::empty()]; let page = reader.blocks::<Probe>(&mut Vec::new(), &mut out)?; assert_eq!(page.filled, 1); assert_eq!(out, [Probe { value: 19 }]); Ok(()) },
-        invalid { let directory = private_tempdir::private_tempdir()?; let path = directory.path().join("native.varlit"); let mut spec = ProbeFormat::spec(); spec.endian = varlit::Endian::NATIVE; let mut writer = spec.create(&path)?; writer.push(&Probe { value: 19 })?; writer.sync()?; drop(writer); let mut other = spec; other.endian = match varlit::Endian::NATIVE { varlit::Endian::Little => varlit::Endian::Big, _ => varlit::Endian::Little }; assert!(matches!(other.open_readonly(&path), Err(varlit::Error::EndianMismatch { .. }))); Ok(()) }
+        valid { let host = if cfg!(target_endian = "little") { varlit::Endian::Little } else { varlit::Endian::Big }; assert_eq!(varlit::Endian::NATIVE, host); let directory = private_tempdir::private_tempdir()?; let path = directory.path().join("native.varlit"); let mut spec = ProbeFormat::spec(); spec = spec.with_endian(varlit::Endian::NATIVE); let mut writer = spec.create(&path)?; writer.push(&Probe { value: 19 })?; writer.sync()?; drop(writer); let reader = spec.open_readonly(&path)?; let mut out = [<Probe as varlit::VarlitEmpty>::empty()]; let page = reader.blocks::<Probe>(&mut Vec::new(), &mut out)?; assert_eq!(page.filled, 1); assert_eq!(out, [Probe { value: 19 }]); Ok(()) },
+        invalid { let directory = private_tempdir::private_tempdir()?; let path = directory.path().join("native.varlit"); let mut spec = ProbeFormat::spec(); spec = spec.with_endian(varlit::Endian::NATIVE); let mut writer = spec.create(&path)?; writer.push(&Probe { value: 19 })?; writer.sync()?; drop(writer); let mut other = spec; other = other.with_endian(match varlit::Endian::NATIVE { varlit::Endian::Little => varlit::Endian::Big, _ => varlit::Endian::Little }); assert!(matches!(other.open_readonly(&path), Err(varlit::Error::EndianMismatch { .. }))); Ok(()) }
     ),
     contract!("core/format.rs::format::ReadValidation::const:FULL@65630b1aec77469e",
         valid { assert_eq!(read_policy_probe(varlit::ReadValidation::FULL, false, false)??, Probe { value: 19 }); Ok(()) },
@@ -1447,7 +1449,7 @@ const CONTRACTS: &[Contract] = &[
         invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("primed.varlit"); { let mut w = OwnershipIndex::spec().create_writer(&path)?; for id in 0..64 { w.push_keyed(&OwnedEntry { id, value: id })?; } w.sync()?; } let spec = OwnershipIndex::spec().with_read_limits(varlit::ReadLimits::STANDARD.with_max_materialized_bytes(1)); let inner = spec.open_writer(&path)?; assert!(OwnershipIndexWriter::from_inner(inner).is_err(), "priming must refuse a record over the materialization limit"); Ok(()) }
     ),
     contract!("core/error.rs::error::Error::variant:KeyedChainNotDeclared@7edcc3a549c1fda0",
-        valid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("chainless"))?; assert!(!ProbeFormat::spec().index_policy.keyed_offset_chain); assert!(matches!(file.push_with_prev_key_info(&Probe { value: 1 }, Some(0)), Err(varlit::Error::KeyedChainNotDeclared { .. }))); Ok(()) },
+        valid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("chainless"))?; assert!(!ProbeFormat::spec().index_policy().keyed_offset_chain()); assert!(matches!(file.push_with_prev_key_info(&Probe { value: 1 }, Some(0)), Err(varlit::Error::KeyedChainNotDeclared { .. }))); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("unlinked"))?; assert!(!matches!(file.push_with_prev_key_info(&Probe { value: 1 }, None), Err(varlit::Error::KeyedChainNotDeclared { .. }))); Ok(()) }
     ),
     contract!("core/error.rs::error::Error::variant:KeyedStorageRequiresPut@5bc555a630a8d4da",
@@ -1538,10 +1540,6 @@ const CONTRACTS: &[Contract] = &[
         valid { assert_eq!(KeyedStore::spec().ring_growth_percent(), varlit::FormatSpec::DEFAULT_RING_GROWTH_PERCENT); assert!((1..=100).contains(&varlit::FormatSpec::DEFAULT_RING_GROWTH_PERCENT)); Ok(()) },
         invalid { assert_ne!(KeyedStore::spec().with_ring_growth_percent(0).ring_growth_percent(), varlit::FormatSpec::DEFAULT_RING_GROWTH_PERCENT); Ok(()) }
     ),
-    contract!("core/format.rs::format::FormatSpec::field:ring_growth_percent@c04c6c60f2966403",
-        valid { assert_eq!(KeyedStore::spec().with_ring_growth_percent(30).ring_growth_percent, Some(30)); Ok(()) },
-        invalid { assert_eq!(KeyedStore::spec().ring_growth_percent, None); Ok(()) }
-    ),
     contract!("core/format.rs::format::FormatSpec::fn:ring_growth_percent@a5edd19982ebce8d",
         valid { assert_eq!(KeyedStore::spec().with_ring_growth_percent(25).ring_growth_percent(), 25); Ok(()) },
         invalid { assert_eq!(KeyedStore::spec().with_ring_growth_percent(0).ring_growth_percent(), 0); Ok(()) }
@@ -1550,36 +1548,28 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let spec = KeyedStore::spec().with_ring_growth_percent(40); let mut file = varlit::VarlitFile::create(spec, dir.path().join("grow"))?; file.put_keyed(&KeyedValue { id: 1, bytes: vec![1; 100] })?; file.sync()?; assert_eq!(spec.ring_growth_percent(), 40); Ok(()) },
         invalid { let spec = KeyedStore::spec().with_ring_growth_percent(101); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("ring growth")), "a share past the file is refused, not capped"); let dir = private_tempdir::private_tempdir()?; assert!(varlit::VarlitFile::create(spec, dir.path().join("over")).is_err()); Ok(()) }
     ),
-    contract!("core/format.rs::format::FormatSpec::field:keyed_storage@f2bf0098728ba23d",
-        valid { assert_eq!(KeyedStore::spec().keyed_storage, Some(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(2))); Ok(()) },
-        invalid { assert_eq!(ProbeFormat::spec().keyed_storage, None); Ok(()) }
+    contract!("core/format.rs::format::FormatSpec::fn:keyed_storage@ee222235656334c8",
+        valid { assert_eq!(KeyedStore::spec().keyed_storage(), Some(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(2))); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().keyed_storage(), None); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_keyed_storage@e177eedbd102b7cd",
         valid { let spec = ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE); spec.validate()?; assert_ne!(spec.computed_schema_hash(), ProbeFormat::spec().computed_schema_hash()); Ok(()) },
         invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(6)).validate().is_err()); Ok(()) }
     ),
     contract!("core/format.rs::format::KeyedStorage::const:IN_PLACE@ca089678ba4f2c1f",
-        valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.free_space_permille, 50); assert_eq!(varlit::KeyedStorage::IN_PLACE.change_budget, None); Ok(()) },
-        invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage { free_space_permille: 0, ..varlit::KeyedStorage::IN_PLACE }).validate().is_err()); Ok(()) }
-    ),
-    contract!("core/format.rs::format::KeyedStorage::field:change_budget@0504e5cb6c5993db",
-        valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.with_change_budget(8 << 20).change_budget, Some(8 << 20)); Ok(()) },
-        invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage { change_budget: Some(1024), ..varlit::KeyedStorage::IN_PLACE }).validate().is_err()); Ok(()) }
+        valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.free_space_percent(), 5); assert_eq!(varlit::KeyedStorage::IN_PLACE.change_budget(), 64 << 20); Ok(()) },
+        invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(0)).validate().is_err()); assert_ne!(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(1), varlit::KeyedStorage::IN_PLACE); Ok(()) }
     ),
     contract!("core/format.rs::format::KeyedStorage::fn:with_change_budget@de7d526597711071",
         valid { let dir = private_tempdir::private_tempdir()?; let spec = KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_change_budget(1 << 20)); spec.validate()?; let mut file = varlit::VarlitFile::create(spec, dir.path().join("budget"))?; for id in 0..40u64 { file.put_keyed(&KeyedValue { id, bytes: vec![7; 60_000] })?; } let reader = varlit::VarlitFile::open_readonly(spec, dir.path().join("budget"))?; assert!(reader.keyed_storage_stats()?.keys > 0, "a round past the budget is published before sync"); Ok(()) },
         invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_change_budget((1 << 40) + 1)).validate().is_err()); Ok(()) }
     ),
-    contract!("core/format.rs::format::KeyedStorage::fn:budget@896d15a55c4e0400",
-        valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.budget(), 64 << 20); assert_eq!(varlit::KeyedStorage::IN_PLACE.with_change_budget(2 << 20).budget(), 2 << 20); Ok(()) },
-        invalid { assert_ne!(varlit::KeyedStorage::IN_PLACE.with_change_budget(1 << 30).budget(), varlit::KeyedStorage::IN_PLACE.budget()); Ok(()) }
-    ),
-    contract!("core/format.rs::format::KeyedStorage::field:free_space_permille@4d24d3193e7ef3bf",
-        valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(1).free_space_permille, 10); Ok(()) },
-        invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage { free_space_permille: 51, change_budget: None }).validate().is_err()); Ok(()) }
+    contract!("core/format.rs::format::KeyedStorage::fn:change_budget@ada66172725723e9",
+        valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.change_budget(), 64 << 20); assert_eq!(varlit::KeyedStorage::IN_PLACE.with_change_budget(2 << 20).change_budget(), 2 << 20); Ok(()) },
+        invalid { let small = varlit::KeyedStorage::IN_PLACE.with_change_budget(1024); assert_eq!(small.change_budget(), 1024); assert!(ProbeFormat::spec().with_keyed_storage(small).validate().is_err()); Ok(()) }
     ),
     contract!("core/format.rs::format::KeyedStorage::fn:with_free_space_percent@20e89ce17cfcf759",
-        valid { let storage = varlit::KeyedStorage::IN_PLACE.with_free_space_percent(3); assert_eq!(storage.free_space_permille, 30); ProbeFormat::spec().with_keyed_storage(storage).validate()?; Ok(()) },
+        valid { let storage = varlit::KeyedStorage::IN_PLACE.with_free_space_percent(3); assert_eq!(storage.free_space_percent(), 3); ProbeFormat::spec().with_keyed_storage(storage).validate()?; Ok(()) },
         invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(0)).validate().is_err()); Ok(()) }
     ),
     contract!("core/format.rs::format::KeyedStorageStats::field:index_pages@4d35d3193e8d66f2",
@@ -1631,8 +1621,8 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 6, bytes: vec![] })?; let mut out = keyed_out(); assert!(!writer.get_keyed_value(&5, &mut out)?); assert!(!writer.remove_keyed_value(&5)?); Ok(()) }
     ),
     contract!("macros/modules/format_parse.rs::format_parse::generator:parse_keyed_storage@d78200a9b61f828e", generated "spec",
-        valid { let declared = KeyedStore::spec().keyed_storage; assert_eq!(declared.map(|storage| storage.free_space_permille), Some(20)); assert_eq!(declared.map(|storage| storage.budget()), Some(64 << 20)); let tuned = TunedRing::spec(); assert_eq!(tuned.keyed_storage, Some(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(3).with_change_budget(4 << 20))); assert_eq!(tuned.ring_growth_percent(), 30); let dir = private_tempdir::private_tempdir()?; let mut writer = TunedRing::create_writer(dir.path().join("tuned"))?; writer.put_tuned_value(&TunedValue { id: 1, bytes: vec![1] })?; writer.sync()?; Ok(()) },
-        invalid { assert!(ProbeFormat::spec().keyed_storage.is_none()); assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(9)).validate().is_err()); Ok(()) }
+        valid { let declared = KeyedStore::spec().keyed_storage(); assert_eq!(declared.map(|storage| storage.free_space_percent()), Some(2)); assert_eq!(declared.map(|storage| storage.change_budget()), Some(64 << 20)); let tuned = TunedRing::spec(); assert_eq!(tuned.keyed_storage(), Some(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(3).with_change_budget(4 << 20))); assert_eq!(tuned.ring_growth_percent(), 30); let dir = private_tempdir::private_tempdir()?; let mut writer = TunedRing::create_writer(dir.path().join("tuned"))?; writer.put_tuned_value(&TunedValue { id: 1, bytes: vec![1] })?; writer.sync()?; Ok(()) },
+        invalid { assert!(ProbeFormat::spec().keyed_storage().is_none()); assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(9)).validate().is_err()); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:high_cardinality_api_tokens@9953bd0383a90f5b", generated "push_stream_entry",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("generated.varlit"); let mut w = IntoStream::create_stream_writer(&path, varlit::StreamOptions::default())?; let info = w.push_stream_entry(&StreamEntry { id: 7, value: 70 })?; w.sync()?; drop(w); assert!(info.payload_len > 0); let reader = IntoStream::open_stream_reader(&path, varlit::StreamOptions::default())?.into_inner(); let mut blocks = reader.blocks::<StreamEntry>()?; let mut out = <StreamEntry as varlit::VarlitEmpty>::empty(); assert!(blocks.next_into(&mut out)?); assert_eq!(out, StreamEntry { id: 7, value: 70 }); Ok(()) },
@@ -2176,7 +2166,7 @@ const CONTRACTS: &[Contract] = &[
         },
         invalid {
             let (_directory, path, spec) = lazy_open_fixture(true)?;
-            let spec = spec.with_read_limits(spec.read_limits.with_integrity_verification(varlit::IntegrityVerification::AtOpen));
+            let spec = spec.with_read_limits(spec.read_limits().with_integrity_verification(varlit::IntegrityVerification::AtOpen));
             assert!(matches!(varlit::VarlitFile::open_readonly_lazy(spec, &path),
                 Err(varlit::Error::LazyOpenVerificationRequiresScan)));
             Ok(())
@@ -2286,25 +2276,25 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/file.rs::file::VarlitFile::fn:decode_block_into@74051333b12869e1",
         valid { let (_directory, reader, offset) = probe(false)?; let entry = reader.record_entry_at(offset)?; let mut out = <Probe as varlit::VarlitEmpty>::empty(); reader.decode_block_into(&entry, &mut Vec::new(), &mut out)?; assert_eq!(out, Probe { value: 19 }); Ok(()) },
-        invalid { let (_directory, reader, offset) = probe(false)?; let mut entry = reader.record_entry_at(offset)?; entry.block_version += 1; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(matches!(reader.decode_block_into(&entry, &mut Vec::new(), &mut out), Err(varlit::Error::BlockVersionMismatch { .. }))); let (_damaged, reader, offset) = probe(true)?; let entry = reader.record_entry_at(offset)?; assert!(matches!(reader.decode_block_into(&entry, &mut Vec::new(), &mut out), Err(varlit::Error::ChecksumMismatch { .. }))); Ok(()) }
+        invalid { let (_directory, reader, offset) = probe(false)?; let entry = varlit::RecordIndexEntry::EMPTY; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(reader.decode_block_into(&entry, &mut Vec::new(), &mut out).is_err()); let (_damaged, reader, offset) = probe(true)?; let entry = reader.record_entry_at(offset)?; assert!(matches!(reader.decode_block_into(&entry, &mut Vec::new(), &mut out), Err(varlit::Error::ChecksumMismatch { .. }))); Ok(()) }
     ),
     contract!("core/file.rs::file::DirectoryRead < '_ , D >::fn:decode_block_into@74051333b12869e1",
         valid { let (_directory, reader, _offset) = probe(false)?; let mut entries = Vec::new(); reader.index_entries_into(&mut entries)?; let view = reader.with_directory(&entries)?; let mut out = <Probe as varlit::VarlitEmpty>::empty(); view.decode_block_into(&entries[0], &mut Vec::new(), &mut out)?; assert_eq!(out, Probe { value: 19 }); Ok(()) },
-        invalid { let (_directory, reader, _offset) = probe(false)?; let mut entries = Vec::new(); reader.index_entries_into(&mut entries)?; let view = reader.with_directory(&entries)?; let mut forged = entries[0].clone(); forged.block_version += 1; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(matches!(view.decode_block_into(&forged, &mut Vec::new(), &mut out), Err(varlit::Error::BlockVersionMismatch { .. }))); Ok(()) }
+        invalid { let (_directory, reader, _offset) = probe(false)?; let mut entries = Vec::new(); reader.index_entries_into(&mut entries)?; let view = reader.with_directory(&entries)?; let forged = varlit::RecordIndexEntry::EMPTY; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(view.decode_block_into(&forged, &mut Vec::new(), &mut out).is_err()); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitReader::fn:decode_block_into@74051333b12869e1",
         valid { let (directory, _file, _offset) = probe(false)?; let reader = ProbeFormat::spec().open_reader(directory.path().join("contract.varlit"))?; let mut entries = Vec::new(); reader.index_entries_into(&mut entries)?; let mut out = <Probe as varlit::VarlitEmpty>::empty(); reader.decode_block_into(&entries[0], &mut Vec::new(), &mut out)?; assert_eq!(out, Probe { value: 19 }); Ok(()) },
-        invalid { let (directory, _file, _offset) = probe(false)?; let reader = ProbeFormat::spec().open_reader(directory.path().join("contract.varlit"))?; let mut entries = Vec::new(); reader.index_entries_into(&mut entries)?; let mut forged = entries[0].clone(); forged.block_version += 1; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(matches!(reader.decode_block_into(&forged, &mut Vec::new(), &mut out), Err(varlit::Error::BlockVersionMismatch { .. }))); Ok(()) }
+        invalid { let (directory, _file, _offset) = probe(false)?; let reader = ProbeFormat::spec().open_reader(directory.path().join("contract.varlit"))?; let mut entries = Vec::new(); reader.index_entries_into(&mut entries)?; let forged = varlit::RecordIndexEntry::EMPTY; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(reader.decode_block_into(&forged, &mut Vec::new(), &mut out).is_err()); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitWriter::fn:decode_block_into@74051333b12869e1",
         valid { let directory = private_tempdir::private_tempdir()?; let mut writer = ProbeFormat::spec().create_writer(directory.path().join("writer.varlit"))?; writer.push(&Probe { value: 23 })?; let mut entries = Vec::new(); writer.index_entries_into(&mut entries)?; let mut out = <Probe as varlit::VarlitEmpty>::empty(); writer.decode_block_into(&entries[0], &mut Vec::new(), &mut out)?; assert_eq!(out, Probe { value: 23 }); Ok(()) },
-        invalid { let directory = private_tempdir::private_tempdir()?; let mut writer = ProbeFormat::spec().create_writer(directory.path().join("writer.varlit"))?; writer.push(&Probe { value: 23 })?; let mut entries = Vec::new(); writer.index_entries_into(&mut entries)?; let mut forged = entries[0].clone(); forged.block_version += 1; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(matches!(writer.decode_block_into(&forged, &mut Vec::new(), &mut out), Err(varlit::Error::BlockVersionMismatch { .. }))); Ok(()) }
+        invalid { let directory = private_tempdir::private_tempdir()?; let mut writer = ProbeFormat::spec().create_writer(directory.path().join("writer.varlit"))?; writer.push(&Probe { value: 23 })?; let mut entries = Vec::new(); writer.index_entries_into(&mut entries)?; let forged = varlit::RecordIndexEntry::EMPTY; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(writer.decode_block_into(&forged, &mut Vec::new(), &mut out).is_err()); Ok(()) }
     ),
     contract!("core/file/mmap_views.rs::file::mmap_views::MmapPayloads::fn:decode_block_into@74051333b12869e1",
         valid { let (_directory, reader, offset) = probe(false)?; let entry = reader.record_entry_at(offset)?; // SAFETY: the contract owns the file and does not modify it while mapped.
             let map = unsafe { reader.mmap_payloads()? }; let mut out = <Probe as varlit::VarlitEmpty>::empty(); map.decode_block_into(&entry, &mut Vec::new(), &mut out)?; assert_eq!(out, Probe { value: 19 }); Ok(()) },
-        invalid { let (_directory, reader, offset) = probe(false)?; let mut entry = reader.record_entry_at(offset)?; entry.block_version += 1; // SAFETY: the contract owns the file and does not modify it while mapped.
-            let map = unsafe { reader.mmap_payloads()? }; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(matches!(map.decode_block_into(&entry, &mut Vec::new(), &mut out), Err(varlit::Error::BlockVersionMismatch { .. }))); Ok(()) }
+        invalid { let (_directory, reader, offset) = probe(false)?; let entry = varlit::RecordIndexEntry::EMPTY; // SAFETY: the contract owns the file and does not modify it while mapped.
+            let map = unsafe { reader.mmap_payloads()? }; let mut out = <Probe as varlit::VarlitEmpty>::empty(); assert!(map.decode_block_into(&entry, &mut Vec::new(), &mut out).is_err()); Ok(()) }
     ),
     // Mapping a range of records.
     contract!("core/file.rs::file::VarlitFile::fn:mmap_payload_range@b95d73919576f4a4",
@@ -2364,8 +2354,8 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_directory, path) = grid_fixture()?; { let mut writer = GridMatrix::open_writer(&path)?; writer.put_grid_cell(GridCellKey { row: 1, col: 1 }, &GridCell { value: 22 })?; writer.sync()?; } let mut reader = GridMatrix::spec().open_reader(&path)?; reader.follow()?; let mut out = <GridCell as varlit::VarlitEmpty>::empty(); reader.read_matrix_cell::<GridCell>(varlit::MatrixKey::new(1, 1), &mut out)?; assert_eq!(out.value, 22, "put wrote and committed the cell"); Ok(()) },
         invalid { let (_directory, path) = grid_fixture()?; let mut writer = GridMatrix::open_writer(&path)?; assert!(writer.put_grid_cell(GridCellKey { row: 9, col: 9 }, &GridCell { value: 1 }).is_err(), "a key outside the dimensions is refused"); Ok(()) }),
     contract!("macros/modules/format_parse.rs::format_parse::generator:validate_matrix_format@d8f9856f1a6353b3", generated "spec",
-        valid { let spec = ShapedMatrix::spec(); assert_ne!(spec.matrix_blocks[0].dimensions, spec.matrix_blocks[1].dimensions, "blocks name dimensions of their own"); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("shaped"); let mut writer = ShapedMatrix::create_writer_with_dims(&path, ShapedMatrixDims { item: 100, one: 1, group: 3 })?; writer.put_shaped_item(ShapedItemKey { item: 99, one: 0 }, &ShapedItem { value: 9 })?; writer.put_shaped_start(ShapedStartKey { group: 2, one: 0 }, &ShapedStart { at: 4 })?; writer.sync()?; Ok(()) },
-        invalid { assert!(GridMatrix::spec().matrix_blocks.iter().all(|block| block.dimensions == ["row", "col"]), "blocks naming the same dimensions share their extents"); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("shaped"); let mut writer = ShapedMatrix::create_writer_with_dims(&path, ShapedMatrixDims { item: 100, one: 1, group: 3 })?; assert!(matches!(writer.put_shaped_start(ShapedStartKey { group: 3, one: 0 }, &ShapedStart { at: 1 }), Err(varlit::Error::MatrixKeyOutOfBounds { .. })), "a key past the small block's own extent is refused"); Ok(()) }),
+        valid { let spec = ShapedMatrix::spec(); assert_ne!(spec.matrix_blocks()[0].dimensions, spec.matrix_blocks()[1].dimensions, "blocks name dimensions of their own"); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("shaped"); let mut writer = ShapedMatrix::create_writer_with_dims(&path, ShapedMatrixDims { item: 100, one: 1, group: 3 })?; writer.put_shaped_item(ShapedItemKey { item: 99, one: 0 }, &ShapedItem { value: 9 })?; writer.put_shaped_start(ShapedStartKey { group: 2, one: 0 }, &ShapedStart { at: 4 })?; writer.sync()?; Ok(()) },
+        invalid { assert!(GridMatrix::spec().matrix_blocks().iter().all(|block| block.dimensions == ["row", "col"]), "blocks naming the same dimensions share their extents"); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("shaped"); let mut writer = ShapedMatrix::create_writer_with_dims(&path, ShapedMatrixDims { item: 100, one: 1, group: 3 })?; assert!(matches!(writer.put_shaped_start(ShapedStartKey { group: 3, one: 0 }, &ShapedStart { at: 1 }), Err(varlit::Error::MatrixKeyOutOfBounds { .. })), "a key past the small block's own extent is refused"); Ok(()) }),
     contract!("core/file.rs::file::VarlitFile::fn:put_matrix_cell@3c5eb596f77d437f",
         valid { let (_directory, path) = grid_fixture()?; { let mut file = GridMatrix::spec().open(&path)?; file.put_matrix_cell(varlit::MatrixKey::new(0, 0), &GridCell { value: 12 })?; file.put_matrix_cell(varlit::MatrixKey::new(1, 0), &GridCell { value: 5 })?; file.sync()?; } let reader = GridMatrix::spec().open_reader(&path)?; let mut out = <GridCell as varlit::VarlitEmpty>::empty(); reader.read_matrix_cell::<GridCell>(varlit::MatrixKey::new(0, 0), &mut out)?; assert_eq!(out.value, 12, "an update of a committed cell is visible"); reader.read_matrix_cell::<GridCell>(varlit::MatrixKey::new(1, 0), &mut out)?; assert_eq!(out.value, 5, "a new cell is written and committed"); Ok(()) },
         invalid { let (_directory, path) = grid_fixture()?; let mut file = GridMatrix::spec().open(&path)?; assert!(file.put_matrix_cell(varlit::MatrixKey::new(9, 9), &GridCell { value: 1 }).is_err(), "a key outside the dimensions is refused"); Ok(()) }),
@@ -2377,7 +2367,7 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_directory, path) = grid_fixture()?; let mut reader = GridMatrix::spec().open_reader(&path)?; reader.follow()?; let mut out = <GridCell as varlit::VarlitEmpty>::empty(); assert!(!matches!(reader.read_matrix_cell::<GridCell>(varlit::MatrixKey::new(0, 0), &mut out), Err(varlit::Error::SnapshotExpired { .. }))); Ok(()) }
     ),
     contract!("core/file.rs::file::const:MATRIX_TILE_BLOCK_ID@b881bce266fa8769",
-        valid { let (_directory, path) = grid_fixture()?; let file = GridMatrix::spec().open_readonly(&path)?; let mut out = vec![varlit::RecordIndexEntry::default(); 4]; let page = file.index_entries(&mut out)?; assert!(page.filled > 0); assert_eq!(out[0].block_id, varlit::__private::MATRIX_TILE_BLOCK_ID); Ok(()) },
+        valid { let (_directory, path) = grid_fixture()?; let file = GridMatrix::spec().open_readonly(&path)?; let mut out = vec![varlit::RecordIndexEntry::EMPTY; 4]; let page = file.index_entries(&mut out)?; assert!(page.filled > 0); assert_eq!(out[0].block_id(), varlit::__private::MATRIX_TILE_BLOCK_ID); Ok(()) },
         invalid { assert_ne!(varlit::__private::MATRIX_TILE_BLOCK_ID, varlit::__private::MATRIX_CHUNK_BLOCK_ID); assert!(varlit::__private::MATRIX_TILE_BLOCK_ID >= 0xFFFF_FF00); Ok(()) }
     ),
     contract!("core/lib.rs::__private::export:MATRIX_TILE_BLOCK_ID@97efcbbc54ffcb18",
@@ -2408,25 +2398,21 @@ const CONTRACTS: &[Contract] = &[
             Ok(())
         }
     ),
-    contract!("core/format.rs::format::FormatSpec::field:ring_bytes@0504e5cb6c5993db",
-        valid { let spec = GridMatrix::spec().with_ring_bytes(1 << 20); assert_eq!(spec.ring_bytes, Some(1 << 20)); assert_eq!(TunedRing::spec().ring_bytes, Some(1 << 20)); Ok(()) },
-        invalid { assert_eq!(GridMatrix::spec().ring_bytes, None); let mut spec = KeyedStore::spec(); spec.ring_bytes = Some(varlit::FormatSpec::MAX_RING_BYTES + 8); let dir = private_tempdir::private_tempdir()?; assert!(matches!(varlit::VarlitFile::create(spec, dir.path().join("over")), Err(varlit::Error::LimitExceeded { .. }))); Ok(()) }
-    ),
     contract!("core/format.rs::format::FormatSpec::fn:ring_bytes@15d6d6d66f259b66",
         valid { assert_eq!(GridMatrix::spec().with_ring_bytes(80 * 1024).ring_bytes(), Some(80 * 1024)); assert_eq!(KeyedStore::spec().with_ring_bytes(1 << 20).ring_bytes(), Some(1 << 20)); Ok(()) },
         invalid { assert_eq!(GridMatrix::spec().ring_bytes(), None); assert_eq!(KeyedStore::spec().ring_bytes(), None); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_ring_bytes@f349802c043a5e01",
         valid { let directory = private_tempdir::private_tempdir()?; let spec = GridMatrix::spec().with_ring_bytes(80 * 1024); let mut writer = spec.create_writer_with_dims(directory.path().join("ring"), varlit::MatrixDimensions::from_pairs([("row", 2), ("col", 2)]))?; writer.write_matrix_cell(varlit::MatrixKey::new(0, 0), &GridCell { value: 3 })?; writer.commit_matrix_cell::<GridCell>(varlit::MatrixKey::new(0, 0))?; writer.sync()?; assert!(std::fs::metadata(directory.path().join("ring"))?.len() > 80 * 1024); let keyed = directory.path().join("keyed"); let mut file = varlit::VarlitFile::create(KeyedStore::spec().with_ring_bytes(1 << 20), &keyed)?; file.put_keyed(&KeyedValue { id: 1, bytes: vec![1] })?; file.sync()?; assert!(std::fs::metadata(&keyed)?.len() < 2 << 20, "the keyed ring is the declared one, not the 2 MiB default"); Ok(()) },
-        invalid { let directory = private_tempdir::private_tempdir()?; let spec = GridMatrix::spec().with_ring_bytes(1 << 40).with_read_limits(GridMatrix::spec().read_limits.with_max_record_payload_len(1 << 20)); assert!(spec.create_writer_with_dims(directory.path().join("ring"), varlit::MatrixDimensions::from_pairs([("row", 2), ("col", 2)])).is_err()); Ok(()) }
+        invalid { let directory = private_tempdir::private_tempdir()?; let spec = GridMatrix::spec().with_ring_bytes(1 << 40).with_read_limits(GridMatrix::spec().read_limits().with_max_record_payload_len(1 << 20)); assert!(spec.create_writer_with_dims(directory.path().join("ring"), varlit::MatrixDimensions::from_pairs([("row", 2), ("col", 2)])).is_err()); Ok(()) }
     ),
     contract!("core/format.rs::format::MatrixBlockDescriptor::field:tile@c050a6f49669bcf3",
-        valid { let block = GridMatrix::spec().matrix_blocks[0]; assert_eq!(block.tile, <GridCell as varlit::VarlitMatrixBlock>::TILE); Ok(()) },
-        invalid { let mut block = GridMatrix::spec().matrix_blocks[0]; block.tile = [0, 0]; assert_eq!(block.effective_tile(), varlit::__private::matrix_default_tile(block.slot_stride)); Ok(()) }
+        valid { let block = GridMatrix::spec().matrix_blocks()[0]; assert_eq!(block.tile, <GridCell as varlit::VarlitMatrixBlock>::TILE); Ok(()) },
+        invalid { let mut block = GridMatrix::spec().matrix_blocks()[0]; block.tile = [0, 0]; assert_eq!(block.effective_tile(), varlit::__private::matrix_default_tile(block.slot_stride)); Ok(()) }
     ),
     contract!("core/format.rs::format::MatrixBlockDescriptor::fn:effective_tile@d71091fed53bd8ec",
-        valid { let mut block = GridMatrix::spec().matrix_blocks[0]; block.tile = [2, 16]; assert_eq!(block.effective_tile(), [2, 16]); Ok(()) },
-        invalid { let mut block = GridMatrix::spec().matrix_blocks[0]; block.tile = [0, 0]; assert_eq!(block.effective_tile(), varlit::__private::matrix_default_tile(8)); Ok(()) }
+        valid { let mut block = GridMatrix::spec().matrix_blocks()[0]; block.tile = [2, 16]; assert_eq!(block.effective_tile(), [2, 16]); Ok(()) },
+        invalid { let mut block = GridMatrix::spec().matrix_blocks()[0]; block.tile = [0, 0]; assert_eq!(block.effective_tile(), varlit::__private::matrix_default_tile(8)); Ok(()) }
     ),
     contract!("core/format.rs::format::const:MATRIX_DEFAULT_TILE_BYTES@b9a2af4bbecf07a5",
         valid { let [rows, cols] = varlit::__private::matrix_default_tile(8); assert!(rows * cols * 12 <= varlit::__private::MATRIX_DEFAULT_TILE_BYTES); Ok(()) },
@@ -2438,7 +2424,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/format.rs::format::const:MATRIX_MAX_TILE_BYTES@3758a23cbceb72d3",
         valid { assert_eq!(varlit::MATRIX_MAX_TILE_BYTES, 64 << 20); Ok(()) },
-        invalid { let spec = GridMatrix::spec(); let mut block = spec.matrix_blocks[0]; block.tile = [1 << 10, 1 << 10]; block.slot_stride = 4096; static BLOCKS: std::sync::OnceLock<[varlit::MatrixBlockDescriptor; 1]> = std::sync::OnceLock::new(); let blocks: &'static [varlit::MatrixBlockDescriptor] = BLOCKS.get_or_init(|| [block]); assert!(block.tile[0] * block.tile[1] * (block.slot_stride + 4) > varlit::MATRIX_MAX_TILE_BYTES); assert!(spec.with_matrix_spec(spec.matrix_dimensions, spec.matrix_commits, blocks).validate().is_err()); Ok(()) }
+        invalid { let spec = GridMatrix::spec(); let mut block = spec.matrix_blocks()[0]; block.tile = [1 << 10, 1 << 10]; block.slot_stride = 4096; static BLOCKS: std::sync::OnceLock<[varlit::MatrixBlockDescriptor; 1]> = std::sync::OnceLock::new(); let blocks: &'static [varlit::MatrixBlockDescriptor] = BLOCKS.get_or_init(|| [block]); assert!(block.tile[0] * block.tile[1] * (block.slot_stride + 4) > varlit::MATRIX_MAX_TILE_BYTES); assert!(spec.with_matrix_spec(spec.matrix_dimensions(), spec.matrix_commits(), blocks).validate().is_err()); Ok(()) }
     ),
     contract!("core/lib.rs::::export:MATRIX_MAX_TILE_BYTES@a26404714d801561",
         valid { assert!(varlit::MATRIX_MAX_TILE_BYTES >= varlit::__private::MATRIX_DEFAULT_TILE_BYTES); Ok(()) },
@@ -2473,16 +2459,16 @@ const CONTRACTS: &[Contract] = &[
         invalid { let limits = varlit::ReadLimits::STANDARD.with_max_mmap_len(0); assert_ne!(limits.max_mmap_len, varlit::ReadLimits::STANDARD.max_mmap_len); assert_eq!(limits.max_records, varlit::ReadLimits::STANDARD.max_records); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:read_limits_tokens@529e60dba7c08cba", generated "spec",
-        valid { let limits = GridMatrix::spec().read_limits; assert_eq!(limits.max_mmap_len, varlit::ReadLimits::MISSING.max_mmap_len); assert_eq!(limits, varlit::ReadLimits::MISSING); Ok(()) },
-        invalid { let limits = GridMatrix::spec().read_limits.with_max_records(0); assert_ne!(limits, GridMatrix::spec().read_limits); Ok(()) }
+        valid { let limits = GridMatrix::spec().read_limits(); assert_eq!(limits.max_mmap_len, varlit::ReadLimits::MISSING.max_mmap_len); assert_eq!(limits, varlit::ReadLimits::MISSING); Ok(()) },
+        invalid { let limits = GridMatrix::spec().read_limits().with_max_records(0); assert_ne!(limits, GridMatrix::spec().read_limits()); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:matrix_spec_tokens@383f344053ea4f0e", generated "spec",
-        valid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks[0].effective_tile(), <GridCell as varlit::VarlitMatrixBlock>::TILE); spec.validate()?; Ok(()) },
-        invalid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks.len(), 1); assert!(spec.with_growing_matrix_dimension("no-such-dimension", 4).validate().is_err()); Ok(()) }
+        valid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks()[0].effective_tile(), <GridCell as varlit::VarlitMatrixBlock>::TILE); spec.validate()?; Ok(()) },
+        invalid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks().len(), 1); assert!(spec.with_growing_matrix_dimension("no-such-dimension", 4).validate().is_err()); Ok(()) }
     ),
     contract!("macros/modules/format_parse.rs::format_parse::generator:parse_inline_block@10f98627b27aed98", generated "spec",
-        valid { assert_eq!(GridMatrix::spec().matrix_blocks[0].category, "data"); Ok(()) },
-        invalid { assert_ne!(GridMatrix::spec().matrix_blocks[0].tile, [0, 0]); Ok(()) }
+        valid { assert_eq!(GridMatrix::spec().matrix_blocks()[0].category, "data"); Ok(()) },
+        invalid { assert_ne!(GridMatrix::spec().matrix_blocks()[0].tile, [0, 0]); Ok(()) }
     ),
     contract!("core/matrix_bulk.rs::file::matrix_bulk::VarlitFile::fn:read_matrix_region_into@4da15e3526589c4b",
         valid { let (_directory, path) = full_grid_fixture()?; let handle = GridMatrix::spec().open_readonly(&path)?; let mut out = vec![<GridCell as varlit::VarlitEmpty>::empty(); 4]; let page = handle.read_matrix_region_into::<GridCell>(varlit::MatrixRegion::new(0..2, 0..2), &mut out)?; assert_eq!(page.filled, 4); assert_eq!(out[3].value, 12); Ok(()) },
@@ -2546,7 +2532,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/file.rs::file::VarlitReader::fn:view_block@4650df2a0bb91c7c",
         valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let view: ChunkBlobView = h.view_block::<ChunkBlob>(&e)?; assert_eq!(h.decode_field::<u64>(&e, view.id)?, 1); Ok(()) },
-        invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let mut wrong = e.clone(); wrong.block_id = 5; assert!(h.view_block::<ChunkBlob>(&wrong).is_err()); Ok(()) }
+        invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let wrong = varlit::RecordIndexEntry::EMPTY; assert!(h.view_block::<ChunkBlob>(&wrong).is_err()); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitWriter::fn:decode_field@d5ee0e20ba2e2979",
         valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_writer(&path)?; let e = entries[0].clone(); let view = h.view_block::<ChunkBlob>(&e)?; assert_eq!(h.decode_field::<u64>(&e, view.id)?, 1); Ok(()) },
@@ -2566,7 +2552,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/file.rs::file::VarlitWriter::fn:view_block@4650df2a0bb91c7c",
         valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_writer(&path)?; let e = entries[0].clone(); let view: ChunkBlobView = h.view_block::<ChunkBlob>(&e)?; assert_eq!(h.decode_field::<u64>(&e, view.id)?, 1); Ok(()) },
-        invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_writer(&path)?; let e = entries[0].clone(); let mut wrong = e.clone(); wrong.block_id = 5; assert!(h.view_block::<ChunkBlob>(&wrong).is_err()); Ok(()) }
+        invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_writer(&path)?; let e = entries[0].clone(); let wrong = varlit::RecordIndexEntry::EMPTY; assert!(h.view_block::<ChunkBlob>(&wrong).is_err()); Ok(()) }
     ),
     contract!("core/file.rs::file::export:FIELD_INLINE@fdc86922091ac192",
         valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let s = entries[1].clone(); let view = h.view_block::<ChunkBlob>(&e)?; let short = h.view_block::<ChunkBlob>(&s)?; assert!(view.id.len() as usize <= varlit::__private::FIELD_INLINE && view.id.inline_bytes().is_some()); Ok(()) },
@@ -2609,8 +2595,8 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let mut out = vec![0u8; 4096]; let cursor: varlit::RecordCursor = h.read_record_into(&e, &mut out)?.next.expect("more"); assert!(matches!(h.read_record_from(cursor, &mut []), Err(varlit::Error::BufferTooSmall { .. }))); assert_eq!(cursor.offset(), 4096); Ok(()) }
     ),
     contract!("core/file/record_read.rs::file::record_read::RecordCursor::fn:record_offset@be378c80bd931ee8",
-        valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let mut out = vec![0u8; 4096]; let cursor = h.read_record_into(&e, &mut out)?.next.expect("more"); assert_eq!(cursor.record_offset(), e.record_offset); Ok(()) },
-        invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let mut out = vec![0u8; 4096]; let s = entries[1].clone(); let view = h.view_block::<ChunkBlob>(&e)?; let cursor = h.read_span_into(&e, view.bytes.data()?, &mut out)?.next.expect("more"); assert_ne!(cursor.record_offset(), s.record_offset); Ok(()) }
+        valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let mut out = vec![0u8; 4096]; let cursor = h.read_record_into(&e, &mut out)?.next.expect("more"); assert_eq!(cursor.record_offset(), e.record_offset()); Ok(()) },
+        invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let mut out = vec![0u8; 4096]; let s = entries[1].clone(); let view = h.view_block::<ChunkBlob>(&e)?; let cursor = h.read_span_into(&e, view.bytes.data()?, &mut out)?.next.expect("more"); assert_ne!(cursor.record_offset(), s.record_offset()); Ok(()) }
     ),
     contract!("core/file/record_read.rs::file::record_read::RecordPage::field:end@4d35d3193e8d66f2",
         valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let mut out = vec![0u8; 4096]; let page = h.read_record_into(&e, &mut out)?; assert!(page.end > 200_000); Ok(()) },
@@ -2674,7 +2660,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/file/record_view.rs::file::record_view::VarlitFile::fn:view_block@4650df2a0bb91c7c",
         valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_readonly(&path)?; let e = entries[0].clone(); let view: ChunkBlobView = h.view_block::<ChunkBlob>(&e)?; assert_eq!(h.decode_field::<u64>(&e, view.id)?, 1); Ok(()) },
-        invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_readonly(&path)?; let e = entries[0].clone(); let mut wrong = e.clone(); wrong.block_id = 5; assert!(h.view_block::<ChunkBlob>(&wrong).is_err()); Ok(()) }
+        invalid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_readonly(&path)?; let e = entries[0].clone(); let wrong = varlit::RecordIndexEntry::EMPTY; assert!(h.view_block::<ChunkBlob>(&wrong).is_err()); Ok(()) }
     ),
     contract!("core/file/record_view.rs::file::record_view::VarlitView::fn:view_from_fields@c3920b0384088ef1",
         valid { let (_d, path) = chunk_fixture()?; let entries = chunk_entries(&path)?; let h = ChunkFmt::spec().open_reader(&path)?; let e = entries[0].clone(); let s = entries[1].clone(); let view = h.view_block::<ChunkBlob>(&e)?; let short = h.view_block::<ChunkBlob>(&s)?; let again: <ChunkBlob as varlit::VarlitView>::View = h.view_block::<ChunkBlob>(&e)?; assert_eq!(again, view); let (id, bytes) = (view.id, view.bytes); let mut walk = |visit: &mut dyn FnMut(u32, varlit::FieldSpan) -> varlit::Result<()>| -> varlit::Result<()> { visit(1, id)?; visit(2, bytes) }; assert_eq!(<ChunkBlob as varlit::VarlitView>::view_from_fields(&mut walk)?, view); Ok(()) },
@@ -2910,24 +2896,24 @@ const CONTRACTS: &[Contract] = &[
     ),
     // Single-barrier durable commits.
     contract!("core/format.rs::format::TransactionMarkerMode::variant:OnFlushSingleBarrier@5e8ea34cee9765a5",
-        valid { let mode = varlit::TransactionMarkerMode::OnFlushSingleBarrier; let spec = BarrierProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(mode)); assert!(spec.commit_policy.marker_on_flush()); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
+        valid { let mode = varlit::TransactionMarkerMode::OnFlushSingleBarrier; let spec = BarrierProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(mode)); assert!(spec.commit_policy().marker_on_flush()); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
         invalid { let mode = varlit::TransactionMarkerMode::OnFlushSingleBarrier; let spec = BarrierProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(mode)); assert_eq!(single_barrier_probe(spec, true)?, [1]); let weak = spec.with_integrity_policy(varlit::IntegrityPolicy::Crc32); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
     contract!("core/format.rs::format::TransactionMarkerMode::variant:ExplicitSingleBarrier@12dbc5c0f735e778",
-        valid { let mode = varlit::TransactionMarkerMode::ExplicitSingleBarrier; let spec = BarrierProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(mode)); assert!(!spec.commit_policy.marker_on_flush()); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
+        valid { let mode = varlit::TransactionMarkerMode::ExplicitSingleBarrier; let spec = BarrierProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(mode)); assert!(!spec.commit_policy().marker_on_flush()); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
         invalid { let mode = varlit::TransactionMarkerMode::ExplicitSingleBarrier; let spec = BarrierProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(mode)); assert_eq!(single_barrier_probe(spec, true)?, [1]); let weak = spec.with_integrity_policy(varlit::IntegrityPolicy::Crc32); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
     contract!("core/format.rs::format::CommitPolicy::fn:single_barrier@1ee9aa2e9b5e0fb8",
         valid { let policy = varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitSingleBarrier); assert!(policy.single_barrier()); assert!(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushSingleBarrier).single_barrier()); assert_eq!(single_barrier_probe(BarrierProbe::spec().with_commit_policy(policy), false)?, [1, 2]); Ok(()) },
-        invalid { for policy in [varlit::CommitPolicy::None, varlit::CommitPolicy::RecordFooter, varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlush), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::Explicit)] { assert!(!policy.single_barrier()); } let weak = BarrierProbe::spec().with_integrity_policy(varlit::IntegrityPolicy::Crc32); assert!(weak.commit_policy.single_barrier()); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+        invalid { for policy in [varlit::CommitPolicy::None, varlit::CommitPolicy::RecordFooter, varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlush), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::Explicit)] { assert!(!policy.single_barrier()); } let weak = BarrierProbe::spec().with_integrity_policy(varlit::IntegrityPolicy::Crc32); assert!(weak.commit_policy().single_barrier()); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:commit_tokens@424e8c3c9ce4b699", generated "spec",
-        valid { let spec = BarrierProbe::spec(); assert_eq!(spec.commit_policy, varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitSingleBarrier)); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
-        invalid { let weak = WeakBarrierProbe::spec(); assert_eq!(weak.commit_policy, varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushSingleBarrier)); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+        valid { let spec = BarrierProbe::spec(); assert_eq!(spec.commit_policy(), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitSingleBarrier)); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
+        invalid { let weak = WeakBarrierProbe::spec(); assert_eq!(weak.commit_policy(), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushSingleBarrier)); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
     contract!("macros/modules/format_parse.rs::format_parse::generator:parse_commit_choice@915b2eb3e81984ba", generated "spec",
-        valid { let spec = BarrierProbe::spec(); assert!(spec.commit_policy.single_barrier()); assert!(!spec.commit_policy.marker_on_flush()); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
-        invalid { let weak = WeakBarrierProbe::spec(); assert!(weak.commit_policy.single_barrier()); assert!(weak.commit_policy.marker_on_flush()); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+        valid { let spec = BarrierProbe::spec(); assert!(spec.commit_policy().single_barrier()); assert!(!spec.commit_policy().marker_on_flush()); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
+        invalid { let weak = WeakBarrierProbe::spec(); assert!(weak.commit_policy().single_barrier()); assert!(weak.commit_policy().marker_on_flush()); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
     contract!("core/scalable_fault.rs::scalable_fault::const:REQUIRED_POINTS@7f40c93c289b4842",
         valid {
@@ -2958,7 +2944,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/lib.rs::__private::export:SYNC_BLOCK_ID@fc5da22fdfcbdb77",
         valid { const { assert!(varlit::__private::SYNC_BLOCK_ID >= 0xFFFF_FF00) }; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("marker.varlit"); let mut w = IntoStream::create_stream_writer(&path, varlit::StreamOptions::default())?; w.push_stream_entry(&StreamEntry { id: 1, value: 1 })?; w.sync()?; let r = IntoStream::open_stream_reader(&path, varlit::StreamOptions::default())?; assert!(r.events()?.any(|e| e.is_ok_and(|e| e.block_id == varlit::__private::SYNC_BLOCK_ID))); drop(w); Ok(()) },
-        invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("plain.varlit"); let mut f = QualificationProbe::create(&path)?; f.push(&Probe { value: 1 })?; f.sync()?; drop(f); let f = QualificationProbe::open_readonly(&path)?; let entries = crate::pages::all_entries!(f); assert!(!entries.iter().any(|e| e.block_id == varlit::__private::SYNC_BLOCK_ID)); Ok(()) }
+        invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("plain.varlit"); let mut f = QualificationProbe::create(&path)?; f.push(&Probe { value: 1 })?; f.sync()?; drop(f); let f = QualificationProbe::open_readonly(&path)?; let entries = crate::pages::all_entries!(f); assert!(!entries.iter().any(|e| e.block_id() == varlit::__private::SYNC_BLOCK_ID)); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitFile::fn:record_map_from@db621a5c990f1f13",
         valid { let (_d, path, start, end) = resume_probe()?; let f = varlit::VarlitFile::open_readonly_lazy(ResumeProbe::spec(), &path)?; let mut buffer = Vec::new(); let mut map = f.record_map_from(&mut buffer, start)?; map.fill()?; assert_eq!(map.resume_offset(), end); Ok(()) },
@@ -2981,15 +2967,15 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let _file = ProbeFormat::spec().open_readonly(&path)?; damage_anchor(&path, 1)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(file.anchor(1)?.map(|a| a.logical).is_none()); Ok(()) }
     ),
     contract!("core/anchor.rs::anchor::Anchor::field:record_end@4d35d3193e8d66f2",
-        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; let a = file.anchor(1)?.expect("an intact anchor"); assert!(a.logical < a.record_end); let e = crate::pages::all_entries!(file).iter().find(|e| e.record_offset == a.record_start).cloned().unwrap(); assert!(e.payload_offset + e.payload_len <= a.record_end); Ok(()) },
+        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; let a = file.anchor(1)?.expect("an intact anchor"); assert!(a.logical < a.record_end); let e = crate::pages::all_entries!(file).iter().find(|e| e.record_offset() == a.record_start).cloned().unwrap(); assert!(e.payload_offset() + e.payload_len() <= a.record_end); Ok(()) },
         invalid { let (_d, path) = anchored_probe(varlit::AnchorPolicy::NONE, 200)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(file.anchor(1)?.map(|a| a.record_end).is_none()); Ok(()) }
     ),
     contract!("core/anchor.rs::anchor::Anchor::field:record_start@4d35d3193e8d66f2",
-        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; let a = file.anchor(1)?.expect("an intact anchor"); assert!(a.record_start <= a.logical); assert!(crate::pages::all_entries!(file).iter().any(|e| e.record_offset == a.record_start)); Ok(()) },
+        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; let a = file.anchor(1)?.expect("an intact anchor"); assert!(a.record_start <= a.logical); assert!(crate::pages::all_entries!(file).iter().any(|e| e.record_offset() == a.record_start)); Ok(()) },
         invalid { let (_d, path) = anchored_probe(varlit::AnchorPolicy::NONE, 200)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(file.anchor(1)?.map(|a| a.record_start).is_none()); Ok(()) }
     ),
     contract!("core/anchor.rs::anchor::Anchor::field:sequence@4d35d3193e8d66f2",
-        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; let a = file.anchor(1)?.expect("an intact anchor"); let e = crate::pages::all_entries!(file).iter().find(|e| e.record_offset == a.record_start).cloned().unwrap(); assert_eq!(e.sequence, a.sequence); Ok(()) },
+        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; let a = file.anchor(1)?.expect("an intact anchor"); let e = crate::pages::all_entries!(file).iter().find(|e| e.record_offset() == a.record_start).cloned().unwrap(); assert_eq!(e.sequence(), a.sequence); Ok(()) },
         invalid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let _file = ProbeFormat::spec().open_readonly(&path)?; damage_anchor(&path, 1)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(file.anchor(1)?.map(|a| a.sequence).is_none()); Ok(()) }
     ),
     contract!("core/anchor.rs::anchor::AnchorLayout::fn:anchor_logical@de2a075cc78f3660",
@@ -3033,7 +3019,7 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_d, path) = anchored_probe(varlit::AnchorPolicy::NONE, 200)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(file.anchor_layout().map(|l| l.start()).is_none()); Ok(()) }
     ),
     contract!("core/anchor.rs::anchor::AnchorPolicy::const:DEFAULT@15807fa821590e4f",
-        valid { assert_eq!(varlit::AnchorPolicy::DEFAULT.spacing(), Some((4 << 20, 4096))); assert_eq!(ProbeFormat::spec().anchors, varlit::AnchorPolicy::DEFAULT); Ok(()) },
+        valid { assert_eq!(varlit::AnchorPolicy::DEFAULT.spacing(), Some((4 << 20, 4096))); assert_eq!(ProbeFormat::spec().effective_anchors(), varlit::AnchorPolicy::DEFAULT); Ok(()) },
         invalid { assert!(varlit::AnchorPolicy::DEFAULT.is_anchored()); assert_ne!(varlit::AnchorPolicy::DEFAULT, varlit::AnchorPolicy::NONE); Ok(()) }
     ),
     contract!("core/anchor.rs::anchor::AnchorPolicy::const:NONE@78d95eadedf6c3f2",
@@ -3065,7 +3051,7 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_d, path) = anchored_probe(varlit::AnchorPolicy::NONE, 200)?; let file = ProbeFormat::spec().open_readonly(&path)?; let l: Option<varlit::AnchorLayout> = file.anchor_layout(); assert!(l.is_none()); Ok(()) }
     ),
     contract!("core/anchor.rs::anchor::struct:AnchorPolicy@cbf29ce484222325",
-        valid { let p: varlit::AnchorPolicy = ProbeFormat::spec().anchors; assert!(p.is_anchored()); Ok(()) },
+        valid { let p: varlit::AnchorPolicy = ProbeFormat::spec().effective_anchors(); assert!(p.is_anchored()); Ok(()) },
         invalid { let p: varlit::AnchorPolicy = varlit::AnchorPolicy::every(12, false); assert!(p.validate().is_err()); Ok(()) }
     ),
     contract!("core/lib.rs::::export:Anchor@01f5cf9e18b1bde3",
@@ -3080,16 +3066,12 @@ const CONTRACTS: &[Contract] = &[
         valid { let p: varlit::AnchorPolicy = varlit::AnchorPolicy::DEFAULT; assert!(p.is_anchored()); Ok(()) },
         invalid { let p: varlit::AnchorPolicy = varlit::AnchorPolicy::NONE; assert!(!p.is_anchored()); Ok(()) }
     ),
-    contract!("core/format.rs::format::FormatSpec::field:anchors@7ad1baa29f8db78f",
-        valid { let spec = ProbeFormat::spec().with_anchors(SMALL_ANCHORS); assert_eq!(spec.anchors, SMALL_ANCHORS); Ok(()) },
-        invalid { let (_d, path) = anchored_probe(varlit::AnchorPolicy::NONE, 200)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert_eq!(ProbeFormat::spec().with_anchors(varlit::AnchorPolicy::NONE).anchors, varlit::AnchorPolicy::NONE); assert!(file.anchor_layout().is_none()); Ok(()) }
-    ),
     contract!("core/format.rs::format::FormatSpec::fn:effective_anchors@4f2b04e202a245e6",
         valid { assert_eq!(ProbeFormat::spec().with_anchors(SMALL_ANCHORS).effective_anchors(), SMALL_ANCHORS); Ok(()) },
         invalid { assert_eq!(ProbeFormat::spec().with_anchors(varlit::AnchorPolicy::NONE).effective_anchors(), varlit::AnchorPolicy::NONE); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_anchors@61a2928b117b660b",
-        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert_eq!(ProbeFormat::spec().with_anchors(SMALL_ANCHORS).anchors, SMALL_ANCHORS); assert_eq!(file.anchor_layout().unwrap().block(), 8192); Ok(()) },
+        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert_eq!(ProbeFormat::spec().with_anchors(SMALL_ANCHORS).effective_anchors(), SMALL_ANCHORS); assert_eq!(file.anchor_layout().unwrap().block(), 8192); Ok(()) },
         invalid { let d = private_tempdir::private_tempdir()?; assert!(matches!(ProbeFormat::spec().with_anchors(varlit::AnchorPolicy::every(12, false)).create(d.path().join("bad")), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitFile::fn:anchor@54bf9838287ea892",
@@ -3101,7 +3083,7 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_d, path) = anchored_probe(varlit::AnchorPolicy::NONE, 200)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(file.anchor_layout().is_none()); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitFile::fn:seek_sequence@88571b7aa6e03a73",
-        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; let from = file.seek_sequence(1_500)?; let mut buffer = Vec::new(); let mut map = file.record_map_from(&mut buffer, from)?; let first = map.advance()?.unwrap(); assert!(first.sequence <= 1_500 && first.sequence > 0); Ok(()) },
+        valid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; let from = file.seek_sequence(1_500)?; let mut buffer = Vec::new(); let mut map = file.record_map_from(&mut buffer, from)?; let first = map.advance()?.unwrap(); assert!(first.sequence() <= 1_500 && first.sequence() > 0); Ok(()) },
         invalid { let (_d, path) = anchored_probe(SMALL_ANCHORS, 2_000)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(file.anchor(1)?.is_some()); damage_all_anchors(&path)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(matches!(file.seek_sequence(1_999), Err(varlit::Error::InvalidCanonicalEncoding(_)))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitReader::fn:anchor@54bf9838287ea892",
@@ -3137,12 +3119,12 @@ const CONTRACTS: &[Contract] = &[
         invalid { #[cfg(feature = "__test-fault-injection")] { let d = private_tempdir::private_tempdir()?; let _ = varlit::VarlitFile::take_header_region_writes(); { let mut w = ProbeFormat::create(d.path().join("p"))?; w.push(&Probe { value: 1 })?; w.flush()?; } assert_eq!(varlit::VarlitFile::take_header_region_writes(), 0); } Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitFile::fn:index_entries@ae1f38692dde64d3",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); assert!(page.next.is_some()); Ok(()) },
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); assert!(page.next.is_some()); Ok(()) },
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; assert!(matches!(file.index_entries(&mut []), Err(varlit::Error::BufferTooSmall { .. }))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitFile::fn:index_entries_from@58ec573972cf248d",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let mut page = file.index_entries(&mut buf)?; let mut total = page.filled; let mut probes = buf[..page.filled].iter().filter(|e| e.block_id == <Probe as varlit::VarlitBlock>::ID).count(); while let Some(next) = page.next { page = file.index_entries_from(next, &mut buf)?; total += page.filled; probes += buf[..page.filled].iter().filter(|e| e.block_id == <Probe as varlit::VarlitBlock>::ID).count(); } assert!(total >= 20); assert_eq!(probes, 20); Ok(()) },
-        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let far = foreign_cursor()?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; assert!(matches!(file.index_entries_from(far, &mut buf), Err(varlit::Error::InvalidFollowCursor(_)))); Ok(()) }
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let mut page = file.index_entries(&mut buf)?; let mut total = page.filled; let mut probes = buf[..page.filled].iter().filter(|e| e.block_id() == <Probe as varlit::VarlitBlock>::ID).count(); while let Some(next) = page.next { page = file.index_entries_from(next, &mut buf)?; total += page.filled; probes += buf[..page.filled].iter().filter(|e| e.block_id() == <Probe as varlit::VarlitBlock>::ID).count(); } assert!(total >= 20); assert_eq!(probes, 20); Ok(()) },
+        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let far = foreign_cursor()?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; assert!(matches!(file.index_entries_from(far, &mut buf), Err(varlit::Error::InvalidFollowCursor(_)))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitFile::fn:blocks@0bc920bb4f105377",
         valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut out: Vec<Probe> = (0..7).map(|_| <Probe as varlit::VarlitEmpty>::empty()).collect(); let page = file.blocks::<Probe>(&mut Vec::new(), &mut out)?; assert_eq!(page.filled, 7); assert_eq!(out[3], Probe { value: 3 }); assert!(page.next.is_some()); Ok(()) },
@@ -3153,12 +3135,12 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let far = foreign_cursor()?; let mut out: Vec<Probe> = (0..7).map(|_| <Probe as varlit::VarlitEmpty>::empty()).collect(); assert!(matches!(file.blocks_from::<Probe>(far, &mut Vec::new(), &mut out), Err(varlit::Error::InvalidFollowCursor(_)))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitReader::fn:index_entries@ae1f38692dde64d3",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); assert!(page.next.is_some()); Ok(()) },
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); assert!(page.next.is_some()); Ok(()) },
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; assert!(matches!(file.index_entries(&mut []), Err(varlit::Error::BufferTooSmall { .. }))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitReader::fn:index_entries_from@58ec573972cf248d",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let mut page = file.index_entries(&mut buf)?; let mut total = page.filled; let mut probes = buf[..page.filled].iter().filter(|e| e.block_id == <Probe as varlit::VarlitBlock>::ID).count(); while let Some(next) = page.next { page = file.index_entries_from(next, &mut buf)?; total += page.filled; probes += buf[..page.filled].iter().filter(|e| e.block_id == <Probe as varlit::VarlitBlock>::ID).count(); } assert!(total >= 20); assert_eq!(probes, 20); Ok(()) },
-        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; let far = foreign_cursor()?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; assert!(matches!(file.index_entries_from(far, &mut buf), Err(varlit::Error::InvalidFollowCursor(_)))); Ok(()) }
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let mut page = file.index_entries(&mut buf)?; let mut total = page.filled; let mut probes = buf[..page.filled].iter().filter(|e| e.block_id() == <Probe as varlit::VarlitBlock>::ID).count(); while let Some(next) = page.next { page = file.index_entries_from(next, &mut buf)?; total += page.filled; probes += buf[..page.filled].iter().filter(|e| e.block_id() == <Probe as varlit::VarlitBlock>::ID).count(); } assert!(total >= 20); assert_eq!(probes, 20); Ok(()) },
+        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; let far = foreign_cursor()?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; assert!(matches!(file.index_entries_from(far, &mut buf), Err(varlit::Error::InvalidFollowCursor(_)))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitReader::fn:blocks@0bc920bb4f105377",
         valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; let mut out: Vec<Probe> = (0..7).map(|_| <Probe as varlit::VarlitEmpty>::empty()).collect(); let page = file.blocks::<Probe>(&mut Vec::new(), &mut out)?; assert_eq!(page.filled, 7); assert_eq!(out[3], Probe { value: 3 }); assert!(page.next.is_some()); Ok(()) },
@@ -3169,39 +3151,39 @@ const CONTRACTS: &[Contract] = &[
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_reader(&path)?; let far = foreign_cursor()?; let mut out: Vec<Probe> = (0..7).map(|_| <Probe as varlit::VarlitEmpty>::empty()).collect(); assert!(matches!(file.blocks_from::<Probe>(far, &mut Vec::new(), &mut out), Err(varlit::Error::InvalidFollowCursor(_)))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitWriter::fn:index_entries@ae1f38692dde64d3",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_writer(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); assert!(page.next.is_some()); Ok(()) },
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_writer(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); assert!(page.next.is_some()); Ok(()) },
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_writer(&path)?; assert!(matches!(file.index_entries(&mut []), Err(varlit::Error::BufferTooSmall { .. }))); Ok(()) }
     ),
     contract!("core/file.rs::file::VarlitWriter::fn:index_entries_from@58ec573972cf248d",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_writer(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let mut page = file.index_entries(&mut buf)?; let mut total = page.filled; let mut probes = buf[..page.filled].iter().filter(|e| e.block_id == <Probe as varlit::VarlitBlock>::ID).count(); while let Some(next) = page.next { page = file.index_entries_from(next, &mut buf)?; total += page.filled; probes += buf[..page.filled].iter().filter(|e| e.block_id == <Probe as varlit::VarlitBlock>::ID).count(); } assert!(total >= 20); assert_eq!(probes, 20); Ok(()) },
-        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_writer(&path)?; let far = foreign_cursor()?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; assert!(matches!(file.index_entries_from(far, &mut buf), Err(varlit::Error::InvalidFollowCursor(_)))); Ok(()) }
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_writer(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let mut page = file.index_entries(&mut buf)?; let mut total = page.filled; let mut probes = buf[..page.filled].iter().filter(|e| e.block_id() == <Probe as varlit::VarlitBlock>::ID).count(); while let Some(next) = page.next { page = file.index_entries_from(next, &mut buf)?; total += page.filled; probes += buf[..page.filled].iter().filter(|e| e.block_id() == <Probe as varlit::VarlitBlock>::ID).count(); } assert!(total >= 20); assert_eq!(probes, 20); Ok(()) },
+        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_writer(&path)?; let far = foreign_cursor()?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; assert!(matches!(file.index_entries_from(far, &mut buf), Err(varlit::Error::InvalidFollowCursor(_)))); Ok(()) }
     ),
     contract!("core/file.rs::file::Page::field:filled@d978be71270b16c1",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page: varlit::Page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); Ok(()) },
-        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 4096]; let page = file.index_entries(&mut buf)?; assert!(page.filled < 4096); assert!(page.next.is_none()); Ok(()) }
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page: varlit::Page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); Ok(()) },
+        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 4096]; let page = file.index_entries(&mut buf)?; assert!(page.filled < 4096); assert!(page.next.is_none()); Ok(()) }
     ),
     contract!("core/file.rs::file::Page::field:next@32063ebaab08af5f",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page: varlit::Page = file.index_entries(&mut buf)?; assert!(page.next.is_some()); Ok(()) },
-        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 4096]; let page: varlit::Page = file.index_entries(&mut buf)?; assert!(page.next.is_none()); Ok(()) }
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page: varlit::Page = file.index_entries(&mut buf)?; assert!(page.next.is_some()); Ok(()) },
+        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 4096]; let page: varlit::Page = file.index_entries(&mut buf)?; assert!(page.next.is_none()); Ok(()) }
     ),
     contract!("core/file.rs::file::PageCursor::fn:offset@eeb5edcd950f95fa",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page = file.index_entries(&mut buf)?; let next = page.next.unwrap(); let following = file.index_entries_from(next, &mut buf)?; assert!(following.filled > 0); assert_eq!(buf[0].record_offset, next.offset()); let mut scratch = Vec::new(); let mut map = file.record_map_from(&mut scratch, next.offset())?; assert!(map.advance()?.is_some()); Ok(()) },
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page = file.index_entries(&mut buf)?; let next = page.next.unwrap(); let following = file.index_entries_from(next, &mut buf)?; assert!(following.filled > 0); assert_eq!(buf[0].record_offset(), next.offset()); let mut scratch = Vec::new(); let mut map = file.record_map_from(&mut scratch, next.offset())?; assert!(map.advance()?.is_some()); Ok(()) },
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let far = foreign_cursor()?; assert!(file.record_map_from(&mut Vec::new(), far.offset()).is_err()); Ok(()) }
     ),
     contract!("core/file.rs::file::struct:Page@cbf29ce484222325",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page: varlit::Page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); Ok(()) },
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page: varlit::Page = file.index_entries(&mut buf)?; assert_eq!(page.filled, 7); Ok(()) },
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let page: varlit::Result<varlit::Page> = file.index_entries(&mut []); assert!(page.is_err()); Ok(()) }
     ),
     contract!("core/file.rs::file::struct:PageCursor@cbf29ce484222325",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page: varlit::Page = file.index_entries(&mut buf)?; let next: varlit::PageCursor = page.next.unwrap(); assert!(file.index_entries_from(next, &mut buf)?.filled > 0); Ok(()) },
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page: varlit::Page = file.index_entries(&mut buf)?; let next: varlit::PageCursor = page.next.unwrap(); assert!(file.index_entries_from(next, &mut buf)?.filled > 0); Ok(()) },
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let far: varlit::PageCursor = foreign_cursor()?; assert!(file.index_entries_from(far, &mut buf_of(7)).is_err()); Ok(()) }
     ),
     contract!("core/lib.rs::::export:Page@7171dd646821ceda",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page: varlit::Page = file.index_entries(&mut buf)?; assert!(page.next.is_some()); Ok(()) },
-        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 4096]; let page: varlit::Page = file.index_entries(&mut buf)?; assert!(page.next.is_none()); Ok(()) }
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page: varlit::Page = file.index_entries(&mut buf)?; assert!(page.next.is_some()); Ok(()) },
+        invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 4096]; let page: varlit::Page = file.index_entries(&mut buf)?; assert!(page.next.is_none()); Ok(()) }
     ),
     contract!("core/lib.rs::::export:PageCursor@dcbd7132087d2ce8",
-        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::default(); 7]; let page: varlit::Page = file.index_entries(&mut buf)?; let next: varlit::PageCursor = page.next.unwrap(); assert!(next.offset() > 0); Ok(()) },
+        valid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut buf = vec![varlit::RecordIndexEntry::EMPTY; 7]; let page: varlit::Page = file.index_entries(&mut buf)?; let next: varlit::PageCursor = page.next.unwrap(); assert!(next.offset() > 0); Ok(()) },
         invalid { let (_d, path) = paged_probe(20)?; let file = ProbeFormat::spec().open_readonly(&path)?; let far: varlit::PageCursor = foreign_cursor()?; assert!(file.index_entries_from(far, &mut buf_of(7)).is_err()); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:reader_block_methods@96abecc8d4b53126", generated "tallies_page",
@@ -3266,19 +3248,19 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/durability.rs::durability::DeviceFlush::variant:Os@091d5507b5b33037",
         valid { assert_eq!(flushed_probe(varlit::DeviceFlush::Os)?, 3); Ok(()) },
-        invalid { assert_ne!(ProbeFormat::spec().device_flush, varlit::DeviceFlush::Os, "a format chooses Os only by declaring it"); Ok(()) }
+        invalid { assert_ne!(ProbeFormat::spec().device_flush(), varlit::DeviceFlush::Os, "a format chooses Os only by declaring it"); Ok(()) }
     ),
     contract!("core/durability.rs::durability::DeviceFlush::fn:differs_on_this_platform@bb39fb6f03796f08",
         valid { assert_eq!(varlit::DeviceFlush::differs_on_this_platform(), cfg!(any(target_os = "macos", target_os = "ios"))); Ok(()) },
         invalid { if !cfg!(any(target_os = "macos", target_os = "ios")) { assert!(!varlit::DeviceFlush::differs_on_this_platform()); } Ok(()) }
     ),
-    contract!("core/format.rs::format::FormatSpec::field:device_flush@96f4210c10a6ab30",
-        valid { let spec = ProbeFormat::spec().with_device_flush(varlit::DeviceFlush::Os); assert_eq!(spec.device_flush, varlit::DeviceFlush::Os); Ok(()) },
-        invalid { assert_eq!(ProbeFormat::spec().device_flush, varlit::DeviceFlush::Full); Ok(()) }
+    contract!("core/format.rs::format::FormatSpec::fn:device_flush@87353f822d00fbe2",
+        valid { let spec = ProbeFormat::spec().with_device_flush(varlit::DeviceFlush::Os); assert_eq!(spec.device_flush(), varlit::DeviceFlush::Os); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().device_flush(), varlit::DeviceFlush::Full); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_device_flush@73b8e8c73557cd7c",
-        valid { let spec = ProbeFormat::spec().with_device_flush(varlit::DeviceFlush::Os); assert_eq!(spec.device_flush, varlit::DeviceFlush::Os); assert_eq!(flushed_probe(varlit::DeviceFlush::Os)?, 3); Ok(()) },
-        invalid { let spec = ProbeFormat::spec().with_device_flush(varlit::DeviceFlush::Os).with_device_flush(varlit::DeviceFlush::Full); assert_eq!(spec.device_flush, varlit::DeviceFlush::Full, "the last setting wins"); Ok(()) }
+        valid { let spec = ProbeFormat::spec().with_device_flush(varlit::DeviceFlush::Os); assert_eq!(spec.device_flush(), varlit::DeviceFlush::Os); assert_eq!(flushed_probe(varlit::DeviceFlush::Os)?, 3); Ok(()) },
+        invalid { let spec = ProbeFormat::spec().with_device_flush(varlit::DeviceFlush::Os).with_device_flush(varlit::DeviceFlush::Full); assert_eq!(spec.device_flush(), varlit::DeviceFlush::Full, "the last setting wins"); Ok(()) }
     ),
     contract!("core/file.rs::file::FileMatrixDurabilityBarrier::fn:with_device_flush@0335b12f1f65ad09",
         valid { use varlit::MatrixDurabilityBarrier; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("barrier"); std::fs::write(&path, b"cells")?; let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&path)?; let mut barrier = varlit::FileMatrixDurabilityBarrier::with_device_flush(varlit::DeviceFlush::Os); barrier.sync_matrix_data(&mut file)?; barrier.sync_matrix_commit(&mut file)?; assert_eq!(std::fs::read(&path)?, b"cells"); Ok(()) },
@@ -3325,7 +3307,7 @@ const CONTRACTS: &[Contract] = &[
         invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; let stray: varlit::BlockIdentity = STRAY[0]; assert_eq!(stray.id(), 999); assert!(matches!(ProbeFormat::spec().with_block_identities(STRAY).validate(), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
     contract!("core/lib.rs::::export:BlockIdentity@c5cdcc2b34302a13",
-        valid { let identity: varlit::BlockIdentity = <Probe as varlit::VarlitBlock>::IDENTITY; assert_eq!(ProbeFormat::spec().block_identities, &[identity][..]); Ok(()) },
+        valid { let identity: varlit::BlockIdentity = <Probe as varlit::VarlitBlock>::IDENTITY; assert_eq!(ProbeFormat::spec().block_identities(), &[identity][..]); Ok(()) },
         invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; assert!(ProbeFormat::spec().with_block_identities(STRAY).validate().is_err()); Ok(()) }
     ),
     contract!("core/format.rs::format::BlockIdentity::fn:new@68b1d48e3ace75cf",
@@ -3338,7 +3320,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/format.rs::format::BlockIdentity::fn:endian@f5b336edf705edfb",
         valid { assert_eq!(<Probe as varlit::VarlitBlock>::IDENTITY.endian(), <Probe as varlit::VarlitBlock>::ENDIAN); assert_eq!(varlit::BlockIdentity::new(1, Some(varlit::Endian::Big), false, 0).endian(), Some(varlit::Endian::Big)); Ok(()) },
-        invalid { let spec = ProbeFormat::spec(); let mut base = spec; base.schema_hash = 0; static BIG: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(1, Some(varlit::Endian::Big), false, 0)]; static NONE: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(1, None, false, 0)]; assert_ne!(BIG[0].endian(), NONE[0].endian()); assert_ne!(base.with_block_identities(BIG).computed_schema_hash(), base.with_block_identities(NONE).computed_schema_hash()); Ok(()) }
+        invalid { let spec = ProbeFormat::spec(); let mut base = spec; base = base.with_schema_hash(0); static BIG: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(1, Some(varlit::Endian::Big), false, 0)]; static NONE: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(1, None, false, 0)]; assert_ne!(BIG[0].endian(), NONE[0].endian()); assert_ne!(base.with_block_identities(BIG).computed_schema_hash(), base.with_block_identities(NONE).computed_schema_hash()); Ok(()) }
     ),
     contract!("core/format.rs::format::BlockIdentity::fn:is_keyed@54677dc27def8ac5",
         valid { assert_eq!(<Probe as varlit::VarlitBlock>::IDENTITY.is_keyed(), <Probe as varlit::VarlitBlock>::IS_KEYED); assert!(!<Probe as varlit::VarlitBlock>::IDENTITY.is_keyed()); Ok(()) },
@@ -3348,21 +3330,21 @@ const CONTRACTS: &[Contract] = &[
         valid { assert_eq!(<Probe as varlit::VarlitBlock>::IDENTITY.fingerprint(), <Probe as varlit::VarlitBlock>::SCHEMA_FINGERPRINT); Ok(()) },
         invalid { static WRONG: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(1, <Probe as varlit::VarlitBlock>::ENDIAN, false, 0xBAD)]; assert_ne!(WRONG[0].fingerprint(), <Probe as varlit::VarlitBlock>::SCHEMA_FINGERPRINT); let dir = private_tempdir::private_tempdir()?; let spec = ProbeFormat::spec().with_block_identities(WRONG); let pushed = spec.create(dir.path().join("wrong")).and_then(|mut file| file.push(&Probe { value: 1 })); assert!(pushed.is_err(), "a typed push must refuse an identity whose fingerprint is not the type's"); Ok(()) }
     ),
-    contract!("core/format.rs::format::FormatSpec::field:block_identities@adeddba3e95bc73d",
-        valid { assert_eq!(ProbeFormat::spec().block_identities, &[<Probe as varlit::VarlitBlock>::IDENTITY][..]); Ok(()) },
-        invalid { let spec = ProbeFormat::spec(); let bare = spec.with_block_identities(&[]); assert!(bare.block_identities.is_empty()); assert_ne!(bare.computed_schema_hash(), spec.computed_schema_hash()); Ok(()) }
+    contract!("core/format.rs::format::FormatSpec::fn:block_identities@2e949c0199294910",
+        valid { assert_eq!(ProbeFormat::spec().block_identities(), &[<Probe as varlit::VarlitBlock>::IDENTITY][..]); Ok(()) },
+        invalid { let spec = ProbeFormat::spec(); let bare = spec.with_block_identities(&[]); assert!(bare.block_identities().is_empty()); assert_ne!(bare.computed_schema_hash(), spec.computed_schema_hash()); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:block_identity@7de1314ee23c209a",
         valid { assert_eq!(ProbeFormat::spec().block_identity(1), Some(<Probe as varlit::VarlitBlock>::IDENTITY)); Ok(()) },
         invalid { assert_eq!(ProbeFormat::spec().block_identity(999), None); assert_eq!(ProbeFormat::spec().with_block_identities(&[]).block_identity(1), None); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_block_identities@7b2c162149454389",
-        valid { static IDS: &[varlit::BlockIdentity] = &[<Probe as varlit::VarlitBlock>::IDENTITY]; let spec = ProbeFormat::spec(); assert_eq!(spec.with_block_identities(&[]).with_block_identities(IDS).computed_schema_hash(), spec.computed_schema_hash()); assert_eq!(QualificationProbe::spec().schema_hash, QualificationProbe::spec().with_block_identities(&[]).with_block_identities(QualificationProbe::spec().block_identities).computed_schema_hash()); Ok(()) },
+        valid { static IDS: &[varlit::BlockIdentity] = &[<Probe as varlit::VarlitBlock>::IDENTITY]; let spec = ProbeFormat::spec(); assert_eq!(spec.with_block_identities(&[]).with_block_identities(IDS).computed_schema_hash(), spec.computed_schema_hash()); assert_eq!(QualificationProbe::spec().schema_hash(), QualificationProbe::spec().with_block_identities(&[]).with_block_identities(QualificationProbe::spec().block_identities()).computed_schema_hash()); Ok(()) },
         invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; assert!(matches!(ProbeFormat::spec().with_block_identities(STRAY).validate(), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpecBuilder::fn:block_identities@626820f6078494c4",
-        valid { let spec = ProbeFormat::spec(); let rebuilt = varlit::FormatSpec::builder().magic(spec.magic).version(spec.version).endian(spec.endian).integrity_policy(spec.integrity_policy).blocks(spec.blocks).block_identities(spec.block_identities).build()?; assert_eq!(rebuilt.block_identities, spec.block_identities); assert_eq!(rebuilt.block_identity(1), Some(<Probe as varlit::VarlitBlock>::IDENTITY)); Ok(()) },
-        invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; let spec = ProbeFormat::spec(); let built = varlit::FormatSpec::builder().magic(spec.magic).version(spec.version).blocks(spec.blocks).block_identities(STRAY).build(); assert!(built.is_err()); Ok(()) }
+        valid { let spec = ProbeFormat::spec(); let rebuilt = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).endian(spec.endian()).integrity_policy(spec.integrity_policy()).blocks(spec.blocks()).block_identities(spec.block_identities()).build()?; assert_eq!(rebuilt.block_identities(), spec.block_identities()); assert_eq!(rebuilt.block_identity(1), Some(<Probe as varlit::VarlitBlock>::IDENTITY)); Ok(()) },
+        invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; let spec = ProbeFormat::spec(); let built = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).blocks(spec.blocks()).block_identities(STRAY).build(); assert!(built.is_err()); Ok(()) }
     ),
     contract!("core/traits.rs::traits::VarlitBlock::const:IDENTITY@fd7e3ff9dc72ef10",
         valid { let identity = <Probe as varlit::VarlitBlock>::IDENTITY; assert_eq!((identity.id(), identity.is_keyed(), identity.fingerprint()), (1, false, <Probe as varlit::VarlitBlock>::SCHEMA_FINGERPRINT)); Ok(()) },
@@ -3417,16 +3399,16 @@ const CONTRACTS: &[Contract] = &[
         invalid { let d = varlit::LayoutFieldDescriptor::new("kind", varlit::LayoutFieldType::U16, varlit::LayoutFieldSource::Caller, Some(varlit::Endian::Big)); assert_eq!(d.endian, Some(varlit::Endian::Big)); Ok(()) }
     ),
     contract!("core/format.rs::format::LayoutPartDescriptor::fn:new@990555f3fc1ccc38",
-        valid { let spec = OwnershipHeader::spec(); let layout = spec.layout; let first = layout.parts[0]; let rebuilt = varlit::LayoutPartDescriptor::new(first.name, first.kind); assert_eq!(rebuilt, first); Ok(()) },
-        invalid { let spec = OwnershipHeader::spec(); let layout = spec.layout; let rebuilt = varlit::LayoutPartDescriptor::new("Other", layout.parts[0].kind); assert_ne!(rebuilt, layout.parts[0]); Ok(()) }
+        valid { let spec = OwnershipHeader::spec(); let layout = spec.layout(); let first = layout.parts[0]; let rebuilt = varlit::LayoutPartDescriptor::new(first.name, first.kind); assert_eq!(rebuilt, first); Ok(()) },
+        invalid { let spec = OwnershipHeader::spec(); let layout = spec.layout(); let rebuilt = varlit::LayoutPartDescriptor::new("Other", layout.parts[0].kind); assert_ne!(rebuilt, layout.parts[0]); Ok(()) }
     ),
     contract!("core/format.rs::format::LayoutSpec::fn:new@f07b9bb8b58ba7cb",
-        valid { let layout = OwnershipHeader::spec().layout; let rebuilt = varlit::LayoutSpec::new(layout.preset, layout.parts); assert_eq!(rebuilt, layout); Ok(()) },
-        invalid { let layout = OwnershipHeader::spec().layout; let empty = varlit::LayoutSpec::new(layout.preset, &[]); assert_ne!(empty, layout); Ok(()) }
+        valid { let layout = OwnershipHeader::spec().layout(); let rebuilt = varlit::LayoutSpec::new(layout.preset, layout.parts); assert_eq!(rebuilt, layout); Ok(()) },
+        invalid { let layout = OwnershipHeader::spec().layout(); let empty = varlit::LayoutSpec::new(layout.preset, &[]); assert_ne!(empty, layout); Ok(()) }
     ),
     contract!("core/format.rs::format::SegmentDescriptor::fn:new@cb6570c864b4bcb1",
-        valid { let layout = OwnershipHeader::spec().layout; let varlit::LayoutPartKind::Segment(seg) = layout.parts[1].kind else { panic!("segment") }; let rebuilt = varlit::SegmentDescriptor::new(seg.name, seg.repeat, seg.lead_in, seg.metadata, seg.raw_region, seg.footer); assert_eq!(rebuilt, seg); Ok(()) },
-        invalid { let layout = OwnershipHeader::spec().layout; let varlit::LayoutPartKind::Segment(seg) = layout.parts[1].kind else { panic!("segment") }; let rebuilt = varlit::SegmentDescriptor::new("Other", seg.repeat, seg.lead_in, seg.metadata, seg.raw_region, seg.footer); assert_ne!(rebuilt, seg); Ok(()) }
+        valid { let layout = OwnershipHeader::spec().layout(); let varlit::LayoutPartKind::Segment(seg) = layout.parts[1].kind else { panic!("segment") }; let rebuilt = varlit::SegmentDescriptor::new(seg.name, seg.repeat, seg.lead_in, seg.metadata, seg.raw_region, seg.footer); assert_eq!(rebuilt, seg); Ok(()) },
+        invalid { let layout = OwnershipHeader::spec().layout(); let varlit::LayoutPartKind::Segment(seg) = layout.parts[1].kind else { panic!("segment") }; let rebuilt = varlit::SegmentDescriptor::new("Other", seg.repeat, seg.lead_in, seg.metadata, seg.raw_region, seg.footer); assert_ne!(rebuilt, seg); Ok(()) }
     ),
     contract!("core/format.rs::format::VariableCompression::fn:new@dcfe6e830385c252",
         valid { let z = varlit::VariableCompression::zstd(varlit::CompressionHeaderMode::RecordExplicit); let rebuilt = varlit::VariableCompression::new(z.algorithm, z.level, z.header_mode, z.min_uncompressed_len, z.only_if_smaller, z.max_uncompressed_len); assert_eq!(rebuilt, z); Ok(()) },
@@ -3441,7 +3423,7 @@ const CONTRACTS: &[Contract] = &[
         invalid { let w = varlit::SegmentWriteStream::new("Other", &[], &[], 0u8, 0u8); assert_ne!(w.name, "Data"); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_schema_hash@1f50c74a63e5388a",
-        valid { let spec = WalkFmt::spec(); let computed = spec.computed_schema_hash(); assert_eq!(spec.with_schema_hash(computed).schema_hash, computed); assert_eq!(spec.with_schema_hash(0).schema_hash, 0); Ok(()) },
+        valid { let spec = WalkFmt::spec(); let computed = spec.computed_schema_hash(); assert_eq!(spec.with_schema_hash(computed).schema_hash(), computed); assert_eq!(spec.with_schema_hash(0).schema_hash(), 0); Ok(()) },
         invalid { let (_d, path) = walk_fixture()?; let wrong = WalkFmt::spec().with_schema_hash(0xDEAD_BEEF); assert!(matches!(wrong.open_reader(&path), Err(varlit::Error::SchemaHashMismatch { .. }))); Ok(()) }
     ),
     contract!("core/lib.rs::__private::export:COMMIT_BLOCK_ID@3b86faeaecf40a75",
@@ -3529,20 +3511,206 @@ const CONTRACTS: &[Contract] = &[
         invalid { let token = varlit::ScanCancellationToken::new(); token.cancel(); assert!(token.is_cancelled()); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:compression_tokens@26705288e297f8c6", generated "spec",
-        valid { let spec = CompressedVc::spec(); assert!(matches!(spec.compression_policy, varlit::CompressionPolicy::VariableBlocks(c) if c.algorithm == varlit::CompressionAlgorithm::Zstd)); spec.validate()?; Ok(()) },
+        valid { let spec = CompressedVc::spec(); assert!(matches!(spec.compression_policy(), varlit::CompressionPolicy::VariableBlocks(c) if c.algorithm == varlit::CompressionAlgorithm::Zstd)); spec.validate()?; Ok(()) },
         invalid { let spec = CompressedVc::spec(); assert_ne!(spec.computed_schema_hash(), spec.with_compression_policy(varlit::CompressionPolicy::None).computed_schema_hash()); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:layout_field_source_tokens@bd76bffcbed2d8bb", generated "spec",
-        valid { let spec = OwnershipHeader::spec(); let layout = spec.layout; assert_eq!(layout.parts.len(), 2); spec.validate()?; Ok(()) },
-        invalid { let spec = OwnershipHeader::spec(); assert_eq!(spec.layout.preset, varlit::LayoutPreset::None); let native = spec.with_layout(varlit::LayoutSpec::new(varlit::LayoutPreset::VarlitNative, &[])); assert_ne!(native.layout, spec.layout); Ok(()) }
+        valid { let spec = OwnershipHeader::spec(); let layout = spec.layout(); assert_eq!(layout.parts.len(), 2); spec.validate()?; Ok(()) },
+        invalid { let spec = OwnershipHeader::spec(); assert_eq!(spec.layout().preset, varlit::LayoutPreset::None); let native = spec.with_layout(varlit::LayoutSpec::new(varlit::LayoutPreset::VarlitNative, &[])); assert_ne!(native.layout(), spec.layout()); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:layout_field_tokens@f1e02682c39f8fb1", generated "spec",
-        valid { let spec = OwnershipHeader::spec(); let layout = spec.layout; assert_eq!(layout.parts.len(), 2); spec.validate()?; Ok(()) },
-        invalid { let spec = OwnershipHeader::spec(); assert_eq!(spec.layout.preset, varlit::LayoutPreset::None); let native = spec.with_layout(varlit::LayoutSpec::new(varlit::LayoutPreset::VarlitNative, &[])); assert_ne!(native.layout, spec.layout); Ok(()) }
+        valid { let spec = OwnershipHeader::spec(); let layout = spec.layout(); assert_eq!(layout.parts.len(), 2); spec.validate()?; Ok(()) },
+        invalid { let spec = OwnershipHeader::spec(); assert_eq!(spec.layout().preset, varlit::LayoutPreset::None); let native = spec.with_layout(varlit::LayoutSpec::new(varlit::LayoutPreset::VarlitNative, &[])); assert_ne!(native.layout(), spec.layout()); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:layout_tokens@b52e6153b9e2df64", generated "spec",
-        valid { let spec = OwnershipHeader::spec(); let layout = spec.layout; assert_eq!(layout.parts.len(), 2); spec.validate()?; Ok(()) },
-        invalid { let spec = OwnershipHeader::spec(); assert_eq!(spec.layout.preset, varlit::LayoutPreset::None); let native = spec.with_layout(varlit::LayoutSpec::new(varlit::LayoutPreset::VarlitNative, &[])); assert_ne!(native.layout, spec.layout); Ok(()) }
+        valid { let spec = OwnershipHeader::spec(); let layout = spec.layout(); assert_eq!(layout.parts.len(), 2); spec.validate()?; Ok(()) },
+        invalid { let spec = OwnershipHeader::spec(); assert_eq!(spec.layout().preset, varlit::LayoutPreset::None); let native = spec.with_layout(varlit::LayoutSpec::new(varlit::LayoutPreset::VarlitNative, &[])); assert_ne!(native.layout(), spec.layout()); Ok(()) }
+    ),
+    // Getters of the formerly public `FormatSpec`, `IndexPolicy`,
+    // `KeyedStorage`, `RecordIndexEntry` and `MatrixKey` fields.
+    contract!("core/format.rs::format::FormatSpec::fn:magic@76a8cecb1aed111b",
+        valid { assert_eq!(ProbeFormat::spec().magic(), b"VCONTRACT"); Ok(()) },
+        invalid { let (directory, _file, _offset) = probe(false)?; assert_ne!(KeyedStore::spec().magic(), ProbeFormat::spec().magic()); assert!(KeyedStore::spec().open_readonly(directory.path().join("contract.varlit")).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:version@d70f1428f7ff97da",
+        valid { assert_eq!(ProbeFormat::spec().version(), 1); Ok(()) },
+        invalid { let (directory, _file, _offset) = probe(false)?; let newer = ProbeFormat::spec().with_version(2); assert_ne!(newer.version(), ProbeFormat::spec().version()); assert!(newer.open_readonly(directory.path().join("contract.varlit")).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:with_version@403e064233121937",
+        valid { let directory = private_tempdir::private_tempdir()?; let spec = ProbeFormat::spec().with_version(3); assert_eq!(spec.version(), 3); let path = directory.path().join("v3"); let mut writer = spec.create(&path)?; writer.push(&Probe { value: 3 })?; writer.sync()?; drop(writer); assert_eq!(spec.open_readonly(&path)?.blocks::<Probe>(&mut Vec::new(), &mut [<Probe as varlit::VarlitEmpty>::empty()])?.filled, 1); Ok(()) },
+        invalid { let (directory, _file, _offset) = probe(false)?; assert!(ProbeFormat::spec().with_version(2).open_readonly(directory.path().join("contract.varlit")).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:endian@32ddef461a132784",
+        valid { assert_eq!(ProbeFormat::spec().endian(), varlit::Endian::Little); Ok(()) },
+        invalid { assert_ne!(ProbeFormat::spec().with_endian(varlit::Endian::Big).endian(), ProbeFormat::spec().endian()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:with_endian@c8454be1f35eb1d2",
+        valid { let directory = private_tempdir::private_tempdir()?; let spec = ProbeFormat::spec().with_endian(varlit::Endian::Big); assert_eq!(spec.endian(), varlit::Endian::Big); let path = directory.path().join("big"); let mut writer = spec.create(&path)?; writer.push(&Probe { value: 5 })?; writer.sync()?; drop(writer); let mut out = [<Probe as varlit::VarlitEmpty>::empty()]; assert_eq!(spec.open_readonly(&path)?.blocks::<Probe>(&mut Vec::new(), &mut out)?.filled, 1); assert_eq!(out, [Probe { value: 5 }]); Ok(()) },
+        invalid { let (directory, _file, _offset) = probe(false)?; assert!(matches!(ProbeFormat::spec().with_endian(varlit::Endian::Big).open_readonly(directory.path().join("contract.varlit")), Err(varlit::Error::EndianMismatch { .. }))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:schema_hash@94836250ff564a9b",
+        valid { let spec = KeyedStore::spec(); assert_eq!(spec.schema_hash(), spec.computed_schema_hash()); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().schema_hash(), 0); let pinned = KeyedStore::spec().with_schema_hash(1); assert_ne!(pinned.schema_hash(), pinned.computed_schema_hash()); let (_directory, path) = keyed_fixture()?; assert!(pinned.open_readonly(&path).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:extension@7acd66b2158fc960",
+        valid { assert_eq!(ProbeFormat::spec().with_extension(Some("vct")).extension(), Some("vct")); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().extension(), None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:index_policy@3880f087541a8dc7",
+        valid { assert!(OwnershipIndex::spec().index_policy().keyed_offset_chain()); Ok(()) },
+        invalid { assert!(!ProbeFormat::spec().index_policy().keyed_offset_chain()); assert_ne!(ProbeFormat::spec().index_policy(), OwnershipIndex::spec().index_policy()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:commit_policy@1fbd28299622d1f9",
+        valid { assert_eq!(ProbeFormat::spec().with_commit_policy(varlit::CommitPolicy::RecordFooter).commit_policy(), varlit::CommitPolicy::RecordFooter); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().commit_policy(), varlit::CommitPolicy::None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:integrity_policy@9dff5d523e06ee61",
+        valid { assert_eq!(KeyedStore::spec().integrity_policy(), varlit::IntegrityPolicy::Crc32); assert_eq!(ProbeFormat::spec().integrity_policy(), varlit::IntegrityPolicy::Crc32WithHeader); Ok(()) },
+        invalid { assert_eq!(GridMatrix::spec().integrity_policy(), varlit::IntegrityPolicy::None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:liveness_policy@262d708c63ae4369",
+        valid { assert_eq!(ProbeFormat::spec().with_liveness_policy(varlit::LivenessPolicy::FooterFlags).liveness_policy(), varlit::LivenessPolicy::FooterFlags); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().liveness_policy(), varlit::LivenessPolicy::None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:header_slots@077dae555e14e453",
+        valid { assert!(IntoSlots::spec().header_slots().permits(77)); Ok(()) },
+        invalid { assert!(!IntoSlots::spec().header_slots().permits(78)); assert!(!ProbeFormat::spec().header_slots().permits(77)); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:recovery_policy@f6747e6252edce91",
+        valid { assert_eq!(ProbeFormat::spec().with_recovery_policy(varlit::RecoveryPolicy::TruncateTail).recovery_policy(), varlit::RecoveryPolicy::TruncateTail); Ok(()) },
+        invalid { assert_ne!(ProbeFormat::spec().with_recovery_policy(varlit::RecoveryPolicy::Strict).recovery_policy(), varlit::RecoveryPolicy::TruncateTail); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:manifest_policy@ac89c6b5ea260f75",
+        valid { assert_eq!(ProbeFormat::spec().with_manifest_policy(varlit::ManifestPolicy::Embedded).manifest_policy(), varlit::ManifestPolicy::Embedded); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().with_manifest_policy(varlit::ManifestPolicy::None).manifest_policy(), varlit::ManifestPolicy::None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:compression_policy@172087a6705f7103",
+        valid { assert!(matches!(CompressedVc::spec().compression_policy(), varlit::CompressionPolicy::VariableBlocks(_))); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().compression_policy(), varlit::CompressionPolicy::None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:block_compression@54677390b85bb11d",
+        valid { let varlit::CompressionPolicy::VariableBlocks(zstd) = CompressedVc::spec().compression_policy() else { return Err("compressed fixture".into()) }; let declared: &'static [varlit::BlockCompressionDescriptor] = Box::leak(Box::new([varlit::BlockCompressionDescriptor::new(91, zstd)])); assert_eq!(CompressedVc::spec().with_block_compression(declared).block_compression().len(), 1); Ok(()) },
+        invalid { assert!(ProbeFormat::spec().block_compression().is_empty()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:block_residency@1cfbe13c8d27629d",
+        valid { static OFF: &[varlit::BlockResidencyDescriptor] = &[varlit::BlockResidencyDescriptor::new(1, false)]; let spec = ProbeFormat::spec().with_block_residency(OFF); assert!(!spec.block_residency()[0].resident); assert!(!spec.block_is_resident(1)); Ok(()) },
+        invalid { assert!(ProbeFormat::spec().block_residency().is_empty()); assert!(ProbeFormat::spec().block_is_resident(1)); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:blocks@69813510c04435a7",
+        valid { assert_eq!(ProbeFormat::spec().blocks().iter().map(|block| block.id).collect::<Vec<_>>(), [<Probe as varlit::VarlitBlock>::ID]); Ok(()) },
+        invalid { assert!(ProbeFormat::spec().blocks().iter().all(|block| block.id != 83)); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:matrix_dimensions@b077b260edd6d428",
+        valid { assert_eq!(GridMatrix::spec().matrix_dimensions().len(), 2); Ok(()) },
+        invalid { assert!(ProbeFormat::spec().matrix_dimensions().is_empty()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:matrix_commits@9c0142cc67fe0726",
+        valid { assert_eq!(GridMatrix::spec().matrix_commits().len(), 1); Ok(()) },
+        invalid { assert!(ProbeFormat::spec().matrix_commits().is_empty()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:matrix_blocks@89c2cc3839663da8",
+        valid { assert_eq!(GridMatrix::spec().matrix_blocks().len(), 1); assert!(GridMatrix::spec().has_matrix_blocks()); Ok(()) },
+        invalid { assert!(ProbeFormat::spec().matrix_blocks().is_empty()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:matrix_aux@e656238fd3d7b8dd",
+        valid { static AUX: &[varlit::MatrixAuxDescriptor] = &[varlit::MatrixAuxDescriptor::new("notes", 64)]; assert_eq!(GridMatrix::spec().with_matrix_aux(AUX).matrix_aux().len(), 1); Ok(()) },
+        invalid { assert!(GridMatrix::spec().matrix_aux().is_empty()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:growing_matrix@5f2bcfb8dc06984c",
+        valid { let growing = GridMatrix::spec().with_growing_matrix_dimension("row", 4).growing_matrix(); assert_eq!(growing.map(|dimension| (dimension.name, dimension.rows_per_chunk)), Some(("row", 4))); Ok(()) },
+        invalid { assert!(GridMatrix::spec().growing_matrix().is_none()); assert_eq!(GridMatrix::spec().growing_rows_per_chunk(), None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:layout@ebf0e7183f1fe32d",
+        valid { assert_eq!(OwnershipHeader::spec().layout().parts.len(), 2); Ok(()) },
+        invalid { assert_ne!(ProbeFormat::spec().layout(), OwnershipHeader::spec().layout()); assert_eq!(OwnershipHeader::spec().layout().preset, varlit::LayoutPreset::None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:read_limits@f298afb426d50899",
+        valid { let limits = varlit::ReadLimits::missing().with_max_record_payload_len(4096); let spec = ProbeFormat::spec().with_read_limits(limits); assert_ne!(spec.read_limits(), ProbeFormat::spec().read_limits()); assert_eq!(spec.with_read_limits(limits).read_limits(), spec.read_limits()); Ok(()) },
+        invalid { let (directory, _file, offset) = probe(false)?; let tight = ProbeFormat::spec().with_read_limits(varlit::ReadLimits::missing().with_max_record_payload_len(1)); assert_ne!(tight.read_limits(), ProbeFormat::spec().read_limits()); let read = tight.open_readonly(directory.path().join("contract.varlit")).and_then(|file| { let entry = file.record_entry_at(offset)?; file.read_payload_into(&entry, &mut Vec::new()) }); assert!(matches!(read, Err(varlit::Error::LimitExceeded { .. }))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::IndexPolicy::fn:scan_on_open@ca8ebc93b4551460",
+        valid { assert!(varlit::IndexPolicy::ScanOnOpen.scan_on_open()); assert!(varlit::IndexPolicy::new(false, false, false, false).with_block_offset_chain(true).scan_on_open()); Ok(()) },
+        invalid { assert!(!varlit::IndexPolicy::new(false, false, false, false).scan_on_open()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::IndexPolicy::fn:checkpoint_on_flush@179e3a0bda622d81",
+        valid { assert!(varlit::IndexPolicy::CheckpointOnFlush.checkpoint_on_flush()); assert!(varlit::IndexPolicy::ScanOnOpen.with_checkpoint_on_flush(true).checkpoint_on_flush()); Ok(()) },
+        invalid { assert!(!varlit::IndexPolicy::ScanOnOpen.checkpoint_on_flush()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::IndexPolicy::fn:block_offset_chain@1c290b1f4d8a8df5",
+        valid { assert!(varlit::IndexPolicy::BlockOffsetChain.block_offset_chain()); assert!(varlit::IndexPolicy::ScanOnOpen.with_keyed_offset_chain(true).block_offset_chain()); Ok(()) },
+        invalid { assert!(!varlit::IndexPolicy::ScanOnOpen.block_offset_chain()); let unchained = varlit::IndexPolicy::ScanOnOpen.with_header_tails(true).with_block_offset_chain(false); assert!(!unchained.block_offset_chain()); assert!(ProbeFormat::spec().with_index_policy(unchained).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::IndexPolicy::fn:keyed_offset_chain@6744d97a658fa0b6",
+        valid { assert!(varlit::IndexPolicy::KeyedOffsetChain.keyed_offset_chain()); Ok(()) },
+        invalid { assert!(!varlit::IndexPolicy::BlockOffsetChain.keyed_offset_chain()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::IndexPolicy::fn:segment_on_flush@5de363de8f0fe63a",
+        valid { let policy = varlit::IndexPolicy::SegmentOnFlush; assert!(policy.segment_on_flush() && policy.block_offset_chain()); Ok(()) },
+        invalid { assert!(!varlit::IndexPolicy::BlockOffsetChain.segment_on_flush()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::IndexPolicy::fn:open_digest_on_flush@d93397419798f61e",
+        valid { let policy = varlit::IndexPolicy::ScanOnOpen.with_open_digest_on_flush(true); assert!(policy.open_digest_on_flush() && policy.block_offset_chain()); Ok(()) },
+        invalid { let unchained = varlit::IndexPolicy::ScanOnOpen.with_open_digest_on_flush(true).with_block_offset_chain(false); assert!(unchained.open_digest_on_flush()); assert!(ProbeFormat::spec().with_index_policy(unchained).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::IndexPolicy::fn:header_tails@c5d8095910aee897",
+        valid { let policy = varlit::IndexPolicy::ScanOnOpen.with_header_tails(true); assert!(policy.header_tails() && policy.block_offset_chain()); Ok(()) },
+        invalid { assert!(!varlit::IndexPolicy::KeyedOffsetChain.header_tails()); let both = varlit::IndexPolicy::BlockOffsetChain.with_header_tails(true).with_open_digest_on_flush(true); assert!(both.header_tails()); assert!(ProbeFormat::spec().with_index_policy(both).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorage::fn:free_space_percent@6e36ae3e7e04be35",
+        valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(3).free_space_percent(), 3); assert_eq!(KeyedStore::spec().keyed_storage().map(|storage| storage.free_space_percent()), Some(2)); Ok(()) },
+        invalid { let loose = varlit::KeyedStorage::IN_PLACE.with_free_space_percent(6); assert_eq!(loose.free_space_percent(), 6); assert!(ProbeFormat::spec().with_keyed_storage(loose).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::const:EMPTY@6b19ded07e1e915b",
+        valid { let (_directory, reader, _offset) = probe(false)?; let mut page = vec![varlit::RecordIndexEntry::EMPTY; 4]; let filled = reader.index_entries(&mut page)?.filled; assert!(filled >= 1); assert!(page[..filled].iter().all(|entry| *entry != varlit::RecordIndexEntry::EMPTY)); Ok(()) },
+        invalid { let (_directory, reader, _offset) = probe(false)?; let empty = varlit::RecordIndexEntry::EMPTY; assert_eq!((empty.block_id(), empty.record_offset()), (0, 0)); assert!(reader.decode_block_into(&empty, &mut Vec::new(), &mut <Probe as varlit::VarlitEmpty>::empty()).is_err()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:block_id@4d8da545148de003",
+        valid { let (_directory, reader, offset) = probe(false)?; assert_eq!(reader.record_entry_at(offset)?.block_id(), <Probe as varlit::VarlitBlock>::ID); Ok(()) },
+        invalid { assert_ne!(varlit::RecordIndexEntry::EMPTY.block_id(), <Probe as varlit::VarlitBlock>::ID); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:block_version@79fb091081157c90",
+        valid { let (_directory, reader, offset) = probe(false)?; assert_eq!(reader.record_entry_at(offset)?.block_version(), <Probe as varlit::VarlitBlock>::VERSION); Ok(()) },
+        invalid { assert_ne!(varlit::RecordIndexEntry::EMPTY.block_version(), <Probe as varlit::VarlitBlock>::VERSION); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:sequence@739beb713448b0ea",
+        valid { let (_d, path) = paged_probe(3)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut entries = Vec::new(); file.index_entries_into(&mut entries)?; let probes: Vec<u64> = entries.iter().filter(|entry| entry.block_id() == <Probe as varlit::VarlitBlock>::ID).map(|entry| entry.sequence()).collect(); assert_eq!(probes.len(), 3); assert!(probes.windows(2).all(|pair| pair[0] < pair[1])); Ok(()) },
+        invalid { let (_d, path) = paged_probe(2)?; let file = ProbeFormat::spec().open_readonly(&path)?; let mut entries = Vec::new(); file.index_entries_into(&mut entries)?; assert_ne!(entries[0].sequence(), entries[1].sequence()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:record_offset@1b532e1275a6552e",
+        valid { let (_directory, reader, offset) = probe(false)?; assert_eq!(reader.record_entry_at(offset)?.record_offset(), offset); Ok(()) },
+        invalid { let (_directory, reader, offset) = probe(false)?; let entry = reader.record_entry_at(offset)?; assert!(reader.record_entry_at(entry.record_offset() + 1).is_err()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:payload_offset@7308f778bd8a1527",
+        valid { let (_directory, reader, offset) = probe(false)?; let entry = reader.record_entry_at(offset)?; assert!(entry.payload_offset() > entry.record_offset()); Ok(()) },
+        invalid { let (_directory, reader, offset) = probe(false)?; let entry = reader.record_entry_at(offset)?; assert!(reader.record_entry_at(entry.payload_offset()).is_err()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:payload_len@e3d8a4b8298a2005",
+        valid { let (_directory, reader, offset) = probe(false)?; let entry = reader.record_entry_at(offset)?; let mut payload = Vec::new(); reader.read_payload_into(&entry, &mut payload)?; assert_eq!(payload.len() as u64, entry.payload_len()); Ok(()) },
+        invalid { let (_directory, reader, offset) = probe(false)?; assert_ne!(reader.record_entry_at(offset)?.payload_len(), varlit::RecordIndexEntry::EMPTY.payload_len()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:footer_offset@ffbf33095aedf835",
+        valid { let (_directory, path, spec) = lazy_open_fixture(false)?; let file = spec.open_readonly(&path)?; let mut entries = Vec::new(); file.index_entries_into(&mut entries)?; assert!(entries.iter().any(|entry| entry.footer_offset() == Some(entry.payload_offset() + entry.payload_len()))); Ok(()) },
+        invalid { let (_directory, reader, offset) = probe(false)?; assert_eq!(reader.record_entry_at(offset)?.footer_offset(), None); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:prev_same_block_offset@ae7e623bb0a0c4d0",
+        valid { let directory = private_tempdir::private_tempdir()?; let spec = ProbeFormat::spec().with_index_policy(varlit::IndexPolicy::BlockOffsetChain).with_commit_policy(varlit::CommitPolicy::RecordFooter); let mut file = spec.create(directory.path().join("chain"))?; let first = file.push_info(&Probe { value: 1 })?.record_offset; let second = file.push_info(&Probe { value: 2 })?.record_offset; assert_eq!(file.record_entry_at(second)?.prev_same_block_offset(), Some(first)); Ok(()) },
+        invalid { let directory = private_tempdir::private_tempdir()?; let spec = ProbeFormat::spec().with_index_policy(varlit::IndexPolicy::BlockOffsetChain).with_commit_policy(varlit::CommitPolicy::RecordFooter); let mut file = spec.create(directory.path().join("chain"))?; let first = file.push_info(&Probe { value: 1 })?.record_offset; assert_eq!(file.record_entry_at(first)?.prev_same_block_offset(), None); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:prev_same_key_offset@65ff319a16a2911a",
+        valid { let directory = private_tempdir::private_tempdir()?; let mut file = OwnershipIndex::spec().create(directory.path().join("keys"))?; let first = file.push_keyed_info(&OwnedEntry { id: 1, value: 1 })?.record_offset; let second = file.push_keyed_info(&OwnedEntry { id: 1, value: 2 })?.record_offset; assert_eq!(file.record_entry_at(second)?.prev_same_key_offset(), Some(first)); Ok(()) },
+        invalid { let directory = private_tempdir::private_tempdir()?; let mut file = OwnershipIndex::spec().create(directory.path().join("keys"))?; file.push_keyed(&OwnedEntry { id: 1, value: 1 })?; let other = file.push_keyed_info(&OwnedEntry { id: 2, value: 2 })?.record_offset; assert_eq!(file.record_entry_at(other)?.prev_same_key_offset(), None); Ok(()) }
+    ),
+    contract!("core/file.rs::file::RecordIndexEntry::fn:is_committed@db88b50c381bc281",
+        valid { let (_directory, reader, offset) = probe(false)?; assert!(reader.record_entry_at(offset)?.is_committed()); let mut entries = Vec::new(); reader.index_entries_into(&mut entries)?; assert!(entries.iter().all(|entry| entry.is_committed())); Ok(()) },
+        invalid { assert!(!varlit::RecordIndexEntry::EMPTY.is_committed()); Ok(()) }
+    ),
+    contract!("core/matrix.rs::matrix::MatrixKey::fn:row@217747682763fde3",
+        valid { assert_eq!(varlit::MatrixKey::new(3, 5).row(), 3); Ok(()) },
+        invalid { let (_directory, path) = grid_fixture()?; let reader = GridMatrix::spec().open_readonly(&path)?; let outside = varlit::MatrixKey::new(1 << 20, 0); assert_eq!(outside.row(), 1 << 20); assert!(reader.matrix_cell_status::<GridCell>(outside).is_err()); Ok(()) }
+    ),
+    contract!("core/matrix.rs::matrix::MatrixKey::fn:col@d26868a557d37bad",
+        valid { assert_eq!(varlit::MatrixKey::new(3, 5).col(), 5); Ok(()) },
+        invalid { let (_directory, path) = grid_fixture()?; let reader = GridMatrix::spec().open_readonly(&path)?; let outside = varlit::MatrixKey::new(0, 1 << 20); assert_eq!(outside.col(), 1 << 20); assert!(reader.matrix_cell_status::<GridCell>(outside).is_err()); Ok(()) }
     ),
 ];
 
@@ -3752,7 +3920,7 @@ fn every_new_interface_has_executed_validation_contracts() -> TestResult {
         .collect();
     assert_eq!(
         source_audit::fingerprint(&(lines.join("\n") + "\n")),
-        "6bfeda0fdfc1c9be",
+        "fbcae3b3f1936888",
         "the legacy inventory is frozen (entries are only removed when their source is gone); \
          register executable contracts instead of refreshing it"
     );

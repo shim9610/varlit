@@ -58,7 +58,7 @@ varlit_format! {
 fn spec() -> varlit::FormatSpec {
     Defrag::spec().with_read_limits(
         Defrag::spec()
-            .read_limits
+            .read_limits()
             .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
     )
 }

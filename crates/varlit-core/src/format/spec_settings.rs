@@ -7,11 +7,11 @@ impl FormatSpec {
     /// v2 (, pre-1.0 breaking change): hashes the field encoding
     /// ordinal in declaration order and folds in per-block endian,
     /// keyedness, and generated codec identity from
-    /// [`FormatSpec::block_identities`]. Values computed by v1 do not match
+    /// [`FormatSpec::block_identities()`]. Values computed by v1 do not match
     /// v2 for any spec.
     ///
     /// v3 (, pre-1.0 breaking change): the generated block fingerprints
-    /// folded in from [`FormatSpec::block_identities`] now resolve every
+    /// folded in from [`FormatSpec::block_identities()`] now resolve every
     /// field's codec through [`crate::VarlitEncode::SCHEMA_ID`] instead of the
     /// field type's source spelling, so two custom nested codecs that spell
     /// their field type identically but emit different bytes no longer share
@@ -73,6 +73,21 @@ impl FormatSpec {
         self.anchors
     }
 
+    /// Sets the format version files of this spec record and opens require.
+    /// A file written under another version does not open with the result.
+    pub const fn with_version(mut self, version: u16) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Sets the byte order blocks are encoded in unless a block overrides
+    /// it. Part of the schema hash: a file written in one order does not open
+    /// with a spec declaring the other.
+    pub const fn with_endian(mut self, endian: Endian) -> Self {
+        self.endian = endian;
+        self
+    }
+
     /// Sets whether files this spec creates carry anchors.
     pub const fn with_anchors(mut self, anchors: crate::AnchorPolicy) -> Self {
         self.anchors = anchors;
@@ -93,17 +108,17 @@ impl FormatSpec {
         self
     }
 
-    /// Pins [`FormatSpec::schema_hash`] to `hash`; `0` disables the
+    /// Pins [`FormatSpec::schema_hash()`] to `hash`; `0` disables the
     /// open-time comparison.
     pub const fn with_schema_hash(mut self, hash: u64) -> Self {
         self.schema_hash = hash;
         self
     }
 
-    /// Pins [`FormatSpec::schema_hash`] to the computed hash, opting this
+    /// Pins [`FormatSpec::schema_hash()`] to the computed hash, opting this
     /// format into the open-time schema-hash equality check. Without this
     /// (or an explicit non-zero literal), `schema_hash` stays `0` and the
-    /// comparison is disabled; see [`FormatSpec::schema_hash`].
+    /// comparison is disabled; see [`FormatSpec::schema_hash()`].
     pub fn with_computed_schema_hash(mut self) -> Self {
         self.schema_hash = self.computed_schema_hash();
         self
@@ -111,7 +126,7 @@ impl FormatSpec {
 
     /// Attaches the per-block schema identities folded into
     /// [`FormatSpec::computed_schema_hash`]; see
-    /// [`FormatSpec::block_identities`]. Call before
+    /// [`FormatSpec::block_identities()`]. Call before
     /// [`FormatSpec::with_computed_schema_hash`] so the pinned hash covers
     /// the identities.
     pub const fn with_block_identities(

@@ -50,14 +50,14 @@ fn main() {
     fn assert_send<T: Send>() {}
     assert_send::<LayoutOnlyFormatLayoutReader>();
     let spec = LayoutOnlyFormat::spec();
-    assert_eq!(spec.layout.preset, LayoutPreset::None);
-    assert_ne!(spec.schema_hash, 0);
-    assert_eq!(spec.layout.parts.len(), 2);
-    let LayoutPartKind::FileHeader(header) = spec.layout.parts[0].kind else {
+    assert_eq!(spec.layout().preset, LayoutPreset::None);
+    assert_ne!(spec.schema_hash(), 0);
+    assert_eq!(spec.layout().parts.len(), 2);
+    let LayoutPartKind::FileHeader(header) = spec.layout().parts[0].kind else {
         panic!("expected file header layout part");
     };
     assert_eq!(header.fields.len(), 2);
-    let LayoutPartKind::Segment(segment) = spec.layout.parts[1].kind else {
+    let LayoutPartKind::Segment(segment) = spec.layout().parts[1].kind else {
         panic!("expected segment layout part");
     };
     assert_eq!(segment.name, "TdmsSegment");

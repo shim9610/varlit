@@ -223,6 +223,34 @@ does:
 Use the generated `Format::spec()` path unless you need derive-first or manual
 registry construction.
 
+**Reading a spec.** `FormatSpec`'s fields are private (since 0.13.0-alpha.2),
+so its layout can change without a breaking change. Every setting is read
+through a getter named after it, and set through the `with_*` methods above
+(`with_version(version)` and `with_endian(endian)` set the two that had none):
+
+| Getter | Returns |
+| --- | --- |
+| `magic()`, `version()`, `endian()`, `schema_hash()`, `extension()` | the identity a file of the format carries |
+| `index_policy()`, `commit_policy()`, `integrity_policy()`, `liveness_policy()`, `recovery_policy()`, `manifest_policy()`, `compression_policy()` | the declared policies |
+| `blocks()`, `block_identities()`, `block_compression()`, `block_residency()` | the declared blocks and their per-block settings |
+| `matrix_dimensions()`, `matrix_commits()`, `matrix_blocks()`, `matrix_aux()`, `growing_matrix()` | the matrix registry |
+| `header_slots()`, `keyed_storage()`, `layout()`, `read_limits()`, `device_flush()` | the remaining settings |
+
+Three settings keep the method they already had instead of a getter of the
+field's name: `ring_bytes()` (the declared ring, `None` for the default),
+`ring_growth_percent()` (the *effective* share: the declared value, or
+`DEFAULT_RING_GROWTH_PERCENT`) and `effective_anchors()`.
+
+`IndexPolicy` is `#[non_exhaustive]` with private fields: build it from its
+constants (`ScanOnOpen`, `CheckpointOnFlush`, `BlockOffsetChain`,
+`KeyedOffsetChain`, `SegmentOnFlush`) or `IndexPolicy::new(..)` and the
+`with_*` setters, and read it with `scan_on_open()`, `checkpoint_on_flush()`,
+`block_offset_chain()`, `keyed_offset_chain()`, `segment_on_flush()`,
+`open_digest_on_flush()` and `header_tails()`. `KeyedStorage` likewise: build
+from `KeyedStorage::IN_PLACE` with `with_free_space_percent` and
+`with_change_budget`, read with `free_space_percent()` and `change_budget()`
+(the effective budget, 64 MiB when unset).
+
 The computed schema hash covers wire layout, not just field membership: fields
 are hashed in declaration order with their encoding ordinal and a field-count
 frame, and each block's endian override, keyedness, and generated codec
@@ -263,7 +291,22 @@ the file.
 | `block_chain(block_id)` -> `BlockChain<'_>` | `prev_same_block_offset` | `index: [block_offset_chain]` |
 | `keyed_chain(from)` -> `KeyedChain<'_>` | `prev_same_key_offset` | `index: [keyed_offset_chain]` |
 
-Both yield `Result<RecordIndexEntry>`. `record_entry_at(record_offset)` frames
+Both yield `Result<RecordIndexEntry>`. An entry is read through getters — its
+fields are private and the type is `#[non_exhaustive]`, so only the file makes
+entries:
+
+| Getter | Returns |
+| --- | --- |
+| `block_id()`, `block_version()`, `sequence()` | which block the record holds, its encoding version, its append sequence |
+| `record_offset()`, `payload_offset()`, `payload_len()`, `footer_offset()` | where the record, its stored payload and its footer (if any) sit; `physical_end()` / `checked_physical_end()` is where it ends |
+| `prev_same_block_offset()`, `prev_same_key_offset()` | the block and keyed chain links |
+| `is_committed()`, `is_dead()`, `is_compressed()`, `is_chunked()` | state |
+
+`RecordIndexEntry::EMPTY` is the one entry a caller can make: a slot to fill a
+page buffer with (`vec![RecordIndexEntry::EMPTY; 256]`) before
+`index_entries(&mut page)`. It names no record.
+
+`record_entry_at(record_offset)` frames
 one record into its entry without a walk — it is what `read_block_at` builds and
 discards, and it is what a caller steering their own walk needs, since the entry
 is where the next offset lives.
@@ -273,8 +316,8 @@ let newest = file.key_tail_offsets::<Reading>()?[&sensor];
 let (mut scratch, mut reading) = (Vec::new(), Reading::empty());
 for step in file.keyed_chain(newest)? {
     let entry = step?;
-    if entry.block_id == Reading::ID {
-        file.read_block_at::<Reading>(entry.record_offset, &mut scratch, &mut reading)?;
+    if entry.block_id() == Reading::ID {
+        file.read_block_at::<Reading>(entry.record_offset(), &mut scratch, &mut reading)?;
         history.push(reading.clone());
     }
 }
@@ -285,7 +328,7 @@ behavioural difference and the reason they are separate types. A delete writes
 its tombstone under `TOMBSTONE_BLOCK_ID`, and that tombstone carries a live keyed
 predecessor and becomes the key's new tail, so a keyed walk that refused it would
 stop at the first deleted generation and look like an answer. Filter on
-`entry.block_id` yourself.
+`entry.block_id()` yourself.
 
 Merge ops are **not** on this chain. `push_op` appends under `OP_BLOCK_ID` with
 `prev_same_key_offset` set to `None` and does not move the key's tail, so
@@ -635,7 +678,7 @@ is not a record boundary fails when the walk frames it.
 ```rust
 let mut buffer = Vec::new();
 let mut map = file.record_map(&mut buffer)?;          // no read yet
-let hit = map.find(|entry| entry.block_id == Note::ID)?;
+let hit = map.find(|entry| entry.block_id() == Note::ID)?;
 if let Some(entry) = hit {
     let mut note = Note::empty();
     file.decode_block_into(&entry, &mut payload, &mut note)?;
@@ -1277,8 +1320,8 @@ cached or written. Call order therefore cannot decide which wire type a process
 accepts.
 
 Endian is compared *after resolution*, not as an opaque tag. Every typed path
-resolves a block's byte order as `T::ENDIAN.unwrap_or(spec.endian)`, so the check
-compares `registered.unwrap_or(spec.endian)` with `T::ENDIAN.unwrap_or(spec.endian)`.
+resolves a block's byte order as `T::ENDIAN.unwrap_or(spec.endian())`, so the check
+compares `registered.unwrap_or(spec.endian())` with `T::ENDIAN.unwrap_or(spec.endian())`.
 A declared override that contradicts the format's own declaration is rejected —
 that is the silent byte swap this exists to catch — while two declarations that
 resolve to the same byte order are accepted, because they genuinely produce
@@ -1489,9 +1532,11 @@ pointers, slices, tuples, trait objects, `impl Trait`, function pointers — and
 defers everything else to `SLOT_STRIDE`. It is a diagnostic aid, not the
 authority.
 
-Lower-level matrix calls use `MatrixKey { scan, ch }`. Generated format-first
-wrappers expose block-specific key structs such as `CellKey { scan, ch }` and
-convert them into the runtime key internally.
+Lower-level matrix calls take a `MatrixKey`, built with `MatrixKey::new(row, col)`
+and read back with `row()` and `col()`: the cell's position along the first and
+second declared dimension, the same axes a `MatrixRegion` calls rows and
+columns. Generated format-first wrappers expose block-specific key structs such
+as `CellKey { scan, ch }` and convert them into the runtime key internally.
 
 Matrix cell read, write, and mmap access enforce the same typed registration
 gate as the append-log APIs before any structural checks: a manual matrix

@@ -345,11 +345,11 @@ struct BlockContract {
     keyed: bool,
     /// Declared endian **override**, exactly as
     /// [`crate::VarlitBlock::ENDIAN`] and
-    /// [`FormatSpec::block_identities`] spell it.
+    /// [`FormatSpec::block_identities()`] spell it.
     ///
     /// `None` is not "unknown": it is the positive declaration *"no override —
     /// inherit the format endian"*, which is why it is compared after
-    /// resolution through [`FormatSpec::endian`] rather than as an opaque
+    /// resolution through [`FormatSpec::endian()`] rather than as an opaque
     /// tag. See [`check_block_contract`].
     endian: Option<Endian>,
 }

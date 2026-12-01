@@ -660,7 +660,7 @@ fn compressed_variable_blocks(case: PerfCase) -> varlit::Result<()> {
         }
         let compressed_records = crate::pages::all_entries!(file)
             .iter()
-            .filter(|entry| entry.block_id == PerfUser::ID && entry.is_compressed())
+            .filter(|entry| entry.block_id() == PerfUser::ID && entry.is_compressed())
             .count();
         assert_eq!(compressed_records, case.records);
         file.flush()?;
@@ -928,7 +928,7 @@ fn matrix_aux_region_access(case: PerfCase) -> varlit::Result<()> {
     let channels = 8usize;
     let scans = case.records.div_ceil(channels);
     let dims = MatrixDimensions::from_pairs([("scan", scans as u64), ("ch", channels as u64)]);
-    let aux_len = spec.matrix_aux[0].byte_len;
+    let aux_len = spec.matrix_aux()[0].byte_len;
 
     let mut writer = spec.create_writer_with_dims(&path, dims)?;
     let created_len = metadata(&path)?.len();

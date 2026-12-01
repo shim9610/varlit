@@ -39,6 +39,6 @@ varlit_format! {
 
 fn main() {
     let spec = HygieneFormat::spec();
-    assert_eq!(spec.extension, ::core::option::Option::Some("hyg"));
+    assert_eq!(spec.extension(), ::core::option::Option::Some("hyg"));
     let _ = HygieneFormat::open_reader("missing.varlit");
 }

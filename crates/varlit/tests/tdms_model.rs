@@ -113,13 +113,16 @@ fn tdms_data_model_reader_writer_can_be_built_on_public_api() -> varlit::Result<
     cleanup(&path);
 
     let spec = TdmsModelFormat::spec();
-    assert_eq!(spec.extension, Some("vtdms"));
-    assert_eq!(spec.index_policy, IndexPolicy::new(true, true, true, true));
+    assert_eq!(spec.extension(), Some("vtdms"));
     assert_eq!(
-        spec.commit_policy,
+        spec.index_policy(),
+        IndexPolicy::new(true, true, true, true)
+    );
+    assert_eq!(
+        spec.commit_policy(),
         CommitPolicy::TransactionMarker(TransactionMarkerMode::OnFlush)
     );
-    assert_ne!(spec.schema_hash, 0);
+    assert_ne!(spec.schema_hash(), 0);
 
     {
         let mut writer = TdmsModelFormat::create_writer(&path)?;

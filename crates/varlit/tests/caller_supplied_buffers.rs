@@ -162,13 +162,13 @@ fn a_reused_buffer_is_cut_to_each_record_and_never_carries_the_last_one() -> var
     let mut payload = Vec::new();
     let mut seen = 0usize;
     for entry in &index {
-        if entry.block_id != Note::ID {
+        if entry.block_id() != Note::ID {
             continue;
         }
         file.read_payload_into(entry, &mut payload)?;
         assert_eq!(
             payload.len() as u64,
-            entry.payload_len,
+            entry.payload_len(),
             "the buffer must end exactly the record's stored length; a longer one is \
              checksummed as if it were the record"
         );
@@ -187,10 +187,10 @@ fn a_reused_buffer_is_cut_to_each_record_and_never_carries_the_last_one() -> var
     // buffer grows back rather than silently truncating the read.
     let first = index
         .iter()
-        .find(|entry| entry.block_id == Note::ID)
+        .find(|entry| entry.block_id() == Note::ID)
         .expect("a note");
     file.read_payload_into(first, &mut payload)?;
-    assert_eq!(payload.len() as u64, first.payload_len);
+    assert_eq!(payload.len() as u64, first.payload_len());
     Ok(())
 }
 
@@ -213,7 +213,7 @@ fn read_payload_into_matches_the_allocating_form() -> varlit::Result<()> {
         // record — which is itself the check that neither is reading something
         // else entirely.
         assert_eq!(physical, logical);
-        assert_eq!(physical.len() as u64, entry.payload_len);
+        assert_eq!(physical.len() as u64, entry.payload_len());
     }
     Ok(())
 }
@@ -229,7 +229,7 @@ fn decode_block_into_refuses_an_entry_of_another_block() -> varlit::Result<()> {
     file.index_entries_into(&mut index)?;
     let tick_entry = index
         .iter()
-        .find(|entry| entry.block_id == Tick::ID)
+        .find(|entry| entry.block_id() == Tick::ID)
         .expect("a tick");
 
     // The entry is the caller's, so decoding it as the wrong type must be
@@ -481,7 +481,7 @@ fn writer_forwarders_read_and_chain_like_the_file() -> varlit::Result<()> {
     for entry in &index {
         writer.read_payload_into(entry, &mut physical)?;
         writer.read_logical_payload_into(entry, &mut logical)?;
-        assert_eq!(physical.len() as u64, entry.payload_len);
+        assert_eq!(physical.len() as u64, entry.payload_len());
         assert_eq!(
             physical, logical,
             "no compression: physical and logical agree"

@@ -70,7 +70,7 @@ fn read_routes_agree_on_valid_and_corrupt_payloads()
                         let reader = spec.open_readonly(&path)?;
                         let entry = crate::pages::all_entries!(reader)
                             .iter()
-                            .find(|e| e.block_id == Blob::ID)
+                            .find(|e| e.block_id() == Blob::ID)
                             .unwrap()
                             .clone();
                         let streamed =
@@ -78,7 +78,7 @@ fn read_routes_agree_on_valid_and_corrupt_payloads()
                         let mut got = Blob::empty();
                         let mut scratch = Vec::new();
                         reader.read_block_at::<Blob>(
-                            entry.record_offset,
+                            entry.record_offset(),
                             &mut scratch,
                             &mut got,
                         )?;
@@ -111,7 +111,7 @@ fn read_routes_agree_on_valid_and_corrupt_payloads()
                         }
                         // Owned readers retain their snapshots; all mappings have been dropped.
                         let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
-                        let at = entry.payload_offset + entry.payload_len - 1;
+                        let at = entry.payload_offset() + entry.payload_len() - 1;
                         file.seek(SeekFrom::Start(at))?;
                         let mut byte = [0];
                         file.read_exact(&mut byte)?;
@@ -123,7 +123,7 @@ fn read_routes_agree_on_valid_and_corrupt_payloads()
                         rejected(
                             "typed positional",
                             reader.read_block_at::<Blob>(
-                                entry.record_offset,
+                                entry.record_offset(),
                                 &mut scratch,
                                 &mut got,
                             ),
@@ -185,7 +185,7 @@ fn read_routes_agree_on_valid_and_corrupt_payloads()
             drop(writer);
             let reader = spec.open_readonly(&path)?;
             let e = crate::pages::all_entries!(reader)[0].clone();
-            assert_eq!(e.payload_len, 0);
+            assert_eq!(e.payload_len(), 0);
             let map = unsafe { reader.mmap_payloads()? };
             assert_eq!(map.payload_window(&e)?, []);
             let window = unsafe { reader.mmap_payload_window(&e)? };

@@ -238,7 +238,7 @@ impl VarlitFile {
     /// block. A delete writes its tombstone under [`TOMBSTONE_BLOCK_ID`], and
     /// that tombstone carries a live predecessor and becomes the key's tail, so
     /// a walk that refused it would stop at the first deleted generation and
-    /// look like an answer. Filter on `entry.block_id` yourself; the walk will
+    /// look like an answer. Filter on `entry.block_id()` yourself; the walk will
     /// not filter for you.
     ///
     /// **Merge ops are not on this chain.** [`Self::push_op`] appends under

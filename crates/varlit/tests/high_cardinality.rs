@@ -488,22 +488,22 @@ fn a_generated_keyed_writer_spills_long_keys_and_keeps_tombstone_predecessors() 
     let entries: Vec<_> = records
         .iter()
         .filter(|r| {
-            r.block_id == <Labelled as varlit::VarlitBlock>::ID
-                || r.block_id == varlit::__private::TOMBSTONE_BLOCK_ID
+            r.block_id() == <Labelled as varlit::VarlitBlock>::ID
+                || r.block_id() == varlit::__private::TOMBSTONE_BLOCK_ID
         })
         .collect();
     assert_eq!(entries.len(), 14);
     assert_eq!(
-        entries[11].prev_same_key_offset,
-        Some(entries[0].record_offset)
+        entries[11].prev_same_key_offset(),
+        Some(entries[0].record_offset())
     );
     assert_eq!(
-        entries[12].prev_same_key_offset,
-        Some(entries[11].record_offset)
+        entries[12].prev_same_key_offset(),
+        Some(entries[11].record_offset())
     );
     assert_eq!(
-        entries[13].prev_same_key_offset,
-        Some(entries[12].record_offset)
+        entries[13].prev_same_key_offset(),
+        Some(entries[12].record_offset())
     );
     Ok(())
 }

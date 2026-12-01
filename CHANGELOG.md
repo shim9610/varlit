@@ -51,6 +51,19 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   `VarlitFile::prime_keyed_tails` is now `#[doc(hidden)]` like the writer's:
   only generated writers call it. See the
   [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
+- Breaking: the public fields of `FormatSpec`, `IndexPolicy`, `KeyedStorage`,
+  `RecordIndexEntry` and `MatrixKey` are private, so their layout can change
+  without a breaking change. Read through getters named after the field
+  (`spec.read_limits()`, `policy.header_tails()`, `entry.record_offset()`,
+  `key.row()`/`key.col()`, ...) and set through the `with_*` methods;
+  `FormatSpec::with_version` and `with_endian` are new. `IndexPolicy`,
+  `KeyedStorage` and `RecordIndexEntry` are `#[non_exhaustive]`.
+  `KeyedStorage::budget()` is renamed `change_budget()`, and the stored
+  permille reads as `free_space_percent()`. `RecordIndexEntry` loses
+  `Default`: fill page buffers with `RecordIndexEntry::EMPTY`; its framing
+  words (`flags`, `checksum`, `mutable_flags`, `uncompressed_len_hint`) have no
+  getter. Schema hashes and the file format are unchanged. See the
+  [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
 - Breaking: the block identity tuple `(u32, Option<Endian>, bool, u64)` is
   replaced by `BlockIdentity` (`BlockIdentity::new(id, endian, keyed,
   fingerprint)`, read with `id()`, `endian()`, `is_keyed()` and

@@ -85,10 +85,10 @@ fn corrupt_payload(path: &Path, nth: usize) -> u64 {
     let reader = VarlitFile::open_readonly(Guarded::spec(), path).expect("open to locate");
     let offset = crate::pages::all_entries!(reader)
         .iter()
-        .filter(|entry| entry.block_id == Line::ID)
+        .filter(|entry| entry.block_id() == Line::ID)
         .nth(nth)
         .expect("record exists")
-        .payload_offset;
+        .payload_offset();
     drop(reader);
 
     let mut file = OpenOptions::new().write(true).open(path).expect("open rw");
@@ -158,7 +158,7 @@ fn on_demand_opens_the_same_corrupt_file_and_still_refuses_the_bad_record() {
     // payloads, so decoding them one by one is how a caller steps past it.
     let lines: Vec<_> = crate::pages::all_entries!(reader)
         .into_iter()
-        .filter(|entry| entry.block_id == Line::ID)
+        .filter(|entry| entry.block_id() == Line::ID)
         .collect();
     let mut refused = 0;
     let mut read_ok = 0;

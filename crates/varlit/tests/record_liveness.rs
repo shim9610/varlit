@@ -250,7 +250,7 @@ fn the_trailing_word_is_outside_the_checksum_only_when_the_option_is_on() -> var
 
     fn reads_back(spec: varlit::FormatSpec, path: &std::path::Path) -> varlit::Result<usize> {
         let spec = spec.with_read_limits(
-            spec.read_limits
+            spec.read_limits()
                 .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
         );
         let file = varlit::VarlitFile::open_readonly(spec, path)?;
@@ -297,7 +297,7 @@ fn the_header_checksum_policy_is_unaffected() -> varlit::Result<()> {
 
     let spec = OnWithHeaderCrc::spec();
     let spec = spec.with_read_limits(
-        spec.read_limits
+        spec.read_limits()
             .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
     );
     let file = varlit::VarlitFile::open_readonly(spec, &path)?;
@@ -345,7 +345,7 @@ fn a_marked_record_stays_readable_and_says_it_is_dead() -> varlit::Result<()> {
     // It survives a reopen, and it is the only record marked.
     let spec = On::spec();
     let spec = spec.with_read_limits(
-        spec.read_limits
+        spec.read_limits()
             .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
     );
     let file = varlit::VarlitFile::open_readonly(spec, &path)?;
@@ -364,7 +364,7 @@ fn a_marked_record_stays_readable_and_says_it_is_dead() -> varlit::Result<()> {
 
     for entry in file.block_chain(Reading::ID)? {
         let entry = entry?;
-        assert_eq!(entry.is_dead(), entry.record_offset == offsets[2]);
+        assert_eq!(entry.is_dead(), entry.record_offset() == offsets[2]);
     }
 
     // Advisory: the record is still there, still read back, still correct.
@@ -406,8 +406,8 @@ fn an_internal_record_cannot_be_marked() -> varlit::Result<()> {
     let mut walk = file.record_map(&mut buffer)?;
     let mut marker = None;
     while let Some(entry) = walk.advance()? {
-        if entry.block_id == varlit::__private::COMMIT_BLOCK_ID {
-            marker = Some(entry.record_offset);
+        if entry.block_id() == varlit::__private::COMMIT_BLOCK_ID {
+            marker = Some(entry.record_offset());
         }
     }
     drop(file);
@@ -437,8 +437,8 @@ fn defragment_refuses_dead_commit_without_publishing() -> varlit::Result<()> {
     let mut walk = reader.record_map(&mut buffer)?;
     let mut marker = None;
     while let Some(entry) = walk.advance()? {
-        if entry.block_id == varlit::__private::COMMIT_BLOCK_ID {
-            marker = entry.footer_offset;
+        if entry.block_id() == varlit::__private::COMMIT_BLOCK_ID {
+            marker = entry.footer_offset();
         }
     }
     let footer_offset = marker.expect("commit footer");
@@ -785,7 +785,7 @@ fn lazy_open_honors_explicit_at_open_verification() -> varlit::Result<()> {
     writer.flush()?;
     drop(writer);
     let strict = spec.with_read_limits(
-        spec.read_limits
+        spec.read_limits()
             .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
     );
     let (reader, source) =
@@ -821,8 +821,8 @@ fn commit_records_require_the_internal_flag_and_supported_version() -> varlit::R
         let mut walk = writer.record_map(&mut buffer)?;
         let mut marker = None;
         while let Some(entry) = walk.advance()? {
-            if entry.block_id == varlit::__private::COMMIT_BLOCK_ID {
-                marker = Some(entry.record_offset);
+            if entry.block_id() == varlit::__private::COMMIT_BLOCK_ID {
+                marker = Some(entry.record_offset());
             }
         }
         let marker = marker.expect("commit marker");

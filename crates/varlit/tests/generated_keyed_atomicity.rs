@@ -173,11 +173,11 @@ fn snapshot(path: &Path) -> varlit::Result<Snapshot> {
         .iter()
         .map(|entry| {
             (
-                entry.sequence,
-                entry.record_offset,
-                entry.payload_len,
-                entry.prev_same_key_offset,
-                entry.committed,
+                entry.sequence(),
+                entry.record_offset(),
+                entry.payload_len(),
+                entry.prev_same_key_offset(),
+                entry.is_committed(),
             )
         })
         .collect();

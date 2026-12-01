@@ -115,13 +115,13 @@ fn residency_is_bounded_by_the_resident_blocks_alone() -> varlit::Result<()> {
         let file = lean_spec().open_readonly(&path)?;
         let lines_resident = crate::pages::all_entries!(file)
             .iter()
-            .filter(|entry| entry.block_id == 70)
+            .filter(|entry| entry.block_id() == 70)
             .count();
         assert_eq!(lines_resident, 0, "no line record may be resident");
         assert_eq!(
             crate::pages::all_entries!(file)
                 .iter()
-                .filter(|entry| entry.block_id == 71)
+                .filter(|entry| entry.block_id() == 71)
                 .count() as u32,
             summaries,
         );
@@ -135,7 +135,7 @@ fn residency_is_bounded_by_the_resident_blocks_alone() -> varlit::Result<()> {
         assert_eq!(
             crate::pages::all_entries!(every)
                 .iter()
-                .filter(|entry| entry.block_id == 70)
+                .filter(|entry| entry.block_id() == 70)
                 .count() as u32,
             lines,
         );
@@ -164,14 +164,14 @@ fn a_reopen_does_not_reissue_a_non_resident_sequence() -> varlit::Result<()> {
     assert_eq!(
         crate::pages::all_entries!(every)
             .iter()
-            .filter(|entry| entry.block_id == 70)
+            .filter(|entry| entry.block_id() == 70)
             .count(),
         32,
         "the appended non-resident records must be committed and visible",
     );
     let sequences: Vec<u64> = crate::pages::all_entries!(every)
         .iter()
-        .map(|entry| entry.sequence)
+        .map(|entry| entry.sequence())
         .collect();
     let mut sorted = sequences.clone();
     sorted.sort_unstable();
@@ -202,7 +202,7 @@ fn a_non_resident_block_is_readable_through_the_chain_alone() -> varlit::Result<
     for step in file.block_chain(70)? {
         let entry = step?;
         read_back.push(filled_out(|o| {
-            file.read_block_at::<Line>(entry.record_offset, &mut Vec::new(), o)
+            file.read_block_at::<Line>(entry.record_offset(), &mut Vec::new(), o)
         })?);
     }
     read_back.reverse();
@@ -244,8 +244,8 @@ fn the_chain_reaches_every_non_resident_record_exactly_once() -> varlit::Result<
     let mut sequences = Vec::new();
     for step in file.block_chain(70)? {
         let entry = step?;
-        assert_eq!(entry.block_id, 70, "the chain must stay within its block");
-        sequences.push(entry.sequence);
+        assert_eq!(entry.block_id(), 70, "the chain must stay within its block");
+        sequences.push(entry.sequence());
     }
     assert_eq!(sequences.len() as u32, lines, "all of them");
     let mut unique = sequences.clone();
@@ -271,7 +271,10 @@ fn a_self_referential_chain_link_is_refused_at_open() -> varlit::Result<()> {
     let (tail, footer) = {
         let file = lean_spec().open_readonly(&path)?;
         let entry = file.block_chain(70)?.next().expect("at least one link")?;
-        (entry.record_offset, entry.footer_offset.expect("a footer"))
+        (
+            entry.record_offset(),
+            entry.footer_offset().expect("a footer"),
+        )
     };
 
     let mut raw = std::fs::OpenOptions::new()
@@ -409,13 +412,13 @@ fn a_markerless_reopen_does_not_reissue_a_non_resident_sequence() -> varlit::Res
     assert_eq!(
         crate::pages::all_entries!(every)
             .iter()
-            .filter(|entry| entry.block_id == 70)
+            .filter(|entry| entry.block_id() == 70)
             .count(),
         20,
     );
     let mut sequences: Vec<u64> = crate::pages::all_entries!(every)
         .iter()
-        .map(|entry| entry.sequence)
+        .map(|entry| entry.sequence())
         .collect();
     let total = sequences.len();
     sequences.sort_unstable();
@@ -480,7 +483,7 @@ fn a_kill_at_every_offset_loses_no_committed_non_resident_record() -> varlit::Re
         for step in file.block_chain(70)? {
             let entry = step?;
             assert!(
-                entry.record_offset < file_len,
+                entry.record_offset() < file_len,
                 "the chain left the surviving bytes at cut {cut}",
             );
             reached += 1;
@@ -510,7 +513,7 @@ fn a_kill_at_every_offset_loses_no_committed_non_resident_record() -> varlit::Re
             .unwrap_or_else(|error| panic!("cut {cut} left an unreadable file: {error:?}"));
         let after: Vec<u64> = reopened
             .block_chain(70)?
-            .map(|step| step.map(|entry| entry.record_offset))
+            .map(|step| step.map(|entry| entry.record_offset()))
             .collect::<varlit::Result<_>>()
             .unwrap_or_else(|error| panic!("cut {cut} broke the chain: {error:?}"));
         assert_eq!(
@@ -561,7 +564,7 @@ fn nonresident_records_still_count_toward_the_explicit_record_limit() -> varlit:
     }
     writer.flush()?;
     drop(writer);
-    let limited = spec.with_read_limits(spec.read_limits.with_max_records(2));
+    let limited = spec.with_read_limits(spec.read_limits().with_max_records(2));
     assert!(matches!(
         varlit::VarlitFile::open_readonly(limited, &path),
         Err(varlit::Error::LimitExceeded { .. })
@@ -695,7 +698,7 @@ fn a_non_resident_format_opens_at_its_newest_anchor() -> varlit::Result<()> {
         .open_readonly(&path)?;
     let sequences: Vec<u64> = crate::pages::all_entries!(every)
         .iter()
-        .map(|entry| entry.sequence)
+        .map(|entry| entry.sequence())
         .collect();
     let mut sorted = sequences.clone();
     sorted.sort_unstable();
@@ -709,7 +712,10 @@ fn a_non_resident_format_opens_at_its_newest_anchor() -> varlit::Result<()> {
     let mut payload = Vec::new();
     let mut expected = Vec::new();
     for entry in &truth {
-        assert_eq!(&anchored_file.record_entry_at(entry.record_offset)?, entry);
+        assert_eq!(
+            &anchored_file.record_entry_at(entry.record_offset())?,
+            entry
+        );
         anchored_file.read_payload_into(entry, &mut payload)?;
         every.read_payload_into(entry, &mut expected)?;
         assert_eq!(payload, expected);

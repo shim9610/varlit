@@ -110,7 +110,7 @@ fn successful_native_files_keep_values_across_reopen_and_read_policies() -> varl
                 let mut spec = Format::spec()
                     .with_integrity_policy(integrity)
                     .with_commit_policy(commit);
-                spec.endian = endian;
+                spec = spec.with_endian(endian);
                 let spec = spec.with_computed_schema_hash();
                 {
                     let mut writer = VarlitFile::create(spec, &path)?;

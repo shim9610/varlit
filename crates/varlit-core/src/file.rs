@@ -46,7 +46,7 @@ pub const CREATION_NONCE_BLOCK_ID: u32 = 0xFFFF_FFF8;
 /// Carries one internal segment: the records a single commit point added.
 ///
 /// A segment is varlit's own lookup unit and has no declaration surface. See
-/// [`IndexPolicy::segment_on_flush`].
+/// [`IndexPolicy::segment_on_flush()`].
 pub const SEGMENT_BLOCK_ID: u32 = 0xFFFF_FFF7;
 const RESERVED_BLOCK_ID_START: u32 = 0xFFFF_FF00;
 
@@ -151,7 +151,7 @@ const SEGMENT_ENTRY_LEN: u64 = 4 + 2 + 2 + 8 + 8 + 8 + 8 + 4 + 4 + 8 + 8 + 8 + 1
 /// digest says only what an open cannot compute without walking: the sequence
 /// the next append takes, and each block's newest record. It costs twelve bytes
 /// per distinct block id and nothing per record. See
-/// [`IndexPolicy::open_digest_on_flush`].
+/// [`IndexPolicy::open_digest_on_flush()`].
 pub const OPEN_DIGEST_BLOCK_ID: u32 = 0xFFFF_FFF5;
 const DIGEST_MAGIC: &[u8; 4] = b"VDIG";
 const DIGEST_VERSION: u16 = 1;
@@ -340,7 +340,7 @@ const FILE_COMPRESSION_VERSION: u8 = 1;
 /// `only_if_smaller` flag, then the exact level and the two length bounds.
 const FILE_COMPRESSION_PAYLOAD_LEN: usize = 1 + 1 + 1 + 1 + 4 + 8 + 8;
 /// The header block holding each block's newest record offset
-/// ([`IndexPolicy::header_tails`]).
+/// ([`IndexPolicy::header_tails()`]).
 const HEADER_TAILS_MAGIC: &[u8; 4] = b"VBTT";
 
 /// The liveness block: a writer's open/close mark, in the file header.

@@ -29,15 +29,15 @@ varlit_format! {
 
 fn main() {
     assert_eq!(
-        OmittedLimits::spec().read_limits.max_file_len,
+        OmittedLimits::spec().read_limits().max_file_len,
         ReadLimit::Missing,
     );
     assert_eq!(
-        PartialLimits::spec().read_limits.max_file_len,
+        PartialLimits::spec().read_limits().max_file_len,
         ReadLimit::Missing,
     );
     assert_eq!(
-        PartialLimits::spec().read_limits.max_record_payload_len,
+        PartialLimits::spec().read_limits().max_record_payload_len,
         ReadLimit::Finite(1024),
     );
 }

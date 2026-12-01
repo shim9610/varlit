@@ -116,7 +116,7 @@ fn endian_variants_change_computed_schema_hash() {
 
     // Spec-level endian was already covered by v1 and stays covered.
     let mut big_spec = base;
-    big_spec.endian = Endian::Big;
+    big_spec = big_spec.with_endian(Endian::Big);
     assert_ne!(base.computed_schema_hash(), big_spec.computed_schema_hash());
 }
 
@@ -180,9 +180,9 @@ varlit_format! {
 #[test]
 fn generated_format_pins_identity_covered_hash() {
     let spec = HashContractFormat::spec();
-    assert_ne!(spec.schema_hash, 0);
-    assert_eq!(spec.schema_hash, spec.computed_schema_hash());
-    assert_eq!(spec.block_identities.len(), 1);
+    assert_ne!(spec.schema_hash(), 0);
+    assert_eq!(spec.schema_hash(), spec.computed_schema_hash());
+    assert_eq!(spec.block_identities().len(), 1);
     assert_eq!(
         spec.block_identity(GeneratedSample::ID),
         Some(BlockIdentity::new(
@@ -425,7 +425,7 @@ fn custom_nested_codecs_with_equal_spelling_cannot_share_an_identity() {
         <nested_codec_beta::Wrapper as VarlitBlock>::SCHEMA_FINGERPRINT
     );
     assert_ne!(alpha.computed_schema_hash(), beta.computed_schema_hash());
-    assert_ne!(alpha.schema_hash, beta.schema_hash);
+    assert_ne!(alpha.schema_hash(), beta.schema_hash());
 }
 
 /// The identity is transitive, not just per-field: a block whose only nested
@@ -610,7 +610,7 @@ fn custom_non_nested_codecs_with_equal_spelling_cannot_share_an_identity() {
         <packed_codec_beta::Outer as VarlitBlock>::SCHEMA_FINGERPRINT
     );
     assert_ne!(alpha.computed_schema_hash(), beta.computed_schema_hash());
-    assert_ne!(alpha.schema_hash, beta.schema_hash);
+    assert_ne!(alpha.schema_hash(), beta.schema_hash());
 }
 
 /// A codec that declares no identity cannot acquire one by being wrapped: the
@@ -680,7 +680,7 @@ fn block_identity_type_keeps_the_computed_schema_hash() {
         0x0ace_ad6f_9b96_e1b2
     );
     assert_eq!(
-        HashContractFormat::spec().schema_hash,
+        HashContractFormat::spec().schema_hash(),
         0x5bbd_71ca_fa2d_6946
     );
 }

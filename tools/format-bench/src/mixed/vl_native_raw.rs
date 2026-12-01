@@ -105,7 +105,7 @@ impl AcqReader for R {
     fn poll(&mut self, s: &mut Sink) -> Result<bool> {
         let (want, scratch, outs) = (self.want, &mut self.scratch, &mut self.outs);
         self.fwd.poll(&mut self.f, |f, e| {
-            if e.block_id == ARaw::ID && want[0] {
+            if e.block_id() == ARaw::ID && want[0] {
                 f.decode_block_into(e, scratch, &mut outs.0)?;
                 let v = &outs.0;
                 s.a(
@@ -124,11 +124,11 @@ impl AcqReader for R {
                         }),
                     }),
                 );
-            } else if e.block_id == VB::ID && want[1] {
+            } else if e.block_id() == VB::ID && want[1] {
                 f.decode_block_into(e, scratch, &mut outs.1)?;
                 let v = &outs.1;
                 vl::sink_b_parts(s, v.w, v.t0, &v.t, &v.x, &v.status);
-            } else if e.block_id == VC::ID && want[2] {
+            } else if e.block_id() == VC::ID && want[2] {
                 f.decode_block_into(e, scratch, &mut outs.2)?;
                 let v = &outs.2;
                 vl::sink_c_parts(s, v.w, v.t0, &v.t, &v.code, &v.msg);

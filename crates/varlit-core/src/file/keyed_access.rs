@@ -73,7 +73,7 @@ impl VarlitFile {
             &mut store,
             ring,
             keyed.free_space_permille,
-            keyed.budget(),
+            keyed.change_budget(),
             tuning,
         )?;
         if heap.meta != expected {
@@ -105,7 +105,7 @@ impl VarlitFile {
                 &mut store,
                 tiles.ring_mut()?,
                 keyed.free_space_permille,
-                keyed.budget(),
+                keyed.change_budget(),
                 tuning,
             )?;
             store.write_at(tiles.meta + field, &heap.meta.to_le_bytes())?;

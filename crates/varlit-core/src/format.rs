@@ -713,158 +713,22 @@ impl HeaderSlots {
     }
 }
 
+/// Which indexing structures a format writes and how an open uses them.
+///
+/// Built from the constants ([`Self::ScanOnOpen`], [`Self::KeyedOffsetChain`],
+/// ...) or [`Self::new`] and the `with_*` setters, and read through the
+/// getters of the same names. `#[non_exhaustive]`: the fields are private so
+/// their layout can change without a breaking change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IndexPolicy {
-    pub scan_on_open: bool,
-    pub checkpoint_on_flush: bool,
-    pub block_offset_chain: bool,
-    pub keyed_offset_chain: bool,
-    /// Whether a commit point appends an internal *segment* record.
-    ///
-    /// A segment is varlit's own lookup unit, not a unit the declaration names:
-    /// one segment covers exactly the records a single commit point added, and
-    /// its record's footer chains back to the previous segment through
-    /// `prev_same_block_offset`. Open follows that chain backwards from the
-    /// last record footer and never reads a data record.
-    ///
-    /// Deliberately absent from the layout DSL. Blocks are what a user
-    /// declares; segment granularity is varlit's decision, so there is nothing
-    /// here for a declaration to choose.
-    ///
-    /// **A recovery open does not take the chain**, and the cost difference is
-    /// the whole file: `open_recover_writer` frames every record where
-    /// `open_readonly` and `open_writer` frame one per commit point. Measured
-    /// on a 20-per-flush file, 200 records then 800: 10 and 40 framed for the
-    /// chained opens, 220 and 880 for the recovering one. That is deliberate --
-    /// a recovery open exists to look at every record, and the chain names only
-    /// the records a commit point closed, so walking it would skip exactly what
-    /// recovery is there to find. See `segment_chain_open_is_allowed`, which
-    /// also excludes `IntegrityVerification::AtOpen` for the same reason.
-    ///
-    /// **Combines with [`Self::open_digest_on_flush`]**, and the two are not
-    /// alternatives: the chain builds an index and the digest avoids building
-    /// one, so they serve different open entry points rather than competing to
-    /// answer the same question. What they do interact over is the end of the
-    /// file -- a digest is appended after the segment closing the same commit
-    /// point, so the newest segment no longer ends at `file_len`, which the
-    /// walk checks. `trailing_open_digest` finds the digest and ends the chain
-    /// at it; without that the digest would silently switch the chain off, and
-    /// silently is the word, because the result is a slower open rather than a
-    /// failed one. Contrast [`Self::header_tails`], which *is* refused
-    /// alongside the digest: two summary tables answering one question need a
-    /// precedence rule, and no safe one exists.
-    pub segment_on_flush: bool,
-    /// Whether a commit point appends an internal *open digest* record.
-    ///
-    /// The three facts an open needs that are not in any one record: where the
-    /// committed file ends, what the next append's sequence is, and where each
-    /// block's newest record sits. Today they are the by-product of walking
-    /// every record, which is the only reason an open that keeps no index still
-    /// reads the whole file.
-    ///
-    /// A digest is those three facts written down. It is **constant size in the
-    /// record count** — a header plus twelve bytes per distinct block id —
-    /// where a segment writes an entry per record it covers. That is the whole
-    /// difference between the two, and it is why this one can be on for a file
-    /// that gets a billion records.
-    ///
-    /// It does not build an index and is not a substitute for one:
-    /// [`VarlitFile::open_readonly_lazy`] is the open it serves, and the caller
-    /// builds whatever index it needs with `record_map`. An open that wants the
-    /// index still scans or walks the segment chain.
-    ///
-    /// **Combines with [`Self::segment_on_flush`]** for exactly that reason:
-    /// the two serve different open entry points, so there is no choice to make
-    /// between them and no precedence rule to define. `open_readonly_lazy`
-    /// reads this digest, `open_readonly` walks the chain, and
-    /// [`crate::LazyOpenSource`] reports which route a lazy open actually took.
-    ///
-    /// The one interaction is positional, and it is handled rather than
-    /// forbidden. A digest is appended *after* the segment closing the same
-    /// commit point, so with both on the newest segment no longer ends at
-    /// `file_len` -- which is precisely what the chain walk verifies.
-    /// `trailing_open_digest` frames the digest and ends the chain there, so
-    /// the walk still succeeds and the digest still appears in the index it
-    /// produces. Without it, declaring the digest would turn the chain off
-    /// without any error, which surfaces as an open that got slower rather than
-    /// one that failed.
-    ///
-    /// Refused alongside [`Self::header_tails`], which is the case that really
-    /// is a conflict: both are summary tables answering one question, and their
-    /// safety properties differ, so "whichever is newer" would sometimes prefer
-    /// the weaker one.
-    pub open_digest_on_flush: bool,
-    /// Whether the file header carries a fixed region holding each block's
-    /// newest record offset.
-    ///
-    /// The same three facts as [`Self::open_digest_on_flush`], written to a
-    /// place that cannot move instead of appended as a record. That is the
-    /// whole difference, and it is the difference between a resume that works
-    /// and one that works most of the time: a digest record is only usable
-    /// while it is the file's *last* record, so anything appended after it —
-    /// a partial write, a record from a run that then crashed — hides it and
-    /// the open falls back to reading every record. The moment a resume is
-    /// needed is the moment that is most likely.
-    ///
-    /// The region is written at create and rewritten at the end of every commit
-    /// point, after the commit marker and inside the durability request that
-    /// already follows it — so it costs **no extra `fsync`**, and its length
-    /// never changes, so it moves no record.
-    ///
-    /// **A slot has to earn belief, and it does so in two bounded steps.** It
-    /// records the offset of the commit marker it was written for. An open
-    /// frames that record and requires it to be a commit marker, then walks
-    /// forward — at most a segment and an open digest may follow one — and
-    /// requires the walk to land exactly on the end of the file. The second
-    /// step is the one that matters: a stale table names an older marker that
-    /// is still in the file and still checksums, and adopting it would seed the
-    /// next append with a `prev_same_block_offset` that skips every record in
-    /// between. "Reaches the end of the file" is exactly "nothing was committed
-    /// after this". Every tail is then re-framed and its block id checked.
-    ///
-    /// **It serves a fresh open, not an open handle.** The header is read once,
-    /// at open, so a handle held across many commits keeps the table it opened
-    /// with. That is what the option is for — a resume — and it is not a live
-    /// view.
-    ///
-    /// **The handle it opens keeps no resident directory.** That is the point —
-    /// the memory a resume costs must not grow with the file — but it is a
-    /// smaller handle than a scanning open's: `blocks::<T>()` and
-    /// `mmap_payloads` refuse with `NoResidentDirectory`, and `record_map` is
-    /// the way to walk records. Keyed lookups work: `key_tail_offsets` rebuilds
-    /// from the chains, at a cost bounded by the keyed records rather than by
-    /// the file.
-    ///
-    /// **What the two slots buy, precisely.** They alternate, and only one can
-    /// pass the walk — the other names an older marker by construction. The
-    /// exception is a commit point that appended nothing: both slots then name
-    /// the same marker and both are true of the file, so a torn write to one is
-    /// answered by the other, with `generation` breaking the tie. Outside that
-    /// case a torn slot means the scan.
-    ///
-    /// **With [`Self::segment_on_flush`]** the commit point appends a segment
-    /// after its marker, and the walk steps through it. That is the only
-    /// combination where the walk covers more than the marker itself.
-    ///
-    /// Refused together with [`Self::open_digest_on_flush`]: they are two
-    /// answers to the same question with different safety properties, and no
-    /// precedence rule between them is safe in both directions. Also refused
-    /// for a format declaring matrix blocks (the matrix region sits at a fixed
-    /// offset behind the header, which these bytes would move), without a
-    /// crc32 integrity policy (only a per-slot checksum separates a torn
-    /// in-place rewrite from a good one), and without a `transaction_marker`
-    /// commit policy (with no marker there is nothing for a slot to name, and
-    /// the region would stay cold for the life of the file).
-    ///
-    /// **Changes the bytes on disk.** The region lives in the header, so
-    /// `append_log_start` and every record offset move, and the schema hash
-    /// changes with it — a file written without this option does not open with
-    /// it, and there is no way to add the region to an existing file in place.
-    ///
-    /// Requires [`Self::block_offset_chain`], for the reason
-    /// [`Self::open_digest_on_flush`] does: a tail offset is an entry point to
-    /// a chain, and without the chain it names a record with nothing behind it.
-    pub header_tails: bool,
+    pub(crate) scan_on_open: bool,
+    pub(crate) checkpoint_on_flush: bool,
+    pub(crate) block_offset_chain: bool,
+    pub(crate) keyed_offset_chain: bool,
+    pub(crate) segment_on_flush: bool,
+    pub(crate) open_digest_on_flush: bool,
+    pub(crate) header_tails: bool,
 }
 
 include!("format/index_policy.rs");
@@ -1134,42 +998,27 @@ pub struct GrowingMatrixDimension {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct FormatSpec {
-    pub magic: &'static [u8],
-    pub version: u16,
-    pub endian: Endian,
-    /// Declared schema hash compared against the value stored in a file's
-    /// native header when the file is opened.
-    ///
-    /// Schema-hash comparison is opt-in: leaving this at `0` (the default)
-    /// records the computed hash when files are created but **disables** the
-    /// open-time equality check, so any schema-hash-bearing file of this
-    /// format opens without a [`Error::SchemaHashMismatch`]. Pin a non-zero
-    /// value (typically [`FormatSpec::computed_schema_hash`], via
-    /// `schema_hash: computed;` in `varlit_format!` or
-    /// [`FormatSpec::with_computed_schema_hash`]) to make mismatched schemas
-    /// fail closed at open.
-    pub schema_hash: u64,
-    pub extension: Option<&'static str>,
-    pub index_policy: IndexPolicy,
-    pub commit_policy: CommitPolicy,
-    pub integrity_policy: IntegrityPolicy,
-    /// Whether a record can be marked dead after it was written.
-    pub liveness_policy: LivenessPolicy,
-    /// A fixed-size region of the file header that user blocks can be written
-    /// into after the file exists. See [`HeaderSlots`].
-    pub header_slots: HeaderSlots,
-    pub recovery_policy: RecoveryPolicy,
-    pub manifest_policy: ManifestPolicy,
-    pub compression_policy: CompressionPolicy,
-    pub block_compression: &'static [BlockCompressionDescriptor],
-    pub block_residency: &'static [BlockResidencyDescriptor],
-    pub blocks: &'static [BlockDescriptor],
-    pub matrix_dimensions: &'static [MatrixDimensionDescriptor],
-    pub matrix_commits: &'static [MatrixCommitDescriptor],
-    pub matrix_blocks: &'static [MatrixBlockDescriptor],
-    pub matrix_aux: &'static [MatrixAuxDescriptor],
-    /// The dimension that grows past its declared extent, if any.
-    pub growing_matrix: Option<GrowingMatrixDimension>,
+    pub(crate) magic: &'static [u8],
+    pub(crate) version: u16,
+    pub(crate) endian: Endian,
+    pub(crate) schema_hash: u64,
+    pub(crate) extension: Option<&'static str>,
+    pub(crate) index_policy: IndexPolicy,
+    pub(crate) commit_policy: CommitPolicy,
+    pub(crate) integrity_policy: IntegrityPolicy,
+    pub(crate) liveness_policy: LivenessPolicy,
+    pub(crate) header_slots: HeaderSlots,
+    pub(crate) recovery_policy: RecoveryPolicy,
+    pub(crate) manifest_policy: ManifestPolicy,
+    pub(crate) compression_policy: CompressionPolicy,
+    pub(crate) block_compression: &'static [BlockCompressionDescriptor],
+    pub(crate) block_residency: &'static [BlockResidencyDescriptor],
+    pub(crate) blocks: &'static [BlockDescriptor],
+    pub(crate) matrix_dimensions: &'static [MatrixDimensionDescriptor],
+    pub(crate) matrix_commits: &'static [MatrixCommitDescriptor],
+    pub(crate) matrix_blocks: &'static [MatrixBlockDescriptor],
+    pub(crate) matrix_aux: &'static [MatrixAuxDescriptor],
+    pub(crate) growing_matrix: Option<GrowingMatrixDimension>,
     /// Bytes of the write-ahead ring a new file reserves, for matrix blocks,
     /// keyed storage, or both (they share one ring). `None` for the default
     /// of the kind: with matrix blocks, room for two rewrites of every cell
@@ -1178,68 +1027,37 @@ pub struct FormatSpec {
     /// keyed storage); with keyed storage alone, 2 MiB. A reader may fall
     /// behind by as many publications as fit in it before its snapshot
     /// expires. Not part of the schema hash: the file records its ring.
-    pub ring_bytes: Option<u64>,
+    pub(crate) ring_bytes: Option<u64>,
     /// How large the write-ahead ring may grow, as a percent of the file:
     /// past its first record it takes segments up to this share of what the
     /// file holds, and puts publications in place once they fill half of
     /// it. `None` for the default ([`FormatSpec::DEFAULT_RING_GROWTH_PERCENT`]).
     /// Not stored in the file: a writer applies its own.
-    pub ring_growth_percent: Option<u8>,
-    /// Bounded keyed storage: keyed blocks are stored once per key in a
-    /// record heap inside the file and updated in place, so the file follows
-    /// its live data (see `docs/design/bounded-keyed-storage.md`). `None`:
-    /// keyed records are appended to the log, as before.
-    pub keyed_storage: Option<KeyedStorage>,
-    /// Per-block schema identity of the implementations backing
-    /// [`FormatSpec::blocks`], as `(block_id, declared endian override,
-    /// keyedness, generated schema fingerprint)` tuples.
-    ///
-    /// `varlit_format!` fills this from the registered block types so
-    /// [`FormatSpec::computed_schema_hash`] covers the per-block encoding
-    /// inputs that [`BlockDescriptor`] alone does not carry (endian override,
-    /// keyedness, and the generated codec identity). Manual schemas use a
-    /// static slice such as `&[MyBlock::IDENTITY]`. Every block used through
-    /// typed APIs must have an entry; absent identities are rejected before
-    /// encoding or decoding. Raw record access needs no Rust type contract.
-    /// The fingerprint values themselves stay process-local: they are never
-    /// compared against on-disk descriptors, only folded into the computed
-    /// hash and checked by the in-process registration gate.
-    ///
-    /// Where an entry exists for a block id it is **authoritative** for that
-    /// id's registration contract, including the endian override :
-    /// typed registration rejects any [`crate::VarlitBlock`] implementation
-    /// whose `ENDIAN`, resolved through [`FormatSpec::endian`], disagrees with
-    /// the entry's — a manual type can no longer request a block written
-    /// big-endian through a little-endian implementation and read
-    /// byte-swapped values. `None` in the endian position means "no override;
-    /// inherit [`FormatSpec::endian`]", which is how it is both hashed
-    /// (as an explicit absence marker) and compared (after resolution).
-    ///
-    pub block_identities: &'static [BlockIdentity],
-    pub layout: LayoutSpec,
-    pub read_limits: ReadLimits,
+    pub(crate) ring_growth_percent: Option<u8>,
+    pub(crate) keyed_storage: Option<KeyedStorage>,
+    pub(crate) block_identities: &'static [BlockIdentity],
+    pub(crate) layout: LayoutSpec,
+    pub(crate) read_limits: ReadLimits,
     /// Whether files this spec creates carry fixed-offset anchors. Not part of
     /// the schema: a file's own header says whether it is anchored, and that is
     /// how it is read and appended to. See [`crate::AnchorPolicy`].
-    pub anchors: crate::AnchorPolicy,
-    /// Whether a durable sync also flushes the drive's write cache. Runtime
-    /// policy, not part of the schema; it matters only on Apple platforms.
-    /// See [`crate::DeviceFlush`].
-    pub device_flush: crate::DeviceFlush,
+    pub(crate) anchors: crate::AnchorPolicy,
+    pub(crate) device_flush: crate::DeviceFlush,
 }
 
 /// How a format stores its keyed blocks when it declares bounded keyed
 /// storage: once per key, in a record heap inside the file, published
 /// through the file's write-ahead ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct KeyedStorage {
     /// Free space allowed in the heap before the writer compacts, in
     /// thousandths of live bytes: 10 to 50 (1 to 5 %).
-    pub free_space_permille: u16,
+    pub(crate) free_space_permille: u16,
     /// Bytes one round of changes may allocate before the writer publishes
     /// it; `None` for the default (64 MiB). A `sync` that changes more is
     /// several publications, each atomic. 1 MiB to 1 TiB.
-    pub change_budget: Option<u64>,
+    pub(crate) change_budget: Option<u64>,
 }
 
 impl KeyedStorage {
@@ -1262,8 +1080,18 @@ impl KeyedStorage {
         self
     }
 
-    /// The change budget in bytes.
-    pub const fn budget(self) -> u64 {
+    /// Free space allowed in the heap before the writer compacts, in percent
+    /// of live bytes (1 to 5), as [`Self::with_free_space_percent`] and
+    /// `free_space = N%` in `varlit_format!` set it.
+    pub const fn free_space_percent(self) -> u16 {
+        self.free_space_permille / 10
+    }
+
+    /// Bytes one round of changes may allocate before the writer publishes
+    /// it: the value [`Self::with_change_budget`] set, or the default
+    /// (64 MiB). A `sync` that changes more is several publications, each
+    /// atomic.
+    pub const fn change_budget(self) -> u64 {
         match self.change_budget {
             Some(bytes) => bytes,
             None => crate::keyed_heap::DEFAULT_BUDGET,
@@ -1276,7 +1104,7 @@ impl KeyedStorage {
                 "keyed storage free space must be 1 to 5 %",
             ));
         }
-        let budget = self.budget();
+        let budget = self.change_budget();
         if budget < crate::keyed_heap::MIN_BUDGET || budget > crate::keyed_heap::MAX_BUDGET {
             return Err(Error::InvalidFormatSpec(
                 "keyed storage change budget must be 1 MiB to 1 TiB",
@@ -1340,6 +1168,7 @@ pub struct FormatSpecBuilder {
 // so they share this module (its privacy, and the paths the public API
 // inventory records).
 include!("format/spec_settings.rs");
+include!("format/spec_getters.rs");
 include!("format/spec_entrypoints.rs");
 include!("format/spec_schema.rs");
 include!("format/spec_validation.rs");

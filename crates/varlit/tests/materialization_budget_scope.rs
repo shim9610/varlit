@@ -176,7 +176,7 @@ fn a_ceiling_below_one_record_still_refuses_the_first_item() -> varlit::Result<(
 
     let first = crate::pages::all_entries!(file)
         .into_iter()
-        .find(|entry| entry.block_id == Blob::ID)
+        .find(|entry| entry.block_id() == Blob::ID)
         .expect("a blob record");
     let from_entry = file
         .decode_block_into(&first, &mut Vec::new(), &mut item)
@@ -270,9 +270,9 @@ fn write_keyed(path: &Path, count: u64) -> varlit::Result<u64> {
     file.flush()?;
     let payload_len = crate::pages::all_entries!(file)
         .iter()
-        .find(|entry| entry.block_id == 2)
+        .find(|entry| entry.block_id() == 2)
         .expect("a keyed record was written")
-        .payload_len;
+        .payload_len();
     Ok(payload_len)
 }
 
@@ -299,7 +299,7 @@ fn a_healthy_keyed_file_stays_appendable_under_a_small_ceiling() -> varlit::Resu
     assert_eq!(
         crate::pages::all_entries!(reader)
             .iter()
-            .filter(|entry| entry.block_id == 2)
+            .filter(|entry| entry.block_id() == 2)
             .count(),
         7,
     );

@@ -1450,7 +1450,7 @@ fn matrix_mmap_rejects_backing_file_truncated_after_open() -> varlit::Result<()>
     drop(writer);
 
     let reader = spec.open_reader(&path)?;
-    let append_log_start = crate::pages::all_entries!(reader)[0].record_offset;
+    let append_log_start = crate::pages::all_entries!(reader)[0].record_offset();
     OpenOptions::new()
         .write(true)
         .open(&path)?
@@ -1725,7 +1725,7 @@ fn a_declared_tile_reaches_the_block_and_the_spec() {
     assert_eq!(PlainCell::TILE, varlit::__private::matrix_default_tile(8));
     let spec = TiledMatrixFormat::spec();
     let tile_of = |id| {
-        spec.matrix_blocks
+        spec.matrix_blocks()
             .iter()
             .find(|block| block.block_id == id)
             .unwrap()

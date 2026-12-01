@@ -235,10 +235,13 @@ fn format_first_dsl_generates_typed_api_and_offset_chains() -> varlit::Result<()
     cleanup(&path);
 
     let spec = DslFormat::spec();
-    assert_ne!(spec.schema_hash, 0);
-    assert_eq!(spec.index_policy, IndexPolicy::new(true, true, true, true));
+    assert_ne!(spec.schema_hash(), 0);
     assert_eq!(
-        spec.commit_policy,
+        spec.index_policy(),
+        IndexPolicy::new(true, true, true, true)
+    );
+    assert_eq!(
+        spec.commit_policy(),
         CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlush)
     );
 
@@ -273,7 +276,7 @@ fn format_first_dsl_generates_typed_api_and_offset_chains() -> varlit::Result<()
     }
 
     assert_eq!(
-        &read_marker(&path, DslFormat::spec().magic.len())?,
+        &read_marker(&path, DslFormat::spec().magic().len())?,
         b"VARVE3"
     );
 
@@ -297,27 +300,27 @@ fn format_first_dsl_generates_typed_api_and_offset_chains() -> varlit::Result<()
     assert!(
         crate::pages::all_entries!(raw)
             .iter()
-            .any(|entry| entry.block_id == COMMIT_BLOCK_ID)
+            .any(|entry| entry.block_id() == COMMIT_BLOCK_ID)
     );
     assert!(
         crate::pages::all_entries!(raw)
             .iter()
-            .filter(|entry| entry.block_id == Point::ID)
-            .all(|entry| entry.footer_offset.is_some())
+            .filter(|entry| entry.block_id() == Point::ID)
+            .all(|entry| entry.footer_offset().is_some())
     );
     let raw_entries = crate::pages::all_entries!(raw);
     let user_entries = raw_entries
         .iter()
-        .filter(|entry| entry.block_id == User::ID)
+        .filter(|entry| entry.block_id() == User::ID)
         .collect::<Vec<_>>();
     assert_eq!(user_entries.len(), 2);
     assert_eq!(
-        user_entries[1].prev_same_block_offset,
-        Some(user_entries[0].record_offset)
+        user_entries[1].prev_same_block_offset(),
+        Some(user_entries[0].record_offset())
     );
     assert_eq!(
-        user_entries[1].prev_same_key_offset,
-        Some(user_entries[0].record_offset)
+        user_entries[1].prev_same_key_offset(),
+        Some(user_entries[0].record_offset())
     );
 
     cleanup(&path);

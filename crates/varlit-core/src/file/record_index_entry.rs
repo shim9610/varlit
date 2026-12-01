@@ -3,6 +3,85 @@
 // Included by `file.rs`, whose module it shares.
 
 impl RecordIndexEntry {
+    /// An unfilled slot: what a caller fills a page buffer with before
+    /// passing it to `index_entries`. It names no record — offset 0 is the
+    /// file header — and is not a value any read returns.
+    pub const EMPTY: Self = Self {
+        block_id: 0,
+        block_version: 0,
+        flags: 0,
+        sequence: 0,
+        record_offset: 0,
+        payload_offset: 0,
+        payload_len: 0,
+        checksum: 0,
+        uncompressed_len_hint: 0,
+        footer_offset: None,
+        prev_same_block_offset: None,
+        prev_same_key_offset: None,
+        mutable_flags: 0,
+        committed: false,
+    };
+
+    /// The id of the block the record holds.
+    pub const fn block_id(&self) -> u32 {
+        self.block_id
+    }
+
+    /// The version of the block's encoding the record was written with.
+    pub const fn block_version(&self) -> u16 {
+        self.block_version
+    }
+
+    /// The record's append sequence, unique within the file.
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// Where the record starts: the offset of its header. This is the offset
+    /// the `*_at` reads and `mark_record_dead` take.
+    pub const fn record_offset(&self) -> u64 {
+        self.record_offset
+    }
+
+    /// Where the record's stored payload starts.
+    pub const fn payload_offset(&self) -> u64 {
+        self.payload_offset
+    }
+
+    /// Bytes of stored payload: the encoded length when the record is
+    /// compressed or chunked ([`Self::is_compressed`]), the logical length
+    /// otherwise.
+    pub const fn payload_len(&self) -> u64 {
+        self.payload_len
+    }
+
+    /// Where the record's footer starts, when the format writes one (an
+    /// offset chain, a segment chain or footer liveness flags).
+    pub const fn footer_offset(&self) -> Option<u64> {
+        self.footer_offset
+    }
+
+    /// The previous record of the same block, as the block offset chain
+    /// links it; `None` for the first, or when the format keeps no chain.
+    pub const fn prev_same_block_offset(&self) -> Option<u64> {
+        self.prev_same_block_offset
+    }
+
+    /// The previous record of the same key, as the keyed offset chain links
+    /// it; `None` for the first, for an unkeyed block, or when the format
+    /// keeps no keyed chain.
+    pub const fn prev_same_key_offset(&self) -> Option<u64> {
+        self.prev_same_key_offset
+    }
+
+    /// Whether a commit point covers the record. The index, record maps and
+    /// `record_entry_at` stop at the last commit point, so every entry they
+    /// hand out answers `true`; [`Self::EMPTY`] answers `false`.
+    pub const fn is_committed(&self) -> bool {
+        self.committed
+    }
+
     /// Whether the stored payload is an encoding of the logical one
     /// (compressed, or chunked with per-chunk checksums) rather than the
     /// logical bytes themselves.

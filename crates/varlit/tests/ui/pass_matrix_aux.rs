@@ -63,10 +63,10 @@ fn assert_writer_api<W: MatrixAuxFormatWrite>(writer: &mut W) -> varlit::Result<
 
 fn main() {
     let spec = MatrixAuxFormat::spec();
-    assert_eq!(spec.matrix_aux.len(), 1);
-    assert_eq!(spec.matrix_aux[0].name, "thumbnail");
-    assert_eq!(spec.matrix_aux[0].byte_len, 128);
-    assert_ne!(spec.schema_hash, 0);
+    assert_eq!(spec.matrix_aux().len(), 1);
+    assert_eq!(spec.matrix_aux()[0].name, "thumbnail");
+    assert_eq!(spec.matrix_aux()[0].byte_len, 128);
+    assert_ne!(spec.schema_hash(), 0);
 
     fn _typecheck_matrix_limit_boundaries(path: &std::path::Path) {
         let dims = MatrixAuxFormatDims { scan: 2, ch: 2 };

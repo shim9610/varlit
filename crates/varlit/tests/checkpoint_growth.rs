@@ -79,7 +79,7 @@ fn a_checkpoint_format_writer_writes_no_checkpoint() -> varlit::Result<()> {
     assert_eq!(
         entries
             .iter()
-            .filter(|entry| entry.block_id == INDEX_BLOCK_ID)
+            .filter(|entry| entry.block_id() == INDEX_BLOCK_ID)
             .count(),
         0,
         "a writer must not serialize its index into the file"
@@ -116,7 +116,7 @@ fn a_file_written_with_checkpoints_still_opens_and_reads() -> varlit::Result<()>
     assert_eq!(
         entries
             .iter()
-            .filter(|entry| entry.block_id == INDEX_BLOCK_ID)
+            .filter(|entry| entry.block_id() == INDEX_BLOCK_ID)
             .count(),
         3,
         "the fixture is the checkpointed file it claims to be"
@@ -136,10 +136,10 @@ fn a_damaged_old_checkpoint_falls_back_to_a_scan_without_hiding_data() -> varlit
     std::fs::copy(fixture(), &*path)?;
     let checkpoint = crate::pages::all_entries!(GrowthFormat::open_readonly(&path)?)
         .into_iter()
-        .find(|entry| entry.block_id == INDEX_BLOCK_ID)
+        .find(|entry| entry.block_id() == INDEX_BLOCK_ID)
         .expect("the fixture holds a checkpoint");
     let mut bytes = std::fs::read(&*path)?;
-    bytes[checkpoint.payload_offset as usize + 30] ^= 0x5a;
+    bytes[checkpoint.payload_offset() as usize + 30] ^= 0x5a;
     std::fs::write(&*path, bytes)?;
     let file = GrowthFormat::open_readonly(&path)?;
     let values: Vec<u32> = crate::pages::all_blocks!(file, GrowthBlock)?
@@ -167,7 +167,7 @@ fn appending_to_a_checkpointed_file_adds_no_checkpoint() -> varlit::Result<()> {
     assert_eq!(
         entries
             .iter()
-            .filter(|entry| entry.block_id == INDEX_BLOCK_ID)
+            .filter(|entry| entry.block_id() == INDEX_BLOCK_ID)
             .count(),
         3,
         "the old checkpoints stay and no new one is written"

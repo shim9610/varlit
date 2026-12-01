@@ -182,7 +182,7 @@ fn duplicate_native_sequences_are_rejected() -> varlit::Result<()> {
         file.push(&NativeValue { value: 1 })?;
         file.push(&NativeValue { value: 2 })?;
         file.flush()?;
-        crate::pages::all_entries!(file)[1].record_offset
+        crate::pages::all_entries!(file)[1].record_offset()
     };
 
     let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
@@ -210,7 +210,7 @@ fn record_limit_failure_is_fatal_to_recovery_and_preserves_file() -> varlit::Res
         let mut file = NativeSecurityFormat::create(&path)?;
         file.push(&NativeValue { value: 1 })?;
         file.flush()?;
-        crate::pages::all_entries!(file)[0].record_offset
+        crate::pages::all_entries!(file)[0].record_offset()
     };
 
     let before = std::fs::metadata(&path)?.len();

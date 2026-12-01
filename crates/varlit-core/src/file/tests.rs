@@ -2270,3 +2270,88 @@ fn close_syncs_and_releases_the_writer() -> Result<()> {
     assert_eq!(reopened.record_count()?, 2);
     Ok(())
 }
+
+/// A read refuses an entry whose extents the file does not hold.
+///
+/// Only the crate can build such an entry: `RecordIndexEntry`'s fields are
+/// private, so code outside it holds entries the file framed (or
+/// [`RecordIndexEntry::EMPTY`]). The checks still matter for an entry decoded
+/// from damaged bytes, which is what these forged ones stand in for. Moved
+/// here from the `storage_hardening` integration test when the fields
+/// stopped being public.
+#[test]
+fn a_read_refuses_an_entry_whose_extents_the_file_does_not_hold() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("forged-extent.varlit");
+    // No record footer, so a forged one is the only footer in play.
+    let spec = replace_test_spec();
+    let mut writer = VarlitFile::create(spec, &path)?;
+    writer.push(&ReplaceTestBlock { value: 11 })?;
+    writer.flush()?;
+    let entry = all_entries!(writer)
+        .into_iter()
+        .find(|entry| entry.block_id == ReplaceTestBlock::ID)
+        .expect("the pushed record");
+    drop(writer);
+
+    let reader = VarlitFile::open_readonly(spec, &path)?;
+    let mut out = Vec::new();
+    reader.read_payload_into(&entry, &mut out)?;
+
+    let mut beyond_eof = entry.clone();
+    beyond_eof.payload_offset = std::fs::metadata(&path)?.len();
+    beyond_eof.payload_len = 1;
+    assert!(matches!(
+        reader.read_payload_into(&beyond_eof, &mut out),
+        Err(Error::UnexpectedEof | Error::CorruptTail { .. })
+    ));
+
+    let payload_end = entry.payload_offset + entry.payload_len;
+    let mut missing_footer = entry.clone();
+    missing_footer.footer_offset = Some(payload_end);
+    assert!(matches!(
+        reader.read_payload_into(&missing_footer, &mut out),
+        Err(Error::UnexpectedEof | Error::CorruptTail { .. })
+    ));
+
+    let mut misplaced_footer = entry.clone();
+    misplaced_footer.footer_offset = Some(payload_end - 1);
+    assert!(matches!(
+        reader.read_payload_into(&misplaced_footer, &mut out),
+        Err(Error::CorruptTail { .. })
+    ));
+
+    let mut overflow = entry;
+    overflow.payload_offset = u64::MAX - 1;
+    overflow.payload_len = 4;
+    overflow.footer_offset = None;
+    assert!(matches!(
+        overflow.checked_physical_end(),
+        Err(Error::LengthOverflow { .. })
+    ));
+    assert_eq!(overflow.physical_end(), u64::MAX);
+
+    // A declared length past the payload limit is refused before the read
+    // allocates for it.
+    let mut sparse = RecordIndexEntry::EMPTY;
+    sparse.block_id = ReplaceTestBlock::ID;
+    sparse.block_version = ReplaceTestBlock::VERSION;
+    sparse.payload_len = 64 * 1024 * 1024 + 1;
+    sparse.committed = true;
+    let limited = VarlitFile::open_readonly(
+        spec.with_read_limits(
+            crate::ReadLimits::missing().with_max_record_payload_len(64 * 1024 * 1024),
+        ),
+        &path,
+    )?;
+    let mut out = Vec::new();
+    assert!(matches!(
+        limited.read_payload_into(&sparse, &mut out),
+        Err(Error::LimitExceeded {
+            resource: "record payload length",
+            ..
+        })
+    ));
+    assert!(out.capacity() < 1024, "refused before allocating");
+    Ok(())
+}

@@ -80,5 +80,5 @@ fn main() {
     assert_eq!(cell.window, [4, 5, 6, 7]);
 
     let spec = AliasMatrixFormat::spec();
-    assert_ne!(spec.schema_hash, 0);
+    assert_ne!(spec.schema_hash(), 0);
 }

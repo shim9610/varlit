@@ -45,15 +45,33 @@ impl<const N: usize> From<[(&'static str, u64); N]> for MatrixDimensions {
     }
 }
 
+/// One matrix cell: its position along the matrix's first and second
+/// declared dimension, in declaration order. A [`MatrixRegion`] calls the
+/// same two axes rows and columns, so [`Self::row`] and [`Self::col`] name
+/// them that way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MatrixKey {
-    pub scan: u64,
-    pub ch: u64,
+    pub(crate) scan: u64,
+    pub(crate) ch: u64,
 }
 
 impl MatrixKey {
+    /// The cell at `scan` along the first declared dimension and `ch` along
+    /// the second.
     pub const fn new(scan: u64, ch: u64) -> Self {
         Self { scan, ch }
+    }
+
+    /// The position along the first declared dimension: the row of a
+    /// [`MatrixRegion`].
+    pub const fn row(&self) -> u64 {
+        self.scan
+    }
+
+    /// The position along the second declared dimension: the column of a
+    /// [`MatrixRegion`].
+    pub const fn col(&self) -> u64 {
+        self.ch
     }
 }
 
@@ -226,7 +244,7 @@ pub struct MatrixRecoveryReport {
 }
 
 /// A rectangle of cells: rows `row_start..row_end` and columns
-/// `col_start..col_end` (`MatrixKey::scan` and `MatrixKey::ch`), read
+/// `col_start..col_end` ([`MatrixKey::row`] and [`MatrixKey::col`]), read
 /// row-major. A row and a column are regions one cell wide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

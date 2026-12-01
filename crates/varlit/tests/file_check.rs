@@ -36,7 +36,7 @@ fn populate(spec: varlit::FormatSpec, path: &std::path::Path) -> varlit::Result<
     let flag = writer.push_info(&Flag { value: true })?;
     writer.flush()?;
     writer.sync()?;
-    let offset = writer.record_entry_at(flag.record_offset)?.payload_offset;
+    let offset = writer.record_entry_at(flag.record_offset)?.payload_offset();
     Ok(offset)
 }
 
@@ -646,7 +646,7 @@ fn malformed_standalone_tombstone_payload_does_not_pass() -> varlit::Result<()> 
         let tombstone = file.delete_info::<Reading>(&key)?;
         file.sync()?;
         file.record_entry_at(tombstone.record_offset)?
-            .payload_offset
+            .payload_offset()
     };
     let mut bytes = std::fs::OpenOptions::new().write(true).open(&path)?;
     bytes.seek(SeekFrom::Start(offset + 4))?;

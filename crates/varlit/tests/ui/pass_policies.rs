@@ -82,19 +82,19 @@ varlit_format! {
 
 fn main() {
     let spec = PolicyFormat::spec();
-    assert_eq!(spec.version, 2);
-    assert_eq!(spec.endian, Endian::Big);
-    assert_eq!(spec.schema_hash, 42);
-    assert_eq!(spec.extension, Some("vrv"));
-    assert_eq!(spec.integrity_policy, IntegrityPolicy::Crc32);
+    assert_eq!(spec.version(), 2);
+    assert_eq!(spec.endian(), Endian::Big);
+    assert_eq!(spec.schema_hash(), 42);
+    assert_eq!(spec.extension(), Some("vrv"));
+    assert_eq!(spec.integrity_policy(), IntegrityPolicy::Crc32);
     assert_eq!(
-        HeaderCrcPolicyFormat::spec().integrity_policy,
+        HeaderCrcPolicyFormat::spec().integrity_policy(),
         IntegrityPolicy::Crc32WithHeader
     );
-    assert_eq!(spec.index_policy, IndexPolicy::CheckpointOnFlush);
-    assert_eq!(spec.recovery_policy, RecoveryPolicy::TruncateTail);
-    assert_eq!(spec.manifest_policy, ManifestPolicy::Embedded);
-    match spec.compression_policy {
+    assert_eq!(spec.index_policy(), IndexPolicy::CheckpointOnFlush);
+    assert_eq!(spec.recovery_policy(), RecoveryPolicy::TruncateTail);
+    assert_eq!(spec.manifest_policy(), ManifestPolicy::Embedded);
+    match spec.compression_policy() {
         CompressionPolicy::VariableBlocks(compression) => {
             assert_eq!(compression.algorithm, CompressionAlgorithm::Zstd);
             assert_eq!(compression.level, CompressionLevel::Default);

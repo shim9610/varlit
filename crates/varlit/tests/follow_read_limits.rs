@@ -58,7 +58,7 @@ fn a_follow_is_refused_by_the_ceiling_that_refuses_an_open() -> varlit::Result<(
 
     // Only the reader is tightened; the writer keeps the declared ceiling, so
     // the file legitimately grows past what this reader may hold.
-    let tight = L::spec().with_read_limits(L::spec().read_limits.with_max_records(30));
+    let tight = L::spec().with_read_limits(L::spec().read_limits().with_max_records(30));
     let mut reader = varlit::VarlitFile::open_readonly(tight, &path)?;
     let held = n(&reader)?;
     assert!(

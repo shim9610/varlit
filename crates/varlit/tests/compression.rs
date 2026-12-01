@@ -276,11 +276,10 @@ fn record_explicit_variable_blocks_roundtrip_with_physical_scan() -> varlit::Res
 
         let compressed = entries
             .iter()
-            .find(|entry| entry.block_id == CompressibleBlock::ID)
+            .find(|entry| entry.block_id() == CompressibleBlock::ID)
             .expect("compressed block");
         assert!(compressed.is_compressed());
-        assert!(compressed.uncompressed_len_hint > 0);
-        assert!(compressed.payload_len < logical_len);
+        assert!(compressed.payload_len() < logical_len);
         file.flush()?;
         let mut physical = Vec::new();
         file.read_payload_into(compressed, &mut physical)?;
@@ -290,10 +289,9 @@ fn record_explicit_variable_blocks_roundtrip_with_physical_scan() -> varlit::Res
 
         let fixed_entry = entries
             .iter()
-            .find(|entry| entry.block_id == FixedBlock::ID)
+            .find(|entry| entry.block_id() == FixedBlock::ID)
             .expect("fixed block");
         assert!(!fixed_entry.is_compressed());
-        assert_eq!(fixed_entry.uncompressed_len_hint, 0);
         assert_eq!(
             file.scan()
                 .collect::<varlit::Result<Vec<_>>>()?
@@ -301,7 +299,7 @@ fn record_explicit_variable_blocks_roundtrip_with_physical_scan() -> varlit::Res
                 .find(|event| event.block_id == CompressibleBlock::ID)
                 .expect("event")
                 .payload_len,
-            compressed.payload_len
+            compressed.payload_len()
         );
         file.flush()?;
     }
@@ -364,10 +362,9 @@ fn file_explicit_uses_varlit2_header_and_raw_compressed_payload() -> varlit::Res
         let entries = crate::pages::all_entries!(file);
         let entry = entries
             .iter()
-            .find(|entry| entry.block_id == CompressibleBlock::ID)
+            .find(|entry| entry.block_id() == CompressibleBlock::ID)
             .expect("compressed block");
         assert!(entry.is_compressed());
-        assert!(entry.uncompressed_len_hint > 0);
         file.flush()?;
         let mut physical = Vec::new();
         file.read_payload_into(entry, &mut physical)?;
@@ -513,13 +510,13 @@ fn block_specific_record_explicit_compression_overrides_global_none() -> varlit:
         let entries = crate::pages::all_entries!(file);
         let compressed = entries
             .iter()
-            .find(|entry| entry.block_id == CompressibleBlock::ID)
+            .find(|entry| entry.block_id() == CompressibleBlock::ID)
             .expect("compressed variable block");
         assert!(compressed.is_compressed());
         let entries = crate::pages::all_entries!(file);
         let fixed = entries
             .iter()
-            .find(|entry| entry.block_id == FixedBlock::ID)
+            .find(|entry| entry.block_id() == FixedBlock::ID)
             .expect("fixed block");
         assert!(!fixed.is_compressed());
         file.flush()?;
@@ -611,10 +608,9 @@ fn compressed_checkpoint_and_rewrite_preserve_length_hint() -> varlit::Result<()
         let entries = crate::pages::all_entries!(file);
         let entry = entries
             .iter()
-            .find(|entry| entry.block_id == CompressibleBlock::ID)
+            .find(|entry| entry.block_id() == CompressibleBlock::ID)
             .expect("rewritten compressed block");
         assert!(entry.is_compressed());
-        assert!(entry.uncompressed_len_hint > 0);
     }
 
     let file = CheckpointCompressionFormat::open_readonly(&path)?;

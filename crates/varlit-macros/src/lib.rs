@@ -116,7 +116,7 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 ///
 /// # fn main() {
 /// let spec = AppFormat::spec();
-/// assert_eq!(spec.magic, *b"APPF");
+/// assert_eq!(spec.magic(), *b"APPF");
 /// # }
 /// ```
 ///

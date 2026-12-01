@@ -219,7 +219,7 @@ fn writer_recovery_discards_the_previous_pending_cursor() -> varlit::Result<()> 
     let mut reading = Reading::empty();
     let values: Vec<_> = entries
         .iter()
-        .filter(|e| e.block_id == 10)
+        .filter(|e| e.block_id() == 10)
         .map(|e| {
             reader
                 .decode_block_into::<Reading>(e, &mut scratch, &mut reading)
@@ -316,7 +316,7 @@ fn eight_readers_reuse_pending_progress_and_publish_the_same_commit() -> varlit:
                             let mut reading = Reading::empty();
                             let values = entries
                                 .iter()
-                                .filter(|e| e.block_id == 10)
+                                .filter(|e| e.block_id() == 10)
                                 .map(|e| {
                                     reader
                                         .decode_block_into::<Reading>(e, &mut scratch, &mut reading)
@@ -388,7 +388,7 @@ fn nonresident_open_reuses_verified_boundaries_without_a_second_scan() -> varlit
     drop(writer);
     // Full scan is deliberate: this test requires its result to survive open.
     let spec = spec.with_read_limits(
-        spec.read_limits
+        spec.read_limits()
             .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
     );
     let mut writer = spec.open(&path)?;

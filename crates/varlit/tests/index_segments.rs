@@ -83,7 +83,7 @@ varlit_format! {
 fn segment_spec() -> FormatSpec {
     SegmentFormat::spec().with_index_policy(
         SegmentFormat::spec()
-            .index_policy
+            .index_policy()
             .with_segment_on_flush(true),
     )
 }
@@ -114,11 +114,11 @@ fn entry_shape(entries: Vec<varlit::RecordIndexEntry>) -> Vec<EntryShape> {
         .iter()
         .map(|entry| {
             (
-                entry.block_id,
-                entry.sequence,
-                entry.record_offset,
-                entry.payload_len,
-                entry.committed,
+                entry.block_id(),
+                entry.sequence(),
+                entry.record_offset(),
+                entry.payload_len(),
+                entry.is_committed(),
             )
         })
         .collect()
@@ -131,7 +131,7 @@ fn entry_shape(entries: Vec<varlit::RecordIndexEntry>) -> Vec<EntryShape> {
 #[test]
 fn segment_option_defaults_off_and_changes_no_hash() {
     let plain = plain_spec();
-    assert!(!plain.index_policy.segment_on_flush);
+    assert!(!plain.index_policy().segment_on_flush());
     // Bit 4 of the index-policy hash byte is new; a spec that leaves it off
     // must hash to exactly what it hashed to before the bit existed.
     assert_eq!(
@@ -168,7 +168,7 @@ fn a_format_without_segments_writes_no_segment_record() -> varlit::Result<()> {
     assert!(
         !crate::pages::all_entries!(file)
             .iter()
-            .any(|entry| entry.block_id == SEGMENT_BLOCK_ID),
+            .any(|entry| entry.block_id() == SEGMENT_BLOCK_ID),
     );
     Ok(())
 }
@@ -186,22 +186,22 @@ fn each_flush_appends_one_segment_record_last() -> varlit::Result<()> {
     let entries = crate::pages::all_entries!(file);
     let segments: Vec<&RecordIndexEntry> = entries
         .iter()
-        .filter(|entry| entry.block_id == SEGMENT_BLOCK_ID)
+        .filter(|entry| entry.block_id() == SEGMENT_BLOCK_ID)
         .collect();
     // Four flushes of eight, and the trailing `flush()` adds nothing because
     // nothing was appended after the fourth.
     assert_eq!(segments.len(), 4, "one segment record per commit point");
     assert_eq!(
-        entries.last().map(|entry| entry.block_id),
+        entries.last().map(|entry| entry.block_id()),
         Some(SEGMENT_BLOCK_ID),
         "the segment record must be the last record in the file",
     );
     // Every segment but the first names its predecessor; the first names none.
-    assert_eq!(segments[0].prev_same_block_offset, None);
+    assert_eq!(segments[0].prev_same_block_offset(), None);
     for pair in segments.windows(2) {
         assert_eq!(
-            pair[1].prev_same_block_offset,
-            Some(pair[0].record_offset),
+            pair[1].prev_same_block_offset(),
+            Some(pair[0].record_offset()),
             "the footer chain must name the previous segment",
         );
     }
@@ -277,7 +277,7 @@ fn the_chain_and_the_scan_produce_the_same_index() -> varlit::Result<()> {
     // it indexes the same file through the other path.
     let scanned_spec = segment_spec().with_read_limits(
         segment_spec()
-            .read_limits
+            .read_limits()
             .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
     );
     let scanned = entry_shape(crate::pages::all_entries!(
@@ -321,11 +321,14 @@ fn a_writer_reopen_keeps_appending_a_valid_chain() -> varlit::Result<()> {
     let entries = crate::pages::all_entries!(file);
     let segments: Vec<&RecordIndexEntry> = entries
         .iter()
-        .filter(|entry| entry.block_id == SEGMENT_BLOCK_ID)
+        .filter(|entry| entry.block_id() == SEGMENT_BLOCK_ID)
         .collect();
     assert_eq!(segments.len(), 4);
     for pair in segments.windows(2) {
-        assert_eq!(pair[1].prev_same_block_offset, Some(pair[0].record_offset));
+        assert_eq!(
+            pair[1].prev_same_block_offset(),
+            Some(pair[0].record_offset())
+        );
     }
     let blocks = crate::pages::all_blocks!(file, Line)?;
     assert_eq!(blocks.len(), 48);
@@ -344,13 +347,13 @@ fn the_segment_record_sits_inside_the_commit_boundary() -> varlit::Result<()> {
     let entries = crate::pages::all_entries!(file);
     let last_marker = entries
         .iter()
-        .rposition(|entry| entry.block_id == COMMIT_BLOCK_ID)
+        .rposition(|entry| entry.block_id() == COMMIT_BLOCK_ID)
         .expect("a marker-on-flush format writes markers");
     // Exactly one record follows the last marker, and it is the segment.
     assert_eq!(entries.len(), last_marker + 2);
-    assert_eq!(entries[last_marker + 1].block_id, SEGMENT_BLOCK_ID);
+    assert_eq!(entries[last_marker + 1].block_id(), SEGMENT_BLOCK_ID);
     assert!(
-        entries.iter().all(|entry| entry.committed),
+        entries.iter().all(|entry| entry.is_committed()),
         "a reopened index reports its whole committed prefix as committed",
     );
     Ok(())
@@ -452,8 +455,8 @@ fn segments_do_not_grow_when_a_writer_stops_uncommitted() -> varlit::Result<()> 
         let file = segment_spec().open_readonly(&path)?;
         let largest = crate::pages::all_entries!(file)
             .iter()
-            .filter(|entry| entry.block_id == SEGMENT_BLOCK_ID)
-            .map(|entry| entry.payload_len)
+            .filter(|entry| entry.block_id() == SEGMENT_BLOCK_ID)
+            .map(|entry| entry.payload_len())
             .max()
             .expect("the chain must survive an uncommitted tail");
         covered.push(largest);
@@ -474,7 +477,7 @@ fn segments_do_not_grow_when_a_writer_stops_uncommitted() -> varlit::Result<()> 
 #[test]
 fn a_chain_past_the_segment_ceiling_still_opens() -> varlit::Result<()> {
     let path = temp_path("segment_ceiling");
-    let capped = segment_spec().with_read_limits(segment_spec().read_limits.with_max_segments(4));
+    let capped = segment_spec().with_read_limits(segment_spec().read_limits().with_max_segments(4));
     {
         let mut file = capped.create(&path)?;
         for value in 0..12u32 {
@@ -596,13 +599,13 @@ fn a_corrupt_segment_payload_falls_back() -> varlit::Result<()> {
     let file = segment_spec().open_readonly(&path)?;
     let tip = crate::pages::all_entries!(file)
         .iter()
-        .rfind(|entry| entry.block_id == SEGMENT_BLOCK_ID)
+        .rfind(|entry| entry.block_id() == SEGMENT_BLOCK_ID)
         .cloned()
         .expect("a segment record");
     drop(file);
     // Flip a byte inside the tip's serialized entries: the record checksum
     // stops matching, so the walk refuses the link.
-    flip_byte(&path, tip.payload_offset + 40)?;
+    flip_byte(&path, tip.payload_offset() + 40)?;
 
     let actual = entry_shape(crate::pages::all_entries!(
         segment_spec().open_readonly(&path)?
@@ -620,13 +623,13 @@ fn a_broken_chain_link_falls_back() -> varlit::Result<()> {
     let file = segment_spec().open_readonly(&path)?;
     let tip = crate::pages::all_entries!(file)
         .iter()
-        .rfind(|entry| entry.block_id == SEGMENT_BLOCK_ID)
+        .rfind(|entry| entry.block_id() == SEGMENT_BLOCK_ID)
         .cloned()
         .expect("a segment record");
     drop(file);
     // The tip's footer names its predecessor; point it somewhere else. The
     // record checksum covers the footer, so this is refused at the tip.
-    let footer = tip.footer_offset.expect("segments carry a record footer");
+    let footer = tip.footer_offset().expect("segments carry a record footer");
     flip_byte(&path, footer + 8)?;
 
     let actual = entry_shape(crate::pages::all_entries!(
@@ -718,7 +721,7 @@ fn matrix_segment_spec() -> FormatSpec {
     ))
     // Borrowed from `SegmentFormat`, which declares every matrix ceiling; the
     // dimensions below are 4x4, so the region they size is a few pages.
-    .with_read_limits(SegmentFormat::spec().read_limits)
+    .with_read_limits(SegmentFormat::spec().read_limits())
     .with_matrix_spec(DIMS, COMMITS, MATRIX_BLOCKS)
 }
 
@@ -764,11 +767,12 @@ fn a_matrix_file_begins_its_log_with_its_matrix_records() -> varlit::Result<()> 
     let plain_first = crate::pages::all_entries!(segment_spec().open_readonly(&plain)?)
         .first()
         .expect("the file holds records")
-        .record_offset;
+        .record_offset();
 
-    assert_eq!(first.block_id, varlit::__private::MATRIX_TILE_BLOCK_ID);
+    assert_eq!(first.block_id(), varlit::__private::MATRIX_TILE_BLOCK_ID);
     assert_eq!(
-        first.record_offset, plain_first,
+        first.record_offset(),
+        plain_first,
         "a matrix file's log starts where any file's does: there is no region before it",
     );
     Ok(())
@@ -783,13 +787,13 @@ fn a_matrix_file_builds_and_walks_a_segment_chain() -> varlit::Result<()> {
     let entries = crate::pages::all_entries!(reader);
     let segments: Vec<&RecordIndexEntry> = entries
         .iter()
-        .filter(|entry| entry.block_id == SEGMENT_BLOCK_ID)
+        .filter(|entry| entry.block_id() == SEGMENT_BLOCK_ID)
         .collect();
     // One per flush, and the one the create closes over the matrix's own
     // records.
     assert_eq!(segments.len(), 4 + 1, "one segment record per commit point");
     assert_eq!(
-        entries.last().map(|entry| entry.block_id),
+        entries.last().map(|entry| entry.block_id()),
         Some(SEGMENT_BLOCK_ID),
         "the segment record must be the last record in the file",
     );
@@ -799,7 +803,7 @@ fn a_matrix_file_builds_and_walks_a_segment_chain() -> varlit::Result<()> {
     // this indexes the same bytes through the other path.
     let scanned_spec = matrix_segment_spec().with_read_limits(
         matrix_segment_spec()
-            .read_limits
+            .read_limits()
             .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
     );
     assert_eq!(
@@ -903,7 +907,7 @@ fn flush_survives_a_checkpoint_that_cannot_fit() -> varlit::Result<()> {
     assert!(
         !crate::pages::all_entries!(file)
             .iter()
-            .any(|entry| entry.block_id == varlit::__private::INDEX_BLOCK_ID),
+            .any(|entry| entry.block_id() == varlit::__private::INDEX_BLOCK_ID),
     );
     Ok(())
 }
@@ -1029,11 +1033,14 @@ fn a_replacement_generation_re_encodes_the_chain() -> varlit::Result<()> {
     let entries = crate::pages::all_entries!(file);
     let segments: Vec<&RecordIndexEntry> = entries
         .iter()
-        .filter(|entry| entry.block_id == SEGMENT_BLOCK_ID)
+        .filter(|entry| entry.block_id() == SEGMENT_BLOCK_ID)
         .collect();
     assert_eq!(segments.len(), 4);
     for pair in segments.windows(2) {
-        assert_eq!(pair[1].prev_same_block_offset, Some(pair[0].record_offset));
+        assert_eq!(
+            pair[1].prev_same_block_offset(),
+            Some(pair[0].record_offset())
+        );
     }
     // And the chained open agrees with a scan of the published generation.
     assert_eq!(
@@ -1113,7 +1120,7 @@ fn flip_byte(path: &Path, offset: u64) -> varlit::Result<()> {
 #[test]
 fn a_checkpoint_and_a_segment_chain_cannot_both_be_declared() {
     let both = segment_spec()
-        .with_index_policy(segment_spec().index_policy.with_checkpoint_on_flush(true));
+        .with_index_policy(segment_spec().index_policy().with_checkpoint_on_flush(true));
     assert!(matches!(
         both.validate(),
         Err(varlit::Error::InvalidFormatSpec(
@@ -1124,7 +1131,7 @@ fn a_checkpoint_and_a_segment_chain_cannot_both_be_declared() {
     assert!(segment_spec().validate().is_ok());
     assert!(
         plain_spec()
-            .with_index_policy(plain_spec().index_policy.with_checkpoint_on_flush(true))
+            .with_index_policy(plain_spec().index_policy().with_checkpoint_on_flush(true))
             .validate()
             .is_ok()
     );

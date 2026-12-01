@@ -167,7 +167,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 }
 
 fn declared_blocks() -> usize {
-    TailFormat::spec().blocks.len()
+    TailFormat::spec().blocks().len()
 }
 
 /// The published end block that follows the region in a transaction-marker
@@ -238,7 +238,7 @@ fn the_option_is_inert_when_it_is_off() -> varlit::Result<()> {
     write_samples(off_spec(), &first, 200)?;
     write_samples(off_spec(), &second, 200)?;
 
-    assert!(!off_spec().index_policy.header_tails);
+    assert!(!off_spec().index_policy().header_tails());
     assert_eq!(std::fs::read(&first)?, std::fs::read(&second)?);
     assert!(
         find_region(&std::fs::read(&first)?).is_none(),
@@ -287,14 +287,14 @@ fn turning_it_on_changes_the_schema_hash_and_the_file_it_describes() -> varlit::
 
 #[test]
 fn the_dsl_keyword_produces_the_builder_policy() {
-    let dsl = TailFormatOn::spec().index_policy;
-    assert!(dsl.header_tails);
+    let dsl = TailFormatOn::spec().index_policy();
+    assert!(dsl.header_tails());
     // The keyword turns the chain on with it: a tail offset is an entry point
     // to `prev_same_block_offset`, and without it there is nothing to follow.
-    assert!(dsl.block_offset_chain);
+    assert!(dsl.block_offset_chain());
     assert_eq!(
         dsl,
-        off_spec().index_policy.with_header_tails(true),
+        off_spec().index_policy().with_header_tails(true),
         "the keyword and the builder must produce the same policy",
     );
 }
@@ -477,11 +477,14 @@ fn the_region_contents_may_drift_but_its_framing_may_not() -> varlit::Result<()>
 
 #[test]
 fn the_region_requires_the_chain_it_hands_out_entry_points_to() {
-    let spec = off_spec().with_index_policy(varlit::IndexPolicy {
-        header_tails: true,
-        block_offset_chain: false,
-        ..off_spec().index_policy
-    });
+    // `with_header_tails` turns the chain on; putting it back off afterwards
+    // is the shape a hand-built policy can take.
+    let spec = off_spec().with_index_policy(
+        off_spec()
+            .index_policy()
+            .with_header_tails(true)
+            .with_block_offset_chain(false),
+    );
     let directory = tempfile::tempdir().expect("tempdir");
     let error = spec
         .create(directory.path().join("refused.varlit"))
@@ -508,7 +511,7 @@ fn the_region_requires_the_chain_it_hands_out_entry_points_to() {
 fn the_region_requires_a_crc32_integrity_policy() {
     let spec = off_spec()
         .with_integrity_policy(varlit::IntegrityPolicy::None)
-        .with_index_policy(off_spec().index_policy.with_header_tails(true));
+        .with_index_policy(off_spec().index_policy().with_header_tails(true));
     let error = spec.validate().expect_err("refused without a checksum");
     assert!(
         matches!(
@@ -745,7 +748,8 @@ fn a_table_naming_an_older_commit_marker_is_refused() -> varlit::Result<()> {
 /// The two options answer the same question and are declared apart.
 #[test]
 fn the_region_and_the_open_digest_are_not_declared_together() {
-    let spec = on_spec().with_index_policy(on_spec().index_policy.with_open_digest_on_flush(true));
+    let spec =
+        on_spec().with_index_policy(on_spec().index_policy().with_open_digest_on_flush(true));
     let error = spec.validate().expect_err("two answers, one question");
     assert!(
         matches!(
@@ -999,7 +1003,7 @@ fn a_writer_resumed_from_the_header_appends_a_chain_the_scan_agrees_with() -> va
     let scanned = varlit::VarlitFile::open_readonly(on_spec(), &path)?;
     let samples = crate::pages::all_entries!(scanned)
         .iter()
-        .filter(|entry| entry.block_id == Sample::ID)
+        .filter(|entry| entry.block_id() == Sample::ID)
         .count();
     let walked = scanned.block_chain(Sample::ID)?.count();
     assert_eq!(
@@ -1029,7 +1033,7 @@ fn a_header_tails_file_can_still_be_mapped() -> varlit::Result<()> {
     let mapped = unsafe { file.mmap_payloads()? };
     let mut compared = 0;
     for entry in crate::pages::all_entries!(file) {
-        if entry.block_id != Sample::ID {
+        if entry.block_id() != Sample::ID {
             continue;
         }
         let mut stored = Vec::new();
@@ -1345,7 +1349,7 @@ fn a_non_resident_blocks_tail_is_in_the_region() -> varlit::Result<()> {
     assert!(
         !crate::pages::all_entries!(scanned)
             .iter()
-            .any(|entry| entry.block_id == Note::ID),
+            .any(|entry| entry.block_id() == Note::ID),
         "the fixture must declare Note non-resident or this test proves nothing",
     );
     let scanned_tail = scanned
@@ -1450,7 +1454,7 @@ mod both_extension_blocks {
     }
 
     fn region_len() -> usize {
-        let capacity = BothFormat::spec().blocks.len() + RESERVED_ENTRIES;
+        let capacity = BothFormat::spec().blocks().len() + RESERVED_ENTRIES;
         BLOCK_FRAMING_LEN + SLOTS * (SLOT_HEADER_LEN + capacity * ENTRY_LEN + SLOT_CRC_LEN)
     }
 
@@ -1741,7 +1745,7 @@ fn a_writer_resumed_from_the_header_continues_the_sequence() -> varlit::Result<(
         let mut walk = scanned.record_map(&mut buffer)?;
         let mut highest = 0u64;
         while let Some(entry) = walk.advance()? {
-            highest = highest.max(entry.sequence);
+            highest = highest.max(entry.sequence());
         }
         highest
     };
@@ -1770,12 +1774,12 @@ fn a_writer_resumed_from_the_header_continues_the_sequence() -> varlit::Result<(
     while let Some(entry) = walk.advance()? {
         if let Some(previous) = previous {
             assert!(
-                entry.sequence > previous,
+                entry.sequence() > previous,
                 "sequence {} follows {previous}",
-                entry.sequence,
+                entry.sequence(),
             );
         }
-        previous = Some(entry.sequence);
+        previous = Some(entry.sequence());
         records += 1;
     }
     assert!(records > 100, "the walk saw {records} records");
@@ -1993,7 +1997,7 @@ mod crc32_with_header {
     fn a_header_checksummed_format_resumes_from_the_header() -> varlit::Result<()> {
         let spec = HeaderCrcTailFormat::spec();
         assert_eq!(
-            spec.integrity_policy,
+            spec.integrity_policy(),
             varlit::IntegrityPolicy::Crc32WithHeader
         );
 

@@ -606,7 +606,7 @@ runtime policy lives:
 
 ```rust
 const SPEC: FormatSpec = MyFormat::SPEC
-    .with_index_policy(MyFormat::SPEC.index_policy.with_segment_on_flush(true));
+    .with_index_policy(MyFormat::SPEC.index_policy().with_segment_on_flush(true));
 ```
 
 It requires `block_offset_chain` (which it turns on for you — the chain is that
@@ -646,14 +646,14 @@ those three, written at each commit point:
 
 ```rust
 const SPEC: FormatSpec = MyFormat::SPEC
-    .with_index_policy(MyFormat::SPEC.index_policy.with_open_digest_on_flush(true));
+    .with_index_policy(MyFormat::SPEC.index_policy().with_open_digest_on_flush(true));
 ```
 
 ```rust
 let file = VarlitFile::open_readonly_lazy(SPEC, path)?;   // frames one record
 let mut buffer = Vec::new();
 let mut map = file.record_map(&mut buffer)?;             // reads nothing yet
-let hit = map.find(|entry| entry.block_id == Note::ID)?; // walks until it finds
+let hit = map.find(|entry| entry.block_id() == Note::ID)?; // walks until it finds
 ```
 
 A segment carries an index entry per record it covers, so what it costs on disk

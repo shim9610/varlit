@@ -190,18 +190,18 @@ fn create_variants_make_working_files_that_carry_their_limits() -> varlit::Resul
     // `_with_limits` and `_with_resource_limits` creates keep the limit they
     // were given on the handle's spec.
     let file = Log::spec().create_with_limits(&path, two_records())?;
-    assert_eq!(file.spec().read_limits.max_records, ReadLimit::Finite(2));
+    assert_eq!(file.spec().read_limits().max_records, ReadLimit::Finite(2));
     drop(file);
     let file = tight().create_with_limits(&path, ten_records())?;
     assert_eq!(
-        file.spec().read_limits.max_records,
+        file.spec().read_limits().max_records,
         ReadLimit::Finite(2),
         "tightening keeps the lower ceiling"
     );
     drop(file);
     let mut file = tight().create_with_resource_limits(&path, ten_records())?;
     assert_eq!(
-        file.spec().read_limits.max_records,
+        file.spec().read_limits().max_records,
         ReadLimit::Finite(10),
         "an overlay replaces the ceiling"
     );
@@ -213,7 +213,10 @@ fn create_variants_make_working_files_that_carry_their_limits() -> varlit::Resul
     assert_eq!(values(&Log::spec().open(&path)?)?, vec![0, 1, 2]);
 
     let writer = tight().create_writer_with_resource_limits(&path, ten_records())?;
-    assert_eq!(writer.spec().read_limits.max_records, ReadLimit::Finite(10));
+    assert_eq!(
+        writer.spec().read_limits().max_records,
+        ReadLimit::Finite(10)
+    );
     drop(writer);
 
     assert_needs_trusted_api(unbounded().create(&path), "create");
@@ -306,7 +309,7 @@ fn create_with_dims_variants_make_working_matrices() -> varlit::Result<()> {
     let path = dir.path().join("limited.varlit");
     let file = Grid::spec().create_with_dims_and_limits(&path, dims(), limits)?;
     assert_eq!(
-        file.spec().read_limits.max_matrix_cells,
+        file.spec().read_limits().max_matrix_cells,
         ReadLimit::Finite(100)
     );
     drop(file);

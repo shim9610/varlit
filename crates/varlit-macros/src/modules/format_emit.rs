@@ -925,7 +925,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
             pub fn check_file<P: AsRef<::std::path::Path>>(
                 path: P,
             ) -> ::varlit::__core::Result<::varlit::__core::FileCheckReport> {
-                Self::check_file_with_resource_limits(path, Self::spec().read_limits)
+                Self::check_file_with_resource_limits(path, Self::spec().read_limits())
             }
 
             /// Checks with explicit finite runtime limits. Stored CRC and

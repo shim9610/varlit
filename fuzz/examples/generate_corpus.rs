@@ -41,13 +41,13 @@ fn generate_native(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     // A valid container with damaged payload CRC reaches the on-demand read
     // paths immediately. Random bytes almost always stop at the file header.
     let reader = FuzzNativeFormat::open_reader(&path)?.into_inner();
-    let mut entries = vec![varlit::RecordIndexEntry::default(); 64];
+    let mut entries = vec![varlit::RecordIndexEntry::EMPTY; 64];
     let page = reader.index_entries(&mut entries)?;
     let payload_offset = entries[..page.filled]
         .iter()
-        .find(|entry| entry.block_id == 1)
+        .find(|entry| entry.block_id() == 1)
         .expect("the native seed contains FuzzPoint")
-        .payload_offset;
+        .payload_offset();
     let mut damaged = fs::read(&path)?;
     damaged[payload_offset as usize] ^= 0x40;
     fs::write(output.join("invalid-payload-crc.varlit"), damaged)?;
@@ -97,7 +97,13 @@ fn generate_layout(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     let path = scratch.join("layout.bin");
     let fields = [LayoutFieldValue::new("kind", LayoutValue::U32(7))];
     let mut writer = FuzzLayoutFormat::create_layout_writer(&path)?;
-    writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"metadata", b"raw-payload"))?;
+    writer.write_segment(SegmentWrite::new(
+        "Data",
+        &fields,
+        &[],
+        b"metadata",
+        b"raw-payload",
+    ))?;
     writer.flush()?;
     writer.sync()?;
     drop(writer);

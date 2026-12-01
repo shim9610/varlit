@@ -134,7 +134,7 @@ impl FormatSpecBuilder {
         self
     }
 
-    /// See [`FormatSpec::block_identities`].
+    /// See [`FormatSpec::block_identities()`].
     pub const fn block_identities(
         mut self,
         block_identities: &'static [BlockIdentity],

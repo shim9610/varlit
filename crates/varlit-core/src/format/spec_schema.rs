@@ -96,18 +96,18 @@ impl FormatSpec {
     /// **encoding ordinal** (fixed/matrix payload bytes follow field
     /// declaration order, so two blocks with the same field id/name/type set
     /// in different declaration order must hash differently), and — when
-    /// [`FormatSpec::block_identities`] is populated — the block's endian
+    /// [`FormatSpec::block_identities()`] is populated — the block's endian
     /// override, keyedness, and generated codec fingerprint.
     ///
     /// Version 3  inherits transitive custom-codec identity: the
-    /// generated fingerprints in [`FormatSpec::block_identities`] resolve each
+    /// generated fingerprints in [`FormatSpec::block_identities()`] resolve each
     /// field through [`crate::VarlitEncode::SCHEMA_ID`], so a nested codec that
     /// changes its emitted bytes changes this hash even when every declared
     /// type name stays the same.
     ///
     /// The computed value is stored in newly created files. Whether it is
     /// *compared* at open is a separate opt-in; see
-    /// [`FormatSpec::schema_hash`].
+    /// [`FormatSpec::schema_hash()`].
     pub fn computed_schema_hash(&self) -> u64 {
         let mut hash = Fnv1a64::new();
         hash.write_bytes(b"varve-schema-v3");
@@ -236,7 +236,7 @@ impl FormatSpec {
     }
 
     /// Returns the identity declared for block `id`, if any; see
-    /// [`FormatSpec::block_identities`].
+    /// [`FormatSpec::block_identities()`].
     pub fn block_identity(&self, id: u32) -> Option<BlockIdentity> {
         self.block_identities
             .iter()

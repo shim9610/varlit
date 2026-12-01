@@ -52,11 +52,11 @@ fn typecheck_generated_entrypoints(path: &Path) {
 
 fn main() {
     assert_eq!(
-        BoundedFormat::spec().read_limits.max_file_len,
+        BoundedFormat::spec().read_limits().max_file_len,
         ReadLimit::Finite(1024)
     );
     assert_eq!(
-        TrustedFormat::spec().read_limits.max_file_len,
+        TrustedFormat::spec().read_limits().max_file_len,
         ReadLimit::TrustedUnbounded
     );
     let _ = typecheck_generated_entrypoints;

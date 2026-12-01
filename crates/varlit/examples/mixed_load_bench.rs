@@ -572,7 +572,7 @@ fn main() -> varlit::Result<()> {
         let started = Instant::now();
         let entry = reader.record_entry_at(tails[key])?;
         // A key's newest record is its tombstone once it has been deleted.
-        if entry.block_id != 2 {
+        if entry.block_id() != 2 {
             deleted += 1;
             continue;
         }

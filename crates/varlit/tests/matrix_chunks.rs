@@ -220,7 +220,7 @@ fn a_format_without_the_declaration_writes_no_chunk_record() -> varlit::Result<(
     assert!(
         !crate::pages::all_entries!(reader)
             .iter()
-            .any(|entry| entry.block_id == varlit::__private::MATRIX_CHUNK_BLOCK_ID),
+            .any(|entry| entry.block_id() == varlit::__private::MATRIX_CHUNK_BLOCK_ID),
     );
     Ok(())
 }
@@ -859,8 +859,8 @@ fn a_chunk_that_could_never_be_written_is_refused_at_create() -> varlit::Result<
     // property that a failed write keeps its chunk moved to a unit test in
     // `file.rs` (`a_failed_chunk_write_keeps_the_chunk`), which says so.
     let path = temp_path("ceiling_mismatch");
-    let tight =
-        growing_spec().with_read_limits(growing_spec().read_limits.with_max_record_payload_len(64));
+    let tight = growing_spec()
+        .with_read_limits(growing_spec().read_limits().with_max_record_payload_len(64));
     assert!(matches!(
         tight.create_writer_with_dims(path.path(), dims()),
         Err(Error::LimitExceeded {
@@ -1178,7 +1178,7 @@ fn a_chunk_row_written_after_a_clear_survives_a_reopen() -> varlit::Result<()> {
 /// the block-offset chain on itself, which the digest needs to be reachable.
 fn digest_growing_spec() -> FormatSpec {
     let spec = growing_spec();
-    spec.with_index_policy(spec.index_policy.with_open_digest_on_flush(true))
+    spec.with_index_policy(spec.index_policy().with_open_digest_on_flush(true))
 }
 
 /// A lazy handle updates a written chunk rather than writing a second record

@@ -38,7 +38,7 @@ impl FieldDescriptor {
 
 /// A block type's registration contract: its id, endian override, keyedness
 /// and generated codec fingerprint. [`crate::VarlitBlock::IDENTITY`] builds it
-/// from the type; [`FormatSpec::block_identities`] holds one per registered
+/// from the type; [`FormatSpec::block_identities()`] holds one per registered
 /// block, and [`FormatSpec::computed_schema_hash`] folds it in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -51,7 +51,7 @@ pub struct BlockIdentity {
 
 impl BlockIdentity {
     /// Builds an identity from the block id, its endian override (`None`
-    /// inherits [`FormatSpec::endian`]), whether it is keyed, and its codec
+    /// inherits [`FormatSpec::endian()`]), whether it is keyed, and its codec
     /// fingerprint ([`crate::VarlitBlock::SCHEMA_FINGERPRINT`]).
     pub const fn new(id: u32, endian: Option<Endian>, keyed: bool, fingerprint: u64) -> Self {
         Self {
@@ -67,7 +67,7 @@ impl BlockIdentity {
         self.id
     }
 
-    /// The endian override; `None` inherits [`FormatSpec::endian`].
+    /// The endian override; `None` inherits [`FormatSpec::endian()`].
     pub const fn endian(&self) -> Option<Endian> {
         self.endian
     }

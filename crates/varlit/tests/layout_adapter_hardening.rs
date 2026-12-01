@@ -425,7 +425,7 @@ fn ordinary_layout_open_resolves_missing_and_handle_specs_sanitize_trust() -> va
     let reader = missing.open_layout_reader(&path)?;
     assert_eq!(reader.read_metadata(0)?, b"metadata");
     assert_eq!(
-        reader.spec().read_limits.max_records,
+        reader.spec().read_limits().max_records,
         varlit::ReadLimit::Finite(u64::MAX)
     );
     let reader = LayoutReader::open(missing, &path)?;
@@ -466,7 +466,7 @@ fn layout_entry_point_variants_open_read_and_combine_limits() -> varlit::Result<
     // Readers through `LayoutReader` itself.
     assert_limit(LayoutReader::open(tight, &path), "scan bytes");
     assert_limit(
-        LayoutReader::open_with_limits(spec, &path, tight.read_limits),
+        LayoutReader::open_with_limits(spec, &path, tight.read_limits()),
         "scan bytes",
     );
     let reader = LayoutReader::open_with_limits(spec, &path, roomy)?;
@@ -491,7 +491,7 @@ fn layout_entry_point_variants_open_read_and_combine_limits() -> varlit::Result<
     drop(writer);
     assert_limit(LayoutWriter::open(tight, &path), "scan bytes");
     assert_limit(
-        LayoutWriter::open_with_limits(spec, &path, tight.read_limits),
+        LayoutWriter::open_with_limits(spec, &path, tight.read_limits()),
         "scan bytes",
     );
     drop(LayoutWriter::open_with_limits(spec, &path, roomy)?);

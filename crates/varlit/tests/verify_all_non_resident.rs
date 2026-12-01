@@ -116,10 +116,10 @@ fn corrupt_payload(path: &Path, block_id: u32, nth: usize) {
         let reader = full_spec().open_readonly(path).expect("open to locate");
         crate::pages::all_entries!(reader)
             .iter()
-            .filter(|entry| entry.block_id == block_id)
+            .filter(|entry| entry.block_id() == block_id)
             .nth(nth)
             .expect("record exists")
-            .payload_offset
+            .payload_offset()
     };
     let mut file = OpenOptions::new().write(true).open(path).expect("open rw");
     file.seek(SeekFrom::Start(offset)).expect("seek");
@@ -143,7 +143,7 @@ fn verify_all_visits_the_records_of_a_non_resident_block() -> varlit::Result<()>
     assert_eq!(
         crate::pages::all_entries!(lean)
             .iter()
-            .filter(|entry| entry.block_id == 70)
+            .filter(|entry| entry.block_id() == 70)
             .count(),
         0,
         "the fixture is pointless unless Line really is non-resident",

@@ -307,7 +307,7 @@ fn a_cell_read_is_refused_by_the_materialization_limit() -> varlit::Result<()> {
         put(&mut writer, MatrixKey::new(0, 0), 9)?;
         writer.sync()?;
     }
-    let tight = spec().read_limits.with_max_materialized_bytes(4);
+    let tight = spec().read_limits().with_max_materialized_bytes(4);
     let reader = spec().open_reader_with_limits(&path, tight)?;
     assert!(matches!(
         value(&reader, MatrixKey::new(0, 0)),
@@ -545,7 +545,7 @@ fn a_key_batch_reads_in_key_order_with_repeats() -> varlit::Result<()> {
         MatrixKey::new(39, 59),
         MatrixKey::new(7, 7),
     ]);
-    let expected: Vec<u64> = keys.iter().map(|k| k.scan * 1000 + k.ch).collect();
+    let expected: Vec<u64> = keys.iter().map(|k| k.row() * 1000 + k.col()).collect();
     let reader = spec().open_reader(&path)?;
     let mut out = vec![Cell::empty(); keys.len()];
     reader.read_matrix_cells_into::<Cell>(&keys, &mut out)?;

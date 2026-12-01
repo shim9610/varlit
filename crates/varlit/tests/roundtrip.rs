@@ -142,7 +142,7 @@ fn low_level_native_entrypoints_resolve_missing_runtime_policy() -> varlit::Resu
 
     let file = VarlitFile::open_readonly(TestFormat::spec(), &path)?;
     assert_eq!(
-        file.spec().read_limits.max_records,
+        file.spec().read_limits().max_records,
         varlit::ReadLimit::Finite(u64::MAX)
     );
     assert_eq!(
@@ -297,7 +297,7 @@ fn native_replace_block_resizes_preserves_sequence_and_rejects_key_changes() -> 
     )?;
     assert_eq!(grown.sequence, 0);
     assert!(grown.new_physical_len > grown.old_physical_len);
-    assert_eq!(crate::pages::all_entries!(file)[1].sequence, 1);
+    assert_eq!(crate::pages::all_entries!(file)[1].sequence(), 1);
     assert_eq!(
         opt(|o| old_reader.keyed_blocks::<User>()?.get(&(7, 82), o))?,
         Some(User {
@@ -397,7 +397,7 @@ fn typed_decode_charges_nested_allocations_to_handle_budget() -> varlit::Result<
         let mut file = TestFormat::create(&path)?;
         file.push(&value)?;
         file.flush()?;
-        crate::pages::all_entries!(file)[0].payload_len
+        crate::pages::all_entries!(file)[0].payload_len()
     };
     let limits = ReadLimits::missing()
         .with_max_materialized_bytes(payload_len + value.name.len() as u64 - 1);
