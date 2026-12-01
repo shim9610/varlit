@@ -780,15 +780,15 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
     }
 
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let mut found = None;
-        let endian = self.file.spec.endian;
+        let Some(entry) = self.file.metadata_in(self.directory, key)? else {
+            return Ok(None);
+        };
+        let mut budget = MaterializationBudget::new(self.file.spec);
+        let mut payload = ScratchLoan::new(&self.file.record_cache);
         self.file
-            .metadata_in(self.directory, key, &mut |budget, payload| {
-                let (_, value): (String, Vec<u8>) = budget.decode(payload, endian)?;
-                found = Some(value);
-                Ok(())
-            })?;
-        Ok(found)
+            .read_metadata_record(&entry, &mut budget, &mut payload)?;
+        let (_, value): (String, Vec<u8>) = budget.decode(&payload, self.file.spec.endian)?;
+        Ok(Some(value))
     }
 
     pub fn all_metadata_into(&self, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {

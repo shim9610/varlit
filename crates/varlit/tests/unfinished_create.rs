@@ -84,6 +84,8 @@ fn assert_opens(spec: FormatSpec, path: &std::path::Path) {
     }
 }
 
+// Keyed storage checks its pages with CRCs, which need the integrity feature.
+#[cfg(feature = "integrity")]
 #[test]
 fn a_keyed_file_whose_create_stopped_is_refused_by_every_open() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;

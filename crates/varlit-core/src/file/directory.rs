@@ -17,16 +17,16 @@ impl VarlitFile {
     /// (`STANDARD` sets it to 1 GiB) even when the requested entry was the
     /// first record in the file.
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let mut found = None;
-        let endian = self.spec.endian;
-        self.metadata_walk(key, &mut |budget, payload| {
-            // Decoded through the accounted decoder exactly as before, so
-            // what a returned value costs the budget is unchanged.
-            let (_, value): (String, Vec<u8>) = budget.decode(payload, endian)?;
-            found = Some(value);
-            Ok(())
-        })?;
-        Ok(found)
+        let Some(entry) = self.newest_metadata_entry(key)? else {
+            return Ok(None);
+        };
+        let mut budget = MaterializationBudget::new(self.spec);
+        let mut payload = ScratchLoan::new(&self.record_cache);
+        self.read_metadata_record(&entry, &mut budget, &mut payload)?;
+        // Decoded through the accounted decoder exactly as before, so what a
+        // returned value costs the budget is unchanged.
+        let (_, value): (String, Vec<u8>) = budget.decode(&payload, self.spec.endian)?;
+        Ok(Some(value))
     }
 
     /// The newest value written for `key`, copied into `out`; `false`, with
@@ -41,29 +41,41 @@ impl VarlitFile {
     /// unspecified.
     pub fn metadata_into(&self, key: &str, out: &mut Vec<u8>) -> Result<bool> {
         out.clear();
-        let endian = self.spec.endian;
-        self.metadata_walk(key, &mut |budget, payload| {
-            let (_, value) = split_metadata_payload(payload, endian)?;
-            budget.consume(value.len() as u64)?;
-            out.clear();
-            out.try_reserve(value.len())
-                .map_err(|_| Error::AllocationFailed {
-                    resource: "metadata value",
-                    requested: value.len() as u64,
-                })?;
-            out.extend_from_slice(value);
-            Ok(())
-        })
+        let Some(entry) = self.newest_metadata_entry(key)? else {
+            return Ok(false);
+        };
+        let mut budget = MaterializationBudget::new(self.spec);
+        let mut payload = ScratchLoan::new(&self.record_cache);
+        self.read_metadata_record(&entry, &mut budget, &mut payload)?;
+        let (_, value) = split_metadata_payload(&payload, self.spec.endian)?;
+        budget.consume(value.len() as u64)?;
+        out.try_reserve(value.len())
+            .map_err(|_| Error::AllocationFailed {
+                resource: "metadata value",
+                requested: value.len() as u64,
+            })?;
+        out.extend_from_slice(value);
+        Ok(true)
     }
 
-    /// Finds the newest metadata record for `key` and hands each record that
-    /// is newer than the last one taken to `take`, with the record's budget
-    /// and payload; `true` when one was taken.
-    fn metadata_walk(
+    /// Reads metadata record `entry` into `payload`, charging its logical
+    /// length to a fresh `budget`.
+    fn read_metadata_record(
         &self,
-        key: &str,
-        take: &mut dyn FnMut(&mut MaterializationBudget, &[u8]) -> Result<()>,
-    ) -> Result<bool> {
+        entry: &RecordIndexEntry,
+        budget: &mut MaterializationBudget,
+        payload: &mut Vec<u8>,
+    ) -> Result<()> {
+        budget.reset();
+        let logical_len = entry.logical_payload_len_snapshot(self.spec, &self.snapshot)?;
+        budget.consume(logical_len)?;
+        entry.read_payload_snapshot_into(self.spec, &self.snapshot, payload)
+    }
+
+    /// The newest metadata record that carries `key`, or `None`. Every
+    /// record walked is charged against `max_materialized_bytes` on its own;
+    /// the caller reads the one returned again.
+    fn newest_metadata_entry(&self, key: &str) -> Result<Option<RecordIndexEntry>> {
         // Without a kept list, a format that chains its blocks reaches its
         // metadata records newest-first through the chain: the first one that
         // carries `key` is the answer, and nothing else in the file is read.
@@ -81,22 +93,20 @@ impl VarlitFile {
                 entry.read_payload_snapshot_into(self.spec, &self.snapshot, &mut payload)?;
                 let (stored_key, _) = split_metadata_payload(&payload, self.spec.endian)?;
                 if stored_key == key {
-                    take(&mut budget, &payload)?;
-                    return Ok(true);
+                    return Ok(Some(entry));
                 }
             }
-            return Ok(false);
+            return Ok(None);
         }
-        self.metadata_in(&self.resident_directory("metadata")?, key, take)
+        self.metadata_in(&self.resident_directory("metadata")?, key)
     }
 
     fn metadata_in<D: RecordDirectory + ?Sized>(
         &self,
         dir: &D,
         key: &str,
-        take: &mut dyn FnMut(&mut MaterializationBudget, &[u8]) -> Result<()>,
-    ) -> Result<bool> {
-        let mut found: Option<MergeOrder> = None;
+    ) -> Result<Option<RecordIndexEntry>> {
+        let mut found: Option<(MergeOrder, RecordIndexEntry)> = None;
         let mut budget = MaterializationBudget::new(self.spec);
         // One payload buffer for the whole walk. It used to be one per record,
         // and the walk is over every record in the file.
@@ -118,12 +128,14 @@ impl VarlitFile {
                 continue;
             }
             let order = MergeOrder::for_record(0, entry.sequence, record_ordinal);
-            if found.is_none_or(|old_order| order >= old_order) {
-                take(&mut budget, &payload)?;
-                found = Some(order);
+            if found
+                .as_ref()
+                .is_none_or(|(old_order, _)| order >= *old_order)
+            {
+                found = Some((order, entry));
             }
         }
-        Ok(found.is_some())
+        Ok(found.map(|(_, entry)| entry))
     }
 
     /// **This allocates.** [`all_metadata_into`](Self::all_metadata_into) takes
