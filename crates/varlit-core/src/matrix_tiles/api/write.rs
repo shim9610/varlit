@@ -206,13 +206,27 @@ impl TiledMatrix {
     ) -> Result<TileState> {
         let header = crate::width::index(geom.bitmap_at())?;
         let bytes = sized(buf, geom.bitmap_at() + geom.bitmap_unit_len())?;
-        self.read(store, tile, bytes)?;
+        // The unit as this writer last read or staged it, or from its view.
+        let cached = match self.writer()?.units.get(tile, bytes.len()) {
+            Some(unit) => {
+                bytes.copy_from_slice(unit);
+                true
+            }
+            None => false,
+        };
+        if !cached {
+            self.read(store, tile, bytes)?;
+        }
         let writer = self.writer()?;
         let state = writer.state(&bytes[..header]);
         if state != TileState::New {
             checked_bitmap(&bytes[header..])?;
+            if !cached {
+                writer.units.put(tile, bytes);
+            }
             return Ok(state);
         }
+        writer.units.forget(tile);
         let left = super::fresh::created(&bytes[..header]).is_some();
         bytes.fill(0);
         if let Some(coord) = coord {
@@ -289,7 +303,13 @@ impl TiledMatrix {
         buf: &[u8],
     ) -> Result<()> {
         let end = crate::width::index(geom.bitmap_at() + geom.bitmap_unit_len())?;
-        self.write_tile_bytes(store, tile, state, None, &buf[..end])
+        let staged = self.write_tile_bytes(store, tile, state, None, &buf[..end]);
+        let units = &mut self.writer()?.units;
+        match staged {
+            Ok(()) => units.put(tile, &buf[..end]),
+            Err(_) => units.forget(tile),
+        }
+        staged
     }
 
     /// Sets or clears `slot`'s commit bit in the unit [`Self::writable_unit`]
