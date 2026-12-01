@@ -430,25 +430,25 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
     };
     let open_reader_body = if typed_api_enabled {
         let reader_name = format_ident!("{}Reader", name);
-        quote!(::core::result::Result::Ok(#reader_name::from_inner(Self::spec().open_reader(path)?)))
+        quote!(#reader_name::from_inner(Self::spec().open_reader(path)?))
     } else {
         quote!(Self::spec().open_reader(path))
     };
     let open_reader_with_limits_body = if typed_api_enabled {
         let reader_name = format_ident!("{}Reader", name);
-        quote!(::core::result::Result::Ok(#reader_name::from_inner(Self::spec().open_reader_with_limits(path, limits)?)))
+        quote!(#reader_name::from_inner(Self::spec().open_reader_with_limits(path, limits)?))
     } else {
         quote!(Self::spec().open_reader_with_limits(path, limits))
     };
     let open_reader_with_resource_limits_body = if typed_api_enabled {
         let reader_name = format_ident!("{}Reader", name);
-        quote!(::core::result::Result::Ok(#reader_name::from_inner(Self::spec().open_reader_with_resource_limits(path, limits)?)))
+        quote!(#reader_name::from_inner(Self::spec().open_reader_with_resource_limits(path, limits)?))
     } else {
         quote!(Self::spec().open_reader_with_resource_limits(path, limits))
     };
     let open_reader_trusted_body = if typed_api_enabled {
         let reader_name = format_ident!("{}Reader", name);
-        quote!(::core::result::Result::Ok(#reader_name::from_inner(Self::spec().open_reader_trusted_unbounded(path)?)))
+        quote!(#reader_name::from_inner(Self::spec().open_reader_trusted_unbounded(path)?))
     } else {
         quote!(Self::spec().open_reader_trusted_unbounded(path))
     };

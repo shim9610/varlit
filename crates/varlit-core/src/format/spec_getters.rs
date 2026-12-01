@@ -3,11 +3,10 @@
 // reads through these getters and sets through the `with_*` methods.
 // Included by `format.rs`, whose module it shares.
 //
-// Three settings have no getter of the field's name, because a method of
-// that name already answers a related question: `ring_bytes()` (the
-// declared ring, the field itself), `ring_growth_percent()` (the effective
-// share, the default filled in) and `effective_anchors()` (the anchors
-// files of this spec are created with).
+// Two settings are read through methods defined with their setters:
+// `ring_bytes()` (the declared ring) and `ring_growth_percent()` (the share
+// of the file the ring may grow to). Anchors are read through
+// `effective_anchors()`.
 impl FormatSpec {
     /// The magic bytes every file of this format starts with.
     pub const fn magic(&self) -> &'static [u8] {

@@ -176,11 +176,21 @@ fn scoped_layout_handles_are_usable_within_the_crate() -> varlit::Result<()> {
     let first: inner::ScopedLayoutChunkLayoutInfo =
         reader.chunk(0)?.expect("first chunk is present");
     assert_eq!(first.kind()?, 3);
-    assert_eq!(reader.read_chunk_metadata(0)?, b"meta");
-    assert_eq!(reader.read_chunk_raw(0)?, b"raw");
+    assert_eq!(
+        read_bytes(|o| reader.read_chunk_metadata_into(0, o))?,
+        b"meta"
+    );
+    assert_eq!(read_bytes(|o| reader.read_chunk_raw_into(0, o))?, b"raw");
     assert_eq!(reader.chunk(1)?.expect("second chunk").kind()?, 4);
-    assert_eq!(reader.read_chunk_raw(1)?, b"raw2");
+    assert_eq!(read_bytes(|o| reader.read_chunk_raw_into(1, o))?, b"raw2");
     assert!(reader.chunk(2)?.is_none());
 
     Ok(())
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

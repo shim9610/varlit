@@ -530,7 +530,7 @@ Then, for one file:
    `read_matrix_cell::<old::T>(key)`, write the matching value with
    `write_matrix_cell(key, &new_value)` and `commit_matrix_cell::<new::T>(key)`.
    Skip cells that were never committed; 0.13 starts them uncommitted too.
-5. Copy each aux region with `matrix_aux_len` and `read_matrix_aux` on the
+5. Copy each aux region with `matrix_aux_len` and `read_matrix_aux_into` on the
    source and `write_matrix_aux` on the destination.
 6. `sync()` the destination, verify it (`verify_matrix_metadata()`, and the
    generated `check_file` if the application uses it), then rename it over

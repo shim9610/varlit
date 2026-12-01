@@ -104,30 +104,44 @@ pub(super) fn layout_typed_api_tokens(
                 self.inner.segments_into(out)
             }
 
-            pub fn read_metadata(&self, index: usize) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                self.inner.read_metadata(index)
+            /// See `LayoutReader::read_metadata_into`.
+            pub fn read_metadata_into(
+                &self,
+                index: usize,
+                out: &mut ::std::vec::Vec<u8>,
+            ) -> ::varlit::__core::Result<()> {
+                self.inner.read_metadata_into(index, out)
             }
 
-            pub fn read_metadata_range(
+            /// See `LayoutReader::read_metadata_range_into`.
+            pub fn read_metadata_range_into(
                 &self,
                 index: usize,
                 offset: u64,
                 len: u64,
-            ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                self.inner.read_metadata_range(index, offset, len)
+                out: &mut ::std::vec::Vec<u8>,
+            ) -> ::varlit::__core::Result<()> {
+                self.inner.read_metadata_range_into(index, offset, len, out)
             }
 
-            pub fn read_raw(&self, index: usize) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                self.inner.read_raw(index)
+            /// See `LayoutReader::read_raw_into`.
+            pub fn read_raw_into(
+                &self,
+                index: usize,
+                out: &mut ::std::vec::Vec<u8>,
+            ) -> ::varlit::__core::Result<()> {
+                self.inner.read_raw_into(index, out)
             }
 
-            pub fn read_raw_range(
+            /// See `LayoutReader::read_raw_range_into`.
+            pub fn read_raw_range_into(
                 &self,
                 index: usize,
                 offset: u64,
                 len: u64,
-            ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                self.inner.read_raw_range(index, offset, len)
+                out: &mut ::std::vec::Vec<u8>,
+            ) -> ::varlit::__core::Result<()> {
+                self.inner.read_raw_range_into(index, offset, len, out)
             }
 
             fn __varlit_layout_segment_ordinals(
@@ -427,13 +441,16 @@ pub(super) fn layout_reader_segment_methods_tokens(
     let plural = plural_method_ident(&segment.name);
     let plural_into = format_ident!("{}_into", plural_method_ident(&segment.name));
     let singular = format_ident!("{}", singular_method_name(&segment.name));
-    let read_metadata = format_ident!("read_{}_metadata", singular_method_name(&segment.name));
+    let read_metadata = format_ident!("read_{}_metadata_into", singular_method_name(&segment.name));
     let read_metadata_range = format_ident!(
-        "read_{}_metadata_range",
+        "read_{}_metadata_range_into",
         singular_method_name(&segment.name)
     );
-    let read_raw = format_ident!("read_{}_raw", singular_method_name(&segment.name));
-    let read_raw_range = format_ident!("read_{}_raw_range", singular_method_name(&segment.name));
+    let read_raw = format_ident!("read_{}_raw_into", singular_method_name(&segment.name));
+    let read_raw_range = format_ident!(
+        "read_{}_raw_range_into",
+        singular_method_name(&segment.name)
+    );
     let info_type = format_ident!("{}{}LayoutInfo", format_name, segment.name);
     let segment_name = segment.name.to_string();
     quote! {
@@ -472,34 +489,50 @@ pub(super) fn layout_reader_segment_methods_tokens(
             ::core::result::Result::Ok(::core::option::Option::Some(#info_type::from_inner(segment)))
         }
 
-        pub fn #read_metadata(&self, index: usize) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
+        /// Reads this segment kind's `index`-th metadata into `out`; see
+        /// `LayoutReader::read_metadata_into`.
+        pub fn #read_metadata(
+            &self,
+            index: usize,
+            out: &mut ::std::vec::Vec<u8>,
+        ) -> ::varlit::__core::Result<()> {
             let index = self.__varlit_layout_segment_index(#segment_name, index)?;
-            self.inner.read_metadata(index)
+            self.inner.read_metadata_into(index, out)
         }
 
+        /// See `LayoutReader::read_metadata_range_into`.
         pub fn #read_metadata_range(
             &self,
             index: usize,
             offset: u64,
             len: u64,
-        ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
+            out: &mut ::std::vec::Vec<u8>,
+        ) -> ::varlit::__core::Result<()> {
             let index = self.__varlit_layout_segment_index(#segment_name, index)?;
-            self.inner.read_metadata_range(index, offset, len)
+            self.inner.read_metadata_range_into(index, offset, len, out)
         }
 
-        pub fn #read_raw(&self, index: usize) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
+        /// Reads this segment kind's `index`-th raw bytes into `out`; see
+        /// `LayoutReader::read_raw_into`.
+        pub fn #read_raw(
+            &self,
+            index: usize,
+            out: &mut ::std::vec::Vec<u8>,
+        ) -> ::varlit::__core::Result<()> {
             let index = self.__varlit_layout_segment_index(#segment_name, index)?;
-            self.inner.read_raw(index)
+            self.inner.read_raw_into(index, out)
         }
 
+        /// See `LayoutReader::read_raw_range_into`.
         pub fn #read_raw_range(
             &self,
             index: usize,
             offset: u64,
             len: u64,
-        ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
+            out: &mut ::std::vec::Vec<u8>,
+        ) -> ::varlit::__core::Result<()> {
             let index = self.__varlit_layout_segment_index(#segment_name, index)?;
-            self.inner.read_raw_range(index, offset, len)
+            self.inner.read_raw_range_into(index, offset, len, out)
         }
     }
 }

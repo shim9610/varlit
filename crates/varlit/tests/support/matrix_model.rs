@@ -105,7 +105,11 @@ fn check(
     aux: [u8; 8],
     step: usize,
 ) -> varlit::Result<()> {
-    assert_eq!(view.read_note_aux(0, 8)?, aux, "step={step}");
+    assert_eq!(
+        read_bytes(|o| view.read_note_aux_into(0, 8, o))?,
+        aux,
+        "step={step}"
+    );
     for (row, expected) in model.iter().enumerate() {
         let key = EntryKey {
             row: row as u64,
@@ -125,4 +129,11 @@ fn check(
         }
     }
     Ok(())
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

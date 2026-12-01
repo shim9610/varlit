@@ -53,7 +53,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(reader) = FuzzMatrixFormat::open_reader(&path) {
             let _ = reader.fuzz_cell_status(key);
             let _ = reader.fuzz_cell(key, &mut FuzzCell { value: 0 });
-            let _ = reader.read_scratch_aux(0, 16);
+            let _ = reader.read_scratch_aux_into(0, 16, &mut Vec::new());
         }
         return;
     }
@@ -71,7 +71,7 @@ fuzz_target!(|data: &[u8]| {
         let key = FuzzCellKey { row: 0, column: 0 };
         let _ = reader.fuzz_cell_status(key);
         let _ = reader.fuzz_cell(key, &mut FuzzCell { value: 0 });
-        let _ = reader.read_scratch_aux(0, 16);
+        let _ = reader.read_scratch_aux_into(0, 16, &mut Vec::new());
         let reader = reader.into_inner();
         let _ = reader.verify_matrix_metadata();
     }

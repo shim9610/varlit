@@ -263,14 +263,19 @@ pub(super) fn generated_writer_doc(format_name: &Ident, keyed_blocks: &[&InlineB
 /// Rustdoc for the generated writer's `from_inner` .
 pub(super) fn generated_writer_construction_doc(keyed_blocks: &[&InlineBlock]) -> String {
     if keyed_blocks.is_empty() {
-        return "Wraps an open `VarlitWriter`. This format declares no keyed \
-                block, so nothing is primed and this cannot fail on cache \
-                budget."
+        return "Wraps an open `VarlitWriter`. Refuses a handle opened with \
+                another format's spec: another magic (`Error::InvalidMagic`) \
+                or another computed schema hash (`Error::SchemaHashMismatch`). \
+                Read limits may differ. This format declares no keyed block, \
+                so nothing is primed and this cannot fail on cache budget."
             .to_string();
     }
     format!(
         "Wraps an open `VarlitWriter`, priming the resident keyed-tail map of \
-         each of this format's {count} keyed block types.\n\
+         each of this format's {count} keyed block types. Refuses first a \
+         handle opened with another format's spec: another magic \
+         (`Error::InvalidMagic`) or another computed schema hash \
+         (`Error::SchemaHashMismatch`). Read limits may differ.\n\
          \n\
          The priming is fallible and happens **before** any mutation: it \
          reads every record of those blocks, so a record that cannot be read \

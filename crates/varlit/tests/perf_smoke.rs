@@ -484,7 +484,7 @@ fn physical_layout_segments(case: PerfCase) -> varlit::Result<()> {
         let reader = PerfPhysicalLayoutFormat::open_layout_reader(&path)?;
         assert_eq!(reader.file_header_len(), 6);
         assert_eq!(reader.segment_count(), case.records);
-        let raw = reader.read_raw(case.records - 1)?;
+        let raw = read_bytes(|o| reader.read_raw_into(case.records - 1, o))?;
         assert_eq!(
             u64::from_le_bytes(raw[..8].try_into().expect("raw prefix")),
             (case.records - 1) as u64
@@ -952,7 +952,7 @@ fn matrix_aux_region_access(case: PerfCase) -> varlit::Result<()> {
     let elapsed = timed(|| {
         for index in 0..case.records {
             let offset = ((index * 4) as u64) % (aux_len - 4);
-            let payload = writer.read_matrix_aux("scratch", offset, 4)?;
+            let payload = read_bytes(|o| writer.read_matrix_aux_into("scratch", offset, 4, o))?;
             let _ = u32::from_le_bytes(payload.try_into().expect("matrix aux u32 payload"));
         }
         Ok(())
@@ -1241,4 +1241,11 @@ impl PerfCase {
     fn new(name: &'static str, records: usize) -> Self {
         Self { name, records }
     }
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

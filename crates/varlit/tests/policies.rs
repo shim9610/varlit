@@ -919,6 +919,24 @@ varlit_format! {
     }
 }
 
+// A generated keyed format that declares its ring, ring growth and device
+// flush, so the builder's keyed-storage and ring setters are exercised too.
+varlit_format! {
+    pub format BuilderMirrorKeyed {
+        magic: b"BLDMIRK1";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        keyed_storage: in_place(free_space = 3%);
+        ring_bytes: 4_194_304;
+        ring_growth: 40;
+        device_flush: os;
+        blocks {
+            variable MirrorProfile(id = 1, key = [user]) { user: String, bio: String, }
+        }
+    }
+}
+
 /// Rebuilds `spec` field by field through `FormatSpecBuilder`.
 fn rebuilt_through_builder(spec: FormatSpec) -> varlit::Result<FormatSpec> {
     let mut builder = FormatSpec::builder()
@@ -946,7 +964,16 @@ fn rebuilt_through_builder(spec: FormatSpec) -> varlit::Result<FormatSpec> {
         .matrix_aux(spec.matrix_aux())
         .block_identities(spec.block_identities())
         .layout(spec.layout())
-        .read_limits(spec.read_limits());
+        .read_limits(spec.read_limits())
+        .ring_growth_percent(spec.ring_growth_percent())
+        .anchors(spec.effective_anchors())
+        .device_flush(spec.device_flush());
+    if let Some(bytes) = spec.ring_bytes() {
+        builder = builder.ring_bytes(bytes);
+    }
+    if let Some(storage) = spec.keyed_storage() {
+        builder = builder.keyed_storage(storage);
+    }
     if let Some(growing) = spec.growing_matrix() {
         builder = builder.growing_matrix_dimension(growing.name, growing.rows_per_chunk);
     }
@@ -959,10 +986,19 @@ fn format_spec_builder_reproduces_every_setting_of_a_generated_spec() -> varlit:
     let growing = grid
         .with_growing_matrix_dimension("row", 4)
         .with_resource_limits(varlit::ReadLimits::STANDARD);
+    let keyed = BuilderMirrorKeyed::spec();
+    let unanchored = ContractFormat::spec().with_anchors(varlit::AnchorPolicy::NONE);
+    let small_anchors = ContractFormat::spec().with_anchors(varlit::AnchorPolicy::every(16, true));
     for (name, spec) in [
         ("matrix with aux, header slots and liveness", grid),
         ("growing matrix", growing),
         ("plain log", ContractFormat::spec()),
+        (
+            "keyed storage, ring bytes, ring growth, device flush",
+            keyed,
+        ),
+        ("no anchors", unanchored),
+        ("small anchors", small_anchors),
     ] {
         spec.validate()?;
         let rebuilt = rebuilt_through_builder(spec)?;
@@ -975,6 +1011,11 @@ fn format_spec_builder_reproduces_every_setting_of_a_generated_spec() -> varlit:
     }
     assert!(!grid.header_slots().blocks.is_empty());
     assert_eq!(grid.matrix_aux().len(), 1);
+    assert!(keyed.keyed_storage().is_some());
+    assert_eq!(keyed.ring_bytes(), Some(4_194_304));
+    assert_eq!(keyed.ring_growth_percent(), 40);
+    assert_eq!(keyed.device_flush(), varlit::DeviceFlush::Os);
+    assert!(!unanchored.effective_anchors().is_anchored());
 
     Ok(())
 }

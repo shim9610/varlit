@@ -102,6 +102,11 @@ impl VarlitReader {
         self.file.range_keyed(range, out, visit)
     }
 
+    /// See [`VarlitFile::keyed_storage_stats`].
+    pub fn keyed_storage_stats(&self) -> Result<crate::KeyedStorageStats> {
+        self.file.keyed_storage_stats()
+    }
+
     /// Reads a block out of the editable header region.
     /// See [`VarlitFile::read_header_block`].
     ///
@@ -137,6 +142,11 @@ impl VarlitReader {
 
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
         self.file.metadata(key)
+    }
+
+    /// See [`VarlitFile::metadata_into`].
+    pub fn metadata_into(&self, key: &str, out: &mut Vec<u8>) -> Result<bool> {
+        self.file.metadata_into(key, out)
     }
 
     pub fn all_metadata(&self) -> Result<Vec<(String, Vec<u8>)>> {
@@ -485,16 +495,28 @@ impl VarlitReader {
         self.file.read_matrix_row_into(row, out)
     }
 
-    pub fn matrix_cell_payload<T: VarlitMatrixBlock>(&self, key: MatrixKey) -> Result<Vec<u8>> {
-        self.file.matrix_cell_payload::<T>(key)
+    /// See [`VarlitFile::matrix_cell_payload_into`].
+    pub fn matrix_cell_payload_into<T: VarlitMatrixBlock>(
+        &self,
+        key: MatrixKey,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        self.file.matrix_cell_payload_into::<T>(key, out)
     }
 
     pub fn matrix_aux_len(&self, name: &str) -> Result<u64> {
         self.file.matrix_aux_len(name)
     }
 
-    pub fn read_matrix_aux(&self, name: &str, offset: u64, len: u64) -> Result<Vec<u8>> {
-        self.file.read_matrix_aux(name, offset, len)
+    /// See [`VarlitFile::read_matrix_aux_into`].
+    pub fn read_matrix_aux_into(
+        &self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        self.file.read_matrix_aux_into(name, offset, len, out)
     }
 
     pub fn matrix_cell_status<T: VarlitMatrixBlock>(

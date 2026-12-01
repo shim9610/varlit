@@ -64,6 +64,27 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   words (`flags`, `checksum`, `mutable_flags`, `uncompressed_len_hint`) have no
   getter. Schema hashes and the file format are unchanged. See the
   [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
+- Breaking: missing pieces of the public API are filled in, and reads that
+  returned a fresh `Vec` per call fill the caller's buffer instead.
+  `matrix_cell_payload` and `read_matrix_aux` on `VarlitFile`, `VarlitReader`
+  and `VarlitWriter` become `matrix_cell_payload_into(key, &mut out)` and
+  `read_matrix_aux_into(name, offset, len, &mut out)`; generated
+  `read_<aux>_aux(offset, len)` becomes `read_<aux>_aux_into(offset, len,
+  &mut out)`; `LayoutReader::read_metadata`, `read_metadata_range`,
+  `read_raw`, `read_raw_range` and their generated per-segment forms
+  (`read_<segment>_metadata`, ...) become `*_into` taking `&mut Vec<u8>`.
+  The buffer is cleared and ends exactly the bytes read; the same read limits
+  apply, and growth fails with `AllocationFailed` rather than aborting.
+  `VarlitFile::metadata_into` and `VarlitReader::metadata_into` are new
+  (`metadata` stays). Generated readers' `from_inner` now returns `Result`,
+  and both generated readers' and writers' `from_inner` refuse a handle whose
+  spec has another magic (`InvalidMagic`) or another computed schema hash
+  (`SchemaHashMismatch`). New: `FormatSpecBuilder::keyed_storage`,
+  `ring_bytes`, `ring_growth_percent`, `anchors` and `device_flush`;
+  `keyed_storage_stats()` on `VarlitReader`, `VarlitWriter` and the
+  generated reader and writer of a keyed-storage format; `inner()` on the
+  generated reader. See the
+  [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
 - Breaking: the block identity tuple `(u32, Option<Endian>, bool, u64)` is
   replaced by `BlockIdentity` (`BlockIdentity::new(id, endian, keyed,
   fingerprint)`, read with `id()`, `endian()`, `is_keyed()` and

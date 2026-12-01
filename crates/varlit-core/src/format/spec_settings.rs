@@ -53,7 +53,7 @@ impl FormatSpec {
             matrix_aux: &[],
             growing_matrix: None,
             ring_bytes: None,
-            ring_growth_percent: None,
+            ring_growth_percent: Self::DEFAULT_RING_GROWTH_PERCENT,
             keyed_storage: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
@@ -259,17 +259,14 @@ impl FormatSpec {
     /// publications in place in fewer, larger batches, at the cost of the
     /// disk the ring takes. [`Self::validate`] refuses a value above 100.
     pub const fn with_ring_growth_percent(mut self, percent: u8) -> Self {
-        self.ring_growth_percent = Some(percent);
+        self.ring_growth_percent = percent;
         self
     }
 
     /// The share of the file the write-ahead ring may grow to, in percent:
     /// the declared value, or [`Self::DEFAULT_RING_GROWTH_PERCENT`].
     pub const fn ring_growth_percent(&self) -> u8 {
-        match self.ring_growth_percent {
-            Some(percent) => percent,
-            None => Self::DEFAULT_RING_GROWTH_PERCENT,
-        }
+        self.ring_growth_percent
     }
 
     /// The write-ahead ring size new files get, when declared; `None` for

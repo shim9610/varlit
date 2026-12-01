@@ -119,6 +119,9 @@ here to let later releases add to it without breaking callers.
 | `AllocationFailureContext::PublishedIndex` | Nothing: no operation produced it |
 | `FormatSpec::with_matrix_ring_bytes(bytes)`, `FormatSpec::matrix_ring_bytes()`, the `FormatSpec::matrix_ring_bytes` field | `FormatSpec::with_ring_bytes(bytes)` and `ring_bytes()`: one ring setting for matrix blocks, keyed storage, or the ring they share. `ring_bytes: N;` in `varlit_format!` is unchanged |
 | `KeyedStorage::with_ring_bytes(bytes)`, the `KeyedStorage::ring_bytes` field | `FormatSpec::with_ring_bytes(bytes)`: `spec.with_keyed_storage(KeyedStorage::IN_PLACE).with_ring_bytes(bytes)` |
+| `matrix_cell_payload::<T>(key) -> Result<Vec<u8>>` (on `VarlitFile`, `VarlitReader`, `VarlitWriter`) | `matrix_cell_payload_into::<T>(key, &mut out)`: `out` is cleared and ends the cell's `SLOT_STRIDE` bytes; the same `MaterializedBytes` limit applies |
+| `read_matrix_aux(name, offset, len) -> Result<Vec<u8>>` (on `VarlitFile`, `VarlitReader`, `VarlitWriter`) and generated `read_<aux>_aux(offset, len)` | `read_matrix_aux_into(name, offset, len, &mut out)` and generated `read_<aux>_aux_into(offset, len, &mut out)` |
+| `LayoutReader::read_metadata(index)`, `read_metadata_range(index, offset, len)`, `read_raw(index)`, `read_raw_range(index, offset, len)` and the generated layout reader's forwards and per-segment `read_<segment>_metadata`, `read_<segment>_metadata_range`, `read_<segment>_raw`, `read_<segment>_raw_range` | The same names with `_into`, taking `&mut Vec<u8>` last and returning `Result<()>`; the same `MaterializedBytes` and `RecordPayloadLen` limits apply |
 
 | Before | Now |
 | --- | --- |
@@ -134,11 +137,23 @@ here to let later releases add to it without breaking callers.
 | `KeyedStorage { free_space_permille, change_budget }` fields and literals; `KeyedStorage::budget()` | `#[non_exhaustive]`: `KeyedStorage::IN_PLACE.with_free_space_percent(p).with_change_budget(b)`, read with `free_space_percent()` (percent, not permille) and `change_budget()` (renamed from `budget()`; the effective budget, 64 MiB when unset) |
 | Public fields, struct literals and `Default` of `RecordIndexEntry` (`entry.block_id`, `entry.record_offset`, `RecordIndexEntry::default()`) | `#[non_exhaustive]`, read-only: `block_id()`, `block_version()`, `sequence()`, `record_offset()`, `payload_offset()`, `payload_len()`, `footer_offset()`, `prev_same_block_offset()`, `prev_same_key_offset()`, `is_committed()` (was `committed`). Page buffers start from `RecordIndexEntry::EMPTY` (`vec![RecordIndexEntry::EMPTY; n]`). `flags`, `checksum`, `uncompressed_len_hint` and `mutable_flags` have no getter: use `is_compressed()`, `is_chunked()`, `is_dead()`. Entries can no longer be forged or edited outside the crate |
 | `MatrixKey { scan, ch }` literals and `key.scan`, `key.ch` | `MatrixKey::new(row, col)` (unchanged) and `key.row()`, `key.col()`: the first and second declared dimension |
+| Generated `AppReader::from_inner(reader) -> AppReader` | `AppReader::from_inner(reader) -> Result<AppReader>` |
+| Generated `AppReader::from_inner` / `AppWriter::from_inner` wrapped any handle | Both refuse a handle whose spec has another magic (`Error::InvalidMagic`) or another computed schema hash (`Error::SchemaHashMismatch`); read limits may differ. `AppFormat::open_reader` and the other generated constructors are unchanged |
 
 `ReadLimits::max_sidecar_len`, `with_max_sidecar_len` and the DSL key
 `limits { sidecar: .. }` are removed with the sidecar API; delete the
 `sidecar: ..;` line from a format's `limits` block. `VarlitFile::prime_keyed_tails` is now `#[doc(hidden)]`, like
 `VarlitWriter::prime_keyed_tails`: generated writers call it from `from_inner`.
+
+Added in the same release, so the builder, the handles and the generated
+wrappers reach the same things:
+
+| Addition | Use |
+| --- | --- |
+| `FormatSpecBuilder::keyed_storage`, `ring_bytes`, `ring_growth_percent`, `anchors`, `device_flush` | The builder forms of `FormatSpec::with_keyed_storage`, `with_ring_bytes`, `with_ring_growth_percent`, `with_anchors` and `with_device_flush`; a built spec now reproduces every setting a generated spec carries |
+| `VarlitReader::keyed_storage_stats`, `VarlitWriter::keyed_storage_stats`, generated reader and writer `keyed_storage_stats` (keyed-storage formats) | As `VarlitFile::keyed_storage_stats`, without going through `file()` |
+| Generated reader `inner(&self) -> &VarlitReader` | Borrow the wrapped reader, as the generated writer's `inner()` does |
+| `VarlitFile::metadata_into(key, &mut out)`, `VarlitReader::metadata_into` | `metadata(key)` into the caller's buffer; `false` with `out` empty when the key has no value |
 
 ### Caller-owned decoding
 

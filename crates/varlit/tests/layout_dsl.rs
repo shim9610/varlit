@@ -801,14 +801,20 @@ fn custom_layout_writes_file_header_and_segment_footer() -> varlit::Result<()> {
             .footer_field("segment_len"),
         Some(&LayoutValue::U64(43))
     );
-    assert_eq!(reader.read_metadata(0)?, b"abc");
-    assert_eq!(reader.read_metadata_range(0, 1, 2)?, b"bc");
+    assert_eq!(read_bytes(|o| reader.read_metadata_into(0, o))?, b"abc");
+    assert_eq!(
+        read_bytes(|o| reader.read_metadata_range_into(0, 1, 2, o))?,
+        b"bc"
+    );
     assert!(matches!(
-        reader.read_metadata_range(0, 2, 2),
+        read_bytes(|o| reader.read_metadata_range_into(0, 2, 2, o)),
         Err(Error::LayoutInvalidSegmentBounds { .. })
     ));
-    assert_eq!(reader.read_raw(0)?, raw);
-    assert_eq!(reader.read_raw_range(0, 1, 2)?, b"at");
+    assert_eq!(read_bytes(|o| reader.read_raw_into(0, o))?, raw);
+    assert_eq!(
+        read_bytes(|o| reader.read_raw_range_into(0, 1, 2, o))?,
+        b"at"
+    );
 
     let inspected = FramedPhysicalFormat::inspect_layout_file(&path)?;
     assert_eq!(inspected.plan.preset, LayoutPreset::None);
@@ -851,8 +857,14 @@ fn custom_layout_streams_metadata_and_raw_without_prebuffering() -> varlit::Resu
     }
 
     let reader = FramedPhysicalFormat::open_layout_reader(&path)?;
-    assert_eq!(reader.read_data_segment_metadata(0)?, b"meta-stream");
-    assert_eq!(reader.read_data_segment_raw(0)?, b"raw-stream");
+    assert_eq!(
+        read_bytes(|o| reader.read_data_segment_metadata_into(0, o))?,
+        b"meta-stream"
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_data_segment_raw_into(0, o))?,
+        b"raw-stream"
+    );
 
     cleanup(&path);
     Ok(())
@@ -952,14 +964,20 @@ fn bmp_style_layout_uses_u32_finalized_offsets() -> varlit::Result<()> {
     assert_eq!(image.width()?, 2);
     assert_eq!(image.height()?, 2);
     assert_eq!(image.image_size()?, 16);
-    assert_eq!(reader.read_bitmap_image_metadata(0)?, b"");
-    assert_eq!(reader.read_bitmap_image_raw(0)?, pixels);
     assert_eq!(
-        reader.read_bitmap_image_raw_range(0, 8, 3)?,
+        read_bytes(|o| reader.read_bitmap_image_metadata_into(0, o))?,
+        b""
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_bitmap_image_raw_into(0, o))?,
+        pixels
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_bitmap_image_raw_range_into(0, 8, 3, o))?,
         vec![0, 255, 0]
     );
     assert!(matches!(
-        reader.read_bitmap_image_raw_range(0, 15, 2),
+        read_bytes(|o| reader.read_bitmap_image_raw_range_into(0, 15, 2, o)),
         Err(Error::LayoutInvalidSegmentBounds { .. })
     ));
 
@@ -1008,14 +1026,22 @@ fn typed_layout_api_writes_and_reads_tdms_style_segments() -> varlit::Result<()>
     assert_eq!(segments[0].toc_mask()?, 0x1120);
     assert_eq!(segments[0].raw_data_offset()?, metadata.len() as u64);
     assert_eq!(reader.tdms_segment(0)?.unwrap().version()?, 4713);
-    assert_eq!(reader.read_tdms_segment_metadata(0)?, metadata);
     assert_eq!(
-        reader.read_tdms_segment_metadata_range(0, 6, 7)?,
+        read_bytes(|o| reader.read_tdms_segment_metadata_into(0, o))?,
+        metadata
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_tdms_segment_metadata_range_into(0, 6, 7, o))?,
         b"objects"
     );
-    assert_eq!(reader.read_tdms_segment_raw(0)?, raw);
     assert_eq!(
-        f64_values(&reader.read_tdms_segment_raw_range(0, 8, 8)?),
+        read_bytes(|o| reader.read_tdms_segment_raw_into(0, o))?,
+        raw
+    );
+    assert_eq!(
+        f64_values(&read_bytes(
+            |o| reader.read_tdms_segment_raw_range_into(0, 8, 8, o)
+        )?),
         vec![3.5]
     );
 
@@ -1064,8 +1090,14 @@ fn typed_layout_api_handles_caller_file_header_fields() -> varlit::Result<()> {
     assert_eq!(header.fields().len(), 2);
     let segment = reader.header_data_segment(0)?.unwrap();
     assert_eq!(segment.kind()?, 7);
-    assert_eq!(reader.read_header_data_segment_metadata(0)?, b"m");
-    assert_eq!(reader.read_header_data_segment_raw(0)?, b"raw");
+    assert_eq!(
+        read_bytes(|o| reader.read_header_data_segment_metadata_into(0, o))?,
+        b"m"
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_header_data_segment_raw_into(0, o))?,
+        b"raw"
+    );
 
     let inspected = HeaderCallerPhysicalFormat::inspect_layout_file(&path)?;
     assert_eq!(inspected.file_header_len, 6);
@@ -1340,11 +1372,23 @@ fn multi_segment_layout_dispatches_by_leading_literal_tag() -> varlit::Result<()
     );
     assert_eq!(reader.segment(1)?.expect("segment 1").name, "DataSegment");
     assert_eq!(reader.segment(2)?.expect("segment 2").name, "DataSegment");
-    assert_eq!(reader.read_metadata(1)?, b"data-a");
-    assert_eq!(reader.read_data_segment_metadata(0)?, b"data-a");
-    assert_eq!(reader.read_data_segment_metadata(1)?, b"data-bb");
-    assert_eq!(reader.read_data_segment_raw(0)?, b"aaaa");
-    assert_eq!(reader.read_data_segment_raw(1)?, b"bbbbbb");
+    assert_eq!(read_bytes(|o| reader.read_metadata_into(1, o))?, b"data-a");
+    assert_eq!(
+        read_bytes(|o| reader.read_data_segment_metadata_into(0, o))?,
+        b"data-a"
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_data_segment_metadata_into(1, o))?,
+        b"data-bb"
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_data_segment_raw_into(0, o))?,
+        b"aaaa"
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_data_segment_raw_into(1, o))?,
+        b"bbbbbb"
+    );
 
     let controls = reader.control_segments()?;
     let data = reader.data_segments()?;
@@ -1389,8 +1433,14 @@ fn multi_segment_layout_dispatches_by_extended_literal_prefix() -> varlit::Resul
     assert_eq!(reader.segment_count(), 2);
     assert_eq!(reader.segment(0)?.expect("segment 0").name, "RawSegment");
     assert_eq!(reader.segment(1)?.expect("segment 1").name, "MetaSegment");
-    assert_eq!(reader.read_raw_segment_raw(0)?, b"raw");
-    assert_eq!(reader.read_meta_segment_raw(0)?, b"meta");
+    assert_eq!(
+        read_bytes(|o| reader.read_raw_segment_raw_into(0, o))?,
+        b"raw"
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_meta_segment_raw_into(0, o))?,
+        b"meta"
+    );
     assert_eq!(reader.raw_segment(0)?.unwrap().kind()?, 2);
     assert_eq!(reader.meta_segment(0)?.unwrap().kind()?, 1);
 
@@ -1474,11 +1524,16 @@ fn tdms_style_layout_writes_physical_leadin_offsets_and_raw_region() -> varlit::
     );
     assert_eq!(segment.metadata_len, metadata.len() as u64);
     assert_eq!(segment.raw_len, raw.len() as u64);
-    assert_eq!(reader.read_metadata(0)?, metadata);
-    assert_eq!(reader.read_metadata_range(0, 0, 7)?, b"objects");
-    assert_eq!(reader.read_raw(0)?, raw);
+    assert_eq!(read_bytes(|o| reader.read_metadata_into(0, o))?, metadata);
     assert_eq!(
-        f64_values(&reader.read_tdms_segment_raw_range(0, 8, 8)?),
+        read_bytes(|o| reader.read_metadata_range_into(0, 0, 7, o))?,
+        b"objects"
+    );
+    assert_eq!(read_bytes(|o| reader.read_raw_into(0, o))?, raw);
+    assert_eq!(
+        f64_values(&read_bytes(
+            |o| reader.read_tdms_segment_raw_range_into(0, 8, 8, o)
+        )?),
         vec![0.50]
     );
 
@@ -1521,10 +1576,16 @@ fn tdms_style_layout_reopens_and_appends_multiple_segments() -> varlit::Result<(
 
     let reader = TdmsPhysicalFormat::open_layout_reader(&path)?;
     assert_eq!(reader.segment_count(), 2);
-    assert_eq!(reader.read_metadata(0)?, b"meta-a");
-    assert_eq!(f64_values(&reader.read_raw(0)?), vec![1.0, 2.0]);
-    assert_eq!(reader.read_metadata(1)?, b"meta-bb");
-    assert_eq!(f64_values(&reader.read_raw(1)?), vec![3.0]);
+    assert_eq!(read_bytes(|o| reader.read_metadata_into(0, o))?, b"meta-a");
+    assert_eq!(
+        f64_values(&read_bytes(|o| reader.read_raw_into(0, o))?),
+        vec![1.0, 2.0]
+    );
+    assert_eq!(read_bytes(|o| reader.read_metadata_into(1, o))?, b"meta-bb");
+    assert_eq!(
+        f64_values(&read_bytes(|o| reader.read_raw_into(1, o))?),
+        vec![3.0]
+    );
     assert_eq!(
         reader.segment(1)?.expect("segment 1").field("toc_mask"),
         Some(&LayoutValue::U32(0x1108))
@@ -1645,16 +1706,20 @@ fn tdms_physical_adapter_can_encode_metadata_and_raw_with_public_api() -> varlit
         second_metadata_bytes.len() as u64
     );
 
-    let decoded_first = decode_tdms_compat_metadata(&reader.read_tdms_segment_metadata(0)?);
-    let decoded_second = decode_tdms_compat_metadata(&reader.read_tdms_segment_metadata(1)?);
+    let decoded_first = decode_tdms_compat_metadata(&read_bytes(|o| {
+        reader.read_tdms_segment_metadata_into(0, o)
+    })?);
+    let decoded_second = decode_tdms_compat_metadata(&read_bytes(|o| {
+        reader.read_tdms_segment_metadata_into(1, o)
+    })?);
     assert_eq!(decoded_first, first_metadata);
     assert_eq!(decoded_second, second_metadata);
     assert_eq!(
-        f64_values(&reader.read_tdms_segment_raw(0)?),
+        f64_values(&read_bytes(|o| reader.read_tdms_segment_raw_into(0, o))?),
         vec![0.10, 0.20, 0.30, 0.40]
     );
     assert_eq!(
-        f64_values(&reader.read_tdms_segment_raw(1)?),
+        f64_values(&read_bytes(|o| reader.read_tdms_segment_raw_into(1, o))?),
         vec![0.50, 0.60]
     );
     assert_eq!(segments[1].segment_start(), segments[0].segment_end());
@@ -2047,4 +2112,11 @@ fn cleanup(path: &PathBuf) {
     let mut lock = path.as_os_str().to_os_string();
     lock.push(".lock");
     let _ = remove_file(PathBuf::from(lock));
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

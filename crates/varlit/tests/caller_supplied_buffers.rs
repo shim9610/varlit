@@ -555,3 +555,47 @@ fn writer_forwarders_read_and_chain_like_the_file() -> varlit::Result<()> {
     assert_eq!(merged.len(), BODIES.len());
     Ok(())
 }
+
+#[test]
+fn metadata_into_matches_metadata_and_clears_the_buffer() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("metadata_into.buffer");
+    build(&path)?;
+    {
+        // A later value for the same key wins, through either form.
+        let mut writer = BufferFormat::open(&path)?;
+        writer.write_metadata("owner", b"later")?;
+        writer.flush()?;
+    }
+
+    let file = BufferFormat::open_readonly(&path)?;
+    let mut out = vec![0xee; 32];
+    assert!(file.metadata_into("owner", &mut out)?);
+    assert_eq!(Some(out.clone()), file.metadata("owner")?);
+    assert_eq!(out, b"later");
+    assert!(file.metadata_into("build", &mut out)?);
+    assert_eq!(out, b"7", "`_into` must clear, not append");
+    assert!(!file.metadata_into("missing", &mut out)?);
+    assert!(out.is_empty());
+    drop(file);
+
+    let reader = varlit::VarlitReader::open(BufferFormat::spec(), &path)?;
+    out.resize(32, 0xee);
+    assert!(reader.metadata_into("owner", &mut out)?);
+    assert_eq!(Some(out.clone()), reader.metadata("owner")?);
+    drop(reader);
+
+    // The materialization limit refuses both forms alike.
+    let limited = BufferFormat::spec()
+        .with_read_limits(varlit::ReadLimits::STANDARD.with_max_materialized_bytes(4));
+    let reader = varlit::VarlitReader::open(limited, &path)?;
+    assert!(matches!(
+        reader.metadata("owner"),
+        Err(varlit::Error::LimitExceeded { .. })
+    ));
+    assert!(matches!(
+        reader.metadata_into("owner", &mut out),
+        Err(varlit::Error::LimitExceeded { .. })
+    ));
+    Ok(())
+}

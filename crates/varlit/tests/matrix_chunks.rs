@@ -500,7 +500,7 @@ fn a_writer_reads_back_what_it_just_wrote_into_the_open_chunk() -> varlit::Resul
         "the writer must see its own committed cell before it is written",
     );
     assert_eq!(
-        writer.matrix_cell_payload::<Sample>(cell)?.len(),
+        read_bytes(|o| writer.matrix_cell_payload_into::<Sample>(cell, o))?.len(),
         Sample::SLOT_STRIDE as usize,
     );
     assert_eq!(
@@ -1285,4 +1285,11 @@ fn sync_after_a_chunk_write_leaves_the_digest_usable() -> varlit::Result<()> {
         "writing the chunk left the digest buried, so the lazy open fell back to the scan",
     );
     Ok(())
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

@@ -1021,8 +1021,9 @@ generated wrapper for dynamic adapters. Reopen the same file with
 `open_layout_writer` when you need to validate the existing segment stream and
 append more segments. `open_layout_reader` validates literal tags, offset
 fields, header/footer bounds, exposes typed getters on generated
-`...LayoutInfo`, and still returns opaque `read_metadata`, `read_metadata_range`,
-`read_raw`, and `read_raw_range` methods. Use `inspect_layout_file_report` when
+`...LayoutInfo`, and still offers opaque `read_metadata_into`,
+`read_metadata_range_into`, `read_raw_into`, and `read_raw_range_into` methods,
+which fill a buffer you own. Use `inspect_layout_file_report` when
 an adapter needs to separate a valid complete prefix from a truncated or invalid
 tail before deciding whether the file should be rejected or reported as an
 incomplete external-format file.

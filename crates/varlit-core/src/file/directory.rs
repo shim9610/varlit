@@ -17,6 +17,53 @@ impl VarlitFile {
     /// (`STANDARD` sets it to 1 GiB) even when the requested entry was the
     /// first record in the file.
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        let mut found = None;
+        let endian = self.spec.endian;
+        self.metadata_walk(key, &mut |budget, payload| {
+            // Decoded through the accounted decoder exactly as before, so
+            // what a returned value costs the budget is unchanged.
+            let (_, value): (String, Vec<u8>) = budget.decode(payload, endian)?;
+            found = Some(value);
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    /// The newest value written for `key`, copied into `out`; `false`, with
+    /// `out` empty, when there is none.
+    ///
+    /// `out` is cleared first and ends exactly the value's length. Walks the
+    /// same records as [`Self::metadata`] under the same limits: each record
+    /// is charged against `max_materialized_bytes` and the value it yields
+    /// is charged as well. A buffer that already has the capacity is reused;
+    /// otherwise it grows through a fallible reservation
+    /// ([`Error::AllocationFailed`]). On error `out` is valid but
+    /// unspecified.
+    pub fn metadata_into(&self, key: &str, out: &mut Vec<u8>) -> Result<bool> {
+        out.clear();
+        let endian = self.spec.endian;
+        self.metadata_walk(key, &mut |budget, payload| {
+            let (_, value) = split_metadata_payload(payload, endian)?;
+            budget.consume(value.len() as u64)?;
+            out.clear();
+            out.try_reserve(value.len())
+                .map_err(|_| Error::AllocationFailed {
+                    resource: "metadata value",
+                    requested: value.len() as u64,
+                })?;
+            out.extend_from_slice(value);
+            Ok(())
+        })
+    }
+
+    /// Finds the newest metadata record for `key` and hands each record that
+    /// is newer than the last one taken to `take`, with the record's budget
+    /// and payload; `true` when one was taken.
+    fn metadata_walk(
+        &self,
+        key: &str,
+        take: &mut dyn FnMut(&mut MaterializationBudget, &[u8]) -> Result<()>,
+    ) -> Result<bool> {
         // Without a kept list, a format that chains its blocks reaches its
         // metadata records newest-first through the chain: the first one that
         // carries `key` is the answer, and nothing else in the file is read.
@@ -34,22 +81,22 @@ impl VarlitFile {
                 entry.read_payload_snapshot_into(self.spec, &self.snapshot, &mut payload)?;
                 let (stored_key, _) = split_metadata_payload(&payload, self.spec.endian)?;
                 if stored_key == key {
-                    let (_, value): (String, Vec<u8>) =
-                        budget.decode(&payload, self.spec.endian)?;
-                    return Ok(Some(value));
+                    take(&mut budget, &payload)?;
+                    return Ok(true);
                 }
             }
-            return Ok(None);
+            return Ok(false);
         }
-        self.metadata_in(&self.resident_directory("metadata")?, key)
+        self.metadata_in(&self.resident_directory("metadata")?, key, take)
     }
 
     fn metadata_in<D: RecordDirectory + ?Sized>(
         &self,
         dir: &D,
         key: &str,
-    ) -> Result<Option<Vec<u8>>> {
-        let mut found = None;
+        take: &mut dyn FnMut(&mut MaterializationBudget, &[u8]) -> Result<()>,
+    ) -> Result<bool> {
+        let mut found: Option<MergeOrder> = None;
         let mut budget = MaterializationBudget::new(self.spec);
         // One payload buffer for the whole walk. It used to be one per record,
         // and the walk is over every record in the file.
@@ -71,17 +118,12 @@ impl VarlitFile {
                 continue;
             }
             let order = MergeOrder::for_record(0, entry.sequence, record_ordinal);
-            let should_replace = found
-                .as_ref()
-                .is_none_or(|(old_order, _): &(MergeOrder, Vec<u8>)| order >= *old_order);
-            if should_replace {
-                // Decoded through the accounted decoder exactly as before, so
-                // what a returned value costs the budget is unchanged.
-                let (_, value): (String, Vec<u8>) = budget.decode(&payload, self.spec.endian)?;
-                found = Some((order, value));
+            if found.is_none_or(|old_order| order >= old_order) {
+                take(&mut budget, &payload)?;
+                found = Some(order);
             }
         }
-        Ok(found.map(|(_, value)| value))
+        Ok(found.is_some())
     }
 
     /// **This allocates.** [`all_metadata_into`](Self::all_metadata_into) takes

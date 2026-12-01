@@ -70,7 +70,7 @@ fn read_via_generated(
 
 /// (a) The inherent aux read, reached through a shared reference.
 fn read_aux_via_generated(reader: &SharedMatrixFormatReader) -> varlit::Result<Vec<u8>> {
-    reader.read_thumbnail_aux(2, 3)
+    read_bytes(|o| reader.read_thumbnail_aux_into(2, 3, o))
 }
 
 /// (b) The same two reads through the generated READ TRAIT, so the trait
@@ -86,7 +86,7 @@ fn read_via_trait<R: SharedMatrixFormatRead>(
 }
 
 fn read_aux_via_trait<R: SharedMatrixFormatRead>(reader: &R) -> varlit::Result<Vec<u8>> {
-    reader.read_thumbnail_aux(2, 3)
+    read_bytes(|o| reader.read_thumbnail_aux_into(2, 3, o))
 }
 
 fn status_via_trait<R: SharedMatrixFormatRead>(
@@ -193,4 +193,11 @@ fn independent_generated_readers_serve_concurrent_threads() -> varlit::Result<()
     });
 
     Ok(())
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

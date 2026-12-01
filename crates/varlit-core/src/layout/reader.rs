@@ -169,14 +169,29 @@ impl LayoutReader {
         Ok(())
     }
 
-    pub fn read_metadata(&self, index: usize) -> Result<Vec<u8>> {
+    /// Reads segment `index`'s metadata into `out`, which is cleared first
+    /// and ends exactly the metadata's length. The length is checked against
+    /// the `MaterializedBytes` and `RecordPayloadLen` read limits before `out`
+    /// grows; growth goes through a fallible reservation
+    /// ([`Error::AllocationFailed`]), and a buffer that already has the
+    /// capacity is reused.
+    pub fn read_metadata_into(&self, index: usize, out: &mut Vec<u8>) -> Result<()> {
         let segment = self
             .segment(index)?
             .ok_or(Error::LayoutInvalidSegmentBounds { offset: 0 })?;
-        self.read_snapshot_range(segment.metadata_offset, segment.metadata_len)
+        self.read_snapshot_range_into(segment.metadata_offset, segment.metadata_len, out)
     }
 
-    pub fn read_metadata_range(&self, index: usize, offset: u64, len: u64) -> Result<Vec<u8>> {
+    /// Reads `len` bytes of segment `index`'s metadata from `offset` into
+    /// `out`, as [`Self::read_metadata_into`] does; a range outside the
+    /// metadata is refused before anything is read.
+    pub fn read_metadata_range_into(
+        &self,
+        index: usize,
+        offset: u64,
+        len: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
         let segment = self
             .segment(index)?
             .ok_or(Error::LayoutInvalidSegmentBounds { offset: 0 })?;
@@ -187,17 +202,28 @@ impl LayoutReader {
             len,
             segment.segment_start,
         )?;
-        self.read_snapshot_range(absolute, len)
+        self.read_snapshot_range_into(absolute, len, out)
     }
 
-    pub fn read_raw(&self, index: usize) -> Result<Vec<u8>> {
+    /// Reads segment `index`'s raw bytes into `out`, under the same limits
+    /// and buffer rules as [`Self::read_metadata_into`].
+    pub fn read_raw_into(&self, index: usize, out: &mut Vec<u8>) -> Result<()> {
         let segment = self
             .segment(index)?
             .ok_or(Error::LayoutInvalidSegmentBounds { offset: 0 })?;
-        self.read_snapshot_range(segment.raw_offset, segment.raw_len)
+        self.read_snapshot_range_into(segment.raw_offset, segment.raw_len, out)
     }
 
-    pub fn read_raw_range(&self, index: usize, offset: u64, len: u64) -> Result<Vec<u8>> {
+    /// Reads `len` bytes of segment `index`'s raw bytes from `offset` into
+    /// `out`, as [`Self::read_raw_into`] does; a range outside the raw bytes
+    /// is refused before anything is read.
+    pub fn read_raw_range_into(
+        &self,
+        index: usize,
+        offset: u64,
+        len: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
         let segment = self
             .segment(index)?
             .ok_or(Error::LayoutInvalidSegmentBounds { offset: 0 })?;
@@ -208,10 +234,10 @@ impl LayoutReader {
             len,
             segment.segment_start,
         )?;
-        self.read_snapshot_range(absolute, len)
+        self.read_snapshot_range_into(absolute, len, out)
     }
 
-    fn read_snapshot_range(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+    fn read_snapshot_range_into(&self, offset: u64, len: u64, out: &mut Vec<u8>) -> Result<()> {
         self.spec
             .read_limits
             .check(ReadLimitKey::MaterializedBytes, len)?;
@@ -221,6 +247,6 @@ impl LayoutReader {
             .require(ReadLimitKey::RecordPayloadLen)?
             .unwrap_or(u64::MAX);
         self.snapshot
-            .read_vec_at(offset, len, limit, "record payload length")
+            .read_into_at(offset, len, limit, "record payload length", out)
     }
 }

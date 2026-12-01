@@ -408,8 +408,9 @@ impl FormatSelfTest {
                 file.write_matrix_aux(&write_name, offset, &payload)
             })),
             read: Some(Box::new(move |file| {
-                let actual = file.read_matrix_aux(&read_name, offset, expected.len() as u64)?;
-                if actual == expected {
+                let mut actual = file.lend_record_scratch();
+                file.read_matrix_aux_into(&read_name, offset, expected.len() as u64, &mut actual)?;
+                if *actual == expected {
                     Ok(())
                 } else {
                     Err(Error::InvalidFormatSpec("self-test matrix aux mismatch"))

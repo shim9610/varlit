@@ -953,7 +953,10 @@ fn format_first_matrix_dsl_generates_typed_api() -> varlit::Result<()> {
         let key = GeneratedCellKey { scan: 1, ch: 0 };
         assert_eq!(writer.thumbnail_aux_len()?, 16);
         writer.write_thumbnail_aux(2, &[5, 6, 7])?;
-        assert_eq!(writer.read_thumbnail_aux(0, 6)?, vec![0, 0, 5, 6, 7, 0]);
+        assert_eq!(
+            read_bytes(|o| writer.read_thumbnail_aux_into(0, 6, o))?,
+            vec![0, 0, 5, 6, 7, 0]
+        );
         writer.write_generated_cell(key, &GeneratedCell { value: 42 })?;
         assert_eq!(
             writer.generated_cell_status(GeneratedCellKey { scan: 0, ch: 0 })?,
@@ -969,7 +972,10 @@ fn format_first_matrix_dsl_generates_typed_api() -> varlit::Result<()> {
         let reader = GeneratedMatrixFormat::open_reader(&path)?;
         let key = GeneratedCellKey { scan: 1, ch: 0 };
         assert_eq!(reader.thumbnail_aux_len()?, 16);
-        assert_eq!(reader.read_thumbnail_aux(2, 3)?, vec![5, 6, 7]);
+        assert_eq!(
+            read_bytes(|o| reader.read_thumbnail_aux_into(2, 3, o))?,
+            vec![5, 6, 7]
+        );
         assert_eq!(
             reader.generated_cell_status(key)?,
             MatrixCellStatus::Committed
@@ -1191,14 +1197,17 @@ fn matrix_aux_region_is_preallocated_noncommit_storage() -> varlit::Result<()> {
         let dims = MatrixDimensions::from_pairs([("scan", 2), ("ch", 2)]);
         let mut writer = spec.create_writer_with_dims(&path, dims)?;
         assert_eq!(writer.matrix_aux_len("thumbnail")?, 16);
-        assert_eq!(writer.read_matrix_aux("thumbnail", 0, 16)?, vec![0; 16]);
+        assert_eq!(
+            read_bytes(|o| writer.read_matrix_aux_into("thumbnail", 0, 16, o))?,
+            vec![0; 16]
+        );
         len_after_create = metadata(&path)?.len();
 
         writer.write_matrix_aux("thumbnail", 4, &[1, 2, 3, 4])?;
         writer.sync()?;
         assert_eq!(metadata(&path)?.len(), len_after_create);
         assert_eq!(
-            writer.read_matrix_aux("thumbnail", 0, 8)?,
+            read_bytes(|o| writer.read_matrix_aux_into("thumbnail", 0, 8, o))?,
             vec![0, 0, 0, 0, 1, 2, 3, 4]
         );
         assert!(matches!(
@@ -1214,9 +1223,12 @@ fn matrix_aux_region_is_preallocated_noncommit_storage() -> varlit::Result<()> {
     {
         let reader = spec.open_reader(&path)?;
         assert_eq!(reader.matrix_aux_len("thumbnail")?, 16);
-        assert_eq!(reader.read_matrix_aux("thumbnail", 4, 4)?, vec![1, 2, 3, 4]);
+        assert_eq!(
+            read_bytes(|o| reader.read_matrix_aux_into("thumbnail", 4, 4, o))?,
+            vec![1, 2, 3, 4]
+        );
         assert!(matches!(
-            reader.read_matrix_aux("missing", 0, 1),
+            read_bytes(|o| reader.read_matrix_aux_into("missing", 0, 1, o)),
             Err(Error::MatrixAuxMissing(name)) if name == "missing"
         ));
     }
@@ -1734,4 +1746,84 @@ fn a_declared_tile_reaches_the_block_and_the_spec() {
     assert_eq!(tile_of(310), [2, 8]);
     assert_eq!(tile_of(311), PlainCell::TILE);
     spec.validate().unwrap();
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
+}
+
+#[test]
+fn matrix_payload_and_aux_reads_fill_the_callers_buffer() -> varlit::Result<()> {
+    let path = temp_path("matrix_into");
+    cleanup(&path);
+    let spec = matrix_aux_spec();
+    let key = MatrixKey::new(1, 0);
+    let dims = MatrixDimensions::from_pairs([("scan", 2), ("ch", 2)]);
+    let mut writer = spec.create_writer_with_dims(&path, dims)?;
+    writer
+        .file_mut()
+        .write_matrix_cell_payload::<MatrixCell>(key, &[1, 2, 3, 4])?;
+    writer.commit_matrix_cell::<MatrixCell>(key)?;
+    writer.write_matrix_aux("thumbnail", 2, &[7, 8, 9])?;
+    writer.sync()?;
+
+    // A dirty buffer, longer than the result, ends exactly the result.
+    let mut out = vec![0xee; 64];
+    writer.matrix_cell_payload_into::<MatrixCell>(key, &mut out)?;
+    assert_eq!(out, [1, 2, 3, 4]);
+    out.resize(64, 0xee);
+    writer.read_matrix_aux_into("thumbnail", 1, 5, &mut out)?;
+    assert_eq!(out, [0, 7, 8, 9, 0]);
+    out.resize(64, 0xee);
+    writer
+        .file()
+        .matrix_cell_payload_into::<MatrixCell>(key, &mut out)?;
+    assert_eq!(out, [1, 2, 3, 4]);
+    out.resize(64, 0xee);
+    writer
+        .file()
+        .read_matrix_aux_into("thumbnail", 1, 5, &mut out)?;
+    assert_eq!(out, [0, 7, 8, 9, 0]);
+    drop(writer);
+
+    let reader = spec.open_reader(&path)?;
+    out.resize(64, 0xee);
+    reader.matrix_cell_payload_into::<MatrixCell>(key, &mut out)?;
+    assert_eq!(out, [1, 2, 3, 4]);
+    // The same bytes the typed read decodes.
+    let mut cell = MatrixCell { value: 0 };
+    reader.read_matrix_cell::<MatrixCell>(key, &mut cell)?;
+    assert_eq!(cell.value, u32::from_le_bytes([1, 2, 3, 4]));
+    out.resize(64, 0xee);
+    reader.read_matrix_aux_into("thumbnail", 1, 5, &mut out)?;
+    assert_eq!(out, [0, 7, 8, 9, 0]);
+    assert!(matches!(
+        reader.matrix_cell_payload_into::<MatrixCell>(MatrixKey::new(0, 1), &mut out),
+        Err(Error::MatrixNotCommitted)
+    ));
+    assert!(matches!(
+        reader.read_matrix_aux_into("thumbnail", 12, 8, &mut out),
+        Err(Error::MatrixAuxOutOfBounds { .. })
+    ));
+    drop(reader);
+
+    // The materialized-bytes limit applies as it did to the owned reads.
+    let limited = spec.with_read_limits(ReadLimits::STANDARD.with_max_materialized_bytes(3));
+    let reader = limited.open_reader(&path)?;
+    assert!(matches!(
+        reader.matrix_cell_payload_into::<MatrixCell>(key, &mut out),
+        Err(Error::LimitExceeded { .. })
+    ));
+    assert!(matches!(
+        reader.read_matrix_aux_into("thumbnail", 0, 4, &mut out),
+        Err(Error::LimitExceeded { .. })
+    ));
+    reader.read_matrix_aux_into("thumbnail", 2, 3, &mut out)?;
+    assert_eq!(out, [7, 8, 9]);
+    drop(reader);
+    cleanup(&path);
+    Ok(())
 }

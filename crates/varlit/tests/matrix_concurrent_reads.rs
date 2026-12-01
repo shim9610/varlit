@@ -273,8 +273,8 @@ fn dirty_writer_pages_survive_eviction_thread_moves_and_sync() -> varlit::Result
 /// silently-accepted regression.
 fn read_everything(reader: &varlit::VarlitReader, key: MatrixKey) -> varlit::Result<u32> {
     let typed = reader.read_shared(key)?;
-    let payload = reader.matrix_cell_payload::<SharedCell>(key)?;
-    let aux = reader.read_matrix_aux("thumbnail", 0, 8)?;
+    let payload = read_bytes(|o| reader.matrix_cell_payload_into::<SharedCell>(key, o))?;
+    let aux = read_bytes(|o| reader.read_matrix_aux_into("thumbnail", 0, 8, o))?;
     let aux_len = reader.matrix_aux_len("thumbnail")?;
     let status = reader.matrix_cell_status::<SharedCell>(key)?;
     assert_eq!(payload.len(), 4);
@@ -292,8 +292,8 @@ fn read_everything_through_writer(
     key: MatrixKey,
 ) -> varlit::Result<u32> {
     let typed = writer.read_shared(key)?;
-    let payload = writer.matrix_cell_payload::<SharedCell>(key)?;
-    let aux = writer.read_matrix_aux("thumbnail", 0, 8)?;
+    let payload = read_bytes(|o| writer.matrix_cell_payload_into::<SharedCell>(key, o))?;
+    let aux = read_bytes(|o| writer.read_matrix_aux_into("thumbnail", 0, 8, o))?;
     let aux_len = writer.matrix_aux_len("thumbnail")?;
     let status = writer.matrix_cell_status::<SharedCell>(key)?;
     assert_eq!(payload.len(), 4);
@@ -306,8 +306,8 @@ fn read_everything_through_writer(
 /// And on the general handle.
 fn read_everything_through_file(file: &varlit::VarlitFile, key: MatrixKey) -> varlit::Result<u32> {
     let typed = file.read_shared(key)?;
-    let payload = file.matrix_cell_payload::<SharedCell>(key)?;
-    let aux = file.read_matrix_aux("thumbnail", 0, 8)?;
+    let payload = read_bytes(|o| file.matrix_cell_payload_into::<SharedCell>(key, o))?;
+    let aux = read_bytes(|o| file.read_matrix_aux_into("thumbnail", 0, 8, o))?;
     let aux_len = file.matrix_aux_len("thumbnail")?;
     let status = file.matrix_cell_status::<SharedCell>(key)?;
     assert_eq!(payload.len(), 4);
@@ -394,9 +394,9 @@ fn independent_readers_read_every_cell_correctly() -> varlit::Result<()> {
                             "thread {thread} read the wrong slot for ({scan},{ch}); \
                              a shared file cursor would produce exactly this"
                         );
-                        let payload = reader
-                            .matrix_cell_payload::<SharedCell>(key)
-                            .expect("concurrent payload read");
+                        let payload =
+                            read_bytes(|o| reader.matrix_cell_payload_into::<SharedCell>(key, o))
+                                .expect("concurrent payload read");
                         assert_eq!(
                             u32::from_le_bytes(payload.try_into().expect("4-byte slot")),
                             cell_value(scan, ch)
@@ -530,4 +530,11 @@ fn timed_reads(
         }
         start.elapsed()
     })
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

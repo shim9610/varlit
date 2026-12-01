@@ -771,3 +771,111 @@ fn a_damaged_page_is_an_error_unless_the_file_is_trusted() -> varlit::Result<()>
     assert_eq!(trusted_reads, 1, "no overflow page in place to damage");
     Ok(())
 }
+
+#[test]
+fn every_handle_reports_keyed_storage_stats() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("stats.varlit");
+    let mut writer = Profiles::create_writer(&path)?;
+    for user in ["ada", "grace", "edsger"] {
+        writer.put_profile(&Profile {
+            user: user.into(),
+            bio: "bio".into(),
+        })?;
+    }
+    writer.sync()?;
+    // The generated writer, the `VarlitWriter` it wraps and the file all
+    // report the same statistics.
+    let generated = writer.keyed_storage_stats()?;
+    assert_eq!(generated.keys, 3);
+    assert_eq!(writer.inner().keyed_storage_stats()?, generated);
+    assert_eq!(writer.inner().file().keyed_storage_stats()?, generated);
+    drop(writer);
+
+    let reader = Profiles::open_reader(&path)?;
+    let generated = reader.keyed_storage_stats()?;
+    assert_eq!(generated.keys, 3);
+    assert_eq!(reader.inner().keyed_storage_stats()?, generated);
+    assert_eq!(reader.inner().file().keyed_storage_stats()?, generated);
+    let plain = VarlitReader::open(Profiles::spec(), &path)?;
+    assert_eq!(plain.keyed_storage_stats()?.keys, 3);
+
+    // A format without keyed storage has none to report, through any handle.
+    let unkeyed = dir.path().join("unkeyed.varlit");
+    let mut writer = VarlitWriter::create(Format::spec(), &unkeyed)?;
+    assert!(matches!(
+        writer.keyed_storage_stats(),
+        Err(Error::InvalidFormatSpec(_))
+    ));
+    writer.sync()?;
+    drop(writer);
+    assert!(matches!(
+        VarlitReader::open(Format::spec(), &unkeyed)?.keyed_storage_stats(),
+        Err(Error::InvalidFormatSpec(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn generated_from_inner_accepts_its_own_spec_and_refuses_another() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("profiles.varlit");
+    let mut writer = Profiles::create_writer(&path)?;
+    writer.put_profile(&Profile {
+        user: "ada".into(),
+        bio: "first".into(),
+    })?;
+    writer.sync()?;
+    drop(writer);
+
+    // The handle's spec may carry other read limits: limits are not schema.
+    let limited = Profiles::spec().with_read_limits(ReadLimits::STANDARD);
+    let reader = ProfilesReader::from_inner(limited.open_reader(&path)?)?;
+    let mut out = Profile::empty();
+    assert!(reader.get_profile(&"ada".to_string(), &mut out)?);
+    let writer = ProfilesWriter::from_inner(Profiles::spec().open_writer(&path)?)?;
+    assert_eq!(writer.keyed_storage_stats()?.keys, 1);
+    drop(writer);
+    drop(reader);
+
+    // Another magic is refused before anything is decoded.
+    let other = dir.path().join("cells.varlit");
+    Cells::create_writer(&other)?.sync()?;
+    assert!(matches!(
+        ProfilesReader::from_inner(Cells::spec().open_reader(&other)?),
+        Err(Error::InvalidMagic)
+    ));
+    assert!(matches!(
+        ProfilesWriter::from_inner(Cells::spec().open_writer(&other)?),
+        Err(Error::InvalidMagic)
+    ));
+
+    // The same magic with another schema is refused by its computed hash.
+    let renamed = Profiles::spec().with_version(2);
+    let renamed_path = dir.path().join("renamed.varlit");
+    VarlitWriter::create(renamed, &renamed_path)?.sync()?;
+    assert!(matches!(
+        ProfilesReader::from_inner(renamed.open_reader(&renamed_path)?),
+        Err(Error::SchemaHashMismatch { .. })
+    ));
+    assert!(matches!(
+        ProfilesWriter::from_inner(renamed.open_writer(&renamed_path)?),
+        Err(Error::SchemaHashMismatch { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn the_generated_reader_lends_its_inner_handle() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("inner.varlit");
+    Profiles::create_writer(&path)?.sync()?;
+    let reader = Profiles::open_reader(&path)?;
+    let inner: &VarlitReader = reader.inner();
+    assert_eq!(inner.path(), reader.path());
+    assert_eq!(
+        inner.spec().computed_schema_hash(),
+        Profiles::spec().computed_schema_hash()
+    );
+    Ok(())
+}

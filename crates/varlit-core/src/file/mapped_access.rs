@@ -432,7 +432,8 @@ impl VarlitFile {
         self.spec
             .read_limits
             .check(ReadLimitKey::MmapLen, T::SLOT_STRIDE)?;
-        let payload = self.matrix_cell_payload::<T>(key)?;
+        let mut payload = ScratchLoan::new(&self.record_cache);
+        self.matrix_cell_payload_into::<T>(key, &mut payload)?;
         let (tiles, source) = self.tiles_read()?;
         let (geom, tile, slot) = tiles
             .slot_of(&source, T::ID, key)?

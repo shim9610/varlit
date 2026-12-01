@@ -780,7 +780,15 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
     }
 
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        self.file.metadata_in(self.directory, key)
+        let mut found = None;
+        let endian = self.file.spec.endian;
+        self.file
+            .metadata_in(self.directory, key, &mut |budget, payload| {
+                let (_, value): (String, Vec<u8>) = budget.decode(payload, endian)?;
+                found = Some(value);
+                Ok(())
+            })?;
+        Ok(found)
     }
 
     pub fn all_metadata_into(&self, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {

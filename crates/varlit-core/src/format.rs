@@ -1031,9 +1031,9 @@ pub struct FormatSpec {
     /// How large the write-ahead ring may grow, as a percent of the file:
     /// past its first record it takes segments up to this share of what the
     /// file holds, and puts publications in place once they fill half of
-    /// it. `None` for the default ([`FormatSpec::DEFAULT_RING_GROWTH_PERCENT`]).
+    /// it; [`FormatSpec::DEFAULT_RING_GROWTH_PERCENT`] unless declared.
     /// Not stored in the file: a writer applies its own.
-    pub(crate) ring_growth_percent: Option<u8>,
+    pub(crate) ring_growth_percent: u8,
     pub(crate) keyed_storage: Option<KeyedStorage>,
     pub(crate) block_identities: &'static [BlockIdentity],
     pub(crate) layout: LayoutSpec,
@@ -1159,9 +1159,14 @@ pub struct FormatSpecBuilder {
     matrix_blocks: &'static [MatrixBlockDescriptor],
     matrix_aux: &'static [MatrixAuxDescriptor],
     growing_matrix: Option<GrowingMatrixDimension>,
+    ring_bytes: Option<u64>,
+    ring_growth_percent: u8,
+    keyed_storage: Option<KeyedStorage>,
     block_identities: &'static [BlockIdentity],
     layout: LayoutSpec,
     read_limits: ReadLimits,
+    anchors: crate::AnchorPolicy,
+    device_flush: crate::DeviceFlush,
 }
 
 // The implementation is split by concern across these files, included here

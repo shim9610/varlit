@@ -648,7 +648,6 @@ core/file.rs::file::VarlitFile::fn:mark_record_dead@f26b6ac518bff4a5
 core/file.rs::file::VarlitFile::fn:materialized_keyed_blocks@e089d53c0fcf948f
 core/file.rs::file::VarlitFile::fn:materialized_keyed_blocks_into@9f4921b1361bdefb
 core/file.rs::file::VarlitFile::fn:matrix_aux_len@03def9b5869a41c7
-core/file.rs::file::VarlitFile::fn:matrix_cell_payload@e7e2c7efa7a03c8d
 core/file.rs::file::VarlitFile::fn:matrix_cell_status@6f3305a58db69ad7
 core/file.rs::file::VarlitFile::fn:matrix_generation@d5c6875ce67788e3
 core/file.rs::file::VarlitFile::fn:matrix_recovery_report@9330487391ee021f
@@ -683,7 +682,6 @@ core/file.rs::file::VarlitFile::fn:push_op@88fa5864714cbaec
 core/file.rs::file::VarlitFile::fn:push_with_prev_key_info@83ebf6d6f8fa6338
 core/file.rs::file::VarlitFile::fn:read_header_block@cc962ec3f3de68bc
 core/file.rs::file::VarlitFile::fn:read_logical_payload_into@2939eb789891a66d
-core/file.rs::file::VarlitFile::fn:read_matrix_aux@2dda485fec0b038e
 core/file.rs::file::VarlitFile::fn:read_matrix_cell@77cb6ef2b0c7b588
 core/file.rs::file::VarlitFile::fn:read_payload_into@7a0b0691da32cb9d
 core/file.rs::file::VarlitFile::fn:rebuild_matrix_commit_from_crc@97d46c89a7425b3c
@@ -749,7 +747,6 @@ core/file.rs::file::VarlitReader::fn:keyed_blocks_into@7ff7be68616c8815
 core/file.rs::file::VarlitReader::fn:materialized_keyed_blocks@e089d53c0fcf948f
 core/file.rs::file::VarlitReader::fn:materialized_keyed_blocks_into@9f4921b1361bdefb
 core/file.rs::file::VarlitReader::fn:matrix_aux_len@03def9b5869a41c7
-core/file.rs::file::VarlitReader::fn:matrix_cell_payload@e7e2c7efa7a03c8d
 core/file.rs::file::VarlitReader::fn:matrix_cell_status@6f3305a58db69ad7
 core/file.rs::file::VarlitReader::fn:matrix_generation@d5c6875ce67788e3
 core/file.rs::file::VarlitReader::fn:matrix_recovery_report@9330487391ee021f
@@ -766,7 +763,6 @@ core/file.rs::file::VarlitReader::fn:open_without_directory@7403467948841740
 core/file.rs::file::VarlitReader::fn:path@801cfe8b4d693aeb
 core/file.rs::file::VarlitReader::fn:read_header_block@cc962ec3f3de68bc
 core/file.rs::file::VarlitReader::fn:read_logical_payload_into@2939eb789891a66d
-core/file.rs::file::VarlitReader::fn:read_matrix_aux@2dda485fec0b038e
 core/file.rs::file::VarlitReader::fn:read_matrix_cell@77cb6ef2b0c7b588
 core/file.rs::file::VarlitReader::fn:read_matrix_column_bytes_into@640dc141e9108362
 core/file.rs::file::VarlitReader::fn:read_matrix_column_into@12ae878550dd9a0d
@@ -817,7 +813,6 @@ core/file.rs::file::VarlitWriter::fn:key_tail_offsets@86f8d8244f10ee7f
 core/file.rs::file::VarlitWriter::fn:key_tail_offsets_into@f95fcd4c45b655cb
 core/file.rs::file::VarlitWriter::fn:mark_record_dead@f26b6ac518bff4a5
 core/file.rs::file::VarlitWriter::fn:matrix_aux_len@03def9b5869a41c7
-core/file.rs::file::VarlitWriter::fn:matrix_cell_payload@e7e2c7efa7a03c8d
 core/file.rs::file::VarlitWriter::fn:matrix_cell_status@6f3305a58db69ad7
 core/file.rs::file::VarlitWriter::fn:matrix_generation@d5c6875ce67788e3
 core/file.rs::file::VarlitWriter::fn:matrix_recovery_report@9330487391ee021f
@@ -842,7 +837,6 @@ core/file.rs::file::VarlitWriter::fn:push_op@88fa5864714cbaec
 core/file.rs::file::VarlitWriter::fn:push_with_prev_key_info@83ebf6d6f8fa6338
 core/file.rs::file::VarlitWriter::fn:read_header_block@cc962ec3f3de68bc
 core/file.rs::file::VarlitWriter::fn:read_logical_payload_into@2939eb789891a66d
-core/file.rs::file::VarlitWriter::fn:read_matrix_aux@2dda485fec0b038e
 core/file.rs::file::VarlitWriter::fn:read_matrix_cell@77cb6ef2b0c7b588
 core/file.rs::file::VarlitWriter::fn:read_matrix_column_bytes_into@640dc141e9108362
 core/file.rs::file::VarlitWriter::fn:read_matrix_column_into@12ae878550dd9a0d
@@ -1475,10 +1469,6 @@ core/layout.rs::layout::LayoutReader::fn:open_trusted_unbounded@0d5380126fa1564f
 core/layout.rs::layout::LayoutReader::fn:open_with_limits@b4707cc00c353dda
 core/layout.rs::layout::LayoutReader::fn:open_with_resource_limits@2ba3ab62c14df8f3
 core/layout.rs::layout::LayoutReader::fn:path@801cfe8b4d693aeb
-core/layout.rs::layout::LayoutReader::fn:read_metadata@0f0265dae7a12e23
-core/layout.rs::layout::LayoutReader::fn:read_metadata_range@deacc6a71e9f31a7
-core/layout.rs::layout::LayoutReader::fn:read_raw@f2b2fc986db28694
-core/layout.rs::layout::LayoutReader::fn:read_raw_range@26e1625960c297f2
 core/layout.rs::layout::LayoutReader::fn:segment@9e35d0950ea70fcf
 core/layout.rs::layout::LayoutReader::fn:segment_count@b8f5aafcc8a41ae8
 core/layout.rs::layout::LayoutReader::fn:segments@826929e63dd734e6

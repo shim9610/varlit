@@ -55,6 +55,20 @@ pub(super) fn typed_api_tokens(
     let keyed_storage_reader_methods = stored_keyed
         .iter()
         .flat_map(|block| keyed_storage_methods(block, false));
+    // Statistics of the record heap, on the handles of formats that have one.
+    let keyed_storage_stats_method = if keyed_storage {
+        quote! {
+            /// What the keyed storage holds, as this handle sees it; see
+            /// `VarlitFile::keyed_storage_stats`.
+            pub fn keyed_storage_stats(
+                &self,
+            ) -> ::varlit::__core::Result<::varlit::__core::KeyedStorageStats> {
+                self.inner.keyed_storage_stats()
+            }
+        }
+    } else {
+        quote!()
+    };
     // the writer owns no keyed tail state of its own. Every keyed
     // mutation routes through the byte-keyed resident cache inside
     // `VarlitFile`, so the only step after an authoritative append is an
@@ -150,8 +164,28 @@ pub(super) fn typed_api_tokens(
         }
 
         impl #reader_name {
-            pub fn from_inner(inner: ::varlit::__core::VarlitReader) -> Self {
-                Self { inner }
+            /// Wraps an open `VarlitReader`. Refuses a handle opened with
+            /// another format's spec: another magic (`Error::InvalidMagic`)
+            /// or another computed schema hash
+            /// (`Error::SchemaHashMismatch`), whose records this reader would
+            /// decode as the wrong blocks. Read limits may differ.
+            pub fn from_inner(
+                inner: ::varlit::__core::VarlitReader,
+            ) -> ::varlit::__core::Result<Self> {
+                let expected = #format_name::spec();
+                let actual = inner.spec();
+                if actual.magic() != expected.magic() {
+                    return ::core::result::Result::Err(::varlit::__core::Error::InvalidMagic);
+                }
+                let expected_hash = expected.computed_schema_hash();
+                let actual_hash = actual.computed_schema_hash();
+                if actual_hash != expected_hash {
+                    return ::core::result::Result::Err(::varlit::__core::Error::SchemaHashMismatch {
+                        expected: expected_hash,
+                        actual: actual_hash,
+                    });
+                }
+                ::core::result::Result::Ok(Self { inner })
             }
 
             pub fn follow(&mut self) -> ::varlit::__core::Result<u64> { self.inner.follow() }
@@ -159,6 +193,12 @@ pub(super) fn typed_api_tokens(
 
             pub fn into_inner(self) -> ::varlit::__core::VarlitReader {
                 self.inner
+            }
+
+            /// The `VarlitReader` this wrapper holds, borrowed rather than
+            /// consumed.
+            pub fn inner(&self) -> &::varlit::__core::VarlitReader {
+                &self.inner
             }
 
             pub fn spec(&self) -> ::varlit::__core::FormatSpec {
@@ -171,6 +211,7 @@ pub(super) fn typed_api_tokens(
 
             #(#reader_inherent_methods)*
             #(#keyed_storage_reader_methods)*
+            #keyed_storage_stats_method
             #matrix_reader_inherent_methods
             #matrix_reader_aux_inherent_methods
         }
@@ -192,6 +233,19 @@ pub(super) fn typed_api_tokens(
             pub fn from_inner(
                 #writer_inner_binding: ::varlit::__core::VarlitWriter,
             ) -> ::varlit::__core::Result<Self> {
+                let expected = #format_name::spec();
+                let actual = inner.spec();
+                if actual.magic() != expected.magic() {
+                    return ::core::result::Result::Err(::varlit::__core::Error::InvalidMagic);
+                }
+                let expected_hash = expected.computed_schema_hash();
+                let actual_hash = actual.computed_schema_hash();
+                if actual_hash != expected_hash {
+                    return ::core::result::Result::Err(::varlit::__core::Error::SchemaHashMismatch {
+                        expected: expected_hash,
+                        actual: actual_hash,
+                    });
+                }
                 #(#writer_tail_primes)*
                 ::core::result::Result::Ok(Self { inner })
             }
@@ -300,6 +354,7 @@ pub(super) fn typed_api_tokens(
 
             #(#writer_inherent_methods)*
             #(#keyed_storage_writer_methods)*
+            #keyed_storage_stats_method
             #matrix_writer_inherent_methods
             #matrix_writer_aux_inherent_methods
         }
@@ -342,7 +397,7 @@ pub(super) fn matrix_reader_aux_methods(
     let methods = aux.iter().map(|aux| {
         let name = aux.name.to_string();
         let len_method = format_ident!("{}_aux_len", aux.name);
-        let read_method = format_ident!("read_{}_aux", aux.name);
+        let read_method = format_ident!("read_{}_aux_into", aux.name);
         match target {
             MatrixMethodTarget::Inherent => quote! {
                 pub fn #len_method(&self) -> ::varlit::__core::Result<u64> {
@@ -353,8 +408,9 @@ pub(super) fn matrix_reader_aux_methods(
                     &self,
                     offset: u64,
                     len: u64,
-                ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                    self.inner.read_matrix_aux(#name, offset, len)
+                    out: &mut ::std::vec::Vec<u8>,
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.read_matrix_aux_into(#name, offset, len, out)
                 }
             },
             MatrixMethodTarget::Trait => quote! {
@@ -364,7 +420,8 @@ pub(super) fn matrix_reader_aux_methods(
                     &self,
                     offset: u64,
                     len: u64,
-                ) -> ::varlit::__core::Result<::std::vec::Vec<u8>>;
+                    out: &mut ::std::vec::Vec<u8>,
+                ) -> ::varlit::__core::Result<()>;
             },
             MatrixMethodTarget::TraitImpl => quote! {
                 fn #len_method(&self) -> ::varlit::__core::Result<u64> {
@@ -375,8 +432,9 @@ pub(super) fn matrix_reader_aux_methods(
                     &self,
                     offset: u64,
                     len: u64,
-                ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                    self.inner.read_matrix_aux(#name, offset, len)
+                    out: &mut ::std::vec::Vec<u8>,
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.read_matrix_aux_into(#name, offset, len, out)
                 }
             },
         }
@@ -393,7 +451,7 @@ pub(super) fn matrix_writer_aux_methods(
     let methods = aux.iter().map(|aux| {
         let name = aux.name.to_string();
         let len_method = format_ident!("{}_aux_len", aux.name);
-        let read_method = format_ident!("read_{}_aux", aux.name);
+        let read_method = format_ident!("read_{}_aux_into", aux.name);
         let write_method = format_ident!("write_{}_aux", aux.name);
         match target {
             MatrixMethodTarget::Inherent => quote! {
@@ -405,8 +463,9 @@ pub(super) fn matrix_writer_aux_methods(
                     &self,
                     offset: u64,
                     len: u64,
-                ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                    self.inner.read_matrix_aux(#name, offset, len)
+                    out: &mut ::std::vec::Vec<u8>,
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.read_matrix_aux_into(#name, offset, len, out)
                 }
 
                 pub fn #write_method(
@@ -424,7 +483,8 @@ pub(super) fn matrix_writer_aux_methods(
                     &self,
                     offset: u64,
                     len: u64,
-                ) -> ::varlit::__core::Result<::std::vec::Vec<u8>>;
+                    out: &mut ::std::vec::Vec<u8>,
+                ) -> ::varlit::__core::Result<()>;
 
                 fn #write_method(
                     &mut self,
@@ -441,8 +501,9 @@ pub(super) fn matrix_writer_aux_methods(
                     &self,
                     offset: u64,
                     len: u64,
-                ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                    self.inner.read_matrix_aux(#name, offset, len)
+                    out: &mut ::std::vec::Vec<u8>,
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.read_matrix_aux_into(#name, offset, len, out)
                 }
 
                 fn #write_method(

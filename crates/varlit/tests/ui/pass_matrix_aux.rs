@@ -42,7 +42,8 @@ varlit_format! {
 
 fn assert_reader_api<R: MatrixAuxFormatRead>(reader: &mut R) -> varlit::Result<()> {
     let _ = reader.thumbnail_aux_len()?;
-    let _ = reader.read_thumbnail_aux(0, 4)?;
+    let mut aux = Vec::new();
+    reader.read_thumbnail_aux_into(0, 4, &mut aux)?;
     let mut cell = AuxCell::empty();
     let _ = reader.aux_cell(AuxCellKey { scan: 0, ch: 0 }, &mut cell);
     Ok(())
@@ -51,7 +52,8 @@ fn assert_reader_api<R: MatrixAuxFormatRead>(reader: &mut R) -> varlit::Result<(
 fn assert_writer_api<W: MatrixAuxFormatWrite>(writer: &mut W) -> varlit::Result<()> {
     let key = AuxCellKey { scan: 0, ch: 0 };
     let _ = writer.thumbnail_aux_len()?;
-    let _ = writer.read_thumbnail_aux(0, 4)?;
+    let mut aux = Vec::new();
+    writer.read_thumbnail_aux_into(0, 4, &mut aux)?;
     writer.write_thumbnail_aux(0, &[1, 2, 3, 4])?;
     writer.write_aux_cell(key, &AuxCell { value: 7 })?;
     writer.commit_aux_cell(key)?;

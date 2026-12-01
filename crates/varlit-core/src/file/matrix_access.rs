@@ -101,7 +101,10 @@ impl VarlitFile {
         To: VarlitMatrixBlock,
     {
         ensure_matrix_byte_copy_compatible::<From, To>()?;
-        let payload = source.matrix_cell_payload::<From>(key)?;
+        // Staged in the source handle's scratch, not a buffer made for
+        // this call.
+        let mut payload = ScratchLoan::new(&source.record_cache);
+        source.matrix_cell_payload_into::<From>(key, &mut payload)?;
         self.write_matrix_cell_payload::<To>(key, &payload)?;
         self.commit_matrix_cell::<To>(key)
     }
@@ -198,7 +201,12 @@ impl VarlitFile {
 
     /// The committed payload of `key` (exactly `T::SLOT_STRIDE` bytes),
     /// charged against `MaterializedBytes`.
-    fn matrix_payload_into<T: VarlitMatrixBlock>(
+    /// Reads one committed cell's encoded payload, `T::SLOT_STRIDE` bytes,
+    /// into `out`, which ends exactly that long whatever it held before. A
+    /// buffer that already has the capacity is reused; otherwise it grows
+    /// through a fallible reservation ([`Error::AllocationFailed`]). The
+    /// cell is checked against the `MaterializedBytes` read limit first.
+    pub fn matrix_cell_payload_into<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
         out: &mut Vec<u8>,
@@ -232,7 +240,7 @@ impl VarlitFile {
         // for this call.
         let mut payload = lend_scratch(&self.record_cache);
         let decoded = (|| {
-            self.matrix_payload_into::<T>(key, &mut payload)?;
+            self.matrix_cell_payload_into::<T>(key, &mut payload)?;
             let materialized_limit = self
                 .spec
                 .read_limits
@@ -254,32 +262,45 @@ impl VarlitFile {
         decoded
     }
 
-    pub fn matrix_cell_payload<T: VarlitMatrixBlock>(&self, key: MatrixKey) -> Result<Vec<u8>> {
-        let mut payload = Vec::new();
-        self.matrix_payload_into::<T>(key, &mut payload)?;
-        Ok(payload)
-    }
-
     pub fn matrix_aux_len(&self, name: &str) -> Result<u64> {
         self.tiles_read()?.0.aux_len(name)
     }
 
-    pub fn read_matrix_aux(&self, name: &str, offset: u64, len: u64) -> Result<Vec<u8>> {
+    /// Reads `len` bytes of the aux region `name` from `offset` into `out`,
+    /// which is cleared first and ends exactly `len` bytes long. `len` is
+    /// checked against the `MaterializedBytes` read limit and the region is
+    /// range-checked before `out` grows; growth goes through a fallible
+    /// reservation ([`Error::AllocationFailed`]), and a buffer that already
+    /// has the capacity is reused.
+    pub fn read_matrix_aux_into(
+        &self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
         self.spec
             .read_limits
             .check(ReadLimitKey::MaterializedBytes, len)?;
         let (tiles, source) = self.tiles_read()?;
         // Range-checked before anything is allocated for it.
         tiles.aux_len(name)?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(crate::width::index(len)?)
+        let wanted = crate::width::index(len)?;
+        out.clear();
+        out.try_reserve_exact(wanted)
             .map_err(|_| Error::AllocationFailed {
                 resource: "matrix aux read",
                 requested: len,
             })?;
-        out.resize(crate::width::index(len)?, 0);
-        tiles.read_aux(&source, name, offset, &mut out)?;
-        Ok(out)
+        out.resize(wanted, 0);
+        tiles.read_aux(&source, name, offset, out)
+    }
+
+    /// The handle's scratch buffer, lent for a scope and returned when the
+    /// loan drops: for in-crate callers that need bytes staged without a
+    /// buffer of their own.
+    pub(crate) fn lend_record_scratch(&self) -> ScratchLoan<'_> {
+        ScratchLoan::new(&self.record_cache)
     }
 
     pub fn write_matrix_aux(&mut self, name: &str, offset: u64, payload: &[u8]) -> Result<()> {

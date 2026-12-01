@@ -162,12 +162,20 @@ Generated typed methods depend on block names:
 | `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
 | `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
 | `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
-| `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux(offset, len) -> Vec<u8>`, `thumbnail_aux_len()` |
+| `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux_into(offset, len, &mut out)`, `thumbnail_aux_len()` |
 
 A stream reader names its walk `<plural>_cursor()`. The plural accessors
 carry the shape they return in their name: `_page` fills a page you own,
 `_by_key` returns the newest record per key, `_cursor` walks one record at a
 time.
+
+The generated `AppReader` and `AppWriter` wrap a `VarlitReader` and a
+`VarlitWriter`. `inner()` borrows the wrapped handle and `into_inner()` returns
+it (the writer also has `inner_mut()`). `AppReader::from_inner(reader)` and
+`AppWriter::from_inner(writer)` wrap a handle opened elsewhere and return
+`Result`: a handle whose spec has another magic (`Error::InvalidMagic`) or
+another computed schema hash (`Error::SchemaHashMismatch`) than
+`AppFormat::spec()` is refused; read limits may differ.
 
 The verbs that take a record away differ on purpose, because the storage
 does:
@@ -188,7 +196,7 @@ does:
 | API | Use |
 | --- | --- |
 | `FormatSpec::new(...)` | manual/derive-first spec construction |
-| `FormatSpec::builder()` | builder-style construction |
+| `FormatSpec::builder()` | builder-style construction; every `with_*` setting has a builder method of the setting's name (`keyed_storage`, `ring_bytes`, `ring_growth_percent`, `anchors`, `device_flush`, `read_limits`, ...) |
 | `with_extension(ext)` | recommended file extension metadata |
 | `with_commit_policy(policy)` | append-log commit policy |
 | `with_compression_policy(policy)` | global variable-block compression |
@@ -544,6 +552,7 @@ metadata entries and internal scratch may allocate separately. These `Vec` and
 | --- | --- |
 | `index_entries(&mut [RecordIndexEntry]) -> Page`, `index_entries_from(cursor, ..)` (paged, like [`blocks`](#reading-a-block-type-page-by-page)) | `index_entries_into(&mut Vec<RecordIndexEntry>)` |
 | `all_metadata()` | `all_metadata_into(&mut Vec<(String, Vec<u8>)>)` |
+| `metadata(key)` | `metadata_into(key, &mut Vec<u8>) -> bool` |
 | `with_directory(&dir)?.blocks::<T>()` | `block_entries_into::<T>(&mut Vec<RecordIndexEntry>)` |
 | — | `decode_blocks_into::<T>(&mut Vec<T>)` — decodes **every** matching record into a growable output, decoding into the elements it already holds; not a bounded-memory iterator |
 | `blocks_migrated::<F, T, M>()` | `blocks_migrated_into::<F, T, M>(&mut Vec<T>)` |
@@ -908,7 +917,7 @@ Common `VarlitReader` APIs:
 | `blocks::<T>(&mut payload, &mut out) -> Page`, `blocks_from` | one page of typed records by block type ([paged reads](#reading-a-block-type-page-by-page)); `with_directory(&dir)?.blocks::<T>()` for a `BlockVec` |
 | `keyed_blocks::<T>()` | latest put by key after tombstones are applied |
 | `materialized_keyed_blocks::<T>()` | applies puts, ops, tombstones |
-| `metadata(key)` | latest metadata value |
+| `metadata(key)`, `metadata_into(key, &mut out)` | latest metadata value; `metadata_into` copies it into `out` and returns `false` when there is none |
 | `schema_manifest()` | latest embedded manifest if present |
 | `scan()` | physical record event iterator |
 
@@ -1265,9 +1274,10 @@ page; freed pages are reused once no reader can still show them. Beyond the
   An equal-size `replace_fixed` of an ordinary block works. A format cannot
   declare both keyed storage and `keyed_offset_chain`, or keyed storage and
   matrix blocks.
-- **Stats.** `VarlitFile::keyed_storage_stats()` returns `KeyedStorageStats`:
-  the generation shown, keys, live bytes, heap bytes, free region bytes,
-  leaf pages and index pages.
+- **Stats.** `keyed_storage_stats()` on `VarlitFile`, `VarlitReader`,
+  `VarlitWriter` and the generated reader and writer of a keyed-storage format
+  returns `KeyedStorageStats`: the generation shown, keys, live bytes, heap
+  bytes, free region bytes, leaf pages and index pages.
 
 ## Collections
 
@@ -1354,8 +1364,8 @@ implementations must state `IS_KEYED` explicitly (no chain-unsafe default).
 Matrix API exists on `VarlitFile`, `VarlitReader`, `VarlitWriter`, and generated
 typed wrappers.
 
-**Matrix reads take `&self`.** `read_matrix_cell`, `matrix_cell_payload`,
-`read_matrix_aux`, `matrix_aux_len` and `matrix_cell_status` borrow their handle
+**Matrix reads take `&self`.** `read_matrix_cell`, `matrix_cell_payload_into`,
+`read_matrix_aux_into`, `matrix_aux_len` and `matrix_cell_status` borrow their handle
 by shared reference. Writes and `follow()` still require `&mut self`.
 `copy_matrix_cell_bytes_from` also borrows its source handle by shared reference.
 A shared borrow does not make the handle safe to share between threads.
@@ -1397,9 +1407,9 @@ do not grow the file, so there is nothing to reclaim. See [durability](durabilit
 | `matrix_cell_status::<T>(key)` | committed/not committed status |
 | `clear_matrix_cell::<T>(key)` | clear one cell commit bit |
 | `clear_matrix_category(category)` | clear a whole commit category |
-| `matrix_cell_payload::<T>(key)` | checked raw payload bytes for a committed cell |
+| `matrix_cell_payload_into::<T>(key, &mut out)` | checked raw payload bytes of a committed cell into `out` (cleared; ends `SLOT_STRIDE` bytes) |
 | `write_matrix_aux(name, offset, bytes)` | write aux bytes (reserved in the matrix metadata, not commit-controlled, published through the ring) |
-| `read_matrix_aux(name, offset, len)` | read aux bytes |
+| `read_matrix_aux_into(name, offset, len, &mut out)` | read aux bytes into `out` (cleared; ends `len` bytes) |
 | `read_matrix_region_into::<T>(region, out)` / `read_matrix_region_from::<T>(cursor, out)` | read a rectangle row-major into `out`; returns how many cells were filled and a cursor to continue from |
 | `read_matrix_cells_into::<T>(keys, out)` | read the cells `keys` names, in any order and with repeats, into `out` in key order |
 | `matrix_resume_signal(category)` | `Clean` when none or all cells of the category are committed, `Partial` otherwise |
@@ -1589,10 +1599,10 @@ metadata and raw regions.
 | `FormatLayoutWriter::write_data_segment_streamed(...)` | generated segment writer that streams metadata/raw bytes into the file |
 | `FormatLayoutReader::data_segments()` | generated typed segment info collection |
 | `FormatLayoutReader::file_header()` | generated typed file-header info when a `file_header` is declared |
-| `FormatLayoutReader::read_data_segment_metadata(index)` | generated metadata reader for the declared segment |
-| `FormatLayoutReader::read_data_segment_metadata_range(index, offset, len)` | generated bounded metadata subrange reader |
-| `FormatLayoutReader::read_data_segment_raw(index)` | generated raw-region reader for the declared segment |
-| `FormatLayoutReader::read_data_segment_raw_range(index, offset, len)` | generated bounded raw-region subrange reader |
+| `FormatLayoutReader::read_data_segment_metadata_into(index, &mut out)` | generated metadata reader for the declared segment |
+| `FormatLayoutReader::read_data_segment_metadata_range_into(index, offset, len, &mut out)` | generated bounded metadata subrange reader |
+| `FormatLayoutReader::read_data_segment_raw_into(index, &mut out)` | generated raw-region reader for the declared segment |
+| `FormatLayoutReader::read_data_segment_raw_range_into(index, offset, len, &mut out)` | generated bounded raw-region subrange reader |
 | `LayoutWriter::write_segment(SegmentWrite)` | write lead-in, metadata, raw bytes, footer, then backpatch offsets |
 | `LayoutWriter::write_segment_streamed(SegmentWriteStream)` | stream metadata and raw bytes while still counting/backpatching offsets |
 | `SegmentWrite::fields` | caller values for lead-in fields |
@@ -1608,10 +1618,10 @@ metadata and raw regions.
 | `LayoutReader::segments_into(&mut Vec<..>)` | the same into a buffer you own |
 | `LayoutSegmentInfo::field(name)` | read validated lead-in values such as ToC mask or version |
 | `LayoutSegmentInfo::footer_field(name)` | read validated footer values |
-| `LayoutReader::read_metadata(index)` | read opaque metadata bytes for a segment |
-| `LayoutReader::read_metadata_range(index, offset, len)` | read a checked metadata byte range without loading the whole region |
-| `LayoutReader::read_raw(index)` | read contiguous raw-region bytes for a segment |
-| `LayoutReader::read_raw_range(index, offset, len)` | read a checked raw byte range without loading the whole region |
+| `LayoutReader::read_metadata_into(index, &mut out)` | read opaque metadata bytes for a segment into `out` (cleared, then exactly the bytes) |
+| `LayoutReader::read_metadata_range_into(index, offset, len, &mut out)` | read a checked metadata byte range without loading the whole region |
+| `LayoutReader::read_raw_into(index, &mut out)` | read contiguous raw-region bytes for a segment |
+| `LayoutReader::read_raw_range_into(index, offset, len, &mut out)` | read a checked raw byte range without loading the whole region |
 | `LayoutScanReport` | tolerant scan result with complete segments and optional `LayoutTailInfo` |
 | `Format::open_layout_reader_with_limits(path, limits)` | open the typed physical reader with runtime tightening |
 | `Format::open_layout_reader_trusted_unbounded(path)` | explicit trusted physical-reader boundary |
@@ -1694,12 +1704,13 @@ let header = reader.file_header();
 assert_eq!(header.header_version()?, 1);
 let first = reader.data_segment(0)?.unwrap();
 assert_eq!(first.toc_mask()?, 0x1108);
-let raw_slice = reader.read_data_segment_raw_range(0, 8, 8)?;
+let mut raw_slice = Vec::new();
+reader.read_data_segment_raw_range_into(0, 8, 8, &mut raw_slice)?;
 ```
 
 The generated wrapper still exposes the low-level `write_segment`,
-`write_segment_streamed`, `read_metadata`, `read_metadata_range`, `read_raw`,
-`read_raw_range`, and `segments` methods for adapters that need to bridge
+`write_segment_streamed`, `read_metadata_into`, `read_metadata_range_into`,
+`read_raw_into`, `read_raw_range_into`, and `segments` methods for adapters that need to bridge
 dynamic metadata. Multiple segment descriptors are dispatched by their leading
 literal lead-in prefix. A byte tag such as `bytes tag = b"DATA"` is the common
 discriminator; immediately following literal numeric fields extend the dispatch
