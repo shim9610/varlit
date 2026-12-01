@@ -3528,7 +3528,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_d, path) = aux_grid_fixture()?; let mut writer = AuxGrid::open_writer(&path)?; writer.write_notes_aux(7, &[0])?; let mut out = vec![0xee; 32]; writer.read_notes_aux_into(6, 2, &mut out)?; assert_eq!(out, [7, 0]); Ok(()) },
         invalid { let (_d, path) = aux_grid_fixture()?; let writer = AuxGrid::open_writer(&path)?; let mut out = Vec::new(); assert!(matches!(writer.read_notes_aux_into(8, 1, &mut out), Err(varlit::Error::MatrixAuxOutOfBounds { .. }))); Ok(()) }
     ),
-    contract!("core/format.rs::format::FormatSpecBuilder::fn:block_identities@626820f6078494c4",
+    contract!("core/format.rs::format::FormatSpecBuilder::fn:block_identities@b4a0329ee9d21848",
         valid { let spec = ProbeFormat::spec(); let rebuilt = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).endian(spec.endian()).integrity_policy(spec.integrity_policy()).blocks(spec.blocks()).block_identities(spec.block_identities()).build()?; assert_eq!(rebuilt.block_identities(), spec.block_identities()); assert_eq!(rebuilt.block_identity(1), Some(<Probe as varlit::VarlitBlock>::IDENTITY)); Ok(()) },
         invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; let spec = ProbeFormat::spec(); let built = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).blocks(spec.blocks()).block_identities(STRAY).build(); assert!(built.is_err()); Ok(()) }
     ),
