@@ -146,12 +146,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
     // `BlockDescriptor` alone does not carry these.
     let block_identities = blocks.iter().map(|block| {
         quote! {
-            (
-                <#block as ::varlit::__core::VarlitBlock>::ID,
-                <#block as ::varlit::__core::VarlitBlock>::ENDIAN,
-                <#block as ::varlit::__core::VarlitBlock>::IS_KEYED,
-                <#block as ::varlit::__core::VarlitBlock>::SCHEMA_FINGERPRINT,
-            )
+            <#block as ::varlit::__core::VarlitBlock>::IDENTITY
         }
     });
     let record_validators = blocks
@@ -476,12 +471,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
                 const BLOCKS: &[::varlit::__core::BlockDescriptor] = &[
                     #(#descriptors,)*
                 ];
-                const BLOCK_IDENTITIES: &[(
-                    u32,
-                    ::core::option::Option<::varlit::__core::Endian>,
-                    bool,
-                    u64,
-                )] = &[
+                const BLOCK_IDENTITIES: &[::varlit::__core::BlockIdentity] = &[
                     #(#block_identities,)*
                 ];
                 ::varlit::__core::FormatSpec::new(
@@ -695,66 +685,6 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
 
             pub fn open_readonly<P: AsRef<::std::path::Path>>(path: P) -> ::varlit::__core::Result<::varlit::__core::VarlitFile> {
                 Self::spec().open_readonly(path)
-            }
-
-            /// Reads an entry's stored payload through the pathname, with
-            /// this format compiled in. Path-based and non-snapshot: prefer
-            /// an opened reader.
-            pub fn read_payload<P: AsRef<::std::path::Path>>(
-                entry: &::varlit::__core::RecordIndexEntry,
-                path: P,
-            ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                entry.__read_payload(Self::spec(), path.as_ref())
-            }
-
-            /// [`Self::read_payload`] under an allocation ceiling.
-            pub fn read_payload_limited<P: AsRef<::std::path::Path>>(
-                entry: &::varlit::__core::RecordIndexEntry,
-                path: P,
-                limit: u64,
-            ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                entry.__read_payload_limited(Self::spec(), path.as_ref(), limit)
-            }
-
-            /// Reads and decodes an entry's logical payload through the
-            /// pathname, with this format compiled in. Path-based and
-            /// non-snapshot: prefer an opened reader.
-            pub fn read_logical_payload<P: AsRef<::std::path::Path>>(
-                entry: &::varlit::__core::RecordIndexEntry,
-                path: P,
-            ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                entry.__read_logical_payload_limited(Self::spec(), path.as_ref(), u64::MAX, u64::MAX)
-            }
-
-            /// [`Self::read_logical_payload`] under separate stored and
-            /// logical allocation ceilings.
-            pub fn read_logical_payload_limited<P: AsRef<::std::path::Path>>(
-                entry: &::varlit::__core::RecordIndexEntry,
-                path: P,
-                physical_limit: u64,
-                logical_limit: u64,
-            ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                entry.__read_logical_payload_limited(
-                    Self::spec(),
-                    path.as_ref(),
-                    physical_limit,
-                    logical_limit,
-                )
-            }
-
-            /// [`Self::read_logical_payload`] with runtime resource limits
-            /// overlaid on this format's compiled ones.
-            pub fn read_logical_payload_with_resource_limits<P: AsRef<::std::path::Path>>(
-                entry: &::varlit::__core::RecordIndexEntry,
-                path: P,
-                limits: ::varlit::__core::ResourceLimits,
-            ) -> ::varlit::__core::Result<::std::vec::Vec<u8>> {
-                entry.__read_logical_payload_limited(
-                    Self::spec().with_resource_limits(limits),
-                    path.as_ref(),
-                    u64::MAX,
-                    u64::MAX,
-                )
             }
 
             pub fn open_readonly_with_limits<P: AsRef<::std::path::Path>>(

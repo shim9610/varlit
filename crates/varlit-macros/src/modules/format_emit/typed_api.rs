@@ -156,7 +156,6 @@ pub(super) fn typed_api_tokens(
 
             pub fn follow(&mut self) -> ::varlit::__core::Result<u64> { self.inner.follow() }
             pub fn matrix_generation(&self) -> Option<u64> { self.inner.matrix_generation() }
-            pub fn matrix_generation_path(&self) -> Option<&::std::path::Path> {self.inner.matrix_generation_path()}
 
             pub fn into_inner(self) -> ::varlit::__core::VarlitReader {
                 self.inner
@@ -198,7 +197,6 @@ pub(super) fn typed_api_tokens(
             }
 
             pub fn matrix_generation(&self) -> Option<u64> {self.inner.matrix_generation()}
-            pub fn matrix_generation_path(&self) -> Option<&::std::path::Path> {self.inner.matrix_generation_path()}
 
             pub fn into_inner(self) -> ::varlit::__core::VarlitWriter {
                 self.inner

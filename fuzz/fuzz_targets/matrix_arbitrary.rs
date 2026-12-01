@@ -57,13 +57,13 @@ fuzz_target!(|data: &[u8]| {
         }
         return;
     }
+    // The 4-byte prefix is the matrix length; bytes after it are ignored
+    // (they once held a matrix sidecar), so existing corpus entries still
+    // decode the same way.
     let split_seed = u32::from_le_bytes(data[..4].try_into().expect("fixed prefix")) as usize;
     let payload = &data[4..];
     let split = split_seed.min(payload.len());
     let Some(matrix_path) = write_fuzz_file("matrix", &payload[..split]) else {
-        return;
-    };
-    let Some(sidecar_path) = write_fuzz_file("matrix-sidecar", &payload[split..]) else {
         return;
     };
 
@@ -74,6 +74,5 @@ fuzz_target!(|data: &[u8]| {
         let _ = reader.read_scratch_aux(0, 16);
         let reader = reader.into_inner();
         let _ = reader.verify_matrix_metadata();
-        let _ = reader.read_matrix_sidecar("fuzz", &sidecar_path);
     }
 });

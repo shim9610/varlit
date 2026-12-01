@@ -17,6 +17,7 @@ use crate::{
 const LAYOUT_WRITER_POISON_CONTEXT: &str = "layout";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutValue {
     Bytes(Vec<u8>),
     U8(u8),
@@ -188,6 +189,7 @@ impl<'a, M, R> SegmentWriteStream<'a, M, R> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutSegmentInfo {
     pub name: &'static str,
     pub fields: Vec<LayoutFieldValue>,
@@ -229,10 +231,23 @@ impl LayoutScanReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayoutTailInfo {
     pub offset: u64,
     pub file_len: u64,
     pub kind: LayoutTailKind,
+}
+
+impl LayoutTailInfo {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(offset: u64, file_len: u64, kind: LayoutTailKind) -> Self {
+        Self {
+            offset,
+            file_len,
+            kind,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +263,26 @@ pub enum LayoutTailKind {
 }
 
 impl LayoutSegmentInfo {
+    /// A segment named `name` with no fields and every offset and length zero.
+    /// The type is `#[non_exhaustive]`, so code outside the crate starts from
+    /// this and sets the public fields.
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            fields: Vec::new(),
+            footer_fields: Vec::new(),
+            segment_start: 0,
+            lead_in_len: 0,
+            metadata_offset: 0,
+            metadata_len: 0,
+            raw_offset: 0,
+            raw_len: 0,
+            footer_offset: 0,
+            footer_len: 0,
+            segment_end: 0,
+        }
+    }
+
     pub fn field(&self, name: &str) -> Option<&LayoutValue> {
         self.fields
             .iter()

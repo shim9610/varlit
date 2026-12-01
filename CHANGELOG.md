@@ -25,6 +25,59 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Breaking: dead and legacy public API is removed. The matrix sidecar API
+  (`write_matrix_sidecar`, `read_matrix_sidecar`,
+  `read_matrix_sidecar_with_generation`, `matrix_sidecar_resume_signal`,
+  `matrix_verified_sidecar_resume_signal`,
+  `matrix_verified_sidecar_resume_signal_with_generation` on `VarlitFile`,
+  `VarlitReader` and `VarlitWriter`, and `MatrixSidecarManifest`) with the
+  errors `InvalidMatrixSidecar`, `MatrixSidecarMismatch` and
+  `MatrixSidecarChecksumMismatch`, the `MatrixResumeSignal` variants
+  `ResumeAvailable`, `RestartRecommended` and `DiscardRecommended`,
+  `MatrixRecoveryAction::DiscardSidecar` and `MatrixCorruptionKind::Sidecar`:
+  use `matrix_resume_signal(category)` and keep resume state in your own
+  records or matrix aux. `matrix_generation_path()` on the file, reader,
+  writer and generated handles: use `path()`, the matrix lives in the
+  primary file. The generated path-taking `read_payload`,
+  `read_payload_limited`, `read_logical_payload`,
+  `read_logical_payload_limited` and
+  `read_logical_payload_with_resource_limits`, and the hidden
+  `RecordIndexEntry::__read_payload*` helpers: read through an open handle's
+  `read_payload_into` / `read_logical_payload_into`, opened with
+  `open_readonly_with_limits` for stricter ceilings.
+  `AllocationFailureContext::PublishedIndex`, which nothing produced.
+  `ReadLimits::max_sidecar_len` and the DSL key `limits { sidecar: .. }` stay
+  so existing formats compile, but no longer limit anything.
+  `VarlitFile::prime_keyed_tails` is now `#[doc(hidden)]` like the writer's:
+  only generated writers call it. See the
+  [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
+- Breaking: the block identity tuple `(u32, Option<Endian>, bool, u64)` is
+  replaced by `BlockIdentity` (`BlockIdentity::new(id, endian, keyed,
+  fingerprint)`, read with `id()`, `endian()`, `is_keyed()` and
+  `fingerprint()`), in `VarlitBlock::IDENTITY`,
+  `FormatSpec::block_identities`, `with_block_identities`,
+  `block_identity()` and `FormatSpecBuilder::block_identities`. The computed
+  schema hash is unchanged (`block_identity_type_keeps_the_computed_schema_hash`
+  pins it).
+- Breaking: more public types are `#[non_exhaustive]`: the enums `Endian`,
+  `LayoutPreset`, `SegmentRepeat`, `LayoutPartKind`, `LayoutBytesSource`,
+  `LayoutFieldType`, `LayoutFieldSource`, `LayoutAnchor`, `LayoutValue`,
+  `TaggedValue` and `ChunkLayout` (a `match` needs a `_` arm), and the structs
+  `BlockEvent`, `ImmediateEvent`, `MatrixCommitEvent`, `Anchor`,
+  `LayoutSegmentInfo`, `LayoutTailInfo`, `AdapterTailStatus`, `Diagnostic`,
+  `FormatDiagnostics`, `SchemaBlockDescriptor`, `SchemaFieldDescriptor`,
+  `BatchAppendError`, `Page`, `MatrixPage`, `RecordPage`, `ReadValidation`,
+  `HeaderSlots`, `BlockCompressionDescriptor`, `BlockResidencyDescriptor`,
+  `GrowingMatrixDimension` and `MatrixRegion` (fields stay readable). New
+  constructors replace struct literals: `BlockResidencyDescriptor::new`,
+  `BlockCompressionDescriptor::new`, `ReadValidation::new`,
+  `LayoutTailInfo::new`, `LayoutSegmentInfo::new` and
+  `MatrixCommitEvent::new`.
+- Breaking: `FieldWalk`, `matrix_default_tile` and
+  `MATRIX_DEFAULT_TILE_BYTES` moved from the crate root to the hidden
+  `varlit::__private`; only generated code uses them. A matrix block's
+  default tile is still reported by `MatrixBlockDescriptor::effective_tile()`
+  and `VarlitMatrixBlock::TILE`.
 - Breaking: `FormatSpec::with_chunk_compression`, `FormatSpecBuilder::chunk_compression`
   and the `chunk_compression` field are removed. Every spec that set them was
   refused by validation: matrix tiles are rewritten in place and cannot be

@@ -3,17 +3,6 @@
 
 // Included by `file.rs`, whose module it shares.
 
-/// Identity of the native matrix file a sidecar is bound to.
-///
-/// Recomputed by every reader from its own open native file and matrix layout,
-/// then compared against the values recorded in the sidecar envelope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MatrixNativeIdentity {
-    fingerprint: [u8; 32],
-    layout_generation: u64,
-    creation_nonce: [u8; MATRIX_CREATION_NONCE_LEN],
-}
-
 // Sealed: the supertrait is crate-private, so only this crate implements it.
 #[allow(private_bounds)]
 pub trait MatrixNumeric: Copy + crate::sealed::Numeric {

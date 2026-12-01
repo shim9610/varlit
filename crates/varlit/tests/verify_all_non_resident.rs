@@ -64,10 +64,7 @@ varlit_format! {
 
 /// `format.rs` refuses a non-resident block without `block_offset_chain`, and
 /// `known-limitations.md` pairs it with a checksum; both are declared above.
-const LINES_NON_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor {
-    block_id: 70,
-    resident: false,
-}];
+const LINES_NON_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor::new(70, false)];
 
 /// The handle under test: `Line` is not mirrored in the resident index.
 fn lean_spec() -> FormatSpec {

@@ -432,25 +432,11 @@ const HEADER_TAILS_FLAG_OVERFLOW: u16 = 1;
 const HEADER_TAILS_KNOWN_FLAGS: u16 = HEADER_TAILS_FLAG_OVERFLOW;
 /// The block's own framing: `magic[4] | len: u32`.
 const HEADER_TAILS_BLOCK_FRAMING_LEN: usize = 4 + 4;
-const MATRIX_SIDECAR_MAGIC: &[u8; 4] = b"VSID";
-// v2 bound the sidecar to the native file's OS-object identity and matrix
-// layout generation (/05). v3 additionally binds it to the per-create
-// creation nonce stamped into the native matrix file, so recreating a matrix
-// on the same OS file object invalidates every earlier sidecar.
-// v1/v2 envelopes are refused as stale/regenerable.
-const MATRIX_SIDECAR_VERSION: u16 = 3;
-// Fixed header: 48-byte v1 prefix + 32-byte native fingerprint + 8-byte matrix
-// layout generation + 16-byte matrix creation nonce.
-const MATRIX_SIDECAR_FIXED_LEN: usize = 104;
-const MATRIX_SIDECAR_FINGERPRINT_OFFSET: usize = 48;
-const MATRIX_SIDECAR_LAYOUT_GENERATION_OFFSET: usize = 80;
-const MATRIX_SIDECAR_CREATION_NONCE_OFFSET: usize = 88;
 const MATRIX_CREATION_NONCE_LEN: usize = 16;
 #[cfg(feature = "integrity")]
 const STREAM_BUFFER_LEN: usize = 64 * 1024;
 const WRITER_LOCK_MAX_LEN: u64 = 16 * 1024;
 const PHYSICAL_PAYLOAD_RESOURCE: &str = "payload";
-const LOGICAL_PAYLOAD_RESOURCE: &str = "logical payload";
 const WRITER_POISON_CONTEXT: &str = "file";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -471,6 +457,7 @@ pub struct SchemaManifest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SchemaBlockDescriptor {
     pub id: u32,
     pub name: String,
@@ -480,35 +467,12 @@ pub struct SchemaBlockDescriptor {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SchemaFieldDescriptor {
     pub id: u32,
     pub name: String,
     pub wire_type: WireType,
     pub presence: crate::FieldPresence,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MatrixSidecarManifest {
-    pub format_magic: Vec<u8>,
-    pub format_version: u16,
-    pub schema_hash: u64,
-    pub category: String,
-    pub generation: u64,
-    pub payload_len: u64,
-    pub payload_crc32: u32,
-    /// Fingerprint of the native matrix file's OS object (volume + file ID on
-    /// Windows, device + inode on Unix) folded with the schema hash. Binds the
-    /// sidecar to one specific native file so a same-spec sibling cannot adopt
-    /// it.
-    pub native_fingerprint: [u8; 32],
-    /// The matrix layout generation the sidecar was published against, so a
-    /// reader whose native layout has changed rejects the stale sidecar.
-    pub matrix_layout_generation: u64,
-    /// The per-create creation nonce of the native matrix file the sidecar was
-    /// published against. Recreating a matrix on the same OS file object keeps
-    /// the OS identity and layout offsets stable, so this nonce is what makes
-    /// every pre-recreate sidecar refusable as stale.
-    pub matrix_creation_nonce: [u8; MATRIX_CREATION_NONCE_LEN],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1057,10 +1021,6 @@ pub(crate) use header_codec::file_header_extensions;
 pub(crate) use header_codec::published_end_slots_at;
 
 pub(crate) use header_codec::header_tails_region_len;
-
-#[path = "file/matrix_sidecar.rs"]
-mod matrix_sidecar;
-use matrix_sidecar::*;
 
 #[path = "file/record_checksum.rs"]
 mod record_checksum;

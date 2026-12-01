@@ -2,7 +2,6 @@
 //! findings and actions, resume signals, commit events and storage
 //! diagnostics. Storage itself is `crate::matrix_tiles`.
 
-use crate::format::ReadLimitKey;
 use crate::{BlockKind, Error, FormatSpec, Result, TryClone, VarlitMatrixBlock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,7 +198,6 @@ pub enum MatrixCorruptionKind {
     Layout,
     CommitMap,
     Slot,
-    Sidecar,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,7 +216,6 @@ pub enum MatrixRecoveryAction {
     RebuildCommitMap { category: Option<String> },
     Resume,
     Restart,
-    DiscardSidecar,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,6 +229,7 @@ pub struct MatrixRecoveryReport {
 /// `col_start..col_end` (`MatrixKey::scan` and `MatrixKey::ch`), read
 /// row-major. A row and a column are regions one cell wide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct MatrixRegion {
     pub row_start: u64,
     pub row_end: u64,
@@ -310,6 +308,7 @@ impl MatrixCursor {
 /// and where to continue when the region is not finished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
+#[non_exhaustive]
 pub struct MatrixPage {
     pub filled: usize,
     pub next: Option<MatrixCursor>,
@@ -320,18 +319,36 @@ pub struct MatrixPage {
 pub enum MatrixResumeSignal {
     Clean,
     Partial { committed: u64, total: u64 },
-    ResumeAvailable { committed: u64, total: u64 },
-    RestartRecommended,
-    DiscardRecommended,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MatrixCommitEvent {
     pub block_id: u32,
     pub category: &'static str,
     pub key: MatrixKey,
     pub slot_offset: u64,
     pub slot_len: u64,
+}
+
+impl MatrixCommitEvent {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(
+        block_id: u32,
+        category: &'static str,
+        key: MatrixKey,
+        slot_offset: u64,
+        slot_len: u64,
+    ) -> Self {
+        Self {
+            block_id,
+            category,
+            key,
+            slot_offset,
+            slot_len,
+        }
+    }
 }
 
 /// Validates `T` against the block the spec declares for `T::ID`, and returns
@@ -388,92 +405,6 @@ pub(crate) fn ensure_matrix_block<T: VarlitMatrixBlock>(spec: FormatSpec) -> Res
 }
 
 const PACKED_BITMAP_RESOURCE: &str = "packed bitmap bytes";
-
-const MATRIX_SIDECAR_RESOURCE: &str = "matrix sidecar";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MatrixSidecarReadPlan {
-    pub(crate) format_magic_offset: u64,
-    pub(crate) category_offset: u64,
-    pub(crate) payload_offset: u64,
-    pub(crate) payload_len: u64,
-    pub(crate) total_len: u64,
-}
-
-pub(crate) fn check_matrix_sidecar_file_len(spec: FormatSpec, file_len: u64) -> Result<()> {
-    spec.read_limits.check(ReadLimitKey::SidecarLen, file_len)
-}
-
-pub(crate) fn matrix_sidecar_write_len(
-    spec: FormatSpec,
-    fixed_header_len: u64,
-    format_magic_len: u64,
-    category_len: u64,
-    payload_len: u64,
-) -> Result<u64> {
-    spec.read_limits
-        .check(ReadLimitKey::MaterializedBytes, payload_len)?;
-    let metadata_len = fixed_header_len
-        .checked_add(format_magic_len)
-        .and_then(|len| len.checked_add(category_len))
-        .ok_or(Error::ResourceArithmeticOverflow {
-            resource: MATRIX_SIDECAR_RESOURCE,
-        })?;
-    let total_len =
-        metadata_len
-            .checked_add(payload_len)
-            .ok_or(Error::ResourceArithmeticOverflow {
-                resource: MATRIX_SIDECAR_RESOURCE,
-            })?;
-    check_matrix_sidecar_file_len(spec, total_len)?;
-    Ok(total_len)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn matrix_sidecar_read_plan(
-    spec: FormatSpec,
-    file_len: u64,
-    fixed_header_len: u64,
-    format_magic_len: u64,
-    category_len: u64,
-    payload_len: u64,
-    flags: u16,
-    reserved: u16,
-    trailing_reserved: u32,
-) -> Result<MatrixSidecarReadPlan> {
-    check_matrix_sidecar_file_len(spec, file_len)?;
-    if flags != 0 || reserved != 0 || trailing_reserved != 0 {
-        return Err(Error::InvalidMatrixSidecar);
-    }
-    let total_len = matrix_sidecar_write_len(
-        spec,
-        fixed_header_len,
-        format_magic_len,
-        category_len,
-        payload_len,
-    )?;
-    if total_len != file_len {
-        return Err(Error::InvalidMatrixSidecar);
-    }
-    let category_offset = fixed_header_len.checked_add(format_magic_len).ok_or(
-        Error::ResourceArithmeticOverflow {
-            resource: MATRIX_SIDECAR_RESOURCE,
-        },
-    )?;
-    let payload_offset =
-        category_offset
-            .checked_add(category_len)
-            .ok_or(Error::ResourceArithmeticOverflow {
-                resource: MATRIX_SIDECAR_RESOURCE,
-            })?;
-    Ok(MatrixSidecarReadPlan {
-        format_magic_offset: fixed_header_len,
-        category_offset,
-        payload_offset,
-        payload_len,
-        total_len,
-    })
-}
 
 fn filled_bytes_for(len: u64, value: u8, resource: &'static str) -> Result<Vec<u8>> {
     let len_usize = usize::try_from(len).map_err(|_| Error::LengthOverflow { value: len })?;
@@ -539,5 +470,59 @@ impl TryClone for MatrixRecoveryFinding {
             severity: self.severity,
             message: self.message.try_clone()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod commit_event_tests {
+    use super::*;
+
+    /// The post-commit outcome carries nothing that owns heap.
+    ///
+    /// After `commit_matrix_cell` the cell is authoritative, and the two remaining
+    /// steps build `Error::MatrixCommittedButDurabilityUnproven` or
+    /// `Error::MatrixCommittedButHookFailed`. Both box their event and their
+    /// source, so each construction allocates twice *after* publication; a review
+    /// harness failed the very next allocation at each branch and both children
+    /// terminated on a 56-byte allocation while the reopened file held the
+    /// committed values. The crate's answer is a stated policy rather than a code
+    /// change (see "Allocator Failure And Published Outcomes" in
+    /// `docs/durability-model.md`): those are shape-sized allocations, fixed by the
+    /// type and never by a file length or caller count, and shape-sized allocation
+    /// is infallible and abort-on-refusal.
+    ///
+    /// That policy is only true while the event stays shape-sized. `event.clone()`
+    /// runs after the commit too, and a `String` or `Vec` field added to
+    /// `MatrixCommitEvent` would make it a *content-sized* allocation on the
+    /// post-publication path — the exact thing the policy says does not happen
+    /// there. The destructuring below is exhaustive with no `..`, so adding a field
+    /// fails to compile here (it lives in this crate because the type is
+    /// `#[non_exhaustive]`, which forbids an exhaustive pattern anywhere else), and the `Copy` bound then refuses a field that owns
+    /// heap.
+    #[test]
+    fn the_post_commit_event_stays_shape_sized() {
+        fn assert_shape_sized<T: Copy>(_field: T) {}
+
+        let event = MatrixCommitEvent::new(7, "cells", MatrixKey::new(3, 5), 4096, 4);
+        // Exhaustive on purpose: no `..` arm, so a new field breaks this test
+        // rather than the policy.
+        let MatrixCommitEvent {
+            block_id,
+            category,
+            key,
+            slot_offset,
+            slot_len,
+        } = event.clone();
+        assert_shape_sized(block_id);
+        assert_shape_sized(category);
+        assert_shape_sized(key);
+        assert_shape_sized(slot_offset);
+        assert_shape_sized(slot_len);
+
+        assert_eq!(block_id, 7);
+        assert_eq!(category, "cells");
+        assert_eq!(key, MatrixKey::new(3, 5));
+        assert_eq!(slot_offset, 4096);
+        assert_eq!(slot_len, 4);
     }
 }

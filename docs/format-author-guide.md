@@ -363,9 +363,9 @@ use varlit::{
     CompressionLevel, VariableCompression,
 };
 
-static BLOCK_COMPRESSION: &[BlockCompressionDescriptor] = &[BlockCompressionDescriptor {
-    block_id: LargeBlob::ID,
-    compression: VariableCompression::new(
+static BLOCK_COMPRESSION: &[BlockCompressionDescriptor] = &[BlockCompressionDescriptor::new(
+    LargeBlob::ID,
+    VariableCompression::new(
         CompressionAlgorithm::Zstd,
         CompressionLevel::Fast,
         CompressionHeaderMode::RecordExplicit,
@@ -373,7 +373,7 @@ static BLOCK_COMPRESSION: &[BlockCompressionDescriptor] = &[BlockCompressionDesc
         true,             // only_if_smaller
         64 * 1024 * 1024, // max_uncompressed_len
     ),
-}];
+)];
 
 let spec = AppFormat::spec().with_block_compression(BLOCK_COMPRESSION);
 ```
@@ -393,8 +393,8 @@ Compression modes:
   `spec.with_computed_schema_hash()` and pin that hash, because the static
   format spec is the compression contract.
 
-Physical APIs such as `scan()`, the generated `AppFormat::read_payload(&entry, path)`,
-and mmap payload windows expose stored compressed bytes. Typed reads through
+Physical APIs such as `scan()`, `read_payload_into(&entry, &mut buf)` on an open
+handle, and mmap payload windows expose stored compressed bytes. Typed reads through
 `blocks::<T>(&mut payload, &mut out)` / `blocks_from`, migration reads, and
 merge/materialization return decompressed logical values.
 
@@ -414,13 +414,13 @@ buffer and explicit decoder-window policy. That requires an already available `C
 and does not override the enclosing record's limits. Callback output remains
 provisional until success; see [range streaming](chunk-streaming.md).
 
-For physical records, use
-`AppFormat::read_payload_limited(&entry, path, physical_limit)` to cap stored
-bytes, or
-`AppFormat::read_logical_payload_limited(&entry, path, physical_limit, logical_limit)` to cap
-both the stored compressed allocation and post-decompression logical allocation
-before either allocation. These are caller policy controls; Varlit does not guess
-a global domain ceiling.
+For physical records, open the handle with
+`open_readonly_with_limits` (or `open_reader_with_limits`) and read through
+`read_payload_into(&entry, &mut buf)`, which caps stored bytes at
+`record_payload`, or `read_logical_payload_into(&entry, &mut buf)`, which also
+caps the post-decompression logical allocation at `logical_payload`, before
+either allocation. These are caller policy controls; Varlit does not guess a
+global domain ceiling.
 
 ## Integrity Policy
 

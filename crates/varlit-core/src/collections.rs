@@ -403,13 +403,13 @@ fn ensure_block_contract<T: VarlitBlock>(spec: FormatSpec) -> Result<()> {
     // aliasing: nothing keyed by an address is consulted. `varlit_format!`
     // always emits identities, so this is the path every generated format
     // takes.
-    if let Some((_, endian, keyed, fingerprint)) = spec.block_identity(T::ID) {
+    if let Some(identity) = spec.block_identity(T::ID) {
         return check_block_contract::<T>(
             spec,
             BlockContract {
-                fingerprint,
-                keyed,
-                endian,
+                fingerprint: identity.fingerprint(),
+                keyed: identity.is_keyed(),
+                endian: identity.endian(),
             },
         );
     }

@@ -288,13 +288,13 @@ impl FormatSpec {
             }
         }
         for (index, identity) in self.block_identities.iter().enumerate() {
-            if !self.blocks.iter().any(|block| block.id == identity.0) {
+            if !self.blocks.iter().any(|block| block.id == identity.id()) {
                 return Err(Error::InvalidFormatSpec(
                     "block identity references an unregistered block",
                 ));
             }
             for other in &self.block_identities[(index + 1)..] {
-                if identity.0 == other.0 {
+                if identity.id() == other.id() {
                     return Err(Error::InvalidFormatSpec("duplicate block identity"));
                 }
             }

@@ -1034,9 +1034,11 @@ fn a_header_tails_file_can_still_be_mapped() -> varlit::Result<()> {
         if entry.block_id != Sample::ID {
             continue;
         }
+        let mut stored = Vec::new();
+        file.read_payload_into(&entry, &mut stored)?;
         assert_eq!(
             mapped.payload_window(&entry)?,
-            TailFormatOn::read_payload(&entry, &path)?,
+            stored,
             "the mapped window must be the payload the indexed read returns",
         );
         compared += 1;
@@ -1322,10 +1324,7 @@ fn a_lazily_opened_handle_maps_every_record_by_walking_the_file() -> varlit::Res
 #[test]
 fn a_non_resident_blocks_tail_is_in_the_region() -> varlit::Result<()> {
     const NOTES_NON_RESIDENT: &[varlit::BlockResidencyDescriptor] =
-        &[varlit::BlockResidencyDescriptor {
-            block_id: 91,
-            resident: false,
-        }];
+        &[varlit::BlockResidencyDescriptor::new(91, false)];
     let spec = on_spec().with_block_residency(NOTES_NON_RESIDENT);
 
     let directory = tempfile::tempdir()?;

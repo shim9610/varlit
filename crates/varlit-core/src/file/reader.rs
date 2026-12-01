@@ -13,11 +13,6 @@ impl VarlitReader {
     pub fn matrix_generation(&self) -> Option<u64> {
         self.file.matrix_generation()
     }
-    /// The file holding the matrix: the primary file itself, since tiled
-    /// storage keeps no companion. `None` when the format has no matrix blocks.
-    pub fn matrix_generation_path(&self) -> Option<&Path> {
-        self.file.matrix_generation_path()
-    }
 
     pub fn open<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         Ok(Self {
@@ -519,56 +514,6 @@ impl VarlitReader {
 
     pub fn matrix_resume_signal(&self, category: &str) -> Result<MatrixResumeSignal> {
         self.file.matrix_resume_signal(category)
-    }
-
-    pub fn matrix_sidecar_resume_signal<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<MatrixResumeSignal> {
-        self.file
-            .matrix_sidecar_resume_signal(category, sidecar_path)
-    }
-
-    pub fn matrix_verified_sidecar_resume_signal<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<MatrixResumeSignal> {
-        self.file
-            .matrix_verified_sidecar_resume_signal(category, sidecar_path)
-    }
-
-    pub fn matrix_verified_sidecar_resume_signal_with_generation<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-        expected_generation: u64,
-    ) -> Result<MatrixResumeSignal> {
-        self.file
-            .matrix_verified_sidecar_resume_signal_with_generation(
-                category,
-                sidecar_path,
-                expected_generation,
-            )
-    }
-
-    pub fn read_matrix_sidecar<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<(MatrixSidecarManifest, Vec<u8>)> {
-        self.file.read_matrix_sidecar(category, sidecar_path)
-    }
-
-    pub fn read_matrix_sidecar_with_generation<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-        expected_generation: u64,
-    ) -> Result<(MatrixSidecarManifest, Vec<u8>)> {
-        self.file
-            .read_matrix_sidecar_with_generation(category, sidecar_path, expected_generation)
     }
 
     /// Verifies this matrix's commit metadata now, and reports what was found.

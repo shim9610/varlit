@@ -171,8 +171,7 @@ open, or use a commit-marker policy.
 `flush()` alone does not publish a matrix generation; `sync()` or explicit
 Immediate does. See [durability](durability-model.md) for each storage policy.
 
-On Windows, replacing a file (rewrite, compaction, matrix sidecar
-publication) requires filesystem support for the native POSIX rename semantics
+On Windows, replacing a file (rewrite, compaction) requires filesystem support for the native POSIX rename semantics
 used by the implementation. Failure returns an OS error and
 poisons the writer; reconcile and reopen. Lock files coordinate cooperating
 writers. Unsupported native locking returns an error; advisory locks do not

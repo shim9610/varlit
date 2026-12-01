@@ -1,7 +1,9 @@
 use std::hash::Hash;
 use std::marker::PhantomData;
 
-use crate::{BlockKind, Endian, FieldDescriptor, Result, VarlitDecode, VarlitEncode};
+use crate::{
+    BlockIdentity, BlockKind, Endian, FieldDescriptor, Result, VarlitDecode, VarlitEncode,
+};
 
 pub trait VarlitBlock: VarlitEncode + VarlitDecode {
     const ID: u32;
@@ -42,7 +44,7 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
     const SCHEMA_FINGERPRINT: u64;
     /// Immutable registration contract for manual `FormatSpec` declarations.
     /// Pass a static slice of these values to `with_block_identities`.
-    const IDENTITY: (u32, Option<Endian>, bool, u64) = (
+    const IDENTITY: BlockIdentity = BlockIdentity::new(
         Self::ID,
         Self::ENDIAN,
         Self::IS_KEYED,

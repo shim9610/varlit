@@ -29,6 +29,7 @@ pub enum DiagnosticDomain {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Diagnostic {
     pub severity: DiagnosticSeverity,
     pub domain: DiagnosticDomain,
@@ -79,6 +80,7 @@ impl Diagnostic {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FormatDiagnostics {
     pub subject: String,
     pub computed_schema_hash: u64,

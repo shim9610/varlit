@@ -152,6 +152,7 @@ const _: () = assert!(
 /// well-formed data if the file violates that trust; skipped damage cannot be
 /// promised an error. Protocol/publication checksums remain enabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReadValidation {
     /// Recompute stored record/cell checksums. Requires a CRC-bearing format.
     pub data_crc: bool,
@@ -161,6 +162,15 @@ pub struct ReadValidation {
 }
 
 impl ReadValidation {
+    /// Builds the policy from its two checks. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(data_crc: bool, structure: bool) -> Self {
+        Self {
+            data_crc,
+            structure,
+        }
+    }
+
     pub const FULL: Self = Self {
         data_crc: true,
         structure: true,
@@ -198,6 +208,9 @@ pub struct ReadLimits {
     pub max_matrix_crc_bytes: ReadLimit,
     pub max_matrix_metadata_bytes: ReadLimit,
     pub max_matrix_slot_region_len: ReadLimit,
+    /// Checked by nothing since the matrix sidecar API was removed in
+    /// 0.13.0. Kept so existing `limits { sidecar: .. }` declarations still
+    /// compile; setting it has no effect.
     pub max_sidecar_len: ReadLimit,
     pub max_mmap_len: ReadLimit,
     /// Ceiling on the file-header extension region a reader will accept, and
@@ -294,7 +307,6 @@ pub(crate) enum ReadLimitKey {
     MatrixCrcBytes,
     MatrixMetadataBytes,
     MatrixSlotRegionLen,
-    SidecarLen,
     KeyedTailBytes,
     #[cfg(feature = "mmap")]
     MmapLen,
@@ -317,7 +329,6 @@ impl ReadLimitKey {
             Self::MatrixCrcBytes => "matrix checksum bytes",
             Self::MatrixMetadataBytes => "matrix metadata bytes",
             Self::MatrixSlotRegionLen => "matrix slot region length",
-            Self::SidecarLen => "sidecar length",
             Self::KeyedTailBytes => "keyed tail bytes",
             #[cfg(feature = "mmap")]
             Self::MmapLen => "mmap length",
@@ -340,7 +351,6 @@ impl ReadLimitKey {
             Self::MatrixCrcBytes => limits.max_matrix_crc_bytes,
             Self::MatrixMetadataBytes => limits.max_matrix_metadata_bytes,
             Self::MatrixSlotRegionLen => limits.max_matrix_slot_region_len,
-            Self::SidecarLen => limits.max_sidecar_len,
             Self::KeyedTailBytes => limits.max_keyed_tail_bytes,
             #[cfg(feature = "mmap")]
             Self::MmapLen => limits.max_mmap_len,
@@ -349,6 +359,7 @@ impl ReadLimitKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Endian {
     Little,
     Big,
@@ -442,7 +453,8 @@ pub struct MatrixBlockDescriptor {
     pub slot_stride: u64,
     /// `[rows, cols]` of the tiles this block's cells are stored in: the unit
     /// a cell lives in, is allocated with, and is read back with. `[0, 0]`
-    /// asks for [`matrix_default_tile`] of the slot stride.
+    /// asks for the default shape of the slot stride: as many cells as fit
+    /// 64 KiB, see [`Self::effective_tile`].
     pub tile: [u64; 2],
 }
 
@@ -479,6 +491,8 @@ impl MatrixBlockDescriptor {
 }
 
 /// Bytes a tile of a matrix block aims for when its shape is not declared.
+/// Reached through `varlit::__private`: not part of the stable API.
+#[doc(hidden)]
 pub const MATRIX_DEFAULT_TILE_BYTES: u64 = 64 * 1024;
 /// The most cells one tile holds.
 pub const MATRIX_MAX_TILE_CELLS: u64 = 1 << 20;
@@ -488,6 +502,10 @@ pub const MATRIX_MAX_TILE_BYTES: u64 = 64 << 20;
 /// The tile shape a block of `slot_stride` gets when it declares none: as
 /// many cells as fit [`MATRIX_DEFAULT_TILE_BYTES`] (a power of two, at least
 /// one), arranged as close to square as powers of two allow, wider than tall.
+///
+/// Generated matrix blocks call it through `varlit::__private`; it is not part
+/// of the stable API.
+#[doc(hidden)]
 pub const fn matrix_default_tile(slot_stride: u64) -> [u64; 2] {
     // Each slot carries its checksum.
     let per_cell = slot_stride.saturating_add(4);
@@ -647,6 +665,7 @@ pub enum HeaderSlotIntegrity {
 /// does not grow. Reads are served from the header bytes open already holds, so
 /// they cost no I/O at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HeaderSlots {
     /// Bytes reserved for entries. Zero means the format declares no region and
     /// is byte-identical to one written before this existed.
@@ -1048,9 +1067,21 @@ pub enum CompressionPolicy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlockCompressionDescriptor {
     pub block_id: u32,
     pub compression: VariableCompression,
+}
+
+impl BlockCompressionDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(block_id: u32, compression: VariableCompression) -> Self {
+        Self {
+            block_id,
+            compression,
+        }
+    }
 }
 
 /// Declares that a block's records are **not retained in the resident index**.
@@ -1072,9 +1103,18 @@ pub struct BlockCompressionDescriptor {
 /// resolve a target. Reach them through the block offset chain, which this
 /// option requires for exactly that reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlockResidencyDescriptor {
     pub block_id: u32,
     pub resident: bool,
+}
+
+impl BlockResidencyDescriptor {
+    /// Builds the value from every field, in declaration order. The type is
+    /// `#[non_exhaustive]`, so this is how code outside the crate creates one.
+    pub const fn new(block_id: u32, resident: bool) -> Self {
+        Self { block_id, resident }
+    }
 }
 
 /// One matrix dimension that grows past its declared extent, and the row count
@@ -1087,6 +1127,7 @@ pub struct BlockResidencyDescriptor {
 /// `rows_per_chunk`. A cell that never received a value keeps its clear commit
 /// bit and reads as `MatrixNotCommitted`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GrowingMatrixDimension {
     /// The dimension that grows. Must be `dimensions[0]` of every matrix block.
     pub name: &'static str,
@@ -1173,7 +1214,7 @@ pub struct FormatSpec {
     /// inherit [`FormatSpec::endian`]", which is how it is both hashed
     /// (as an explicit absence marker) and compared (after resolution).
     ///
-    pub block_identities: &'static [(u32, Option<Endian>, bool, u64)],
+    pub block_identities: &'static [BlockIdentity],
     pub layout: LayoutSpec,
     pub read_limits: ReadLimits,
     /// Whether files this spec creates carry fixed-offset anchors. Not part of
@@ -1298,7 +1339,7 @@ pub struct FormatSpecBuilder {
     matrix_blocks: &'static [MatrixBlockDescriptor],
     matrix_aux: &'static [MatrixAuxDescriptor],
     growing_matrix: Option<GrowingMatrixDimension>,
-    block_identities: &'static [(u32, Option<Endian>, bool, u64)],
+    block_identities: &'static [BlockIdentity],
     layout: LayoutSpec,
     read_limits: ReadLimits,
 }

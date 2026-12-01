@@ -243,10 +243,8 @@ fn exhausted_budget_is_unverified_instead_of_success() -> varlit::Result<()> {
 fn nonresident_records_are_decoded_too() -> varlit::Result<()> {
     let dir = private_tempdir::private_tempdir()?;
     let path = dir.path().join("nonresident.varlit");
-    let spec = Chained::spec().with_block_residency(&[varlit::BlockResidencyDescriptor {
-        block_id: 3,
-        resident: false,
-    }]);
+    let spec = Chained::spec()
+        .with_block_residency(const { &[varlit::BlockResidencyDescriptor::new(3, false)] });
     let offset = populate(spec, &path)?;
     let validators = [
         Point::__VARLIT_RECORD_VALIDATOR,

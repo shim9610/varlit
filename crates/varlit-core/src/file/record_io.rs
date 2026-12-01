@@ -81,16 +81,6 @@ pub(crate) fn read_file_header_anchored(
     }
 }
 
-/// Opens the primary at `path` read-only, with the anchors its header records.
-fn open_primary_by_path(spec: FormatSpec, path: &Path) -> Result<PrimaryFile> {
-    let mut file = PrimaryFile::new(
-        crate::primary_file::open_data_file(std::fs::OpenOptions::new().read(true), path)?,
-        None,
-    );
-    read_primary_header(spec, &mut file)?;
-    Ok(file)
-}
-
 /// Reads the header of a primary handle and installs the anchor layout it
 /// records, so every later offset on the handle is logical. Anchors count
 /// from the end of the header: a matrix format, whose append log starts after
@@ -239,18 +229,6 @@ const fn limit_or_max(limit: Option<u64>) -> u64 {
     match limit {
         Some(limit) => limit,
         None => u64::MAX,
-    }
-}
-
-fn ensure_payload_limit(resource: &'static str, actual: u64, limit: u64) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            actual,
-            limit,
-        })
-    } else {
-        Ok(())
     }
 }
 

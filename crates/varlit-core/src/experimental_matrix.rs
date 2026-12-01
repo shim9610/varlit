@@ -300,7 +300,10 @@ impl Geometry {
                 .matrix_commits
                 .iter()
                 .any(|c| c.kind != crate::MatrixCommitKind::Cell)
-            || spec.block_identities.iter().any(|identity| identity.2)
+            || spec
+                .block_identities
+                .iter()
+                .any(|identity| identity.is_keyed())
         {
             return Err(invalid(
                 "unsupported native layout, record policy or commit category in reuse schema",

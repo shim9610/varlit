@@ -109,7 +109,6 @@ fn generate_matrix(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     let output = corpus.join("matrix_arbitrary");
     fs::create_dir_all(&output)?;
     let matrix = scratch.join("matrix.varlit");
-    let sidecar = scratch.join("matrix.sidecar");
     let mut writer = FuzzMatrixFormat::create_writer_with_dims(
         &matrix,
         FuzzMatrixFormatDims { row: 2, column: 2 },
@@ -120,18 +119,12 @@ fn generate_matrix(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     writer.write_scratch_aux(0, b"seed")?;
     writer.flush()?;
     writer.sync()?;
-    let mut writer = writer.into_inner();
-    writer.write_matrix_sidecar("fuzz", &sidecar, 1, b"sidecar-seed")?;
-    writer.flush()?;
-    writer.sync()?;
     drop(writer);
 
     let matrix_bytes = fs::read(matrix)?;
-    let sidecar_bytes = fs::read(sidecar)?;
-    let mut envelope = Vec::with_capacity(4 + matrix_bytes.len() + sidecar_bytes.len());
+    let mut envelope = Vec::with_capacity(4 + matrix_bytes.len());
     envelope.extend_from_slice(&(matrix_bytes.len() as u32).to_le_bytes());
     envelope.extend_from_slice(&matrix_bytes);
-    envelope.extend_from_slice(&sidecar_bytes);
     fs::write(output.join("valid-matrix-envelope"), envelope)?;
     Ok(())
 }

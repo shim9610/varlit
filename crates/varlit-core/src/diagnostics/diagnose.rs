@@ -424,9 +424,6 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
         | Error::MmapEntryNotInSnapshot
         | Error::MmapPayloadOutOfBounds { .. }
         | Error::MmapRecordRangeOutOfBounds { .. }
-        | Error::InvalidMatrixSidecar
-        | Error::MatrixSidecarMismatch(_)
-        | Error::MatrixSidecarChecksumMismatch { .. }
         | Error::MatrixChecksumMismatch { .. }
         | Error::InvalidMatrixLayout
         | Error::LayoutLiteralMismatch { .. }

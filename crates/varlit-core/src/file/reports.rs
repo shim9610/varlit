@@ -3,6 +3,7 @@
 // Included by `file.rs`, whose module it shares.
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct BlockEvent {
     pub block_id: u32,
     pub block_version: u16,

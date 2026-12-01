@@ -83,7 +83,7 @@ and compile-time schema validation.
   `compression-zstd` and `integrity`, it stores zstd-compressed chunks with
   per-chunk CRC32 validation and can be used inside variable fields or aux
   payloads.
-- The generated `Format::read_payload(&entry, path)`, `scan()`, and mmap payload windows expose physical stored bytes. Typed reads, migrations, and merge/materialization use logical payloads and transparently decompress when needed.
+- `read_payload_into(&entry, &mut buf)` on an open handle, `scan()`, and mmap payload windows expose physical stored bytes. Typed reads, migrations, and merge/materialization use logical payloads and transparently decompress when needed.
 - Endian priority is block override, then format setting, then little-endian default in macros.
 
 ### File-header flags and anchors
@@ -295,7 +295,7 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 ### Cells, Tiles And Slots
 
 - Each matrix block has a tile shape `[rows, cols]`: the declared `tile`, or,
-  when none is declared, `matrix_default_tile(slot_stride)` — the largest
+  when none is declared, the default for the slot stride — the largest
   power of two of cells whose `slot_stride + 4` bytes fit 64 KiB (at least
   one), split as `[cells / cols, cols]` with `cols = 2^ceil(log2(cells) / 2)`.
   Spec validation refuses an empty tile, one over `2^20` cells, or one whose
@@ -916,10 +916,11 @@ ring, the matrix's, and both engines publish through it as one generation.
   codecs, compression policy, adapter, or caller validation.
 - `ChunkedBytes::decode_to_vec_limited(limit)` is provided for callers that
   need an explicit decompressed-size ceiling.
-- `RecordIndexEntry::read_payload_limited(path, limit)` validates the stored
-  extent and caller byte ceiling before allocation.
-- `RecordIndexEntry::read_logical_payload_limited(spec, path, physical_limit,
-  logical_limit)` applies both caller ceilings before allocating the complete
+- `read_payload_into(&entry, &mut buf)` on an open handle validates the stored
+  extent against the handle's snapshot and its `record_payload` limit before
+  allocation.
+- `read_logical_payload_into(&entry, &mut buf)` applies the handle's
+  `record_payload` and `logical_payload` limits before allocating the complete
   stored payload or decompressed logical payload.
 - Boolean decoders accept only canonical bytes `0` and `1`. Map decoders reject
   duplicate destination keys before decoding a duplicate value.
@@ -1110,7 +1111,7 @@ This section pins the P0-P2 implementation contracts so worker agents can implem
 
 - Compression is opt-in and disabled by default.
 - Runtime policy enum: `CompressionPolicy::{None, VariableBlocks(VariableCompression)}`.
-- Runtime block override descriptor: `BlockCompressionDescriptor { block_id, compression }`.
+- Runtime block override descriptor: `BlockCompressionDescriptor::new(block_id, compression)`.
 - `VariableCompression` includes `algorithm`, `level`, `header_mode`, `min_uncompressed_len`, `only_if_smaller`, and `max_uncompressed_len`.
 - The first algorithm is `CompressionAlgorithm::Zstd`, behind the `compression-zstd` feature.
 - Block-specific compression applies only to registered `variable` block ids, rejects duplicates, and is limited to `CompressionHeaderMode::RecordExplicit` so each compressed record remains self-describing without changing file-header semantics.

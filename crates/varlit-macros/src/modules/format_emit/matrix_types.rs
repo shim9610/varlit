@@ -318,7 +318,7 @@ pub(super) fn inline_block_tokens(
         let stride = matrix_slot_stride_tokens(&block.fields);
         let tile = match meta.tile {
             Some([rows, cols]) => quote!([#rows, #cols]),
-            None => quote!(::varlit::__core::matrix_default_tile(#stride)),
+            None => quote!(::varlit::__core::__private::matrix_default_tile(#stride)),
         };
         quote! {
             impl ::varlit::__core::VarlitMatrixBlock for #name {

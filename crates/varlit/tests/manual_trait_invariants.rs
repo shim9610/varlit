@@ -13,10 +13,10 @@ use std::fs::remove_file;
 use std::path::{Path, PathBuf};
 
 use varlit::{
-    BlockDescriptor, BlockKind, Decoder, Encoder, Endian, Error, FormatSpec, IndexPolicy,
-    IntegrityPolicy, ManifestPolicy, MatrixDimensions, MatrixKey, ReadLimits, RecoveryPolicy,
-    VarlitBlock, VarlitDecode, VarlitEncode, VarlitFile, VarlitKeyedBlock, VarlitMatrixBlock,
-    WireType, varlit_format,
+    BlockDescriptor, BlockIdentity, BlockKind, Decoder, Encoder, Endian, Error, FormatSpec,
+    IndexPolicy, IntegrityPolicy, ManifestPolicy, MatrixDimensions, MatrixKey, ReadLimits,
+    RecoveryPolicy, VarlitBlock, VarlitDecode, VarlitEncode, VarlitFile, VarlitKeyedBlock,
+    VarlitMatrixBlock, WireType, varlit_format,
 };
 
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]
@@ -969,8 +969,12 @@ static CACHE_BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
 /// One static identity array. The reviewer fixture takes an empty view and a
 /// full view of *this* array: both start at the same address, so an
 /// address-only cache key cannot tell them apart.
-static CACHE_IDENTITIES: [(u32, Option<Endian>, bool, u64); 1] =
-    [(CACHE_BLOCK_ID, None, false, AUTHORITATIVE_CACHE_FINGERPRINT)];
+static CACHE_IDENTITIES: [BlockIdentity; 1] = [BlockIdentity::new(
+    CACHE_BLOCK_ID,
+    None,
+    false,
+    AUTHORITATIVE_CACHE_FINGERPRINT,
+)];
 
 /// Manual type whose fingerprint disagrees with `CACHE_IDENTITIES`.
 #[derive(Clone, Debug, PartialEq)]
@@ -1014,7 +1018,7 @@ impl VarlitBlock for CacheProbe {
 fn hand_built_spec(
     magic: &'static [u8],
     blocks: &'static [BlockDescriptor],
-    identities: &'static [(u32, Option<Endian>, bool, u64)],
+    identities: &'static [BlockIdentity],
 ) -> FormatSpec {
     FormatSpec::new(
         magic,
@@ -1035,8 +1039,8 @@ fn hand_built_spec(
 /// different declarations; a missing identity is never inferred from a type.
 #[test]
 fn missing_identity_is_rejected_and_explicit_identity_is_authoritative() -> varlit::Result<()> {
-    let empty: &'static [(u32, Option<Endian>, bool, u64)] = &CACHE_IDENTITIES[..0];
-    let full: &'static [(u32, Option<Endian>, bool, u64)] = &CACHE_IDENTITIES[..];
+    let empty: &'static [BlockIdentity] = &CACHE_IDENTITIES[..0];
+    let full: &'static [BlockIdentity] = &CACHE_IDENTITIES[..];
     // The precondition the old address-only key could not survive.
     assert_eq!(empty.as_ptr(), full.as_ptr());
     assert_ne!(empty.len(), full.len());

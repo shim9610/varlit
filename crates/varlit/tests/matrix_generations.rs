@@ -240,10 +240,7 @@ fn explicit_immediate_publishes_to_a_following_reader() -> varlit::Result<()> {
             filled_out(|o| reader.read_matrix_cell::<Cell>(varlit::MatrixKey::new(0, 0), o))?.value,
             77
         );
-        assert_eq!(
-            reader.matrix_generation_path(),
-            writer.matrix_generation_path()
-        );
+        assert_eq!(reader.path(), writer.path());
     }
     Ok(())
 }

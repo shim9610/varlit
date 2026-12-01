@@ -36,6 +36,53 @@ impl FieldDescriptor {
     }
 }
 
+/// A block type's registration contract: its id, endian override, keyedness
+/// and generated codec fingerprint. [`crate::VarlitBlock::IDENTITY`] builds it
+/// from the type; [`FormatSpec::block_identities`] holds one per registered
+/// block, and [`FormatSpec::computed_schema_hash`] folds it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BlockIdentity {
+    id: u32,
+    endian: Option<Endian>,
+    keyed: bool,
+    fingerprint: u64,
+}
+
+impl BlockIdentity {
+    /// Builds an identity from the block id, its endian override (`None`
+    /// inherits [`FormatSpec::endian`]), whether it is keyed, and its codec
+    /// fingerprint ([`crate::VarlitBlock::SCHEMA_FINGERPRINT`]).
+    pub const fn new(id: u32, endian: Option<Endian>, keyed: bool, fingerprint: u64) -> Self {
+        Self {
+            id,
+            endian,
+            keyed,
+            fingerprint,
+        }
+    }
+
+    /// The block id.
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The endian override; `None` inherits [`FormatSpec::endian`].
+    pub const fn endian(&self) -> Option<Endian> {
+        self.endian
+    }
+
+    /// Whether the block is keyed.
+    pub const fn is_keyed(&self) -> bool {
+        self.keyed
+    }
+
+    /// The generated codec fingerprint.
+    pub const fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct BlockDescriptor {
@@ -67,6 +114,7 @@ impl BlockDescriptor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutPreset {
     VarlitNative,
     None,
@@ -74,12 +122,14 @@ pub enum LayoutPreset {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SegmentRepeat {
     Once,
     UntilEof,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutPartKind {
     FileHeader(FileHeaderDescriptor),
     Segment(SegmentDescriptor),
@@ -213,6 +263,7 @@ impl FooterDescriptor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutBytesSource {
     Caller,
 }
@@ -245,6 +296,7 @@ impl LayoutFieldDescriptor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutFieldType {
     Bytes { len: u64 },
     U8,
@@ -267,6 +319,7 @@ impl LayoutFieldType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutFieldSource {
     LiteralBytes(&'static [u8]),
     LiteralU64(u64),
@@ -294,6 +347,7 @@ impl LayoutFinalize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutAnchor {
     SegmentStart,
     AfterLeadIn,

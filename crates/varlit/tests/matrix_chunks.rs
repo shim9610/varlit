@@ -983,12 +983,10 @@ fn compression_cannot_be_declared_on_a_matrix_block() {
     // `prepare_user_record_payload`, which is the only place compression is
     // applied. Pinned so the claim cannot be made again.
     static COMPRESSED: &[varlit::BlockCompressionDescriptor] =
-        &[varlit::BlockCompressionDescriptor {
-            block_id: Sample::ID,
-            compression: varlit::VariableCompression::zstd(
-                varlit::CompressionHeaderMode::RecordExplicit,
-            ),
-        }];
+        &[varlit::BlockCompressionDescriptor::new(
+            Sample::ID,
+            varlit::VariableCompression::zstd(varlit::CompressionHeaderMode::RecordExplicit),
+        )];
     assert!(matches!(
         growing_spec().with_block_compression(COMPRESSED).validate(),
         Err(Error::InvalidFormatSpec(

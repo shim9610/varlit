@@ -372,10 +372,7 @@ fn eight_readers_reuse_pending_progress_and_publish_the_same_commit() -> varlit:
 fn nonresident() -> varlit::FormatSpec {
     explicit()
         .with_liveness_policy(varlit::LivenessPolicy::FooterFlags)
-        .with_block_residency(&[varlit::BlockResidencyDescriptor {
-            block_id: 10,
-            resident: false,
-        }])
+        .with_block_residency(const { &[varlit::BlockResidencyDescriptor::new(10, false)] })
 }
 #[test]
 fn nonresident_open_reuses_verified_boundaries_without_a_second_scan() -> varlit::Result<()> {

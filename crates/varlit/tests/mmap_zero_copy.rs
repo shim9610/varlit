@@ -273,11 +273,10 @@ fn mmap_payload_windows_match_indexed_payload_reads() -> varlit::Result<()> {
     let mmap = unsafe { file.mmap_payloads()? };
 
     let snapshot = crate::pages::all_entries!(file);
+    let mut stored = Vec::new();
     for entry in &snapshot {
-        assert_eq!(
-            mmap.payload_window(entry)?,
-            MmapFormat::read_payload(entry, &path)?
-        );
+        file.read_payload_into(entry, &mut stored)?;
+        assert_eq!(mmap.payload_window(entry)?, stored);
     }
 
     let first = mmap
@@ -852,7 +851,9 @@ fn payload_windows_are_slices_of_one_mapping_not_copies() -> varlit::Result<()> 
             "a window is not where its payload is in the mapping"
         );
         assert_eq!(mmap.payload_window(entry)?.as_ptr() as usize, at);
-        assert_eq!(window, MmapFormat::read_payload(entry, &path)?);
+        let mut stored = Vec::new();
+        file.read_payload_into(entry, &mut stored)?;
+        assert_eq!(window, stored);
     }
     drop(mmap);
     drop(file);

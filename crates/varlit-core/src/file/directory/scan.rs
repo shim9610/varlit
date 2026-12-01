@@ -360,7 +360,7 @@ impl VarlitFile {
     /// This is the entry point `VarlitFile::keyed_tail_map` uses to seed the
     /// resident keyed-tail cache - the cache the generic keyed API maintains
     /// and the one the generated keyed writers prime at construction through
-    /// [`VarlitFile::prime_keyed_tails`] . Before
+    /// `VarlitFile::prime_keyed_tails`. Before
     /// this charge existed, both were guarded by `try_reserve` alone: a file
     /// with `N` distinct keys forced an `N`-entry resident map whatever the
     /// configured ceiling said, and `max_keyed_tail_bytes` - including

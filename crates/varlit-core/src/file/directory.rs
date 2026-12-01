@@ -346,9 +346,8 @@ impl VarlitFile {
     ///
     /// This is the half of "the host manages the memory" that the `_into`
     /// family alone does not give you. [`index_entries_into`](Self::index_entries_into)
-    /// hands a host the index; without this, using one of those entries meant
-    /// `MyFormat::read_payload`, which reopens the file **by path** —
-    /// a different object if the path was replaced — and allocates. So the two
+    /// hands a host the index; this reads through it, bound to the object this
+    /// handle opened rather than whatever the path names now. So the two
     /// halves of the pattern are: take the index into your buffer once, then
     /// read through it into your buffer as often as you like, both bound to
     /// this open handle.

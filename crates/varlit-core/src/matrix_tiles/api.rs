@@ -69,8 +69,6 @@ pub(crate) struct TiledMatrix {
     names: Names,
     pub(crate) engine: Engine,
     pub(crate) meta: u64,
-    /// Distinguishes this matrix from any earlier one at the same path.
-    pub(crate) creation_id: [u8; 16],
     /// Whether reads check each cell's checksum: the read-validation
     /// policy's `data_crc`. A commit bitmap's checksum is always checked
     /// before its bits are trusted; tile headers are checked only by
@@ -424,7 +422,6 @@ impl TiledMatrix {
             names,
             engine: Engine::Writer(Box::new(writer)),
             meta,
-            creation_id,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),
@@ -436,7 +433,7 @@ impl TiledMatrix {
         spec: FormatSpec,
         source: &dyn TileSource,
         meta: u64,
-    ) -> Result<(Geometry, Names, [u8; 16])> {
+    ) -> Result<(Geometry, Names)> {
         let mut fixed = [0u8; crate::width::small(super::geometry::META_FIXED_LEN)];
         source.read_at(meta, &mut fixed)?;
         let pair = Geometry::decode_dims(&fixed);
@@ -462,7 +459,7 @@ impl TiledMatrix {
         geom.decode_meta(&fixed)?;
         // Each block's extents and region, written once at create.
         super::view::read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
-        Ok((geom, names, Geometry::decode_creation_id(&fixed)))
+        Ok((geom, names))
     }
 
     pub(crate) fn open_writer(
@@ -470,7 +467,7 @@ impl TiledMatrix {
         store: &mut dyn TileStore,
         meta: u64,
     ) -> Result<Self> {
-        let (geom, names, creation_id) = Self::opened_shape(spec, store, meta)?;
+        let (geom, names) = Self::opened_shape(spec, store, meta)?;
         let mut writer = TileWriter::open(store, geom.try_clone()?, meta)?;
         writer.engine.set_growth_percent(spec.ring_growth_percent());
         let scratch = MatrixScratch::for_geometry(&geom)?;
@@ -480,7 +477,6 @@ impl TiledMatrix {
             names,
             engine: Engine::Writer(Box::new(writer)),
             meta,
-            creation_id,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),
@@ -492,7 +488,7 @@ impl TiledMatrix {
         source: &dyn TileSource,
         meta: u64,
     ) -> Result<Self> {
-        let (geom, names, creation_id) = Self::opened_shape(spec, source, meta)?;
+        let (geom, names) = Self::opened_shape(spec, source, meta)?;
         let reader = TileReader::open(source, geom.try_clone()?, meta)?;
         let scratch = MatrixScratch::for_geometry(&geom)?;
         let payloads = MatrixScratch::payload_batch(&geom)?;
@@ -501,7 +497,6 @@ impl TiledMatrix {
             names,
             engine: Engine::Reader(ReaderLock::new(reader)),
             meta,
-            creation_id,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),

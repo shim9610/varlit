@@ -13,9 +13,9 @@ use std::fs::remove_file;
 use std::path::{Path, PathBuf};
 
 use varlit::{
-    BlockDescriptor, BlockKind, Endian, Error, FieldDescriptor, FieldPresence, FormatSpec,
-    IndexPolicy, IntegrityPolicy, ManifestPolicy, ReadLimits, RecoveryPolicy, VarlitBlock,
-    WireType, encode_to_vec, varlit_format,
+    BlockDescriptor, BlockIdentity, BlockKind, Endian, Error, FieldDescriptor, FieldPresence,
+    FormatSpec, IndexPolicy, IntegrityPolicy, ManifestPolicy, ReadLimits, RecoveryPolicy,
+    VarlitBlock, WireType, encode_to_vec, varlit_format,
 };
 
 const FIELD_ALPHA: FieldDescriptor =
@@ -85,7 +85,7 @@ fn identical_schemas_still_match() {
         spec_with_blocks(BLOCKS_ALPHA_BETA_AGAIN).computed_schema_hash()
     );
     // Identity attachment is deterministic too.
-    static IDENTITIES: &[(u32, Option<Endian>, bool, u64)] = &[(7, None, false, 0xA1)];
+    static IDENTITIES: &[BlockIdentity] = &[BlockIdentity::new(7, None, false, 0xA1)];
     assert_eq!(
         spec_with_blocks(BLOCKS_ALPHA_BETA)
             .with_block_identities(IDENTITIES)
@@ -100,9 +100,9 @@ fn identical_schemas_still_match() {
 /// hash, as must the spec-level endian.
 #[test]
 fn endian_variants_change_computed_schema_hash() {
-    static DEFAULT_ENDIAN: &[(u32, Option<Endian>, bool, u64)] = &[(7, None, false, 0xA1)];
-    static LITTLE: &[(u32, Option<Endian>, bool, u64)] = &[(7, Some(Endian::Little), false, 0xA1)];
-    static BIG: &[(u32, Option<Endian>, bool, u64)] = &[(7, Some(Endian::Big), false, 0xA1)];
+    static DEFAULT_ENDIAN: &[BlockIdentity] = &[BlockIdentity::new(7, None, false, 0xA1)];
+    static LITTLE: &[BlockIdentity] = &[BlockIdentity::new(7, Some(Endian::Little), false, 0xA1)];
+    static BIG: &[BlockIdentity] = &[BlockIdentity::new(7, Some(Endian::Big), false, 0xA1)];
 
     let base = spec_with_blocks(BLOCKS_ALPHA_BETA);
     let default_endian = base
@@ -125,9 +125,9 @@ fn endian_variants_change_computed_schema_hash() {
 /// presence.
 #[test]
 fn keyedness_and_codec_identity_change_computed_schema_hash() {
-    static UNKEYED: &[(u32, Option<Endian>, bool, u64)] = &[(7, None, false, 0xA1)];
-    static KEYED: &[(u32, Option<Endian>, bool, u64)] = &[(7, None, true, 0xA1)];
-    static OTHER_CODEC: &[(u32, Option<Endian>, bool, u64)] = &[(7, None, false, 0xB2)];
+    static UNKEYED: &[BlockIdentity] = &[BlockIdentity::new(7, None, false, 0xA1)];
+    static KEYED: &[BlockIdentity] = &[BlockIdentity::new(7, None, true, 0xA1)];
+    static OTHER_CODEC: &[BlockIdentity] = &[BlockIdentity::new(7, None, false, 0xB2)];
 
     let base = spec_with_blocks(BLOCKS_ALPHA_BETA);
     let unkeyed = base.with_block_identities(UNKEYED).computed_schema_hash();
@@ -186,7 +186,7 @@ fn generated_format_pins_identity_covered_hash() {
     assert_eq!(spec.block_identities.len(), 1);
     assert_eq!(
         spec.block_identity(GeneratedSample::ID),
-        Some((
+        Some(BlockIdentity::new(
             GeneratedSample::ID,
             <GeneratedSample as VarlitBlock>::ENDIAN,
             <GeneratedSample as VarlitBlock>::IS_KEYED,
@@ -663,4 +663,27 @@ fn containers_do_not_launder_a_missing_codec_identity() {
     assert_ne!(<(u32, u64) as VarlitEncode>::SCHEMA_ID, 0);
     // A zero-length array is a layout, not a missing element identity.
     assert_ne!(<[u64; 0] as VarlitEncode>::SCHEMA_ID, 0);
+}
+
+/// `BlockIdentity` replaced the `(id, endian, keyed, fingerprint)` tuple
+/// without changing what the hash folds in. These literals were printed by the
+/// tuple-based build just before the change; a spec hashing differently now
+/// would refuse every existing file that pinned its computed hash.
+#[test]
+fn block_identity_type_keeps_the_computed_schema_hash() {
+    static PINNED: &[BlockIdentity] = &[BlockIdentity::new(7, Some(Endian::Big), true, 0xA1)];
+    assert_eq!(
+        spec_with_blocks(BLOCKS_ALPHA_BETA)
+            .with_block_identities(PINNED)
+            .computed_schema_hash(),
+        0xee81_0df9_9971_c1e7
+    );
+    assert_eq!(
+        spec_with_blocks(BLOCKS_ALPHA_BETA).computed_schema_hash(),
+        0x0ace_ad6f_9b96_e1b2
+    );
+    assert_eq!(
+        HashContractFormat::spec().schema_hash,
+        0x5bbd_71ca_fa2d_6946
+    );
 }

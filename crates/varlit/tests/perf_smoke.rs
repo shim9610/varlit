@@ -1183,20 +1183,14 @@ fn append_partial_record_header(path: &Path) -> varlit::Result<()> {
 }
 
 fn perf_layout_segment_info(raw_offset: u64, raw_len: u64) -> LayoutSegmentInfo {
-    LayoutSegmentInfo {
-        name: "PerfAdapterSegment",
-        segment_start: raw_offset,
-        lead_in_len: 0,
-        metadata_offset: raw_offset,
-        metadata_len: 0,
-        raw_offset,
-        raw_len,
-        footer_offset: raw_offset + raw_len,
-        footer_len: 0,
-        segment_end: raw_offset + raw_len,
-        fields: Vec::new(),
-        footer_fields: Vec::new(),
-    }
+    let mut info = LayoutSegmentInfo::new("PerfAdapterSegment");
+    info.segment_start = raw_offset;
+    info.metadata_offset = raw_offset;
+    info.raw_offset = raw_offset;
+    info.raw_len = raw_len;
+    info.footer_offset = raw_offset + raw_len;
+    info.segment_end = raw_offset + raw_len;
+    info
 }
 
 struct TempPath {

@@ -1,5 +1,4 @@
-// Matrix cell and aux access on a native file, and the matrix sidecar
-// operations built on it. Included into `file.rs` with `include!`, so it shares
+// Matrix cell and aux access on a native file. Included into `file.rs` with `include!`, so it shares
 // that module's scope.
 
 impl VarlitFile {
@@ -344,9 +343,7 @@ impl VarlitFile {
             MatrixRecoveryAction::RebuildCommitMap { .. } => Err(Error::InvalidFormatSpec(
                 "typed rebuild requires rebuild_matrix_commit_from_crc",
             )),
-            MatrixRecoveryAction::Resume
-            | MatrixRecoveryAction::Restart
-            | MatrixRecoveryAction::DiscardSidecar => Ok(()),
+            MatrixRecoveryAction::Resume | MatrixRecoveryAction::Restart => Ok(()),
         }
     }
 
@@ -388,147 +385,6 @@ impl VarlitFile {
     pub fn matrix_resume_signal(&self, category: &str) -> Result<MatrixResumeSignal> {
         let (tiles, source) = self.tiles_read()?;
         tiles.resume_signal(&source, category)
-    }
-
-    fn matrix_sidecar_signal(
-        &self,
-        category: &str,
-        sidecar_exists: bool,
-    ) -> Result<MatrixResumeSignal> {
-        let (tiles, source) = self.tiles_read()?;
-        let (committed, total) = tiles.progress(&source, category)?;
-        let clean = committed == 0 || committed == total;
-        Ok(match (clean, sidecar_exists) {
-            (true, true) => MatrixResumeSignal::DiscardRecommended,
-            (true, false) => MatrixResumeSignal::Clean,
-            (false, true) => MatrixResumeSignal::ResumeAvailable { committed, total },
-            (false, false) => MatrixResumeSignal::RestartRecommended,
-        })
-    }
-
-    pub fn matrix_sidecar_resume_signal<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<MatrixResumeSignal> {
-        self.matrix_sidecar_signal(category, sidecar_path.as_ref().exists())
-    }
-
-    pub fn matrix_verified_sidecar_resume_signal<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<MatrixResumeSignal> {
-        self.matrix_verified_sidecar_resume_signal_inner(category, sidecar_path.as_ref(), None)
-    }
-
-    pub fn matrix_verified_sidecar_resume_signal_with_generation<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-        expected_generation: u64,
-    ) -> Result<MatrixResumeSignal> {
-        self.matrix_verified_sidecar_resume_signal_inner(
-            category,
-            sidecar_path.as_ref(),
-            Some(expected_generation),
-        )
-    }
-
-    fn matrix_verified_sidecar_resume_signal_inner(
-        &self,
-        category: &str,
-        path: &Path,
-        expected_generation: Option<u64>,
-    ) -> Result<MatrixResumeSignal> {
-        if !path.exists() {
-            return self.matrix_sidecar_signal(category, false);
-        }
-        let identity = self.matrix_native_identity()?;
-        match read_matrix_sidecar_file(self.spec, category, path, expected_generation, identity) {
-            Ok(_) => self.matrix_sidecar_signal(category, true),
-            Err(Error::IntegrityFeatureDisabled) => Err(Error::IntegrityFeatureDisabled),
-            Err(error @ Error::LimitExceeded { .. })
-            | Err(error @ Error::MissingResourceLimit { .. })
-            | Err(error @ Error::TrustedUnboundedRequiresExplicitApi { .. })
-            | Err(error @ Error::ResourceArithmeticOverflow { .. })
-            | Err(error @ Error::LengthOverflow { .. })
-            | Err(error @ Error::AllocationFailed { .. }) => Err(error),
-            Err(_) => Ok(MatrixResumeSignal::DiscardRecommended),
-        }
-    }
-
-    /// Publishes a matrix resume sidecar bound to this native file.
-    ///
-    /// Ordering contract: the native matrix data this sidecar summarizes must
-    /// already be durable (native -> sidecar). Publication itself is a
-    /// same-directory temp write + fsync + atomic replace + parent sync, so a
-    /// crash mid-publish leaves the previous sidecar intact.
-    pub fn write_matrix_sidecar<P: AsRef<Path>>(
-        &mut self,
-        category: &str,
-        sidecar_path: P,
-        generation: u64,
-        payload: &[u8],
-    ) -> Result<MatrixSidecarManifest> {
-        self.check_write()?;
-        // The category must exist.
-        self.tiles_read()?
-            .0
-            .progress(&self.tiles_read()?.1, category)?;
-        let identity = self.matrix_native_identity()?;
-        write_matrix_sidecar_file(
-            self.spec,
-            category,
-            sidecar_path,
-            generation,
-            payload,
-            identity,
-        )
-    }
-
-    pub fn read_matrix_sidecar<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<(MatrixSidecarManifest, Vec<u8>)> {
-        self.tiles_read()?
-            .0
-            .progress(&self.tiles_read()?.1, category)?;
-        let identity = self.matrix_native_identity()?;
-        read_matrix_sidecar_file(self.spec, category, sidecar_path, None, identity)
-    }
-
-    pub fn read_matrix_sidecar_with_generation<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-        expected_generation: u64,
-    ) -> Result<(MatrixSidecarManifest, Vec<u8>)> {
-        self.tiles_read()?
-            .0
-            .progress(&self.tiles_read()?.1, category)?;
-        let identity = self.matrix_native_identity()?;
-        read_matrix_sidecar_file(
-            self.spec,
-            category,
-            sidecar_path,
-            Some(expected_generation),
-            identity,
-        )
-    }
-
-    /// The native-file identity a matrix sidecar is bound to: the OS object
-    /// and schema hash, the matrix's metadata record, its creation nonce.
-    fn matrix_native_identity(&self) -> Result<MatrixNativeIdentity> {
-        let creation_nonce = self.matrix_nonce()?;
-        let file = self.snapshot.try_clone_file()?;
-        let fingerprint = native_object_fingerprint(self.spec, file.raw())?;
-        Ok(MatrixNativeIdentity {
-            fingerprint,
-            layout_generation: self.matrix_meta_offset()?,
-            creation_nonce,
-        })
     }
 
     /// Verifies every tile's header and commit bitmap now. A damaged one is a

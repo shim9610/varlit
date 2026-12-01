@@ -204,11 +204,6 @@ impl VarlitFile {
         Ok(())
     }
 
-    /// The creation nonce of this file's matrix.
-    pub(super) fn matrix_nonce(&self) -> Result<[u8; MATRIX_CREATION_NONCE_LEN]> {
-        Ok(self.tiles_read()?.0.creation_id)
-    }
-
     /// Whether this writer holds matrix changes not yet published.
     pub(super) fn matrix_is_dirty(&self) -> bool {
         self.tiles.get().is_some_and(TiledMatrix::is_dirty)

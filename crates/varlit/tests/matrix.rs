@@ -4,11 +4,9 @@ mod pages;
 #[path = "support/source_tree.rs"]
 mod source_tree;
 
-#[cfg(any(feature = "integrity", feature = "mmap"))]
+#[cfg(feature = "mmap")]
 use std::fs::OpenOptions;
 use std::fs::{File, metadata, remove_file};
-#[cfg(feature = "integrity")]
-use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -1315,15 +1313,13 @@ fn matrix_byte_copy_migration_scaffold_copies_compatible_committed_slot() -> var
 
 /// Every matrix read and resume query a `VarlitWriter` offers answers what the
 /// file it wraps holds: rows and columns of committed cells, the single and
-/// per-channel commit flags, the resume signals with and without a sidecar,
-/// and the sidecar itself. A reader opened afterwards agrees.
+/// per-channel commit flags and the resume signal. A reader opened afterwards
+/// agrees.
 #[cfg(feature = "integrity")]
 #[test]
 fn writer_matrix_reads_and_resume_queries_forward_to_the_file() -> varlit::Result<()> {
     let path = temp_path("matrix_writer_forwarders");
-    let sidecar = path.with_extension("sidecar");
     cleanup(&path);
-    let _ = remove_file(&sidecar);
     let spec = matrix_crc_spec();
     let dims = MatrixDimensions::from_pairs([("scan", 3), ("ch", 2)]);
 
@@ -1373,41 +1369,12 @@ fn writer_matrix_reads_and_resume_queries_forward_to_the_file() -> varlit::Resul
     let generation = writer.matrix_generation();
     assert!(generation.is_some(), "a matrix file has a generation");
 
-    // A partial commit with no sidecar recommends a restart; with one, a resume.
-    assert_eq!(
-        writer.matrix_sidecar_resume_signal("analysis", &sidecar)?,
-        MatrixResumeSignal::RestartRecommended
-    );
-    writer.write_matrix_sidecar("analysis", &sidecar, 7, b"resume-state")?;
-    let resume = MatrixResumeSignal::ResumeAvailable {
+    // Five of six cells committed: a partial category.
+    let partial = MatrixResumeSignal::Partial {
         committed: 5,
         total: 6,
     };
-    assert_eq!(
-        writer.matrix_sidecar_resume_signal("analysis", &sidecar)?,
-        resume
-    );
-    assert_eq!(
-        writer.matrix_verified_sidecar_resume_signal("analysis", &sidecar)?,
-        resume
-    );
-    assert_eq!(
-        writer.matrix_verified_sidecar_resume_signal_with_generation("analysis", &sidecar, 7)?,
-        resume
-    );
-    assert_eq!(
-        writer.matrix_verified_sidecar_resume_signal_with_generation("analysis", &sidecar, 8)?,
-        MatrixResumeSignal::DiscardRecommended
-    );
-    let (manifest, payload) = writer.read_matrix_sidecar("analysis", &sidecar)?;
-    assert_eq!(manifest.generation, 7);
-    assert_eq!(payload, b"resume-state");
-    let (manifest, _) = writer.read_matrix_sidecar_with_generation("analysis", &sidecar, 7)?;
-    assert_eq!(manifest.category, "analysis");
-    assert!(matches!(
-        writer.read_matrix_sidecar_with_generation("analysis", &sidecar, 8),
-        Err(Error::MatrixSidecarMismatch("generation"))
-    ));
+    assert_eq!(writer.matrix_resume_signal("analysis")?, partial);
     drop(writer);
 
     // create_new_with_dims never truncates an existing file.
@@ -1418,128 +1385,12 @@ fn writer_matrix_reads_and_resume_queries_forward_to_the_file() -> varlit::Resul
 
     let reader = spec.open_reader(&path)?;
     assert_eq!(reader.matrix_generation(), generation);
-    assert_eq!(
-        reader.matrix_sidecar_resume_signal("analysis", &sidecar)?,
-        resume
-    );
+    assert_eq!(reader.matrix_resume_signal("analysis")?, partial);
     assert_eq!(
         val(|o| reader.read_matrix_cell::<MatrixCell>(MatrixKey::new(1, 1), o))?,
         MatrixCell { value: 11 }
     );
     drop(reader);
-    remove_file(&sidecar)?;
-    cleanup(&path);
-    Ok(())
-}
-
-#[cfg(feature = "integrity")]
-#[test]
-fn matrix_verified_sidecar_checks_parent_identity_and_payload_crc() -> varlit::Result<()> {
-    let path = temp_path("matrix_sidecar_manifest");
-    let sidecar = path.with_extension("sidecar");
-    cleanup(&path);
-    let _ = remove_file(&sidecar);
-    let spec = matrix_crc_spec();
-
-    {
-        let dims = MatrixDimensions::from_pairs([("scan", 2), ("ch", 2)]);
-        let mut writer = spec.create_writer_with_dims(&path, dims)?;
-        writer.write_matrix_cell(MatrixKey::new(0, 0), &MatrixCell { value: 1 })?;
-        writer.commit_matrix_cell::<MatrixCell>(MatrixKey::new(0, 0))?;
-        let manifest = writer.write_matrix_sidecar("analysis", &sidecar, 7, b"resume-state-v1")?;
-        assert_eq!(manifest.category, "analysis");
-        assert_eq!(manifest.generation, 7);
-        assert_eq!(manifest.payload_len, b"resume-state-v1".len() as u64);
-        writer.sync()?;
-    }
-
-    {
-        let reader = spec.open_reader(&path)?;
-        assert_eq!(
-            reader.matrix_verified_sidecar_resume_signal("analysis", &sidecar)?,
-            MatrixResumeSignal::ResumeAvailable {
-                committed: 1,
-                total: 4
-            }
-        );
-        assert_eq!(
-            reader
-                .matrix_verified_sidecar_resume_signal_with_generation("analysis", &sidecar, 7)?,
-            MatrixResumeSignal::ResumeAvailable {
-                committed: 1,
-                total: 4
-            }
-        );
-        assert_eq!(
-            reader
-                .matrix_verified_sidecar_resume_signal_with_generation("analysis", &sidecar, 8)?,
-            MatrixResumeSignal::DiscardRecommended
-        );
-        let (manifest, payload) = reader.read_matrix_sidecar("analysis", &sidecar)?;
-        assert_eq!(manifest.format_magic, b"MTX");
-        assert_eq!(payload, b"resume-state-v1");
-        assert!(matches!(
-            reader.read_matrix_sidecar_with_generation("analysis", &sidecar, 8),
-            Err(Error::MatrixSidecarMismatch("generation"))
-        ));
-        assert!(matches!(
-            reader.read_matrix_sidecar("master_grid", &sidecar),
-            Err(Error::MatrixSidecarMismatch("category"))
-        ));
-    }
-
-    {
-        let mut file = OpenOptions::new().read(true).write(true).open(&sidecar)?;
-        let len = file.metadata()?.len();
-        file.seek(SeekFrom::Start(len - 1))?;
-        file.write_all(&[0xFF])?;
-    }
-
-    {
-        let reader = spec.open_reader(&path)?;
-        assert_eq!(
-            reader.matrix_verified_sidecar_resume_signal("analysis", &sidecar)?,
-            MatrixResumeSignal::DiscardRecommended
-        );
-        assert!(matches!(
-            reader.read_matrix_sidecar("analysis", &sidecar),
-            Err(Error::MatrixSidecarChecksumMismatch { .. })
-        ));
-    }
-
-    remove_file(&sidecar)?;
-    cleanup(&path);
-    Ok(())
-}
-
-#[cfg(feature = "integrity")]
-#[test]
-fn matrix_sidecar_identity_uses_computed_schema_hash() -> varlit::Result<()> {
-    let path = temp_path("matrix_sidecar_schema_hash");
-    let sidecar = path.with_extension("sidecar");
-    cleanup(&path);
-    let _ = remove_file(&sidecar);
-    let spec = matrix_crc_spec().with_schema_hash(0xCAFE_BABE);
-    let computed = spec.computed_schema_hash();
-    assert_ne!(spec.schema_hash, computed);
-
-    {
-        let dims = MatrixDimensions::from_pairs([("scan", 1), ("ch", 1)]);
-        let mut writer = spec.create_writer_with_dims(&path, dims)?;
-        let manifest = writer.write_matrix_sidecar("analysis", &sidecar, 1, b"resume")?;
-        assert_eq!(manifest.schema_hash, computed);
-        assert_ne!(manifest.schema_hash, spec.schema_hash);
-        writer.sync()?;
-    }
-
-    {
-        let reader = spec.open_reader(&path)?;
-        let (manifest, payload) = reader.read_matrix_sidecar("analysis", &sidecar)?;
-        assert_eq!(manifest.schema_hash, computed);
-        assert_eq!(payload, b"resume");
-    }
-
-    remove_file(&sidecar)?;
     cleanup(&path);
     Ok(())
 }
@@ -1774,60 +1625,6 @@ fn cleanup(path: &PathBuf) {
     }
 }
 
-/// the post-commit outcome carries nothing that owns heap.
-///
-/// After `commit_matrix_cell` the cell is authoritative, and the two remaining
-/// steps build `Error::MatrixCommittedButDurabilityUnproven` or
-/// `Error::MatrixCommittedButHookFailed`. Both box their event and their
-/// source, so each construction allocates twice *after* publication; a review
-/// harness failed the very next allocation at each branch and both children
-/// terminated on a 56-byte allocation while the reopened file held the
-/// committed values. The crate's answer is a stated policy rather than a code
-/// change (see "Allocator Failure And Published Outcomes" in
-/// `docs/durability-model.md`): those are shape-sized allocations, fixed by the
-/// type and never by a file length or caller count, and shape-sized allocation
-/// is infallible and abort-on-refusal.
-///
-/// That policy is only true while the event stays shape-sized. `event.clone()`
-/// runs after the commit too, and a `String` or `Vec` field added to
-/// `MatrixCommitEvent` would make it a *content-sized* allocation on the
-/// post-publication path — the exact thing the policy says does not happen
-/// there. The destructuring below is exhaustive with no `..`, so adding a field
-/// fails to compile here, and the `Copy` bound then refuses a field that owns
-/// heap.
-#[test]
-fn the_post_commit_event_stays_shape_sized() {
-    fn assert_shape_sized<T: Copy>(_field: T) {}
-
-    let event = varlit::MatrixCommitEvent {
-        block_id: MatrixCell::ID,
-        category: "cells",
-        key: MatrixKey::new(3, 5),
-        slot_offset: 4096,
-        slot_len: 4,
-    };
-    // Exhaustive on purpose: no `..` arm, so a new field breaks this test
-    // rather than the policy.
-    let varlit::MatrixCommitEvent {
-        block_id,
-        category,
-        key,
-        slot_offset,
-        slot_len,
-    } = event.clone();
-    assert_shape_sized(block_id);
-    assert_shape_sized(category);
-    assert_shape_sized(key);
-    assert_shape_sized(slot_offset);
-    assert_shape_sized(slot_len);
-
-    assert_eq!(block_id, MatrixCell::ID);
-    assert_eq!(category, "cells");
-    assert_eq!(key, MatrixKey::new(3, 5));
-    assert_eq!(slot_offset, 4096);
-    assert_eq!(slot_len, 4);
-}
-
 /// Keep the documented preflight reservation and fallback publication facts
 /// aligned across the durability guide, API reference and public rustdoc.
 #[test]
@@ -1926,7 +1723,7 @@ varlit_format! {
 fn a_declared_tile_reaches_the_block_and_the_spec() {
     use varlit::VarlitMatrixBlock;
     assert_eq!(TiledCell::TILE, [2, 8]);
-    assert_eq!(PlainCell::TILE, varlit::matrix_default_tile(8));
+    assert_eq!(PlainCell::TILE, varlit::__private::matrix_default_tile(8));
     let spec = TiledMatrixFormat::spec();
     let tile_of = |id| {
         spec.matrix_blocks

@@ -101,12 +101,7 @@ impl Matrix {
         self.root(h)
     }
     pub fn generation_bytes(&self) -> Result<u64> {
-        Ok(std::fs::metadata(
-            self.f
-                .matrix_generation_path()
-                .ok_or("missing matrix generation")?,
-        )?
-        .len())
+        Ok(std::fs::metadata(self.f.path())?.len())
     }
     pub fn compact(&mut self) -> Result<()> {
         Ok(())

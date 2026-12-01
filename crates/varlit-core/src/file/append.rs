@@ -361,6 +361,10 @@ impl VarlitFile {
     /// a private temporary index when `max_keyed_tail_bytes` is reached; key
     /// cardinality does not refuse the open. Formats without `keyed_offset_chain`
     /// maintain no tail map, so this is a no-op for them.
+    ///
+    /// Hidden: only generated code calls it, from the generated writer's
+    /// `from_inner`.
+    #[doc(hidden)]
     pub fn prime_keyed_tails<T>(&mut self) -> Result<()>
     where
         T: VarlitKeyedBlock,

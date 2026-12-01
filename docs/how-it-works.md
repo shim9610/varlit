@@ -217,7 +217,7 @@ a paged `points(&mut payload, &mut out)` that fills a caller slice and returns
 a cursor for the next page. Decoding grows only the caller's buffers, so a
 reused value stops allocating once it has seen its largest record.
 
-Physical APIs such as `scan()`, the generated `AppFormat::read_payload(&entry, path)`, and mmap
+Physical APIs such as `scan()`, `read_payload_into(&entry, &mut buf)` on an open handle, and mmap
 payload windows expose stored bytes. Typed APIs expose logical decoded values.
 
 ### How Open Builds The Directory

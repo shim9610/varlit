@@ -901,10 +901,7 @@ fn boundary_proof_reuses_reverse_random_repeated_and_failed_requests() -> varlit
             let path = directory.path().join("boundary-work.varlit");
             let spec = EmbeddedFormat::spec()
                 .with_index_policy(IndexPolicy::BlockOffsetChain.with_open_digest_on_flush(true))
-                .with_block_residency(&[varlit::BlockResidencyDescriptor {
-                    block_id: 11,
-                    resident: false,
-                }])
+                .with_block_residency(const { &[varlit::BlockResidencyDescriptor::new(11, false)] })
                 .with_resource_limits(ReadLimits::STANDARD.with_max_index_bytes(budget));
             let mut writer = spec.create(&path)?;
             let mut offsets = Vec::new();

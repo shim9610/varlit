@@ -172,6 +172,7 @@ pub struct BatchAppendInfo {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct BatchAppendError {
     pub written: BatchAppendInfo,
     pub source: Error,

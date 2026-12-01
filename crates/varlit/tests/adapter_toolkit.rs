@@ -94,6 +94,7 @@ fn signed_and_f32_values_roundtrip_in_both_endians() -> varlit::Result<()> {
         match endian {
             Endian::Little => assert_eq!(i16_bytes, (-1234i16).to_le_bytes()),
             Endian::Big => assert_eq!(i16_bytes, (-1234i16).to_be_bytes()),
+            _ => unreachable!("only the two byte orders are exercised"),
         }
 
         let bytes = writer.into_inner();
@@ -573,11 +574,7 @@ fn adapter_input_file_materializes_bytes_and_cleans_up_temp_path() -> varlit::Re
 
 #[test]
 fn adapter_tail_status_summarizes_remaining_physical_tail() {
-    let tail = LayoutTailInfo {
-        offset: 40,
-        file_len: 64,
-        kind: LayoutTailKind::InvalidSegmentBounds,
-    };
+    let tail = LayoutTailInfo::new(40, 64, LayoutTailKind::InvalidSegmentBounds);
     let status = AdapterTailStatus::new(tail, Some(56), Some("footer mismatch".to_string()));
 
     assert_eq!(status.available_len, 24);
@@ -603,20 +600,14 @@ fn chunk(
 }
 
 fn segment_info(raw_offset: u64, raw_len: u64) -> LayoutSegmentInfo {
-    LayoutSegmentInfo {
-        name: "Data",
-        segment_start: raw_offset,
-        lead_in_len: 0,
-        metadata_offset: raw_offset,
-        metadata_len: 0,
-        raw_offset,
-        raw_len,
-        footer_offset: raw_offset + raw_len,
-        footer_len: 0,
-        segment_end: raw_offset + raw_len,
-        fields: Vec::new(),
-        footer_fields: Vec::new(),
-    }
+    let mut info = LayoutSegmentInfo::new("Data");
+    info.segment_start = raw_offset;
+    info.metadata_offset = raw_offset;
+    info.raw_offset = raw_offset;
+    info.raw_len = raw_len;
+    info.footer_offset = raw_offset + raw_len;
+    info.segment_end = raw_offset + raw_len;
+    info
 }
 
 fn stable_fingerprint(bytes: &[u8]) -> u64 {

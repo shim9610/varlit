@@ -366,7 +366,6 @@ core/error.rs::error::Error::variant:InvalidIndexSegment@616865ef9c5e27b5
 core/error.rs::error::Error::variant:InvalidMagic@3875967a93568ca3
 core/error.rs::error::Error::variant:InvalidMatrixChunk@90a3c59684eefb1e
 core/error.rs::error::Error::variant:InvalidMatrixLayout@f23a0d7fac461af3
-core/error.rs::error::Error::variant:InvalidMatrixSidecar@fd0ec6e30e8f47ac
 core/error.rs::error::Error::variant:InvalidRecordFooter@2707474760b7974a
 core/error.rs::error::Error::variant:InvalidSchemaManifest@a34807cc662be5fe
 core/error.rs::error::Error::variant:InvalidUtf8@7fae1094f7202ad7
@@ -407,8 +406,6 @@ core/error.rs::error::Error::variant:MatrixLayoutMissing@5347bba61f7fde76
 core/error.rs::error::Error::variant:MatrixNotCommitted@b2b8c234139d36d1
 core/error.rs::error::Error::variant:MatrixNumericOutOfBounds@50130a6afd43aa5e
 core/error.rs::error::Error::variant:MatrixPublicationUncertain@79d34f90f5d2706f
-core/error.rs::error::Error::variant:MatrixSidecarChecksumMismatch@ae3dbaefe904f000
-core/error.rs::error::Error::variant:MatrixSidecarMismatch@f3722dfb5d5ec3e6
 core/error.rs::error::Error::variant:MatrixSizeMismatch@657c93246585f3ff
 core/error.rs::error::Error::variant:MigrationBlockIdMismatch@11e9a9b9d7991496
 core/error.rs::error::Error::variant:MissingField@48d6098e788bd8bb
@@ -537,16 +534,6 @@ core/file.rs::file::MatrixDurabilityBarrier::fn:sync_matrix_commit@9b808920353cb
 core/file.rs::file::MatrixDurabilityBarrier::fn:sync_matrix_data@736aec007571b7f1
 core/file.rs::file::MatrixNumeric::const:BYTE_LEN@ca837493198895e7
 core/file.rs::file::MatrixNumeric::fn:read_matrix_numeric@231cd162af8fea95
-core/file.rs::file::MatrixSidecarManifest::field:category@58b4b3ecd4eb6238
-core/file.rs::file::MatrixSidecarManifest::field:format_magic@672e72343c1b4cb4
-core/file.rs::file::MatrixSidecarManifest::field:format_version@4d24d3193e7ef3bf
-core/file.rs::file::MatrixSidecarManifest::field:generation@4d35d3193e8d66f2
-core/file.rs::file::MatrixSidecarManifest::field:matrix_creation_nonce@14e530e6c5d633fc
-core/file.rs::file::MatrixSidecarManifest::field:matrix_layout_generation@4d35d3193e8d66f2
-core/file.rs::file::MatrixSidecarManifest::field:native_fingerprint@cbb2474d7c46938e
-core/file.rs::file::MatrixSidecarManifest::field:payload_crc32@4d2bdf193e8526d1
-core/file.rs::file::MatrixSidecarManifest::field:payload_len@4d35d3193e8d66f2
-core/file.rs::file::MatrixSidecarManifest::field:schema_hash@4d35d3193e8d66f2
 core/file.rs::file::OpenMode::variant:ReadOnly@8e5b4f9635fa3257
 core/file.rs::file::OpenMode::variant:ReadWrite@cbe50e57ea43df1c
 core/file.rs::file::RecordDirectory::fn:block_id_at@a64096649aa8bd39
@@ -678,13 +665,9 @@ core/file.rs::file::VarlitFile::fn:matrix_aux_len@03def9b5869a41c7
 core/file.rs::file::VarlitFile::fn:matrix_cell_payload@e7e2c7efa7a03c8d
 core/file.rs::file::VarlitFile::fn:matrix_cell_status@6f3305a58db69ad7
 core/file.rs::file::VarlitFile::fn:matrix_generation@d5c6875ce67788e3
-core/file.rs::file::VarlitFile::fn:matrix_generation_path@74051e6bb2b7e633
 core/file.rs::file::VarlitFile::fn:matrix_recovery_report@9330487391ee021f
 core/file.rs::file::VarlitFile::fn:matrix_resume_signal@97dc1ce3e21c62bd
-core/file.rs::file::VarlitFile::fn:matrix_sidecar_resume_signal@95255e2794ed2424
 core/file.rs::file::VarlitFile::fn:matrix_storage_diagnostics@8245d801f52286cd
-core/file.rs::file::VarlitFile::fn:matrix_verified_sidecar_resume_signal@cb2c0a956b88fed7
-core/file.rs::file::VarlitFile::fn:matrix_verified_sidecar_resume_signal_with_generation@bd53710c7055ae7f
 core/file.rs::file::VarlitFile::fn:metadata@f05888e208c2af33
 core/file.rs::file::VarlitFile::fn:mmap_matrix@8928e5ae0946f8e1
 core/file.rs::file::VarlitFile::fn:mmap_matrix_cell@a664df79bd8aec46
@@ -716,8 +699,6 @@ core/file.rs::file::VarlitFile::fn:read_header_block@cc962ec3f3de68bc
 core/file.rs::file::VarlitFile::fn:read_logical_payload_into@2939eb789891a66d
 core/file.rs::file::VarlitFile::fn:read_matrix_aux@2dda485fec0b038e
 core/file.rs::file::VarlitFile::fn:read_matrix_cell@77cb6ef2b0c7b588
-core/file.rs::file::VarlitFile::fn:read_matrix_sidecar@509af84143edce8b
-core/file.rs::file::VarlitFile::fn:read_matrix_sidecar_with_generation@0fcc1b6ce463d717
 core/file.rs::file::VarlitFile::fn:read_payload_into@7a0b0691da32cb9d
 core/file.rs::file::VarlitFile::fn:rebuild_matrix_commit_from_crc@97d46c89a7425b3c
 core/file.rs::file::VarlitFile::fn:record_entry_at@2bb5743fb9b50ebf
@@ -754,7 +735,6 @@ core/file.rs::file::VarlitFile::fn:write_matrix_cell@a97005569bd68189
 core/file.rs::file::VarlitFile::fn:write_matrix_cell_durable@3ba69445b1c6e8d2
 core/file.rs::file::VarlitFile::fn:write_matrix_cell_durable_with_barrier@1f3ab6680c862d7e
 core/file.rs::file::VarlitFile::fn:write_matrix_cell_payload@1fe2e42fd8a15bee
-core/file.rs::file::VarlitFile::fn:write_matrix_sidecar@5ab983a466576998
 core/file.rs::file::VarlitFile::fn:write_metadata@0fd834a380765fc0
 core/file.rs::file::VarlitReader::fn:all_metadata@8f04c8f25d8ace9a
 core/file.rs::file::VarlitReader::fn:all_metadata_into@ffd69a1d6939071e
@@ -786,13 +766,9 @@ core/file.rs::file::VarlitReader::fn:matrix_aux_len@03def9b5869a41c7
 core/file.rs::file::VarlitReader::fn:matrix_cell_payload@e7e2c7efa7a03c8d
 core/file.rs::file::VarlitReader::fn:matrix_cell_status@6f3305a58db69ad7
 core/file.rs::file::VarlitReader::fn:matrix_generation@d5c6875ce67788e3
-core/file.rs::file::VarlitReader::fn:matrix_generation_path@74051e6bb2b7e633
 core/file.rs::file::VarlitReader::fn:matrix_recovery_report@9330487391ee021f
 core/file.rs::file::VarlitReader::fn:matrix_resume_signal@97dc1ce3e21c62bd
-core/file.rs::file::VarlitReader::fn:matrix_sidecar_resume_signal@95255e2794ed2424
 core/file.rs::file::VarlitReader::fn:matrix_storage_diagnostics@8245d801f52286cd
-core/file.rs::file::VarlitReader::fn:matrix_verified_sidecar_resume_signal@cb2c0a956b88fed7
-core/file.rs::file::VarlitReader::fn:matrix_verified_sidecar_resume_signal_with_generation@bd53710c7055ae7f
 core/file.rs::file::VarlitReader::fn:metadata@f05888e208c2af33
 core/file.rs::file::VarlitReader::fn:mmap_matrix@8928e5ae0946f8e1
 core/file.rs::file::VarlitReader::fn:mmap_matrix_cell@a664df79bd8aec46
@@ -811,8 +787,6 @@ core/file.rs::file::VarlitReader::fn:read_matrix_column_into@12ae878550dd9a0d
 core/file.rs::file::VarlitReader::fn:read_matrix_row_into@7986f0c60d7e4056
 core/file.rs::file::VarlitReader::fn:read_matrix_run_bytes_into@c318e5921be43fd9
 core/file.rs::file::VarlitReader::fn:read_matrix_run_into@9f3d055c55776084
-core/file.rs::file::VarlitReader::fn:read_matrix_sidecar@509af84143edce8b
-core/file.rs::file::VarlitReader::fn:read_matrix_sidecar_with_generation@0fcc1b6ce463d717
 core/file.rs::file::VarlitReader::fn:read_payload_into@7a0b0691da32cb9d
 core/file.rs::file::VarlitReader::fn:record_map@98af711f90e5e73a
 core/file.rs::file::VarlitReader::fn:reopen@43f8bc53c7222d1b
@@ -860,13 +834,9 @@ core/file.rs::file::VarlitWriter::fn:matrix_aux_len@03def9b5869a41c7
 core/file.rs::file::VarlitWriter::fn:matrix_cell_payload@e7e2c7efa7a03c8d
 core/file.rs::file::VarlitWriter::fn:matrix_cell_status@6f3305a58db69ad7
 core/file.rs::file::VarlitWriter::fn:matrix_generation@d5c6875ce67788e3
-core/file.rs::file::VarlitWriter::fn:matrix_generation_path@74051e6bb2b7e633
 core/file.rs::file::VarlitWriter::fn:matrix_recovery_report@9330487391ee021f
 core/file.rs::file::VarlitWriter::fn:matrix_resume_signal@97dc1ce3e21c62bd
-core/file.rs::file::VarlitWriter::fn:matrix_sidecar_resume_signal@95255e2794ed2424
 core/file.rs::file::VarlitWriter::fn:matrix_storage_diagnostics@8245d801f52286cd
-core/file.rs::file::VarlitWriter::fn:matrix_verified_sidecar_resume_signal@cb2c0a956b88fed7
-core/file.rs::file::VarlitWriter::fn:matrix_verified_sidecar_resume_signal_with_generation@bd53710c7055ae7f
 core/file.rs::file::VarlitWriter::fn:mode@3e1f49bc03a81459
 core/file.rs::file::VarlitWriter::fn:open@938c6a30b9d26bfe
 core/file.rs::file::VarlitWriter::fn:open_lazy@c797a2215a987b0d
@@ -893,8 +863,6 @@ core/file.rs::file::VarlitWriter::fn:read_matrix_column_into@12ae878550dd9a0d
 core/file.rs::file::VarlitWriter::fn:read_matrix_row_into@7986f0c60d7e4056
 core/file.rs::file::VarlitWriter::fn:read_matrix_run_bytes_into@c318e5921be43fd9
 core/file.rs::file::VarlitWriter::fn:read_matrix_run_into@9f3d055c55776084
-core/file.rs::file::VarlitWriter::fn:read_matrix_sidecar@509af84143edce8b
-core/file.rs::file::VarlitWriter::fn:read_matrix_sidecar_with_generation@0fcc1b6ce463d717
 core/file.rs::file::VarlitWriter::fn:read_payload_into@7a0b0691da32cb9d
 core/file.rs::file::VarlitWriter::fn:rebuild_matrix_commit_from_crc@97d46c89a7425b3c
 core/file.rs::file::VarlitWriter::fn:record_is_dead@6211e4100dd1afeb
@@ -919,7 +887,6 @@ core/file.rs::file::VarlitWriter::fn:write_matrix_aux@8c1bb8cbc97dc6de
 core/file.rs::file::VarlitWriter::fn:write_matrix_cell@a97005569bd68189
 core/file.rs::file::VarlitWriter::fn:write_matrix_cell_durable@3ba69445b1c6e8d2
 core/file.rs::file::VarlitWriter::fn:write_matrix_cell_durable_with_barrier@1f3ab6680c862d7e
-core/file.rs::file::VarlitWriter::fn:write_matrix_sidecar@5ab983a466576998
 core/file.rs::file::VarlitWriter::fn:write_metadata@0fd834a380765fc0
 core/file.rs::file::WriterLockBreakPolicy::variant:BreakIfOlderThan@bf3ee8358569433b
 core/file.rs::file::WriterLockBreakPolicy::variant:BreakIfProcessAbsent@7249a682bb815919
@@ -977,7 +944,6 @@ core/file.rs::file::struct:FileMatrixDurabilityBarrier@cbf29ce484222325
 core/file.rs::file::struct:IndexEntries@cbf29ce484222325
 core/file.rs::file::struct:KeyedChain@29d14566e2f40aaf
 core/file.rs::file::struct:KeyedMergeEstimate@cbf29ce484222325
-core/file.rs::file::struct:MatrixSidecarManifest@cbf29ce484222325
 core/file.rs::file::struct:RecordIndexEntry@cbf29ce484222325
 core/file.rs::file::struct:RecordMap@29d14566e2f40aaf
 core/file.rs::file::struct:RecoveryReport@cbf29ce484222325
@@ -1782,7 +1748,6 @@ core/lib.rs::::export:MatrixRecoveryAction@74f8ccdc429dcf6e
 core/lib.rs::::export:MatrixRecoveryFinding@a4d503165b2e6829
 core/lib.rs::::export:MatrixRecoveryReport@d9ff308cd7b48c0e
 core/lib.rs::::export:MatrixResumeSignal@24ec1fdd16d7b598
-core/lib.rs::::export:MatrixSidecarManifest@251022850240a6fe
 core/lib.rs::::export:MatrixStorageDiagnostics@08d9cbf1c7cd3ca0
 core/lib.rs::::export:MergeAction@2ac1c15a68c39095
 core/lib.rs::::export:MetadataDescriptor@9a2aad08ec1129dc
@@ -1908,7 +1873,6 @@ core/matrix.rs::matrix::MatrixCommitEvent::field:slot_offset@4d35d3193e8d66f2
 core/matrix.rs::matrix::MatrixCorruptionKind::variant:CommitMap@76c2dd78cd14df82
 core/matrix.rs::matrix::MatrixCorruptionKind::variant:Header@75d83fc3f0cfab40
 core/matrix.rs::matrix::MatrixCorruptionKind::variant:Layout@2e4818861000b13f
-core/matrix.rs::matrix::MatrixCorruptionKind::variant:Sidecar@10e8a50ef4215ac0
 core/matrix.rs::matrix::MatrixCorruptionKind::variant:Slot@919e1724f589c9b1
 core/matrix.rs::matrix::MatrixCorruptionSeverity::variant:Advisory@a3288f0c45fa84ce
 core/matrix.rs::matrix::MatrixCorruptionSeverity::variant:Fatal@43ad9f2828677919
@@ -1926,7 +1890,6 @@ core/matrix.rs::matrix::MatrixLayout::fn:dimension@f158a0cb20ff79b1
 core/matrix.rs::matrix::MatrixLayout::fn:storage_diagnostics@9cc29af5efe3d8d5
 core/matrix.rs::matrix::MatrixRecoveryAction::variant:ClearCategory@2205961a295814f3
 core/matrix.rs::matrix::MatrixRecoveryAction::variant:ClearCell@1a91e87ae489c43a
-core/matrix.rs::matrix::MatrixRecoveryAction::variant:DiscardSidecar@626acbb4cb686644
 core/matrix.rs::matrix::MatrixRecoveryAction::variant:RebuildCommitMap@a9ed1375c286e8d5
 core/matrix.rs::matrix::MatrixRecoveryAction::variant:Restart@14bec4678c4e60cc
 core/matrix.rs::matrix::MatrixRecoveryAction::variant:Resume@89118d3a7be870ca
@@ -1967,10 +1930,7 @@ core/matrix.rs::matrix::MatrixRecoveryReport::fn:reset_matrix_integrity_counters
 core/matrix.rs::matrix::MatrixRecoveryReport::fn:reset_matrix_lazy_counters@4c0f1054285aa0e6
 core/matrix.rs::matrix::MatrixRecoveryReport::fn:reset_matrix_lock_audit_counters@37783fcc6abb29ff
 core/matrix.rs::matrix::MatrixResumeSignal::variant:Clean@b4f1d3fbb6be4e9e
-core/matrix.rs::matrix::MatrixResumeSignal::variant:DiscardRecommended@8dc82ef08491b9d8
 core/matrix.rs::matrix::MatrixResumeSignal::variant:Partial@c04f5255c5e21558
-core/matrix.rs::matrix::MatrixResumeSignal::variant:RestartRecommended@6a8486d999b3f507
-core/matrix.rs::matrix::MatrixResumeSignal::variant:ResumeAvailable@442b968fe95191e3
 core/matrix.rs::matrix::PackedBitmap::fn:as_bytes@1544a81313953a96
 core/matrix.rs::matrix::PackedBitmap::fn:bit_len@a4401ac5eeb13719
 core/matrix.rs::matrix::PackedBitmap::fn:get@a78e16b26c38793c

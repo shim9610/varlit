@@ -19,6 +19,7 @@ checks (CRCs).
 | `ReadValidation::CRC_ONLY` | On | Off |
 | `ReadValidation::STRUCTURE_ONLY` | Off | On |
 | `ReadValidation::TRUSTED` | Off | Off |
+| `ReadValidation::new(data_crc, structure)` | `data_crc` | `structure` |
 
 For a runtime override that preserves the format's other resource settings:
 
@@ -207,7 +208,7 @@ does:
 | `with_resource_defaults(defaults)` | operational defaults (not wire-format ceilings) |
 | `with_matrix_spec(dims, commits, blocks)` | manual matrix registry |
 | `with_matrix_aux(aux)` | manual matrix aux registry |
-| `with_block_identities(identities)` | attach the per-block identity table (endian override, keyedness, generated codec fingerprint) hashed by `computed_schema_hash()`; generated `spec()` does this automatically |
+| `with_block_identities(identities)` | attach the per-block `BlockIdentity` table (block id, endian override, keyedness, generated codec fingerprint) hashed by `computed_schema_hash()`; generated `spec()` does this automatically. `block_identity(id)` returns one entry |
 | `with_schema_hash(hash)` | pin the schema hash to a literal; `0` disables the open-time comparison |
 | `validate()` | check static spec consistency, including duplicate/unregistered block identities |
 | `computed_schema_hash()` | deterministic schema fingerprint (algorithm version `FormatSpec::SCHEMA_HASH_ALGORITHM_VERSION`, currently 3) |
@@ -1068,19 +1069,16 @@ generated blocks already provide the exact value.
 See [Scalable Stream I/O](scalable-io.md) for declarations, durability
 ordering and checked extent types.
 
-`scan()` yields entries whose physical payload can be read through
-the generated format functions: `AppFormat::read_payload(&entry, path)`,
-`AppFormat::read_payload_limited(&entry, path, physical_limit)` for a
-stored-byte ceiling, and
-`AppFormat::read_logical_payload_limited(&entry, path, physical_limit, logical_limit)`
-(or `read_logical_payload_with_resource_limits`) to bound both the stored
-allocation and decoded logical allocation.
-All path-taking payload helpers are deliberately low-level and
-non-snapshot: they reopen whatever object the pathname currently names. Their
-default forms resolve finite standard/spec limits; `*_limited` lets tooling
-supply stricter or deliberately raised ceilings after validating provenance. Generated
-readers and typed collections do not use them; they retain the originally
-opened object and captured logical EOF.
+`scan()` yields entries whose payload is read through an open handle:
+`reader.read_payload_into(&entry, &mut buf)` for the stored bytes and
+`reader.read_logical_payload_into(&entry, &mut buf)` for the decompressed
+logical bytes. Both read the object the handle opened, within its captured
+logical EOF, and check the handle's `record_payload` and `logical_payload`
+read limits before allocating; open with `open_readonly_with_limits` or
+`open_reader_with_limits` to set stricter ceilings. The path-taking generated
+functions `AppFormat::read_payload`, `read_payload_limited`,
+`read_logical_payload`, `read_logical_payload_limited` and
+`read_logical_payload_with_resource_limits` were removed in 0.13.0.
 `checked_physical_end()` is the overflow-reporting extent API; `physical_end()`
 remains a saturating compatibility helper.
 
@@ -1111,6 +1109,16 @@ indeterminate, everything else = pre-publication).
 
 `varlit::Error` is `#[non_exhaustive]`. Downstream exhaustive matches must keep a
 wildcard arm so new diagnostics can be added without another enum-shape break.
+The same holds for `Endian`, the layout enums (`LayoutPreset`, `SegmentRepeat`,
+`LayoutPartKind`, `LayoutBytesSource`, `LayoutFieldType`, `LayoutFieldSource`,
+`LayoutAnchor`, `LayoutValue`) and the adapter enums `TaggedValue` and
+`ChunkLayout`. Output and descriptor structs such as `Page`, `RecordPage`,
+`MatrixPage`, `BlockEvent`, `ImmediateEvent`, `MatrixCommitEvent`, `Anchor`,
+`Diagnostic` and `LayoutSegmentInfo` are `#[non_exhaustive]` too: read their
+fields, and build the ones a caller supplies with `new(..)`
+(`BlockResidencyDescriptor::new`, `BlockCompressionDescriptor::new`,
+`ReadValidation::new`, `LayoutTailInfo::new`, `LayoutSegmentInfo::new`,
+`MatrixCommitEvent::new`, `BlockIdentity::new`).
 
 ## Keyed Storage
 
@@ -1141,9 +1149,8 @@ writer.push_visit(&Visit { at: 1 })?;          // unkeyed blocks still append
 writer.sync()?;                                // publishes one generation
 
 let reader = Profiles::open_reader(&path)?;
-let mut scratch = Vec::new();
 let mut out = Profile::empty();
-if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
+if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
 ```
 
 - **Generated methods.** For each keyed block of such a format the writer has
@@ -1278,7 +1285,9 @@ Every typed block contract is validated directly against the spec's immutable
 `&'static` identity table. There is no first-use registration or process-global
 cache. Generated formats supply the table automatically. Manual formats attach
 it with `.with_block_identities(&[MyBlock::IDENTITY, OtherBlock::IDENTITY])`;
-import `VarlitBlock` to use these associated constants. Missing entries return
+import `VarlitBlock` to use these associated constants. Each is a
+`BlockIdentity`, built with `BlockIdentity::new(id, endian, keyed, fingerprint)`
+and read with `id()`, `endian()`, `is_keyed()` and `fingerprint()`. Missing entries return
 `Error::InvalidFormatSpec` before the codec runs. Raw record access does not
 require a typed identity. A manual implementation mirroring a generated block
 must reuse its schema fingerprint.
@@ -1322,8 +1331,8 @@ figures do not describe the current ownership model.
 Matrix files written with the removed `VMAT` layout are refused. `matrix_generation()` returns the number of the published generation
 the handle shows; `follow()` returns record bytes, so a matrix-only
 publication returns zero from it. A tiled matrix keeps its write-ahead ring in
-the primary file, so `matrix_generation_path()` returns the primary path; there
-is no companion file. `FormatSpec::with_matrix_ring_bytes(bytes)` sets the ring
+the primary file; there is no companion file, and `path()` names the file that
+holds the matrix. `FormatSpec::with_matrix_ring_bytes(bytes)` sets the ring
 size of new matrix files. `compact_matrix()` was removed in 0.13.0: overwrites
 do not grow the file, so there is nothing to reclaim. See [durability](durability-model.md#matrix-storage-and-publication).
 
@@ -1966,7 +1975,6 @@ minor-version policy as the rest of the library.
 | `SnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
 | `MatrixChecksumMismatch { offset, expected, actual }` | a cell's slot bytes do not match their stored CRC32 |
 | `MatrixCellNotWritten` | `commit_matrix_cell` on a cell whose slot was never written |
-| `MatrixSidecarMismatch(reason)` | matrix sidecar rejected: wrong native identity, matrix metadata offset (reported as `"matrix layout generation"`), creation nonce, or sidecar version; regenerate the sidecar |
 | `InvalidMatrixLayout` | matrix metadata, ring header or a tile commit bitmap failed its check, or the geometry does not fit this spec. A damaged commit bitmap is cleared with `clear_matrix_category`; see [recovery](recovery-model.md) |
 | `MatrixSizeMismatch` | encoded matrix payload does not match slot stride |
 | `FormatVersionMismatch { expected, actual }` | container/layout version is not the one this build writes; the artifact is stale and regenerable. A matrix file written with the removed `VMAT` layout is instead refused with `SchemaHashMismatch` when the format declares a schema hash |

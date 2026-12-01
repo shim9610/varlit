@@ -752,6 +752,7 @@ impl PageCursor {
 /// final page: the walk does not read ahead to find out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
+#[non_exhaustive]
 pub struct Page {
     pub filled: usize,
     pub next: Option<PageCursor>,

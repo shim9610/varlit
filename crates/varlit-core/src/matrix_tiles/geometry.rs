@@ -596,11 +596,6 @@ impl Geometry {
         Ok((ring_base, ring_len))
     }
 
-    /// The creation nonce stored in a metadata record.
-    pub(crate) fn decode_creation_id(bytes: &[u8]) -> [u8; 16] {
-        bytes[48..64].try_into().expect("sixteen")
-    }
-
     /// The extents stored in a metadata record.
     pub(crate) fn decode_dims(bytes: &[u8]) -> [u64; 2] {
         [

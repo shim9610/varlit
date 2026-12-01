@@ -62,10 +62,7 @@ varlit_format! {
     }
 }
 
-const LINES_NON_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor {
-    block_id: 70,
-    resident: false,
-}];
+const LINES_NON_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor::new(70, false)];
 
 fn lean_spec() -> FormatSpec {
     ResidencyFormat::spec().with_block_residency(LINES_NON_RESIDENT)
@@ -344,10 +341,7 @@ fn a_non_resident_block_without_a_chain_is_refused() {
 
 #[test]
 fn residency_declared_for_an_undeclared_block_is_refused() {
-    const STRAY: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor {
-        block_id: 999,
-        resident: false,
-    }];
+    const STRAY: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor::new(999, false)];
     assert!(matches!(
         ResidencyFormat::spec()
             .with_block_residency(STRAY)

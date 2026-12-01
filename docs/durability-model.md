@@ -290,7 +290,7 @@ rewritten in place. Overwrites do not grow the file
 `the_ring_holds_the_disk_space_constant`), except that a publication larger
 than half the ring adds overflow records once, which later large publications
 of the same writer reuse (see below). There is no companion file:
-`matrix_generation_path()` returns the primary path, and copying the primary
+the matrix lives in the file `path()` names, and copying the primary
 copies the whole matrix. Primary-file replacement, rewrite and defragmentation
 are refused for matrix files with `InvalidFormatSpec`. Stream handles refuse
 a format that declares a matrix block with `StreamingUnsupported`; the indexed
@@ -741,70 +741,19 @@ write appended a tile), then invokes the hook.
 `write_matrix_cell_durable_with_barrier` takes a caller-supplied
 `MatrixDurabilityBarrier` for the two barrier phases, which lets tests and
 policy adapters record or replace them; the publication's sync is not part of
-the barrier. Sidecar-aware barriers remain future hardening work.
+the barrier.
 
 Per-record or per-cell fsync is not the default. Ordered barrier is chosen only
 when callers need the stronger completion semantics.
 
-## Sidecar Ordering
+## Resume State
 
-When a sidecar participates in the same logical commit:
-
-1. write and sync sidecar data needed for resume
-2. write and sync main file data/index
-3. set and sync main commit bit
-4. update sidecar progress metadata if configured
-5. invoke post-commit hook
-
-The current implementation provides an optional sidecar envelope and verified
-resume signal. A separate durable parent sidecar-active flag remains future
-policy work; callers that need that stronger contract should encode the active
-state in their own payload or metadata until the policy is promoted.
-
-## Matrix Sidecar Identity And Atomic Publication
-
-The matrix sidecar manifest is version 3 (104-byte fixed header). Beyond the
-existing format/schema/category/caller-generation/length/CRC fields it binds
-the sidecar to a specific native file and a specific logical creation with
-three additions:
-
-- a native object fingerprint that folds the OS file identity (Windows
-  volume + file id, Unix device + inode) with the schema hash,
-- the offset of the matrix metadata record (still reported as
-  `"matrix layout generation"` on a mismatch), and
-- the 16-byte matrix creation nonce.
-
-The creation nonce closes the same-object recreation gap: OS file identity and
-the metadata record offset are stable when a matrix is recreated into the
-same pathname/file object, so identity and offset alone could accept the
-previous creation's sidecar. Every matrix create stores a fresh 128-bit nonce
-in the matrix metadata record; the handle reads it when it opens its matrix and
-keeps it. A caller-supplied application generation cannot substitute for the
-native creation identity.
-
-A reader recomputes the identity from its own native file and rejects a
-mismatch as `MatrixSidecarMismatch("native identity")`,
-`MatrixSidecarMismatch("matrix layout generation")`, or
-`MatrixSidecarMismatch("creation nonce")`. A version-1, version-2, or
-otherwise unrecognized envelope is refused as
-`MatrixSidecarMismatch("sidecar version")`. Because sidecars are regenerable
-resume state, a refused sidecar is a regenerate-and-retry signal, not data
-loss — so neither a same-spec sibling file nor a recreated matrix in the same
-file object can silently adopt another creation's sidecar. All fixed-header
-identity fields and the small payload magic/category prefix are validated
-before any payload allocation, read, or hash, so an obviously foreign sidecar
-is rejected without configured-limit-sized work.
-
-Publication is atomic and ordered. `write_matrix_sidecar` writes the new
-manifest to a same-directory RAII temp file, `sync`s it, atomically replaces the
-existing sidecar, and syncs the parent directory. The native file is the
-authority: the caller publishes the matrix data the sidecar summarizes
-(`sync()`) before writing the sidecar, since `write_matrix_sidecar` does not
-sync the native file. A parent-sync failure after the replace returns
-`PublishedButParentSyncPending` without deleting the now-published sidecar; the
-temp is removed only when the replace itself failed. This replaces the former
-in-place `File::create` truncate-and-`sync_all` publication, which exposed a
-partially written sidecar during a crash.
+Varlit keeps no resume companion for a matrix. The matrix sidecar API
+(`write_matrix_sidecar`, `read_matrix_sidecar*`,
+`matrix_sidecar_resume_signal`, `matrix_verified_sidecar_resume_signal*` and
+`MatrixSidecarManifest`) was removed in 0.13.0. `matrix_resume_signal(category)`
+reports a category's commit progress; a caller that needs resume state stores
+it in its own records or matrix aux, which publish with the matrix.
 
 ## Acceptance Tests
 

@@ -206,14 +206,14 @@ impl FormatSpec {
             // codec fingerprint, with an explicit absence marker so a spec
             // without identities can never collide with one that has them.
             match self.block_identity(block.id) {
-                Some((_, endian, keyed, fingerprint)) => {
+                Some(identity) => {
                     hash.write_u8(1);
-                    hash.write_u8(match endian {
+                    hash.write_u8(match identity.endian() {
                         Some(endian) => endian.to_byte(),
                         None => 0,
                     });
-                    hash.write_u8(u8::from(keyed));
-                    hash.write_bytes(&fingerprint.to_le_bytes());
+                    hash.write_u8(u8::from(identity.is_keyed()));
+                    hash.write_bytes(&identity.fingerprint().to_le_bytes());
                 }
                 None => hash.write_u8(0),
             }
@@ -235,14 +235,13 @@ impl FormatSpec {
         hash.finish()
     }
 
-    /// Returns the `(block_id, endian override, keyedness, fingerprint)`
-    /// identity declared for `id`, if any; see
+    /// Returns the identity declared for block `id`, if any; see
     /// [`FormatSpec::block_identities`].
-    pub fn block_identity(&self, id: u32) -> Option<(u32, Option<Endian>, bool, u64)> {
+    pub fn block_identity(&self, id: u32) -> Option<BlockIdentity> {
         self.block_identities
             .iter()
             .copied()
-            .find(|identity| identity.0 == id)
+            .find(|identity| identity.id() == id)
     }
 
     pub(crate) const fn read_validation(self) -> ReadValidation {

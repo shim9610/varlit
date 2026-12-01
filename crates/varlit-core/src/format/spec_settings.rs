@@ -116,7 +116,7 @@ impl FormatSpec {
     /// the identities.
     pub const fn with_block_identities(
         mut self,
-        block_identities: &'static [(u32, Option<Endian>, bool, u64)],
+        block_identities: &'static [BlockIdentity],
     ) -> Self {
         self.block_identities = block_identities;
         self

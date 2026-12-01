@@ -5,9 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use varlit::{
-    BlockDescriptor, BlockKind, Decoder, Encoder, Endian, FormatSpec, IndexPolicy, IntegrityPolicy,
-    ManifestPolicy, ReadLimits, RecoveryPolicy, Result, VarlitBlock, VarlitDecode, VarlitEncode,
-    VarlitKeyedBlock, VarlitStreamWriter, WireType,
+    BlockDescriptor, BlockIdentity, BlockKind, Decoder, Encoder, Endian, FormatSpec, IndexPolicy,
+    IntegrityPolicy, ManifestPolicy, ReadLimits, RecoveryPolicy, Result, VarlitBlock, VarlitDecode,
+    VarlitEncode, VarlitKeyedBlock, VarlitStreamWriter, WireType,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +67,7 @@ static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
     &[],
 )];
 
-static IDENTITIES: &[(u32, Option<Endian>, bool, u64)] = &[(
+static IDENTITIES: &[BlockIdentity] = &[BlockIdentity::new(
     Item::ID,
     Item::ENDIAN,
     Item::IS_KEYED,

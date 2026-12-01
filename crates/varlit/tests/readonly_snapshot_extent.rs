@@ -71,10 +71,7 @@ varlit_format! {
     }
 }
 
-const LINES_NON_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor {
-    block_id: 70,
-    resident: false,
-}];
+const LINES_NON_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor::new(70, false)];
 
 /// The exact affected configuration: at least one block declared
 /// `resident: false`, and a commit policy that leaves no resident record after
