@@ -127,8 +127,8 @@ here to let later releases add to it without breaking callers.
 | Struct literals or exhaustive patterns of `BlockEvent`, `ImmediateEvent`, `Anchor`, `LayoutSegmentInfo`, `LayoutTailInfo`, `AdapterTailStatus`, `Diagnostic`, `FormatDiagnostics`, `SchemaBlockDescriptor`, `SchemaFieldDescriptor`, `BatchAppendError`, `Page`, `MatrixPage`, `RecordPage`, `HeaderSlots`, `GrowingMatrixDimension`, `MatrixRegion` | Read the fields or use `..` in patterns; these are `#[non_exhaustive]` outputs. Build `HeaderSlots`, `MatrixRegion` and `AdapterTailStatus` with their existing `new(..)`, and declare a growing dimension with `FormatSpec::with_growing_matrix_dimension(name, rows_per_chunk)` |
 
 `ReadLimits::max_sidecar_len`, `with_max_sidecar_len` and the DSL key
-`limits { sidecar: .. }` remain so existing formats compile; nothing checks
-them any more. `VarlitFile::prime_keyed_tails` is now `#[doc(hidden)]`, like
+`limits { sidecar: .. }` are removed with the sidecar API; delete the
+`sidecar: ..;` line from a format's `limits` block. `VarlitFile::prime_keyed_tails` is now `#[doc(hidden)]`, like
 `VarlitWriter::prime_keyed_tails`: generated writers call it from `from_inner`.
 
 ### Caller-owned decoding

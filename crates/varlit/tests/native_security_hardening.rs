@@ -62,7 +62,6 @@ varlit_format! {
             matrix_crc: 4_194_304;
             matrix_metadata: 1_048_576;
             matrix_slot_region: 8_388_608;
-            sidecar: 1_048_576;
             mmap: 8_388_608;
         }
         endian: little;

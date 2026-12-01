@@ -1363,7 +1363,6 @@ core/format.rs::format::ReadLimits::field:max_record_payload_len@88b7795119af147
 core/format.rs::format::ReadLimits::field:max_records@88b7795119af1474
 core/format.rs::format::ReadLimits::field:max_scan_bytes@88b7795119af1474
 core/format.rs::format::ReadLimits::field:max_segments@88b7795119af1474
-core/format.rs::format::ReadLimits::field:max_sidecar_len@88b7795119af1474
 core/format.rs::format::ReadLimits::fn:default_matrix_metadata_cache_bytes@740479e6c2245095
 core/format.rs::format::ReadLimits::fn:effective_integrity_verification@950a0d5db775a42d
 core/format.rs::format::ReadLimits::fn:effective_matrix_metadata_residency@dcf074645b728aa6

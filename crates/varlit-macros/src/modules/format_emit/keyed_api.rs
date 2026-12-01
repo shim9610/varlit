@@ -335,7 +335,6 @@ pub(super) fn read_limits_tokens(choice: LimitsChoice) -> TokenStream2 {
                     "matrix_crc" => format_ident!("with_max_matrix_crc_bytes"),
                     "matrix_metadata" => format_ident!("with_max_matrix_metadata_bytes"),
                     "matrix_slot_region" => format_ident!("with_max_matrix_slot_region_len"),
-                    "sidecar" => format_ident!("with_max_sidecar_len"),
                     "mmap" => format_ident!("with_max_mmap_len"),
                     "keyed_tail" => format_ident!("with_max_keyed_tail_bytes"),
                     "header_extension" => {

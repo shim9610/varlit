@@ -39,7 +39,6 @@ varlit_format! {
             matrix_crc: 1_073_741_824;
             matrix_metadata: 1_073_741_824;
             matrix_slot_region: 68_719_476_736;
-            sidecar: 1_073_741_824;
         }
         endian: little;
         schema_hash: computed;

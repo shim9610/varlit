@@ -208,10 +208,6 @@ pub struct ReadLimits {
     pub max_matrix_crc_bytes: ReadLimit,
     pub max_matrix_metadata_bytes: ReadLimit,
     pub max_matrix_slot_region_len: ReadLimit,
-    /// Checked by nothing since the matrix sidecar API was removed in
-    /// 0.13.0. Kept so existing `limits { sidecar: .. }` declarations still
-    /// compile; setting it has no effect.
-    pub max_sidecar_len: ReadLimit,
     pub max_mmap_len: ReadLimit,
     /// Ceiling on the file-header extension region a reader will accept, and
     /// on the region a format may reserve.

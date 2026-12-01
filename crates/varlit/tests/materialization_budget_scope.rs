@@ -54,7 +54,6 @@ varlit_format! {
             materialized_bytes: 268_435_456;
             keyed_tail: 16_777_216;
             segments: 1_000_000;
-            sidecar: 16_777_216;
             mmap: 1_073_741_824;
         }
         endian: little;

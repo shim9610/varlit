@@ -51,7 +51,6 @@ varlit_format! {
             logical_payload: 16_777_216;
             materialized_bytes: 268_435_456;
             segments: 1_000_000;
-            sidecar: 16_777_216;
             mmap: 1_073_741_824;
         }
         endian: little;

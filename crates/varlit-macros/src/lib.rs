@@ -102,7 +102,6 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 ///             logical_payload: 268_435_456;
 ///             materialized_bytes: 1_073_741_824;
 ///             segments: 4_000_000;
-///             sidecar: 268_435_456;
 ///             mmap: 8_589_934_592;
 /// }
 ///         endian: little;

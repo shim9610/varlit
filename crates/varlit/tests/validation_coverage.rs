@@ -1400,7 +1400,7 @@ const CONTRACTS: &[Contract] = &[
             Ok(())
         }
     ),
-    contract!("core/format.rs::format::ReadLimits::const:STANDARD@be66e1d7772208c1",
+    contract!("core/format.rs::format::ReadLimits::const:STANDARD@e4593afea455640b",
         valid {
             // The resident directory and the keyed tails are finite by
             // default: an attacker-sized file cannot grow either without a
@@ -2465,6 +2465,14 @@ const CONTRACTS: &[Contract] = &[
     contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@98c10ef2f838ec81", generated "write_grid_cell",
         valid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; writer.write_grid_cell(GridCellKey { row: 1, col: 1 }, &GridCell { value: 5 })?; writer.commit_grid_cell(GridCellKey { row: 1, col: 1 })?; assert_eq!(writer.grid_cell_status(GridCellKey { row: 1, col: 1 })?, varlit::MatrixCellStatus::Committed); Ok(()) },
         invalid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; assert!(matches!(writer.write_grid_cell(GridCellKey { row: 2, col: 0 }, &GridCell { value: 5 }), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::ReadLimits::macro:read_limit_setters@679cbfe7582ca30b", generated "with_max_mmap_len",
+        valid { let limits = varlit::ReadLimits::STANDARD.with_max_mmap_len(4096); assert_eq!(limits.max_mmap_len, varlit::ReadLimit::Finite(4096)); assert_eq!(limits.max_records, varlit::ReadLimits::STANDARD.max_records); Ok(()) },
+        invalid { let limits = varlit::ReadLimits::STANDARD.with_max_mmap_len(0); assert_ne!(limits.max_mmap_len, varlit::ReadLimits::STANDARD.max_mmap_len); assert_eq!(limits.max_records, varlit::ReadLimits::STANDARD.max_records); Ok(()) }
+    ),
+    contract!("macros/modules/format_emit.rs::format_emit::generator:read_limits_tokens@529e60dba7c08cba", generated "spec",
+        valid { let limits = GridMatrix::spec().read_limits; assert_eq!(limits.max_mmap_len, varlit::ReadLimits::MISSING.max_mmap_len); assert_eq!(limits, varlit::ReadLimits::MISSING); Ok(()) },
+        invalid { let limits = GridMatrix::spec().read_limits.with_max_records(0); assert_ne!(limits, GridMatrix::spec().read_limits); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:matrix_spec_tokens@383f344053ea4f0e", generated "spec",
         valid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks[0].effective_tile(), <GridCell as varlit::VarlitMatrixBlock>::TILE); spec.validate()?; Ok(()) },
@@ -3742,7 +3750,7 @@ fn every_new_interface_has_executed_validation_contracts() -> TestResult {
         .collect();
     assert_eq!(
         source_audit::fingerprint(&(lines.join("\n") + "\n")),
-        "904abe29b7c93c51",
+        "6bfeda0fdfc1c9be",
         "the legacy inventory is frozen (entries are only removed when their source is gone); \
          register executable contracts instead of refreshing it"
     );

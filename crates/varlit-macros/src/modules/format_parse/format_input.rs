@@ -366,7 +366,6 @@ pub(super) const READ_LIMIT_KEYS: &[&str] = &[
     "matrix_crc",
     "matrix_metadata",
     "matrix_slot_region",
-    "sidecar",
     "mmap",
     "keyed_tail",
     "header_extension",

@@ -46,8 +46,8 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   `read_payload_into` / `read_logical_payload_into`, opened with
   `open_readonly_with_limits` for stricter ceilings.
   `AllocationFailureContext::PublishedIndex`, which nothing produced.
-  `ReadLimits::max_sidecar_len` and the DSL key `limits { sidecar: .. }` stay
-  so existing formats compile, but no longer limit anything.
+  `ReadLimits::max_sidecar_len`, `with_max_sidecar_len` and the DSL key
+  `limits { sidecar: .. }` are removed: nothing read a sidecar any more.
   `VarlitFile::prime_keyed_tails` is now `#[doc(hidden)]` like the writer's:
   only generated writers call it. See the
   [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
