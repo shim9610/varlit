@@ -192,7 +192,12 @@ impl RingStore {
     /// Raises the mark to `target`, then copies the published generations
     /// up to it, whose frames end at `new_tail`, to their places. Nothing is
     /// made durable.
-    fn copy_in_place(&mut self, store: &mut dyn TileStore, target: u64, new_tail: u64) -> Result<()> {
+    fn copy_in_place(
+        &mut self,
+        store: &mut dyn TileStore,
+        target: u64,
+        new_tail: u64,
+    ) -> Result<()> {
         let header = self.header;
         let ring = self.ring;
         // Readers must see the mark before anything in place changes.
@@ -352,7 +357,12 @@ impl RingStore {
 
     /// Whether every check of `generation`, whose frames start at ring
     /// offset `start`, matches the bytes in the file now.
-    fn checks_hold(&mut self, store: &mut dyn TileStore, start: u64, generation: u64) -> Result<bool> {
+    fn checks_hold(
+        &mut self,
+        store: &mut dyn TileStore,
+        start: u64,
+        generation: u64,
+    ) -> Result<bool> {
         let mut hold = true;
         wal::scan(
             store,

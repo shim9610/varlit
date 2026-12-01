@@ -3,7 +3,6 @@
 // `include!`, so it shares that module's scope.
 
 impl VarlitFile {
-
     /// Replaces a native user record while preserving its sequence number.
     ///
     /// The new generation is validated and synced before atomic publication.
@@ -519,7 +518,6 @@ impl VarlitFile {
         let entry = fault_record_entry(&self.snapshot, self.spec, record_offset, false)?;
         Ok(entry.is_dead())
     }
-
 }
 
 include!("mutation/defragment.rs");

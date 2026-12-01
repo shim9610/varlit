@@ -223,8 +223,6 @@ impl FormatSpec {
         self
     }
 
-
-
     /// The smallest write-ahead ring a file may declare
     /// ([`Self::with_ring_bytes`], `ring_bytes` in `varlit_format!`): its
     /// header page and room for a few frames. A smaller declared ring is

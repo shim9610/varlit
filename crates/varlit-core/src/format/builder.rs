@@ -140,14 +140,10 @@ impl FormatSpecBuilder {
     }
 
     /// See [`FormatSpec::block_identities()`].
-    pub const fn block_identities(
-        mut self,
-        block_identities: &'static [BlockIdentity],
-    ) -> Self {
+    pub const fn block_identities(mut self, block_identities: &'static [BlockIdentity]) -> Self {
         self.block_identities = block_identities;
         self
     }
-
 
     pub const fn growing_matrix_dimension(
         mut self,

@@ -927,7 +927,6 @@ impl VarlitFile {
             .write_record_with_prev_key(block_id, block_version, flags, 0, payload, None)?
             .sequence)
     }
-
 }
 
 /// The `left` resident records a segment covers, framed from the file.

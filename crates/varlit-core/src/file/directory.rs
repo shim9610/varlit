@@ -752,7 +752,6 @@ impl VarlitFile {
         }
         Ok(best)
     }
-
 }
 
 include!("directory/blocks.rs");
