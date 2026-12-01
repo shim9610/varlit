@@ -3775,7 +3775,7 @@ const CONTRACTS: &[Contract] = &[
         invalid { assert_eq!(ProbeFormat::spec().compression_policy(), varlit::CompressionPolicy::None); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:block_compression@54677390b85bb11d",
-        valid { let varlit::CompressionPolicy::VariableBlocks(zstd) = CompressedVc::spec().compression_policy() else { return Err("compressed fixture".into()) }; let declared: &'static [varlit::BlockCompressionDescriptor] = Box::leak(Box::new([varlit::BlockCompressionDescriptor::new(91, zstd)])); assert_eq!(CompressedVc::spec().with_block_compression(declared).block_compression().len(), 1); Ok(()) },
+        valid { let varlit::CompressionPolicy::VariableBlocks(zstd) = CompressedVc::spec().compression_policy() else { return Err("compressed fixture".into()) }; static DECLARED: std::sync::OnceLock<[varlit::BlockCompressionDescriptor; 1]> = std::sync::OnceLock::new(); let declared: &'static [varlit::BlockCompressionDescriptor] = DECLARED.get_or_init(|| [varlit::BlockCompressionDescriptor::new(91, zstd)]); assert_eq!(CompressedVc::spec().with_block_compression(declared).block_compression().len(), 1); Ok(()) },
         invalid { assert!(ProbeFormat::spec().block_compression().is_empty()); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:block_residency@1cfbe13c8d27629d",
