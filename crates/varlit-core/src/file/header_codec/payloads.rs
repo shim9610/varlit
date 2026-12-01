@@ -1,4 +1,4 @@
-// User record payloads
+// User record payloads: preparing, compressing and validating them.
 
 // Included by `header_codec.rs`, whose module it shares.
 

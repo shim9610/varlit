@@ -1,4 +1,5 @@
-// Spec checks, segment descriptors and static, patchable and footer field writing and reading.
+// Spec checks, segment descriptors and static, patchable and footer field
+// writing and reading.
 
 // Included by `layout.rs`, whose module it shares.
 

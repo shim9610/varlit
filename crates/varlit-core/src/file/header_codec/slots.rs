@@ -1,4 +1,4 @@
-// Header slots
+// Header slots: their checksum, decoding and the published end they record.
 
 // Included by `header_codec.rs`, whose module it shares.
 

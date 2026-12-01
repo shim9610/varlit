@@ -1,4 +1,4 @@
-// The decoder
+// The decoder: reading fields and values from a byte slice.
 
 // Included by `codec.rs`, whose module it shares.
 

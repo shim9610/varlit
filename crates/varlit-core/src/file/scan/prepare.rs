@@ -1,4 +1,5 @@
-// Preparing stream records
+// Preparing stream records: user records, tombstones, manifests, sync records
+// and the creation nonce.
 
 // Included by `scan.rs`, whose module it shares.
 

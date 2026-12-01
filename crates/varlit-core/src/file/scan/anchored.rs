@@ -1,4 +1,5 @@
-// Opening from an anchor
+// Opening from an anchor: loading a generation's index instead of walking the
+// file.
 
 // Included by `scan.rs`, whose module it shares.
 

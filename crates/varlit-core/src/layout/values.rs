@@ -1,4 +1,5 @@
-// Reading a segment, finalized and anchored values, and numeric encoding of layout values.
+// Reading a segment, finalized and anchored values, and numeric encoding of
+// layout values.
 
 // Included by `layout.rs`, whose module it shares.
 

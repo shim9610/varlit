@@ -1,4 +1,4 @@
-// The schema manifest
+// The schema manifest: decoding it and walking its entries.
 
 // Included by `header_codec.rs`, whose module it shares.
 

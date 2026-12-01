@@ -1,4 +1,4 @@
-// Commit markers (v2)
+// Commit markers (v2): their payload, the checksum chain and reading them back.
 
 // Included by `scan.rs`, whose module it shares.
 
