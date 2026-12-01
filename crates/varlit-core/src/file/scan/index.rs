@@ -1,0 +1,359 @@
+// The scanned record index and the tails it keeps per block.
+
+// Included by `scan.rs`, whose module it shares.
+
+#[derive(Clone, Copy, Debug)]
+struct ScanTail {
+    offset: u64,
+    before_epoch: u64,
+    epoch: u64,
+}
+
+// Formats without transaction markers never need a rollback copy per block.
+// Keep their original one-offset table; marker formats retain the epoch journal.
+#[derive(Debug)]
+enum ScanTails {
+    Current(HashMap<u32, u64>),
+    WithCommitHistory(HashMap<u32, ScanTail>),
+}
+
+impl ScanTails {
+    fn new(spec: &FormatSpec) -> Self {
+        if spec.commit_policy.is_transaction_marker() {
+            Self::WithCommitHistory(HashMap::new())
+        } else {
+            Self::Current(HashMap::new())
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Current(map) => map.len(),
+            Self::WithCommitHistory(map) => map.len(),
+        }
+    }
+
+    fn update(&mut self, id: u32, offset: u64, epoch: u64) -> bool {
+        match self {
+            Self::Current(map) => match map.get_mut(&id) {
+                Some(tail) => {
+                    *tail = offset;
+                    true
+                }
+                None => false,
+            },
+            Self::WithCommitHistory(map) => match map.get_mut(&id) {
+                Some(tail) => {
+                    if tail.epoch != epoch {
+                        tail.before_epoch = tail.offset;
+                        tail.epoch = epoch;
+                    }
+                    tail.offset = offset;
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
+    fn insert(&mut self, id: u32, tail: ScanTail) -> Result<()> {
+        fn reserve<V>(map: &mut HashMap<u32, V>, id: u32) -> Result<()> {
+            if map.len() == map.capacity() && !map.contains_key(&id) {
+                map.try_reserve(1).map_err(|_| Error::AllocationFailed {
+                    resource: "scan block tails",
+                    requested: (map.len() as u64 + 1).saturating_mul(128),
+                })?;
+            }
+            Ok(())
+        }
+        match self {
+            Self::Current(map) => {
+                reserve(map, id)?;
+                map.insert(id, tail.offset);
+            }
+            Self::WithCommitHistory(map) => {
+                reserve(map, id)?;
+                map.insert(id, tail);
+            }
+        }
+        Ok(())
+    }
+
+    fn rollback(&mut self, epoch: u64) {
+        match self {
+            Self::Current(map) => map.clear(),
+            Self::WithCommitHistory(map) => map.retain(|_, tail| {
+                if tail.epoch == epoch {
+                    tail.offset = tail.before_epoch;
+                }
+                tail.offset != 0
+            }),
+        }
+    }
+
+    fn pairs(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        let (current, history) = match self {
+            Self::Current(map) => (Some(map), None),
+            Self::WithCommitHistory(map) => (None, Some(map)),
+        };
+        current
+            .into_iter()
+            .flat_map(|map| map.iter().map(|(id, offset)| (*id, *offset)))
+            .chain(
+                history
+                    .into_iter()
+                    .flat_map(|map| map.iter().map(|(id, tail)| (*id, tail.offset))),
+            )
+    }
+}
+
+impl ScannedIndex {
+    /// Records one record's contribution to the parts that outlive filtering.
+    ///
+    /// `physical_end` is where this record ends, which both call sites already
+    /// hold: the segment walk computes it one statement earlier as the offset
+    /// the next record must begin at, and the scan assigns it to `offset` five
+    /// lines earlier for the same reason. Neither pays a new computation.
+    pub(super) fn note(
+        &mut self,
+        spec: &FormatSpec,
+        entry: &RecordIndexEntry,
+        physical_end: u64,
+    ) -> Result<()> {
+        let records = self
+            .records
+            .checked_add(1)
+            .ok_or(Error::ResourceArithmeticOverflow {
+                resource: "record count",
+            })?;
+        if let Some(limit) = self.record_limit
+            && records > limit
+        {
+            return Err(Error::LimitExceeded {
+                resource: ReadLimitKey::Records.resource(),
+                actual: records,
+                limit,
+            });
+        }
+        if !self
+            .newest
+            .update(entry.block_id, entry.record_offset, self.commit_epoch)
+        {
+            // Declared/internal IDs are bounded by the trusted schema. Only
+            // unknown IDs let file bytes grow this table independently of it.
+            // Bound that expansion without changing tiny payload/directory
+            // budgets for known schemas. Include table slack, rehash overlap
+            // and the sorted tail vector produced at end.
+            let bytes = (self.newest.len() as u64 + 1)
+                .checked_mul(128)
+                .and_then(|n| n.checked_add(64))
+                .ok_or(Error::ResourceArithmeticOverflow {
+                    resource: "scan block tails",
+                })?;
+            if spec.block(entry.block_id).is_none() && !INTERNAL_BLOCK_IDS.contains(&entry.block_id)
+            {
+                spec.read_limits
+                    .check(ReadLimitKey::MaterializedBytes, bytes)?;
+            }
+            self.newest.insert(
+                entry.block_id,
+                ScanTail {
+                    offset: entry.record_offset,
+                    before_epoch: 0,
+                    epoch: self.commit_epoch,
+                },
+            )?;
+        }
+        if let Some(boundaries) = &mut self.boundaries
+            && boundaries.note(entry.record_offset, physical_end).is_err()
+        {
+            // Retaining a certificate is optional. Failure keeps the full
+            // source scan authoritative and uses the existing cold proof
+            // path only if a later mutation actually requires one.
+            self.boundaries = None;
+        }
+        self.records = records;
+        self.sequences_increasing &= self
+            .sequence_high_water
+            .is_none_or(|old| old < entry.sequence);
+        self.minimum_sequence = Some(
+            self.minimum_sequence
+                .map_or(entry.sequence, |old| old.min(entry.sequence)),
+        );
+        self.sequence_high_water = Some(
+            self.sequence_high_water
+                .map_or(entry.sequence, |seen| seen.max(entry.sequence)),
+        );
+        self.physical_end = Some(physical_end);
+        if entry.block_id == COMMIT_BLOCK_ID {
+            self.minimum_sequence_at_commit = self.minimum_sequence;
+            self.sequence_high_water_at_commit = self.sequence_high_water;
+            self.physical_end_at_commit = self.physical_end;
+            self.commit_epoch = entry.record_offset;
+        }
+        Ok(())
+    }
+
+    /// Drops the recovered state to what survives a commit-boundary truncation.
+    ///
+    /// `entries` is the surviving resident list. Everything non-resident that
+    /// survives sits at or before the newest commit marker, so the snapshots
+    /// taken there bound it; the one record that survives *past* the marker is
+    /// the trailing segment, which is resident and therefore in `entries`.
+    pub(super) fn commit_boundary_applied(&mut self, entries: &[RecordIndexEntry]) -> Result<()> {
+        self.minimum_sequence = self
+            .minimum_sequence_at_commit
+            .into_iter()
+            .chain(entries.iter().map(|entry| entry.sequence))
+            .min();
+        let surviving = entries.iter().map(|entry| entry.sequence).max();
+        self.sequence_high_water = match (self.sequence_high_water_at_commit, surviving) {
+            (Some(at_commit), Some(resident)) => Some(at_commit.max(resident)),
+            (at_commit, resident) => at_commit.or(resident),
+        };
+        // `max`, not "take the marker's end": `committed_prefix_len`
+        // deliberately keeps one trailing SEGMENT_BLOCK_ID record past the
+        // marker, and that record's bytes are inside the boundary too.
+        let surviving_end = entries
+            .last()
+            .map(RecordIndexEntry::checked_physical_end)
+            .transpose()?;
+        self.physical_end = match (self.physical_end_at_commit, surviving_end) {
+            (Some(at_commit), Some(resident)) => Some(at_commit.max(resident)),
+            (at_commit, resident) => at_commit.or(resident),
+        };
+        if let Some(boundaries) = &mut self.boundaries
+            && boundaries
+                .truncate_to(self.physical_end.unwrap_or(boundaries.start()))
+                .is_err()
+        {
+            self.boundaries = None;
+        }
+        self.newest.rollback(self.commit_epoch);
+        for entry in entries {
+            self.newest.insert(
+                entry.block_id,
+                ScanTail {
+                    offset: entry.record_offset,
+                    before_epoch: 0,
+                    epoch: self.commit_epoch,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Orders the collected tails exactly once.
+    /// Starts this scan's state from an anchor's summary: the tails, the
+    /// sequence high-water mark and the record count of everything before
+    /// it. Those records were not framed by this open.
+    fn seed_from_anchor(&mut self, summary: &crate::anchor::AnchorSummary) -> Result<()> {
+        for &(id, offset) in &summary.tails {
+            self.newest.insert(
+                id,
+                ScanTail {
+                    offset,
+                    before_epoch: offset,
+                    epoch: 0,
+                },
+            )?;
+        }
+        self.sequence_high_water = summary.sequence_high_water;
+        self.sequence_high_water_at_commit = summary.sequence_high_water;
+        self.frames_verified = false;
+        Ok(())
+    }
+
+    pub(super) fn block_tails(&self) -> Result<BlockTails> {
+        let mut tails = Vec::new();
+        tails
+            .try_reserve_exact(self.newest.len())
+            .map_err(|_| Error::AllocationFailed {
+                resource: "scan block tails",
+                requested: (self.newest.len() as u64).saturating_mul(16),
+            })?;
+        tails.extend(self.newest_pairs());
+        tails.sort_unstable_by_key(|tail| tail.0);
+        Ok(BlockTails::from_sorted(tails))
+    }
+
+    /// The same tails, for a caller holding a `BlockTails` to merge them into
+    /// rather than one to replace.
+    ///
+    /// [`VarlitFile::follow`] is that caller: it frames a *range*, so a block
+    /// with no record in the range has no entry here and must keep the tail it
+    /// already had. Replacing wholesale would report every such block as having
+    /// no records at all.
+    pub(super) fn newest_pairs(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.newest.pairs()
+    }
+
+    pub(super) fn sequence_state(&self) -> SequenceState {
+        match self.sequence_high_water {
+            None => SequenceState::Available(0),
+            Some(u64::MAX) => SequenceState::Exhausted,
+            Some(sequence) => SequenceState::Available(sequence + 1),
+        }
+    }
+
+    /// The byte range a handle opened on this scan may read.
+    ///
+    /// `append_start` is the answer for a file whose append log the walk found
+    /// empty — the header is all there is.
+    pub(super) fn physical_end(&self, append_start: u64) -> u64 {
+        self.physical_end.unwrap_or(append_start)
+    }
+}
+
+/// Whether this open may try the segment chain instead of the record scan.
+///
+/// **`segment_on_flush` is deliberately not consulted.** It is the *writer's*
+/// policy — whether flushing appends a segment — and asking it here made the
+/// reader consult its own configuration instead of the file in front of it: a
+/// file written with a chain, opened by a spec that does not declare one, had
+/// its index ignored and was walked header-to-EOF. The chain is a property of
+/// the bytes, so the bytes decide. `load_index_from_segments` already answers
+/// `Ok(None)` for a file whose chain does not describe it, and
+/// `read_segment_tip_offset` costs one seek and a 40-byte read to find that
+/// out, so a file without a chain pays that and falls back to the scan.
+///
+/// The other two conditions are about what the scan does that the walk does
+/// not, and they stay: a recovery open exists to look at every record, and
+/// `AtOpen` verification is a promise to checksum every record at open.
+pub(super) fn segment_chain_open_is_allowed(spec: FormatSpec, intent: ScanIntent) -> bool {
+    let _ = spec.index_policy.segment_on_flush;
+    intent != ScanIntent::Recover
+        && (spec.read_limits.read_validation == Some(crate::ReadValidation::TRUSTED)
+            || spec
+                .read_limits
+                .resolve()
+                .effective_integrity_verification()
+                != IntegrityVerification::AtOpen)
+}
+
+pub(super) fn load_generation_index<B: ScanBuffer>(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    header_len: u64,
+    intent: ScanIntent,
+    out: &mut B,
+) -> Result<ScannedIndex> {
+    let end = file.len()?;
+    let scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
+    if !spec.commit_policy.single_barrier() {
+        return Ok(scanned);
+    }
+    // A single-barrier commit is only a commit point once its transaction
+    // verifies. If it does not, the file ends where the last transaction known
+    // to be durable ends: rescan to there, so every open (and a writer's tail
+    // truncation) sees exactly that prefix.
+    let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {
+        return Ok(scanned);
+    };
+    match verify_single_barrier_commit(spec, file, header_len, end, marker)? {
+        None => Ok(scanned),
+        Some(durable_end) => {
+            load_generation_index_to(spec, file, header_len, intent, out, durable_end)
+        }
+    }
+}
