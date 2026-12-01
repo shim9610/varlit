@@ -9,6 +9,10 @@ pub(crate) trait TileSource {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()>;
     /// The logical length of the file: how far appended records reach.
     fn len(&self) -> Result<u64>;
+    /// A hint that `offset..offset + len` is read next, so the kernel can
+    /// start fetching it while another read is waited on. Changes nothing
+    /// but speed; the default ignores it.
+    fn will_need(&self, _offset: u64, _len: u64) {}
 }
 
 impl<T: TileSource + ?Sized> TileSource for &T {
@@ -17,6 +21,9 @@ impl<T: TileSource + ?Sized> TileSource for &T {
     }
     fn len(&self) -> Result<u64> {
         (**self).len()
+    }
+    fn will_need(&self, offset: u64, len: u64) {
+        (**self).will_need(offset, len);
     }
 }
 

@@ -625,6 +625,8 @@ trait RegionAccess {
     fn read(&mut self, at: u64, buf: &mut [u8]) -> Result<()>;
     /// Whether this view shows the tile whose header is `header`.
     fn visible(&self, header: &[u8]) -> bool;
+    /// [`TileSource::will_need`] for bytes this pass reads next.
+    fn will_need(&self, at: u64, len: u64);
 
     /// Reads `tile`'s header and commit bitmap unit into `buf` with one
     /// read and leaves the checked unit at its front: all zero when this
@@ -659,6 +661,9 @@ impl RegionAccess for WriterAccess<'_> {
     fn visible(&self, header: &[u8]) -> bool {
         self.writer.state(header) != TileState::New
     }
+    fn will_need(&self, at: u64, len: u64) {
+        self.source.will_need(at, len);
+    }
 }
 
 struct ReaderAccess<'a> {
@@ -682,6 +687,9 @@ impl RegionAccess for ReaderAccess<'_> {
     }
     fn visible(&self, header: &[u8]) -> bool {
         self.reader.visible(header)
+    }
+    fn will_need(&self, at: u64, len: u64) {
+        self.source.will_need(at, len);
     }
 }
 

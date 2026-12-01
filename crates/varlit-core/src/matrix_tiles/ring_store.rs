@@ -372,6 +372,9 @@ impl TileSource for Buffered<'_> {
     fn len(&self) -> Result<u64> {
         self.file.len()
     }
+    fn will_need(&self, offset: u64, len: u64) {
+        self.file.will_need(offset, len);
+    }
 }
 
 /// What a staged range holds: bytes from the caller.

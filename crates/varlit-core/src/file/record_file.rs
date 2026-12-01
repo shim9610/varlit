@@ -441,6 +441,11 @@ impl RecordFile {
 
     /// Fills `buf` from logical `offset`, past any snapshot this handle holds:
     /// matrix storage is read where it is, its ring says what is published.
+    /// [`PrimaryFile::will_need`] for a logical range.
+    pub(super) fn will_need(&self, offset: u64, len: u64) {
+        self.file.will_need(offset, len);
+    }
+
     pub(super) fn read_logical_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         let mut done = 0;
         while done < buf.len() {

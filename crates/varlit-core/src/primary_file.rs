@@ -459,10 +459,16 @@ impl PrimaryFile {
     /// nothing but speed.
     #[allow(unsafe_code, reason = "a read-ahead hint to the kernel")]
     pub(crate) fn will_need(&self, offset: u64, len: u64) {
-        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_vendor = "apple"
+        ))]
         {
             use std::os::fd::AsRawFd;
             let fd = self.file.as_raw_fd();
+            #[cfg(not(target_vendor = "apple"))]
             let advise = |physical: u64, len: u64| {
                 if let (Ok(at), Ok(len)) =
                     (libc::off_t::try_from(physical), libc::off_t::try_from(len))
@@ -471,6 +477,21 @@ impl PrimaryFile {
                     // call, and `posix_fadvise` reads nothing but its integer
                     // arguments.
                     unsafe { libc::posix_fadvise(fd, at, len, libc::POSIX_FADV_WILLNEED) };
+                }
+            };
+            #[cfg(target_vendor = "apple")]
+            let advise = |physical: u64, len: u64| {
+                if let (Ok(ra_offset), Ok(ra_count)) =
+                    (libc::off_t::try_from(physical), libc::c_int::try_from(len))
+                {
+                    let advisory = libc::radvisory {
+                        ra_offset,
+                        ra_count,
+                    };
+                    // SAFETY: `fd` is this handle's open file for the whole
+                    // call, and `F_RDADVISE` only reads the `radvisory` it is
+                    // given, which outlives the call.
+                    unsafe { libc::fcntl(fd, libc::F_RDADVISE, &advisory) };
                 }
             };
             match self.layout {
@@ -485,7 +506,12 @@ impl PrimaryFile {
                 }
             }
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_vendor = "apple"
+        )))]
         let _ = (offset, len);
     }
 

@@ -34,6 +34,9 @@ impl TileSource for FileTiles<'_> {
     fn len(&self) -> Result<u64> {
         Ok(self.file.file.len()?)
     }
+    fn will_need(&self, offset: u64, len: u64) {
+        self.file.file.will_need(offset, len);
+    }
 }
 
 impl TileStore for FileTiles<'_> {
@@ -101,6 +104,9 @@ impl TileSource for FileTilesRead<'_> {
     }
     fn len(&self) -> Result<u64> {
         Ok(self.0.len()?)
+    }
+    fn will_need(&self, offset: u64, len: u64) {
+        self.0.will_need(offset, len);
     }
 }
 

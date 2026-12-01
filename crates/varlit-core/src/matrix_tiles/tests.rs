@@ -1465,3 +1465,63 @@ fn a_checkpoint_copies_a_rewritten_range_once() {
     let mut r = TileReader::open(&store, geometry(false), w.meta).unwrap();
     assert_eq!(seen(&mut r, &store, key).unwrap(), Some(20));
 }
+
+/// A source that counts the reads that reach it.
+struct Counting<'a> {
+    inner: &'a MemStore,
+    reads: std::cell::Cell<usize>,
+}
+
+impl TileSource for Counting<'_> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> crate::Result<()> {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.read_at(offset, buf)
+    }
+    fn len(&self) -> crate::Result<u64> {
+        TileSource::len(self.inner)
+    }
+}
+
+#[test]
+fn a_reader_reads_a_published_chunk_offset_once() {
+    let store = MemStore::new();
+    let geom = geometry(true);
+    let mut w = TileWriter::create(&mut store.clone(), geom.clone(), 1 << 20, [7; 16]).unwrap();
+    // Row 20 is in chunk 2: its offset is an entry of the metadata.
+    let key = MatrixKey::new(20, 3);
+    put(&mut w, &mut store.clone(), key, 9);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let (coord, _) = BLOCK.locate(key);
+    let at = w.tile(&mut store.clone(), 0, coord, false).unwrap();
+    assert!(at.is_some());
+    let source = Counting {
+        inner: &store,
+        reads: std::cell::Cell::new(0),
+    };
+    let mut r = TileReader::open(&source, geom, w.meta).unwrap();
+    let lookup = |r: &mut TileReader| {
+        let before = source.reads.get();
+        let mut oldest = u64::MAX;
+        let found = r.tile_unsettled(&source, 0, coord, &mut oldest).unwrap();
+        assert_eq!(found, at);
+        source.reads.get() - before
+    };
+    // A pass that did not settle caches nothing.
+    assert!(lookup(&mut r) > 0);
+    r.finish_pass(false);
+    assert!(lookup(&mut r) > 0);
+    // Once a pass settles, the offset is not read again.
+    r.finish_pass(true);
+    assert_eq!(lookup(&mut r), 0);
+    r.finish_pass(true);
+    // A validated lookup uses the same cache.
+    let before = source.reads.get();
+    assert_eq!(r.tile(&source, 0, coord).unwrap(), at);
+    assert_eq!(source.reads.get(), before);
+    // A chunk not written yet is absent, and its absence is not cached.
+    let (empty, _) = BLOCK.locate(MatrixKey::new(100, 0));
+    assert_eq!(r.tile(&source, 0, empty).unwrap(), None);
+    let before = source.reads.get();
+    assert_eq!(r.tile(&source, 0, empty).unwrap(), None);
+    assert!(source.reads.get() > before);
+}
