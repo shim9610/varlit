@@ -576,8 +576,7 @@ fn stream_writer_matches_resident_native_bytes() -> Result<()> {
             crate::file::RECORD_FLAG_INTERNAL,
             &[0u8; 16],
         )?;
-        let mut stream =
-            VarlitStreamWriter::create(spec, &stream_path, StreamOptions::default())?;
+        let mut stream = VarlitStreamWriter::create(spec, &stream_path, StreamOptions::default())?;
         // A stream file's header also carries the published end, so its
         // records start later by exactly that block; relative to each
         // file's own header they are where the resident writer put them.
