@@ -293,12 +293,13 @@ objects exist exactly while they live.
 ## Results
 
 [docs/benchmarks.md](../../docs/benchmarks.md) summarizes the purpose, method and
-latest results. The latest full runs, both at `d2b34df`, are macOS (Apple M4,
-1 GB per scenario): [results-mac/20261201.md](results-mac/20261201.md), and
-Linux (4 vCPU cloud VM, 10 GB per scenario):
-[results-10gb-20261201.md](results-10gb-20261201.md). Each includes a
+latest results. The latest full runs are Linux (4 vCPU cloud VM, 10 GB per
+scenario) on 0.13.0: [results-10gb-0.13.0.md](results-10gb-0.13.0.md), and
+macOS (Apple M4, 1 GB per scenario) at `d2b34df`, before the 0.13.0 cold-read
+prefetch: [results-mac/20261201.md](results-mac/20261201.md). Each includes a
 Varlit-only A/B against the previous run on that machine. Earlier runs:
 macOS [20261127](results-mac/20261127.md); Linux 10 GB
+[20261201](results-10gb-20261201.md) (`d2b34df`),
 [20261127](results-10gb-20261127.md) and
 [20261118](results-10gb-20261118.md); Linux desktop
 [results-linux/20261129.md](results-linux/20261129.md). Older tables,

@@ -18,8 +18,11 @@ source with this release. Schema fingerprints are unchanged.
   instead of a separate bitmap area. The slot is now hinted to the kernel
   before the header is read (`posix_fadvise(WILLNEED)` on Linux and FreeBSD,
   `F_RDADVISE` on macOS), so both pages are fetched together. In the dense
-  `oltp` benchmark (Linux, 1 GB, 5 runs per side) 20,000 cold point reads
-  took 0.69 s instead of 1.31 s; warm reads are unchanged.
+  `oltp` benchmark on Linux, 20,000 cold point reads took 35 % less time at
+  1 GB (1.42 to 0.92 s, 3 runs per side) and 1.29 s instead of 2.00 s at
+  10 GB. The hint is a system call per cell read, so reads from the page
+  cache take a little longer: 20,000 warm point reads took 0.069 s instead
+  of 0.064 s.
 - Changed: a reader caches the published chunk offsets of a growing matrix
   block (64 per block, allocated when the handle opens) instead of reading
   the offset again for every cell. An offset is written once and never
