@@ -383,3 +383,161 @@ fn opening_a_writer_through_a_scratch_buffer_sees_the_same_file() -> varlit::Res
     assert_eq!(scratch.as_slice(), &*expected);
     Ok(())
 }
+
+/// `VarlitReader` hands every buffer-taking read straight to its file. Each
+/// forwarder is called with a dirtied buffer and compared with the same call
+/// on the bare `VarlitFile`, so a forwarder that answered from somewhere else
+/// (or appended) would disagree.
+#[test]
+fn reader_forwarders_answer_what_the_file_answers() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("reader.buffer");
+    build(&path)?;
+
+    let file = BufferFormat::open_readonly(&path)?;
+    let expected_entries = crate::pages::all_entries!(file);
+    let mut scratch = dirty(&expected_entries[0]);
+    let reader =
+        varlit::VarlitReader::open_with_scratch(BufferFormat::spec(), &path, &mut scratch)?;
+    assert_eq!(
+        scratch.as_slice(),
+        &*expected_entries,
+        "open_with_scratch leaves the file's index in the caller's buffer"
+    );
+    assert_eq!(
+        &*crate::pages::all_entries!(reader.file()),
+        &*expected_entries
+    );
+
+    let mut metadata = dirty(&(String::from("junk"), vec![0u8]));
+    reader.all_metadata_into(&mut metadata)?;
+    assert_eq!(metadata, file.all_metadata()?);
+    assert_eq!(metadata.len(), 2);
+
+    // This format embeds no manifest, so both handles report none.
+    assert_eq!(reader.schema_manifest()?, None);
+
+    let migrated = reader.blocks_migrated::<Tick, TickV2, BumpTick>()?;
+    assert_eq!(migrated, (0..3).map(|at| TickV2 { at }).collect::<Vec<_>>());
+    let mut migrated_into = dirty(&TickV2 { at: 99 });
+    reader.blocks_migrated_into::<Tick, TickV2, BumpTick>(&mut migrated_into)?;
+    assert_eq!(migrated_into, migrated);
+
+    let merged = reader.materialized_keyed_blocks::<Note>()?;
+    assert_eq!(merged, file.materialized_keyed_blocks::<Note>()?);
+    assert_eq!(merged.len(), BODIES.len());
+    assert_eq!(merged[&3].body, BODIES[3]);
+    let mut merged_into: HashMap<u64, Note> = HashMap::new();
+    merged_into.insert(
+        u64::MAX,
+        Note {
+            id: u64::MAX,
+            body: String::from("junk"),
+        },
+    );
+    reader.materialized_keyed_blocks_into::<Note>(&mut merged_into)?;
+    assert_eq!(merged_into, merged);
+
+    let tails = reader.key_tail_offsets::<Note>()?;
+    assert_eq!(tails, file.key_tail_offsets::<Note>()?);
+    assert_eq!(tails.len(), BODIES.len());
+
+    // record_map walks the same records the index lists, in file order.
+    let mut map_buffer = Vec::new();
+    let mut map = reader.record_map(&mut map_buffer)?;
+    let mut walked = Vec::new();
+    while let Some(entry) = map.advance()? {
+        walked.push(entry);
+    }
+    assert_eq!(walked.as_slice(), &*expected_entries);
+
+    // with_directory reads through a caller-held directory of this file.
+    let held: Vec<varlit::RecordIndexEntry> = expected_entries.to_vec();
+    let view = reader.with_directory(held.as_slice())?;
+    assert_eq!(view.record_count(), held.len());
+    assert_eq!(view.metadata("owner")?, Some(b"varlit".to_vec()));
+
+    // into_inner hands over the same open file.
+    let inner = reader.into_inner();
+    assert_eq!(&*crate::pages::all_entries!(inner), &*expected_entries);
+    Ok(())
+}
+
+/// `VarlitWriter` forwards the same reads, plus the writes that take a
+/// caller-chosen predecessor. The chain the caller builds by hand must be the
+/// one keyed reads then follow.
+#[test]
+fn writer_forwarders_read_and_chain_like_the_file() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("writer-forward.buffer");
+    build(&path)?;
+
+    let mut writer = varlit::VarlitWriter::open(BufferFormat::spec(), &path)?;
+    let mut index = Vec::new();
+    writer.index_entries_into(&mut index)?;
+
+    let mut physical = dirty(&0u8);
+    let mut logical = dirty(&0u8);
+    for entry in &index {
+        writer.read_payload_into(entry, &mut physical)?;
+        writer.read_logical_payload_into(entry, &mut logical)?;
+        assert_eq!(physical.len() as u64, entry.payload_len);
+        assert_eq!(
+            physical, logical,
+            "no compression: physical and logical agree"
+        );
+    }
+
+    let mut map_buffer = Vec::new();
+    let mut map = writer.record_map(&mut map_buffer)?;
+    let mut walked = 0usize;
+    while map.advance()?.is_some() {
+        walked += 1;
+    }
+    assert_eq!(walked, index.len());
+    assert_eq!(
+        writer.with_directory(index.as_slice())?.record_count(),
+        index.len()
+    );
+
+    // Metadata written through the writer replaces the earlier value.
+    writer.write_metadata("owner", b"writer")?;
+
+    // A hand-linked chain for a new key: the first record has no predecessor,
+    // the delete names the first as its own. This format keeps no keyed offset
+    // chain in its footers, so the offsets are not stored; what must hold is
+    // that the records land and keyed reads see them in order.
+    let first = writer.push_with_prev_key_info(
+        &Note {
+            id: 40,
+            body: String::from("first"),
+        },
+        None,
+    )?;
+    assert!(
+        writer
+            .file()
+            .materialized_keyed_blocks::<Note>()?
+            .contains_key(&40)
+    );
+    let deleted = writer.delete_with_prev_key_info::<Note>(&40, Some(first.record_offset))?;
+    assert!(deleted.record_offset > first.record_offset);
+
+    let mut tails: HashMap<u64, u64> = HashMap::new();
+    tails.insert(u64::MAX, 0);
+    writer.key_tail_offsets_into::<Note>(&mut tails)?;
+    assert!(!tails.contains_key(&u64::MAX), "`_into` must clear the map");
+    assert_eq!(tails.get(&40), Some(&deleted.record_offset));
+    writer.flush()?;
+    drop(writer);
+
+    let file = BufferFormat::open_readonly(&path)?;
+    assert_eq!(file.metadata("owner")?, Some(b"writer".to_vec()));
+    let merged = file.materialized_keyed_blocks::<Note>()?;
+    assert!(
+        !merged.contains_key(&40),
+        "the hand-linked delete removed the key"
+    );
+    assert_eq!(merged.len(), BODIES.len());
+    Ok(())
+}

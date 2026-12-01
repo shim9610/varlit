@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use varlit::{
     AdapterInputFile, BinaryCursor, Endian, Error, LayoutFieldValue, LayoutReader, LayoutValue,
-    ReadLimits, SegmentWrite, SegmentWriteStream, varlit_format,
+    LayoutWriter, ReadLimits, SegmentWrite, SegmentWriteStream, varlit_format,
 };
 
 varlit_format! {
@@ -104,6 +104,42 @@ fn returned_stream_error_rolls_back_and_writer_is_reusable() -> varlit::Result<(
 
     let reader = LayoutHardeningFormat::open_layout_reader(&path)?;
     assert_eq!(reader.segment_count(), 1);
+    assert_eq!(reader.read_metadata(0)?, b"metadata");
+    assert_eq!(reader.read_raw(0)?, b"raw");
+    drop(reader);
+    cleanup(&path);
+    Ok(())
+}
+
+/// A streaming callback may flush the writer it is handed; the flush passes
+/// through to the file and the segment is written whole.
+#[test]
+fn streamed_callbacks_may_flush_their_writer() -> varlit::Result<()> {
+    let path = temp_path("stream_flush", "hard");
+    cleanup(&path);
+    let fields = data_fields(7);
+    let mut writer = LayoutHardeningFormat::create_layout_writer(&path)?;
+    writer.write_segment_streamed(SegmentWriteStream::new(
+        "Data",
+        &fields,
+        &[],
+        |out: &mut dyn Write| {
+            out.write_all(b"meta")?;
+            out.flush()?;
+            out.write_all(b"data")?;
+            Ok(())
+        },
+        |out: &mut dyn Write| {
+            out.flush()?;
+            out.write_all(b"raw")?;
+            out.flush()?;
+            Ok(())
+        },
+    ))?;
+    writer.flush()?;
+    drop(writer);
+
+    let reader = LayoutHardeningFormat::open_layout_reader(&path)?;
     assert_eq!(reader.read_metadata(0)?, b"metadata");
     assert_eq!(reader.read_raw(0)?, b"raw");
     drop(reader);
@@ -397,6 +433,215 @@ fn ordinary_layout_open_resolves_missing_and_handle_specs_sanitize_trust() -> va
     assert_eq!(reader.read_metadata(0)?, b"metadata");
 
     cleanup(&path);
+    Ok(())
+}
+
+/// Every `_with_limits` / `_with_resource_limits` / `_trusted_unbounded`
+/// variant of the layout entry points behaves like its base form on a valid
+/// file, and differs from it only in how the limits combine: `_with_limits`
+/// can only tighten what the spec declares, `_with_resource_limits` replaces
+/// it, and `_trusted_unbounded` is the only route that accepts an unbounded
+/// spec.
+#[test]
+fn layout_entry_point_variants_open_read_and_combine_limits() -> varlit::Result<()> {
+    let path = temp_path("entry_variants", "hard");
+    cleanup(&path);
+    write_layout_data(&path, b"metadata", b"raw")?;
+    let file_len = fs::metadata(&path)?.len();
+    let spec = LayoutHardeningFormat::spec();
+    let tight = spec.with_read_limits(ReadLimits::missing().with_max_scan_bytes(file_len - 1));
+    let roomy = ReadLimits::missing().with_max_scan_bytes(file_len);
+    let unbounded = spec.with_read_limits(ReadLimits::trusted_unbounded());
+
+    // Readers through the spec.
+    assert_limit(tight.open_layout_reader(&path), "scan bytes");
+    assert_limit(
+        tight.open_layout_reader_with_limits(&path, roomy),
+        "scan bytes",
+    );
+    let reader = tight.open_layout_reader_with_resource_limits(&path, roomy)?;
+    assert_eq!(reader.read_raw(0)?, b"raw");
+    assert_eq!(reader.path(), &*path);
+    drop(reader);
+
+    // Readers through `LayoutReader` itself.
+    assert_limit(LayoutReader::open(tight, &path), "scan bytes");
+    assert_limit(
+        LayoutReader::open_with_limits(spec, &path, tight.read_limits),
+        "scan bytes",
+    );
+    let reader = LayoutReader::open_with_limits(spec, &path, roomy)?;
+    assert_eq!(reader.read_metadata(0)?, b"metadata");
+    let reader = LayoutReader::open_with_resource_limits(tight, &path, roomy)?;
+    assert_eq!(reader.read_metadata(0)?, b"metadata");
+    assert!(matches!(
+        LayoutReader::open(unbounded, &path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi {
+            resource: "scan bytes"
+        })
+    ));
+    let reader = LayoutReader::open_trusted_unbounded(unbounded, &path)?;
+    assert_eq!(reader.read_raw(0)?, b"raw");
+    drop(reader);
+
+    // Writers reopened through the spec and through `LayoutWriter`. Each one
+    // takes the writer lock, so each is dropped before the next.
+    assert_limit(tight.open_layout_writer(&path), "scan bytes");
+    let writer = tight.open_layout_writer_with_resource_limits(&path, roomy)?;
+    assert_eq!(writer.path(), &*path);
+    drop(writer);
+    assert_limit(LayoutWriter::open(tight, &path), "scan bytes");
+    assert_limit(
+        LayoutWriter::open_with_limits(spec, &path, tight.read_limits),
+        "scan bytes",
+    );
+    drop(LayoutWriter::open_with_limits(spec, &path, roomy)?);
+    drop(LayoutWriter::open_with_resource_limits(
+        tight, &path, roomy,
+    )?);
+    assert!(matches!(
+        LayoutWriter::open(unbounded, &path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    drop(LayoutWriter::open_trusted_unbounded(unbounded, &path)?);
+    // None of the reopens changed the file.
+    assert_eq!(fs::metadata(&path)?.len(), file_len);
+
+    // Inspection: one segment, no tail, and the same limit rules.
+    assert_limit(tight.inspect_layout_file(&path), "scan bytes");
+    assert_limit(
+        tight.inspect_layout_file_with_limits(&path, roomy),
+        "scan bytes",
+    );
+    let info = spec.inspect_layout_file_with_limits(&path, roomy)?;
+    assert_eq!(info.segments.len(), 1);
+    assert_eq!(info.segments[0].raw_len, 3);
+    assert_eq!(
+        tight.inspect_layout_file_with_resource_limits(&path, roomy)?,
+        info
+    );
+    assert!(matches!(
+        unbounded.inspect_layout_file(&path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    assert_eq!(
+        unbounded.inspect_layout_file_trusted_unbounded(&path)?,
+        info
+    );
+
+    assert_limit(tight.inspect_layout_file_report(&path), "scan bytes");
+    let report = tight.inspect_layout_file_report_with_resource_limits(&path, roomy)?;
+    assert_eq!(report.segments, info.segments);
+    assert_eq!(report.tail, None);
+    assert!(matches!(
+        unbounded.inspect_layout_file_report(&path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    assert_eq!(
+        unbounded.inspect_layout_file_report_trusted_unbounded(&path)?,
+        report
+    );
+
+    cleanup(&path);
+    Ok(())
+}
+
+/// The create variants make a writer that writes the same file the base
+/// create does; the limit they carry is the one later writes are held to.
+#[test]
+fn layout_create_variants_write_the_same_file_and_keep_their_limits() -> varlit::Result<()> {
+    // Kind 7, as `write_layout_data` writes, so the files compare byte for byte.
+    let fields = data_fields(7);
+    let spec = LayoutHardeningFormat::spec();
+    let unbounded = spec.with_read_limits(ReadLimits::trusted_unbounded());
+    let small_payload = ReadLimits::missing().with_max_record_payload_len(4);
+    let large_payload = ReadLimits::missing().with_max_record_payload_len(1024);
+
+    let baseline = temp_path("create_baseline", "hard");
+    cleanup(&baseline);
+    write_layout_data(&baseline, b"meta", b"raw")?;
+    let expected = fs::read(&baseline)?;
+
+    type Create = fn(&Path) -> varlit::Result<varlit::LayoutWriter>;
+    let creates: [(&str, Create); 7] = [
+        ("LayoutWriter::create", |p| {
+            LayoutWriter::create(LayoutHardeningFormat::spec(), p)
+        }),
+        ("LayoutWriter::create_with_limits", |p| {
+            LayoutWriter::create_with_limits(
+                LayoutHardeningFormat::spec(),
+                p,
+                ReadLimits::missing().with_max_record_payload_len(1024),
+            )
+        }),
+        ("LayoutWriter::create_with_resource_limits", |p| {
+            LayoutWriter::create_with_resource_limits(
+                LayoutHardeningFormat::spec(),
+                p,
+                ReadLimits::missing().with_max_record_payload_len(1024),
+            )
+        }),
+        ("LayoutWriter::create_trusted_unbounded", |p| {
+            LayoutWriter::create_trusted_unbounded(
+                LayoutHardeningFormat::spec().with_read_limits(ReadLimits::trusted_unbounded()),
+                p,
+            )
+        }),
+        (
+            "FormatSpec::create_layout_writer_with_resource_limits",
+            |p| {
+                LayoutHardeningFormat::spec().create_layout_writer_with_resource_limits(
+                    p,
+                    ReadLimits::missing().with_max_record_payload_len(1024),
+                )
+            },
+        ),
+        ("FormatSpec::create_layout_writer_trusted_unbounded", |p| {
+            LayoutHardeningFormat::spec()
+                .with_read_limits(ReadLimits::trusted_unbounded())
+                .create_layout_writer_trusted_unbounded(p)
+        }),
+        ("FormatSpec::create_layout_writer", |p| {
+            LayoutHardeningFormat::spec().create_layout_writer(p)
+        }),
+    ];
+    for (name, create) in creates {
+        let path = temp_path("create_variant", "hard");
+        cleanup(&path);
+        let mut writer = create(&path)?;
+        assert_eq!(writer.path(), &*path, "{name}");
+        writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"meta", b"raw"))?;
+        writer.flush()?;
+        drop(writer);
+        assert_eq!(fs::read(&path)?, expected, "{name} wrote a different file");
+        cleanup(&path);
+    }
+
+    // The ordinary creates refuse an unbounded spec.
+    let path = temp_path("create_refused", "hard");
+    cleanup(&path);
+    assert!(matches!(
+        LayoutWriter::create(unbounded, &path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    // A create-time limit is enforced on the writes that follow, whichever
+    // variant carried it; a replacing limit can also loosen the declared one.
+    let mut writer = LayoutWriter::create_with_limits(spec, &path, small_payload)?;
+    assert_limit(
+        writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"12345", b"")),
+        "record payload length",
+    );
+    drop(writer);
+    let tight = spec.with_read_limits(small_payload);
+    let mut writer = LayoutWriter::create_with_resource_limits(tight, &path, large_payload)?;
+    writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"12345", b""))?;
+    drop(writer);
+    let mut writer = tight.create_layout_writer_with_resource_limits(&path, large_payload)?;
+    writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"12345", b""))?;
+    drop(writer);
+
+    cleanup(&path);
+    cleanup(&baseline);
     Ok(())
 }
 

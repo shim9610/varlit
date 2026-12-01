@@ -799,6 +799,88 @@ fn matrix_write_cell_bounds_hostile_encode_at_the_slot_stride() -> varlit::Resul
 }
 
 #[test]
+fn packed_bitmap_sets_reads_and_refuses_ordinals_past_its_length() -> varlit::Result<()> {
+    let mut bitmap = varlit::PackedBitmap::new(20)?;
+    assert_eq!(bitmap.bit_len(), 20);
+    assert_eq!(bitmap.as_bytes(), &[0, 0, 0], "20 bits round up to 3 bytes");
+    bitmap.set(0, true)?;
+    bitmap.set(9, true)?;
+    bitmap.set(19, true)?;
+    assert!(bitmap.get(0)? && bitmap.get(9)? && bitmap.get(19)?);
+    assert!(!bitmap.get(1)?);
+    assert_eq!(bitmap.as_bytes(), &[0b0000_0001, 0b0000_0010, 0b0000_1000]);
+    bitmap.set(9, false)?;
+    assert!(!bitmap.get(9)?);
+    assert_eq!(bitmap.as_bytes()[1], 0);
+
+    // Ordinal 20 is inside the last byte but past the bit length: refused.
+    assert!(matches!(
+        bitmap.get(20),
+        Err(Error::InvalidCanonicalEncoding(_))
+    ));
+    assert!(matches!(
+        bitmap.set(20, true),
+        Err(Error::InvalidCanonicalEncoding(_))
+    ));
+
+    let empty = <varlit::PackedBitmap as varlit::VarlitEmpty>::empty();
+    assert_eq!(empty.bit_len(), 0);
+    assert!(empty.as_bytes().is_empty());
+    assert!(empty.get(0).is_err());
+
+    let copy = varlit::TryClone::try_clone(&bitmap)?;
+    assert_eq!(copy, bitmap);
+    Ok(())
+}
+
+#[test]
+fn packed_bitmap_codec_roundtrips_and_rejects_a_length_mismatch() -> varlit::Result<()> {
+    let mut bitmap = varlit::PackedBitmap::new(12)?;
+    bitmap.set(3, true)?;
+    bitmap.set(11, true)?;
+    let bytes = varlit::encode_to_vec(&bitmap, Endian::Little)?;
+    // The encoding is the bit length followed by the byte payload.
+    let mut expected = varlit::encode_to_vec(&12u64, Endian::Little)?;
+    expected.extend(varlit::encode_to_vec(
+        &bitmap.as_bytes().to_vec(),
+        Endian::Little,
+    )?);
+    assert_eq!(bytes, expected);
+    let decoded: varlit::PackedBitmap = varlit::decode_from_slice(&bytes, Endian::Little)?;
+    assert_eq!(decoded, bitmap);
+
+    // A bit length of 20 needs 3 bytes; a 2-byte payload is malformed input.
+    let mut mismatched = varlit::encode_to_vec(&20u64, Endian::Little)?;
+    mismatched.extend(varlit::encode_to_vec(&vec![0u8; 2], Endian::Little)?);
+    assert!(matches!(
+        varlit::decode_from_slice::<varlit::PackedBitmap>(&mismatched, Endian::Little),
+        Err(Error::InvalidCanonicalEncoding(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn matrix_dimensions_convert_look_up_and_clone() -> varlit::Result<()> {
+    let dims: MatrixDimensions = [("scan", 3), ("ch", 2)].into();
+    assert_eq!(dims, MatrixDimensions::from_pairs([("scan", 3), ("ch", 2)]));
+    assert_eq!(dims.get("scan"), Some(3));
+    assert_eq!(dims.get("ch"), Some(2));
+    assert_eq!(dims.get("missing"), None);
+    let names: Vec<(&str, u64)> = dims
+        .values()
+        .iter()
+        .map(|value| (value.name.as_str(), value.value))
+        .collect();
+    assert_eq!(
+        names,
+        vec![("scan", 3), ("ch", 2)],
+        "declaration order is kept"
+    );
+    assert_eq!(varlit::TryClone::try_clone(&dims)?, dims);
+    Ok(())
+}
+
+#[test]
 fn matrix_spec_rejects_duplicate_cell_categories() {
     static BLOCKS: &[BlockDescriptor] = &[
         BlockDescriptor::new(
@@ -1228,6 +1310,125 @@ fn matrix_byte_copy_migration_scaffold_copies_compatible_committed_slot() -> var
 
     cleanup(&source_path);
     cleanup(&target_path);
+    Ok(())
+}
+
+/// Every matrix read and resume query a `VarlitWriter` offers answers what the
+/// file it wraps holds: rows and columns of committed cells, the single and
+/// per-channel commit flags, the resume signals with and without a sidecar,
+/// and the sidecar itself. A reader opened afterwards agrees.
+#[cfg(feature = "integrity")]
+#[test]
+fn writer_matrix_reads_and_resume_queries_forward_to_the_file() -> varlit::Result<()> {
+    let path = temp_path("matrix_writer_forwarders");
+    let sidecar = path.with_extension("sidecar");
+    cleanup(&path);
+    let _ = remove_file(&sidecar);
+    let spec = matrix_crc_spec();
+    let dims = MatrixDimensions::from_pairs([("scan", 3), ("ch", 2)]);
+
+    let mut writer = varlit::VarlitWriter::create_new_with_dims(spec, &path, dims.clone())?;
+    // Every cell but (0, 0) is written and committed, so the category is
+    // partially committed: five of six.
+    for scan in 0..3u64 {
+        for ch in 0..2u64 {
+            if (scan, ch) == (0, 0) {
+                continue;
+            }
+            let key = MatrixKey::new(scan, ch);
+            let value = u32::try_from(scan * 10 + ch).expect("small");
+            writer.write_matrix_cell(key, &MatrixCell { value })?;
+            writer.commit_matrix_cell::<MatrixCell>(key)?;
+        }
+    }
+    assert!(!writer.is_matrix_single_committed("master_grid")?);
+    writer.set_matrix_single_committed("master_grid", true)?;
+    writer.set_matrix_channel_committed("threshold", 1, true)?;
+    assert!(writer.is_matrix_single_committed("master_grid")?);
+    assert!(writer.is_matrix_channel_committed("threshold", 1)?);
+    assert!(!writer.is_matrix_channel_committed("threshold", 0)?);
+
+    let mut row = vec![MatrixCell { value: 0 }; 2];
+    writer.read_matrix_row_into(2, &mut row)?;
+    assert_eq!(
+        row,
+        vec![MatrixCell { value: 20 }, MatrixCell { value: 21 }]
+    );
+    let mut column = [0u8; 12];
+    writer.read_matrix_column_bytes_into::<MatrixCell>(MatrixKey::new(0, 1), &mut column)?;
+    let values: Vec<u32> = column
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| u32::from_le_bytes(*bytes))
+        .collect();
+    assert_eq!(values, vec![1, 11, 21]);
+    assert!(
+        writer
+            .read_matrix_column_bytes_into::<MatrixCell>(MatrixKey::new(0, 0), &mut column)
+            .is_err(),
+        "a column through an uncommitted cell is refused"
+    );
+    writer.sync()?;
+    let generation = writer.matrix_generation();
+    assert!(generation.is_some(), "a matrix file has a generation");
+
+    // A partial commit with no sidecar recommends a restart; with one, a resume.
+    assert_eq!(
+        writer.matrix_sidecar_resume_signal("analysis", &sidecar)?,
+        MatrixResumeSignal::RestartRecommended
+    );
+    writer.write_matrix_sidecar("analysis", &sidecar, 7, b"resume-state")?;
+    let resume = MatrixResumeSignal::ResumeAvailable {
+        committed: 5,
+        total: 6,
+    };
+    assert_eq!(
+        writer.matrix_sidecar_resume_signal("analysis", &sidecar)?,
+        resume
+    );
+    assert_eq!(
+        writer.matrix_verified_sidecar_resume_signal("analysis", &sidecar)?,
+        resume
+    );
+    assert_eq!(
+        writer.matrix_verified_sidecar_resume_signal_with_generation("analysis", &sidecar, 7)?,
+        resume
+    );
+    assert_eq!(
+        writer.matrix_verified_sidecar_resume_signal_with_generation("analysis", &sidecar, 8)?,
+        MatrixResumeSignal::DiscardRecommended
+    );
+    let (manifest, payload) = writer.read_matrix_sidecar("analysis", &sidecar)?;
+    assert_eq!(manifest.generation, 7);
+    assert_eq!(payload, b"resume-state");
+    let (manifest, _) = writer.read_matrix_sidecar_with_generation("analysis", &sidecar, 7)?;
+    assert_eq!(manifest.category, "analysis");
+    assert!(matches!(
+        writer.read_matrix_sidecar_with_generation("analysis", &sidecar, 8),
+        Err(Error::MatrixSidecarMismatch("generation"))
+    ));
+    drop(writer);
+
+    // create_new_with_dims never truncates an existing file.
+    match varlit::VarlitWriter::create_new_with_dims(spec, &path, dims) {
+        Err(Error::Io(error)) => assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists),
+        other => panic!("expected AlreadyExists, got {other:?}"),
+    }
+
+    let reader = spec.open_reader(&path)?;
+    assert_eq!(reader.matrix_generation(), generation);
+    assert_eq!(
+        reader.matrix_sidecar_resume_signal("analysis", &sidecar)?,
+        resume
+    );
+    assert_eq!(
+        val(|o| reader.read_matrix_cell::<MatrixCell>(MatrixKey::new(1, 1), o))?,
+        MatrixCell { value: 11 }
+    );
+    drop(reader);
+    remove_file(&sidecar)?;
+    cleanup(&path);
     Ok(())
 }
 

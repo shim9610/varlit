@@ -1090,6 +1090,183 @@ fn typed_layout_api_handles_caller_file_header_fields() -> varlit::Result<()> {
     Ok(())
 }
 
+/// The header-taking create variants write the same header the base create
+/// does, refuse a create-time limit the header alone exceeds, and refuse a
+/// caller value that does not fit the declared field width.
+#[test]
+fn layout_create_with_header_variants_write_the_header_and_check_it() -> varlit::Result<()> {
+    let header = [LayoutFieldValue::new("kind", LayoutValue::U16(42))];
+    let spec = HeaderCallerPhysicalFormat::spec();
+    let unbounded = spec.with_read_limits(varlit::ReadLimits::trusted_unbounded());
+    let roomy = varlit::ReadLimits::missing().with_max_scan_bytes(1024);
+    // The header is 6 bytes, so a 5-byte scan ceiling refuses the create.
+    let header_too_long = varlit::ReadLimits::missing().with_max_scan_bytes(5);
+
+    let path = temp_path("header_create_variants");
+    type Create = fn(
+        varlit::FormatSpec,
+        &PathBuf,
+        &[LayoutFieldValue],
+        varlit::ReadLimits,
+    ) -> varlit::Result<varlit::LayoutWriter>;
+    let creates: [(&str, Create); 6] = [
+        (
+            "spec.create_layout_writer_with_header_and_limits",
+            |s, p, f, l| s.create_layout_writer_with_header_and_limits(p, f, l),
+        ),
+        (
+            "spec.create_layout_writer_with_header_and_resource_limits",
+            |s, p, f, l| s.create_layout_writer_with_header_and_resource_limits(p, f, l),
+        ),
+        ("LayoutWriter::create_with_header", |s, p, f, _| {
+            varlit::LayoutWriter::create_with_header(s, p, f)
+        }),
+        (
+            "LayoutWriter::create_with_header_and_limits",
+            |s, p, f, l| varlit::LayoutWriter::create_with_header_and_limits(s, p, f, l),
+        ),
+        (
+            "LayoutWriter::create_with_header_and_resource_limits",
+            |s, p, f, l| varlit::LayoutWriter::create_with_header_and_resource_limits(s, p, f, l),
+        ),
+        (
+            "LayoutWriter::create_with_header_trusted_unbounded",
+            |s, p, f, _| {
+                varlit::LayoutWriter::create_with_header_trusted_unbounded(
+                    s.with_read_limits(varlit::ReadLimits::trusted_unbounded()),
+                    p,
+                    f,
+                )
+            },
+        ),
+    ];
+    for (name, create) in creates {
+        cleanup(&path);
+        let mut writer = create(spec, &path, &header, roomy)?;
+        writer.flush()?;
+        drop(writer);
+        let bytes = read(&path)?;
+        assert_eq!(&bytes[0..4], b"HDCT", "{name}");
+        assert_eq!(u16_at(&bytes, 4), 42, "{name}");
+        let reader = varlit::LayoutReader::open(spec, &path)?;
+        assert_eq!(
+            reader.file_header_field("kind"),
+            Some(&LayoutValue::U16(42)),
+            "{name}"
+        );
+    }
+
+    cleanup(&path);
+    assert!(matches!(
+        spec.create_layout_writer_with_header_and_limits(&path, &header, header_too_long),
+        Err(Error::LimitExceeded {
+            resource: "scan bytes",
+            actual: 6,
+            limit: 5
+        })
+    ));
+    assert!(matches!(
+        varlit::LayoutWriter::create_with_header_and_limits(spec, &path, &header, header_too_long),
+        Err(Error::LimitExceeded { .. })
+    ));
+    // A replacing limit loosens a spec that would refuse.
+    let tight = spec.with_read_limits(header_too_long);
+    drop(tight.create_layout_writer_with_header_and_resource_limits(&path, &header, roomy)?);
+    drop(
+        varlit::LayoutWriter::create_with_header_and_resource_limits(tight, &path, &header, roomy)?,
+    );
+    // Only the trusted route takes an unbounded spec.
+    assert!(matches!(
+        unbounded.create_layout_writer_with_header(&path, &header),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    drop(unbounded.create_layout_writer_with_header_trusted_unbounded(&path, &header)?);
+    assert_eq!(u16_at(&read(&path)?, 4), 42);
+
+    // `kind` is a u16: a wider value is accepted only while it fits.
+    cleanup(&path);
+    drop(spec.create_layout_writer_with_header(
+        &path,
+        &[LayoutFieldValue::new("kind", LayoutValue::U64(65_535))],
+    )?);
+    assert_eq!(u16_at(&read(&path)?, 4), 65_535);
+    cleanup(&path);
+    assert!(matches!(
+        spec.create_layout_writer_with_header(
+            &path,
+            &[LayoutFieldValue::new("kind", LayoutValue::U64(65_536))],
+        ),
+        Err(Error::LayoutFieldTypeMismatch("kind"))
+    ));
+    cleanup(&path);
+    Ok(())
+}
+
+/// The `LayoutValue` accessors widen losslessly and refuse anything that
+/// would not fit, or that is not a number at all.
+#[test]
+fn layout_value_conversions_widen_and_refuse_out_of_range() -> varlit::Result<()> {
+    let mismatch = |result: varlit::Result<u64>| {
+        assert!(
+            matches!(result, Err(Error::LayoutFieldTypeMismatch("f"))),
+            "{result:?}"
+        );
+    };
+
+    // to_u8: every source that fits, every source that does not.
+    assert_eq!(LayoutValue::U8(7).to_u8("f")?, 7);
+    assert_eq!(LayoutValue::U16(255).to_u8("f")?, 255);
+    assert_eq!(LayoutValue::U32(1).to_u8("f")?, 1);
+    assert_eq!(LayoutValue::U64(2).to_u8("f")?, 2);
+    assert_eq!(LayoutValue::I64(3).to_u8("f")?, 3);
+    mismatch(LayoutValue::U16(256).to_u8("f").map(u64::from));
+    mismatch(LayoutValue::U32(256).to_u8("f").map(u64::from));
+    mismatch(LayoutValue::U64(256).to_u8("f").map(u64::from));
+    mismatch(LayoutValue::I64(-1).to_u8("f").map(u64::from));
+    mismatch(LayoutValue::Bytes(vec![1]).to_u8("f").map(u64::from));
+
+    // to_u16
+    assert_eq!(LayoutValue::U8(7).to_u16("f")?, 7);
+    assert_eq!(LayoutValue::U32(65_535).to_u16("f")?, 65_535);
+    mismatch(LayoutValue::U32(65_536).to_u16("f").map(u64::from));
+    mismatch(LayoutValue::U64(65_536).to_u16("f").map(u64::from));
+    mismatch(LayoutValue::I64(-1).to_u16("f").map(u64::from));
+
+    // to_u32
+    assert_eq!(LayoutValue::U16(9).to_u32("f")?, 9);
+    assert_eq!(LayoutValue::I64(10).to_u32("f")?, 10);
+    mismatch(
+        LayoutValue::U64(u64::from(u32::MAX) + 1)
+            .to_u32("f")
+            .map(u64::from),
+    );
+    mismatch(LayoutValue::I64(-1).to_u32("f").map(u64::from));
+
+    // to_u64
+    assert_eq!(LayoutValue::U32(u32::MAX).to_u64("f")?, u64::from(u32::MAX));
+    assert_eq!(LayoutValue::I64(i64::MAX).to_u64("f")?, i64::MAX as u64);
+    mismatch(LayoutValue::I64(-1).to_u64("f"));
+    mismatch(LayoutValue::Bytes(Vec::new()).to_u64("f"));
+
+    // to_i64
+    assert_eq!(LayoutValue::U8(1).to_i64("f")?, 1);
+    assert_eq!(LayoutValue::U16(2).to_i64("f")?, 2);
+    assert_eq!(LayoutValue::U32(3).to_i64("f")?, 3);
+    assert_eq!(LayoutValue::U64(i64::MAX as u64).to_i64("f")?, i64::MAX);
+    assert!(matches!(
+        LayoutValue::U64(i64::MAX as u64 + 1).to_i64("f"),
+        Err(Error::LayoutFieldTypeMismatch("f"))
+    ));
+
+    // to_bytes only accepts bytes.
+    assert_eq!(LayoutValue::Bytes(vec![1, 2]).to_bytes("f")?, vec![1, 2]);
+    assert!(matches!(
+        LayoutValue::U8(1).to_bytes("f"),
+        Err(Error::LayoutFieldTypeMismatch("f"))
+    ));
+    Ok(())
+}
+
 #[test]
 fn custom_layout_declaration_defaults_to_byte_zero_physical_layout() -> varlit::Result<()> {
     let path = temp_path("implicit_physical_layout");

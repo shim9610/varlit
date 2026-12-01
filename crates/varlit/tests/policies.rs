@@ -896,6 +896,115 @@ fn format_spec_builder_matches_direct_spec_construction() -> varlit::Result<()> 
     Ok(())
 }
 
+// A generated format that sets the matrix, aux, header-slot and liveness
+// parts of a spec, so rebuilding it through the builder exercises every
+// builder setter with a non-default value.
+varlit_format! {
+    pub format BuilderMirrorGrid {
+        magic: b"BLDMIRR1";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        index: block_offset_chain;
+        commit: transaction_marker(on_flush);
+        liveness: footer_flags;
+        header_slots {
+            capacity: 256;
+            integrity: rolling;
+            blocks: [MirrorNote];
+        }
+        dims { row: u32, col: u32, }
+        commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+        aux { thumbnail: 16, }
+        blocks {
+            matrix MirrorCell(id = 1, dims = [row, col], category = data) { value: u64, }
+            variable MirrorNote(id = 2) { text: String, }
+        }
+    }
+}
+
+/// Rebuilds `spec` field by field through `FormatSpecBuilder`.
+fn rebuilt_through_builder(spec: FormatSpec) -> varlit::Result<FormatSpec> {
+    let mut builder = FormatSpec::builder()
+        .magic(spec.magic)
+        .version(spec.version)
+        .endian(spec.endian)
+        .schema_hash(spec.schema_hash)
+        .extension(spec.extension)
+        .index_policy(spec.index_policy)
+        .commit_policy(spec.commit_policy)
+        .header_slots(spec.header_slots)
+        .liveness_policy(spec.liveness_policy)
+        .integrity_policy(spec.integrity_policy)
+        .recovery_policy(spec.recovery_policy)
+        .manifest_policy(spec.manifest_policy)
+        .compression_policy(spec.compression_policy)
+        .block_compression(spec.block_compression)
+        .block_residency(spec.block_residency)
+        .blocks(spec.blocks)
+        .matrix_spec(
+            spec.matrix_dimensions,
+            spec.matrix_commits,
+            spec.matrix_blocks,
+        )
+        .matrix_aux(spec.matrix_aux)
+        .block_identities(spec.block_identities)
+        .layout(spec.layout)
+        .read_limits(spec.read_limits);
+    if let Some(growing) = spec.growing_matrix {
+        builder = builder.growing_matrix_dimension(growing.name, growing.rows_per_chunk);
+    }
+    builder.build()
+}
+
+#[test]
+fn format_spec_builder_reproduces_every_setting_of_a_generated_spec() -> varlit::Result<()> {
+    let grid = BuilderMirrorGrid::spec();
+    let growing = grid
+        .with_growing_matrix_dimension("row", 4)
+        .with_resource_limits(varlit::ReadLimits::STANDARD);
+    for (name, spec) in [
+        ("matrix with aux, header slots and liveness", grid),
+        ("growing matrix", growing),
+        ("plain log", ContractFormat::spec()),
+    ] {
+        spec.validate()?;
+        let rebuilt = rebuilt_through_builder(spec)?;
+        assert_eq!(format!("{rebuilt:?}"), format!("{spec:?}"), "{name}");
+        assert_eq!(
+            rebuilt.computed_schema_hash(),
+            spec.computed_schema_hash(),
+            "{name}"
+        );
+    }
+    assert!(!grid.header_slots.blocks.is_empty());
+    assert_eq!(grid.matrix_aux.len(), 1);
+
+    // A builder that sets chunk compression always builds a spec that
+    // validation refuses: matrix tiles are rewritten in place.
+    assert!(matches!(
+        FormatSpec::builder()
+            .magic(grid.magic)
+            .blocks(grid.blocks)
+            .block_identities(grid.block_identities)
+            .matrix_spec(
+                grid.matrix_dimensions,
+                grid.matrix_commits,
+                grid.matrix_blocks
+            )
+            .growing_matrix_dimension("row", 4)
+            .read_limits(varlit::ReadLimits::STANDARD)
+            .chunk_compression(varlit::VariableCompression::zstd(
+                CompressionHeaderMode::RecordExplicit
+            ))
+            .build(),
+        Err(Error::InvalidFormatSpec(
+            "matrix tiles are rewritten in place and cannot be compressed"
+        ))
+    ));
+    Ok(())
+}
+
 #[test]
 fn writer_lock_metadata_is_inspectable_and_default_open_refuses() -> varlit::Result<()> {
     let path = temp_path("writer_lock_metadata");

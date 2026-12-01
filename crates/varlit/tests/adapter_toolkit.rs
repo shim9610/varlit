@@ -5,11 +5,11 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use varlit::{
-    AdapterCheckReport, AdapterCheckStatus, AdapterInputFile, AdapterTailStatus, BinaryCursor,
-    BinaryWriter, ChunkEntry, ChunkIndexBuilder, ChunkLayout,
+    AdapterCheckReport, AdapterCheckStatus, AdapterDiagnosticDomain, AdapterInputFile,
+    AdapterTailStatus, BinaryCursor, BinaryWriter, ChunkEntry, ChunkIndexBuilder, ChunkLayout,
     DEFAULT_SIDECAR_FINGERPRINT_SCAN_LIMIT, Endian, Error, LayoutSegmentInfo, LayoutTailInfo,
     LayoutTailKind, ReadLimits, SegmentReducer, SidecarIdentity, SidecarMode, SidecarPolicy,
-    TaggedValueCodec, reduce_segments_by_ref, varlit_format,
+    TaggedValueCodec, reduce_segments, reduce_segments_by_ref, varlit_format,
 };
 
 varlit_format! {
@@ -75,6 +75,41 @@ fn binary_writer_and_cursor_roundtrip_endian_values() -> varlit::Result<()> {
     assert_eq!(cursor.array_f64(2)?, vec![1.25, 2.5]);
     assert_eq!(cursor.len_prefixed_string::<u16>()?, "hello");
     cursor.finish()?;
+    Ok(())
+}
+
+#[test]
+fn signed_and_f32_values_roundtrip_in_both_endians() -> varlit::Result<()> {
+    for endian in [Endian::Little, Endian::Big] {
+        let mut writer = BinaryWriter::with_capacity(endian, 32);
+        assert_eq!(writer.endian(), endian);
+        assert_eq!(writer.position(), 0);
+        writer.i8(-5)?;
+        writer.i16(-1234)?;
+        writer.i32(-7_654_321)?;
+        writer.f32(1.5)?;
+        assert_eq!(writer.position(), 1 + 2 + 4 + 4);
+        // The byte order of the 16-bit value is the writer's.
+        let i16_bytes = &writer.as_slice()[1..3];
+        match endian {
+            Endian::Little => assert_eq!(i16_bytes, (-1234i16).to_le_bytes()),
+            Endian::Big => assert_eq!(i16_bytes, (-1234i16).to_be_bytes()),
+        }
+
+        let bytes = writer.into_inner();
+        let mut cursor = BinaryCursor::new(&bytes, endian);
+        assert_eq!(cursor.endian(), endian);
+        assert!(!cursor.is_empty());
+        assert_eq!(cursor.i8()?, -5);
+        assert_eq!(cursor.position(), 1);
+        assert_eq!(cursor.i16()?, -1234);
+        assert_eq!(cursor.i32()?, -7_654_321);
+        assert_eq!(cursor.f32()?, 1.5);
+        assert_eq!(cursor.position(), bytes.len());
+        assert!(cursor.is_empty());
+        cursor.finish()?;
+        assert!(matches!(cursor.i8(), Err(Error::UnexpectedEof)));
+    }
     Ok(())
 }
 
@@ -179,6 +214,10 @@ fn chunk_index_validates_raw_bounds_and_keeps_duplicate_keys() -> varlit::Result
         .push(chunk("voltage", 0, 16, 16, 2), &segment)?;
     let index = builder.finish()?;
     assert_eq!(index.len(), 2);
+    assert!(!index.is_empty());
+    assert_eq!(index.entries().len(), 2);
+    assert_eq!(index.entries()[1].byte_offset, 16);
+    assert!(ChunkIndexBuilder::<&str>::new().finish()?.is_empty());
     let entries: Vec<_> = index.entries_for(&"voltage").collect();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].absolute_offset()?, 10);
@@ -234,6 +273,45 @@ fn reducer_applies_stateful_segment_metadata() -> varlit::Result<()> {
     assert_eq!(report.segments_applied, 2);
     assert_eq!(report.state.values, vec![7, 7]);
     Ok(())
+}
+
+#[test]
+fn owned_reducer_applies_segments_in_order() -> varlit::Result<()> {
+    let report = reduce_segments::<TestReducer, _>([
+        (segment_info(0, 4), ReducerMetadata { value: None }),
+        (segment_info(4, 4), ReducerMetadata { value: Some(3) }),
+        (segment_info(8, 4), ReducerMetadata { value: None }),
+    ])?;
+    assert_eq!(report.segments_applied, 3);
+    assert_eq!(report.state.values, vec![0, 3, 3]);
+    let empty = reduce_segments::<TestReducer, _>(Vec::new())?;
+    assert_eq!(empty.segments_applied, 0);
+    assert_eq!(empty.state, ReducerState::default());
+    Ok(())
+}
+
+#[test]
+fn adapter_report_status_is_the_worst_diagnostic() {
+    let mut report = AdapterCheckReport::new();
+    assert_eq!(report.status(), AdapterCheckStatus::Passed);
+    assert!(report.passed());
+
+    report.push(
+        AdapterCheckStatus::Warning,
+        AdapterDiagnosticDomain::Cursor,
+        "trailing padding",
+    );
+    assert_eq!(report.status(), AdapterCheckStatus::Warning);
+    assert!(!report.passed());
+
+    report.push(
+        AdapterCheckStatus::Failed,
+        AdapterDiagnosticDomain::ChunkIndex,
+        "chunk past raw region",
+    );
+    assert_eq!(report.status(), AdapterCheckStatus::Failed);
+    assert!(!report.passed());
+    assert_eq!(report.diagnostics.len(), 2);
 }
 
 #[test]
