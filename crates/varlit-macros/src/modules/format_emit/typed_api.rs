@@ -14,6 +14,7 @@ pub(super) fn typed_api_tokens(
     let writer_name = format_ident!("{}Writer", format_name);
     let read_trait = format_ident!("{}Read", format_name);
     let write_trait = format_ident!("{}Write", format_name);
+    let spec_check = from_inner_spec_check(format_name);
 
     let append_blocks: Vec<_> = blocks
         .iter()
@@ -172,19 +173,7 @@ pub(super) fn typed_api_tokens(
             pub fn from_inner(
                 inner: ::varlit::__core::VarlitReader,
             ) -> ::varlit::__core::Result<Self> {
-                let expected = #format_name::spec();
-                let actual = inner.spec();
-                if actual.magic() != expected.magic() {
-                    return ::core::result::Result::Err(::varlit::__core::Error::InvalidMagic);
-                }
-                let expected_hash = expected.computed_schema_hash();
-                let actual_hash = actual.computed_schema_hash();
-                if actual_hash != expected_hash {
-                    return ::core::result::Result::Err(::varlit::__core::Error::SchemaHashMismatch {
-                        expected: expected_hash,
-                        actual: actual_hash,
-                    });
-                }
+                #spec_check
                 ::core::result::Result::Ok(Self { inner })
             }
 
@@ -233,19 +222,7 @@ pub(super) fn typed_api_tokens(
             pub fn from_inner(
                 #writer_inner_binding: ::varlit::__core::VarlitWriter,
             ) -> ::varlit::__core::Result<Self> {
-                let expected = #format_name::spec();
-                let actual = inner.spec();
-                if actual.magic() != expected.magic() {
-                    return ::core::result::Result::Err(::varlit::__core::Error::InvalidMagic);
-                }
-                let expected_hash = expected.computed_schema_hash();
-                let actual_hash = actual.computed_schema_hash();
-                if actual_hash != expected_hash {
-                    return ::core::result::Result::Err(::varlit::__core::Error::SchemaHashMismatch {
-                        expected: expected_hash,
-                        actual: actual_hash,
-                    });
-                }
+                #spec_check
                 #(#writer_tail_primes)*
                 ::core::result::Result::Ok(Self { inner })
             }
@@ -518,5 +495,27 @@ pub(super) fn matrix_writer_aux_methods(
     });
     quote! {
         #(#methods)*
+    }
+}
+
+/// Statements that refuse an `inner` handle opened with another format's
+/// spec: another magic (`Error::InvalidMagic`) or another computed schema
+/// hash (`Error::SchemaHashMismatch`). Every generated `from_inner` runs them
+/// before it wraps the handle; limits may differ.
+pub(super) fn from_inner_spec_check(format_name: &Ident) -> TokenStream2 {
+    quote! {
+        let expected = #format_name::spec();
+        let actual = inner.spec();
+        if actual.magic() != expected.magic() {
+            return ::core::result::Result::Err(::varlit::__core::Error::InvalidMagic);
+        }
+        let expected_hash = expected.computed_schema_hash();
+        let actual_hash = actual.computed_schema_hash();
+        if actual_hash != expected_hash {
+            return ::core::result::Result::Err(::varlit::__core::Error::SchemaHashMismatch {
+                expected: expected_hash,
+                actual: actual_hash,
+            });
+        }
     }
 }

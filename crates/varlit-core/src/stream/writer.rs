@@ -508,6 +508,12 @@ impl VarlitStreamWriter {
         Ok(())
     }
 
+    /// The spec this handle was opened with, after the stream's resource
+    /// limits were applied.
+    pub fn spec(&self) -> FormatSpec {
+        self.spec
+    }
+
     pub fn resident_state(&self) -> StreamResidentState {
         resident_state(self.spec)
     }

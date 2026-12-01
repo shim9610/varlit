@@ -175,7 +175,11 @@ it (the writer also has `inner_mut()`). `AppReader::from_inner(reader)` and
 `AppWriter::from_inner(writer)` wrap a handle opened elsewhere and return
 `Result`: a handle whose spec has another magic (`Error::InvalidMagic`) or
 another computed schema hash (`Error::SchemaHashMismatch`) than
-`AppFormat::spec()` is refused; read limits may differ.
+`AppFormat::spec()` is refused; read limits may differ. The generated layout
+and stream handles (`AppLayoutReader`, `AppLayoutWriter`, `AppStreamReader`,
+`AppStreamWriter`) check their `from_inner` handle the same way;
+`VarlitStreamReader::spec()` and `VarlitStreamWriter::spec()` return the spec a
+stream handle was opened with.
 
 The verbs that take a record away differ on purpose, because the storage
 does:

@@ -213,43 +213,43 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
     };
     let create_layout_writer_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().create_layout_writer(path)?)))
+        quote!(#writer_name::from_inner(Self::spec().create_layout_writer(path)?))
     } else {
         quote!(Self::spec().create_layout_writer(path))
     };
     let create_layout_writer_with_limits_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().create_layout_writer_with_limits(path, limits)?)))
+        quote!(#writer_name::from_inner(Self::spec().create_layout_writer_with_limits(path, limits)?))
     } else {
         quote!(Self::spec().create_layout_writer_with_limits(path, limits))
     };
     let create_layout_writer_with_resource_limits_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().create_layout_writer_with_resource_limits(path, limits)?)))
+        quote!(#writer_name::from_inner(Self::spec().create_layout_writer_with_resource_limits(path, limits)?))
     } else {
         quote!(Self::spec().create_layout_writer_with_resource_limits(path, limits))
     };
     let create_layout_writer_trusted_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().create_layout_writer_trusted_unbounded(path)?)))
+        quote!(#writer_name::from_inner(Self::spec().create_layout_writer_trusted_unbounded(path)?))
     } else {
         quote!(Self::spec().create_layout_writer_trusted_unbounded(path))
     };
     let create_layout_writer_with_header_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().create_layout_writer_with_header(path, fields)?)))
+        quote!(#writer_name::from_inner(Self::spec().create_layout_writer_with_header(path, fields)?))
     } else {
         quote!(Self::spec().create_layout_writer_with_header(path, fields))
     };
     let create_layout_writer_with_header_and_limits_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().create_layout_writer_with_header_and_limits(path, fields, limits)?)))
+        quote!(#writer_name::from_inner(Self::spec().create_layout_writer_with_header_and_limits(path, fields, limits)?))
     } else {
         quote!(Self::spec().create_layout_writer_with_header_and_limits(path, fields, limits))
     };
     let create_layout_writer_with_header_and_resource_limits_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().create_layout_writer_with_header_and_resource_limits(path, fields, limits)?)))
+        quote!(#writer_name::from_inner(Self::spec().create_layout_writer_with_header_and_resource_limits(path, fields, limits)?))
     } else {
         quote!(
             Self::spec().create_layout_writer_with_header_and_resource_limits(path, fields, limits)
@@ -257,55 +257,55 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
     };
     let create_layout_writer_with_header_trusted_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().create_layout_writer_with_header_trusted_unbounded(path, fields)?)))
+        quote!(#writer_name::from_inner(Self::spec().create_layout_writer_with_header_trusted_unbounded(path, fields)?))
     } else {
         quote!(Self::spec().create_layout_writer_with_header_trusted_unbounded(path, fields))
     };
     let open_layout_writer_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().open_layout_writer(path)?)))
+        quote!(#writer_name::from_inner(Self::spec().open_layout_writer(path)?))
     } else {
         quote!(Self::spec().open_layout_writer(path))
     };
     let open_layout_writer_with_limits_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().open_layout_writer_with_limits(path, limits)?)))
+        quote!(#writer_name::from_inner(Self::spec().open_layout_writer_with_limits(path, limits)?))
     } else {
         quote!(Self::spec().open_layout_writer_with_limits(path, limits))
     };
     let open_layout_writer_with_resource_limits_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().open_layout_writer_with_resource_limits(path, limits)?)))
+        quote!(#writer_name::from_inner(Self::spec().open_layout_writer_with_resource_limits(path, limits)?))
     } else {
         quote!(Self::spec().open_layout_writer_with_resource_limits(path, limits))
     };
     let open_layout_writer_trusted_body = if has_typed_layout_api {
         let writer_name = format_ident!("{}LayoutWriter", name);
-        quote!(::core::result::Result::Ok(#writer_name::from_inner(Self::spec().open_layout_writer_trusted_unbounded(path)?)))
+        quote!(#writer_name::from_inner(Self::spec().open_layout_writer_trusted_unbounded(path)?))
     } else {
         quote!(Self::spec().open_layout_writer_trusted_unbounded(path))
     };
     let open_layout_reader_body = if has_typed_layout_api {
         let reader_name = format_ident!("{}LayoutReader", name);
-        quote!(::core::result::Result::Ok(#reader_name::from_inner(Self::spec().open_layout_reader(path)?)))
+        quote!(#reader_name::from_inner(Self::spec().open_layout_reader(path)?))
     } else {
         quote!(Self::spec().open_layout_reader(path))
     };
     let open_layout_reader_with_limits_body = if has_typed_layout_api {
         let reader_name = format_ident!("{}LayoutReader", name);
-        quote!(::core::result::Result::Ok(#reader_name::from_inner(Self::spec().open_layout_reader_with_limits(path, limits)?)))
+        quote!(#reader_name::from_inner(Self::spec().open_layout_reader_with_limits(path, limits)?))
     } else {
         quote!(Self::spec().open_layout_reader_with_limits(path, limits))
     };
     let open_layout_reader_with_resource_limits_body = if has_typed_layout_api {
         let reader_name = format_ident!("{}LayoutReader", name);
-        quote!(::core::result::Result::Ok(#reader_name::from_inner(Self::spec().open_layout_reader_with_resource_limits(path, limits)?)))
+        quote!(#reader_name::from_inner(Self::spec().open_layout_reader_with_resource_limits(path, limits)?))
     } else {
         quote!(Self::spec().open_layout_reader_with_resource_limits(path, limits))
     };
     let open_layout_reader_trusted_body = if has_typed_layout_api {
         let reader_name = format_ident!("{}LayoutReader", name);
-        quote!(::core::result::Result::Ok(#reader_name::from_inner(Self::spec().open_layout_reader_trusted_unbounded(path)?)))
+        quote!(#reader_name::from_inner(Self::spec().open_layout_reader_trusted_unbounded(path)?))
     } else {
         quote!(Self::spec().open_layout_reader_trusted_unbounded(path))
     };

@@ -76,10 +76,12 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   The buffer is cleared and ends exactly the bytes read; the same read limits
   apply, and growth fails with `AllocationFailed` rather than aborting.
   `VarlitFile::metadata_into` and `VarlitReader::metadata_into` are new
-  (`metadata` stays). Generated readers' `from_inner` now returns `Result`,
-  and both generated readers' and writers' `from_inner` refuse a handle whose
-  spec has another magic (`InvalidMagic`) or another computed schema hash
-  (`SchemaHashMismatch`). New: `FormatSpecBuilder::keyed_storage`,
+  (`metadata` stays). Generated readers', layout handles' and stream
+  handles' `from_inner` now return `Result`, and every generated reader's and
+  writer's `from_inner` (file, layout and stream) refuses a handle whose spec
+  has another magic (`InvalidMagic`) or another computed schema hash
+  (`SchemaHashMismatch`). New: `VarlitStreamReader::spec` and
+  `VarlitStreamWriter::spec`; `FormatSpecBuilder::keyed_storage`,
   `ring_bytes`, `ring_growth_percent`, `anchors` and `device_flush`;
   `keyed_storage_stats()` on `VarlitReader`, `VarlitWriter` and the
   generated reader and writer of a keyed-storage format; `inner()` on the

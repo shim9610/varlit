@@ -10,6 +10,7 @@ pub(super) fn layout_typed_api_tokens(
 ) -> TokenStream2 {
     let reader_name = format_ident!("{}LayoutReader", format_name);
     let writer_name = format_ident!("{}LayoutWriter", format_name);
+    let spec_check = from_inner_spec_check(format_name);
     let header_tokens = file_header
         .map(|header| layout_header_typed_tokens(vis, format_name, &writer_name, header))
         .unwrap_or_else(|| quote!());
@@ -53,11 +54,18 @@ pub(super) fn layout_typed_api_tokens(
         }
 
         impl #reader_name {
-            pub fn from_inner(inner: ::varlit::__core::LayoutReader) -> Self {
-                Self {
+            /// Wraps an open `LayoutReader`. Refuses a handle opened with
+            /// another format's spec: another magic (`Error::InvalidMagic`)
+            /// or another computed schema hash
+            /// (`Error::SchemaHashMismatch`). Limits may differ.
+            pub fn from_inner(
+                inner: ::varlit::__core::LayoutReader,
+            ) -> ::varlit::__core::Result<Self> {
+                #spec_check
+                ::core::result::Result::Ok(Self {
                     inner,
                     segment_ordinals: ::std::cell::OnceCell::new(),
-                }
+                })
             }
 
             pub fn into_inner(self) -> ::varlit::__core::LayoutReader {
@@ -198,8 +206,15 @@ pub(super) fn layout_typed_api_tokens(
         }
 
         impl #writer_name {
-            pub fn from_inner(inner: ::varlit::__core::LayoutWriter) -> Self {
-                Self { inner }
+            /// Wraps an open `LayoutWriter`. Refuses a handle opened with
+            /// another format's spec: another magic (`Error::InvalidMagic`)
+            /// or another computed schema hash
+            /// (`Error::SchemaHashMismatch`). Limits may differ.
+            pub fn from_inner(
+                inner: ::varlit::__core::LayoutWriter,
+            ) -> ::varlit::__core::Result<Self> {
+                #spec_check
+                ::core::result::Result::Ok(Self { inner })
             }
 
             pub fn into_inner(self) -> ::varlit::__core::LayoutWriter {
@@ -291,9 +306,9 @@ pub(super) fn layout_header_typed_tokens(
                 header: #fields_name,
             ) -> ::varlit::__core::Result<#writer_name> {
                 let fields = header.__varlit_layout_values()?;
-                ::core::result::Result::Ok(#writer_name::from_inner(
+                #writer_name::from_inner(
                     Self::spec().create_layout_writer_with_header(path, &fields)?
-                ))
+                )
             }
         }
     }

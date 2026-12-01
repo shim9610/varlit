@@ -10,6 +10,7 @@ pub(super) fn high_cardinality_api_tokens(
 ) -> (TokenStream2, TokenStream2) {
     let stream_reader_name = format_ident!("{}StreamReader", format_name);
     let stream_writer_name = format_ident!("{}StreamWriter", format_name);
+    let spec_check = from_inner_spec_check(format_name);
     let append_blocks: Vec<_> = blocks
         .iter()
         .filter(|block| !matches!(&block.kind, InlineBlockKind::Matrix(_)))
@@ -81,27 +82,27 @@ pub(super) fn high_cardinality_api_tokens(
             path: P,
             options: ::varlit::__core::StreamOptions,
         ) -> ::varlit::__core::Result<#stream_reader_name> {
-            ::core::result::Result::Ok(#stream_reader_name::from_inner(
+            #stream_reader_name::from_inner(
                 ::varlit::__core::VarlitStreamReader::open(Self::spec(), path, options)?,
-            ))
+            )
         }
 
         pub fn create_stream_writer<P: AsRef<::std::path::Path>>(
             path: P,
             options: ::varlit::__core::StreamOptions,
         ) -> ::varlit::__core::Result<#stream_writer_name> {
-            ::core::result::Result::Ok(#stream_writer_name::from_inner(
+            #stream_writer_name::from_inner(
                 ::varlit::__core::VarlitStreamWriter::create(Self::spec(), path, options)?,
-            ))
+            )
         }
 
         pub fn open_stream_writer<P: AsRef<::std::path::Path>>(
             path: P,
             options: ::varlit::__core::StreamOptions,
         ) -> ::varlit::__core::Result<#stream_writer_name> {
-            ::core::result::Result::Ok(#stream_writer_name::from_inner(
+            #stream_writer_name::from_inner(
                 ::varlit::__core::VarlitStreamWriter::open(Self::spec(), path, options)?,
-            ))
+            )
         }
     };
     let stream_api = quote! {
@@ -110,8 +111,15 @@ pub(super) fn high_cardinality_api_tokens(
         }
 
         impl #stream_reader_name {
-            pub fn from_inner(inner: ::varlit::__core::VarlitStreamReader) -> Self {
-                Self { inner }
+            /// Wraps an open `VarlitStreamReader`. Refuses a handle opened with
+            /// another format's spec: another magic (`Error::InvalidMagic`)
+            /// or another computed schema hash
+            /// (`Error::SchemaHashMismatch`). Limits may differ.
+            pub fn from_inner(
+                inner: ::varlit::__core::VarlitStreamReader,
+            ) -> ::varlit::__core::Result<Self> {
+                #spec_check
+                ::core::result::Result::Ok(Self { inner })
             }
 
             pub fn into_inner(self) -> ::varlit::__core::VarlitStreamReader {
@@ -170,8 +178,15 @@ pub(super) fn high_cardinality_api_tokens(
         }
 
         impl #stream_writer_name {
-            pub fn from_inner(inner: ::varlit::__core::VarlitStreamWriter) -> Self {
-                Self { inner }
+            /// Wraps an open `VarlitStreamWriter`. Refuses a handle opened with
+            /// another format's spec: another magic (`Error::InvalidMagic`)
+            /// or another computed schema hash
+            /// (`Error::SchemaHashMismatch`). Limits may differ.
+            pub fn from_inner(
+                inner: ::varlit::__core::VarlitStreamWriter,
+            ) -> ::varlit::__core::Result<Self> {
+                #spec_check
+                ::core::result::Result::Ok(Self { inner })
             }
 
             pub fn into_inner(self) -> ::varlit::__core::VarlitStreamWriter {

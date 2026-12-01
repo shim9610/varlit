@@ -108,7 +108,7 @@ pub fn create(p: &Path) -> Result<Box<dyn AcqWriter>> {
         vl_write(Mixed::spec()),
         p,
         StreamOptions::default(),
-    )?);
+    )?)?;
     w.sync()?;
     Ok(Box::new(W(w)))
 }

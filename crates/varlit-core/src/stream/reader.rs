@@ -148,6 +148,12 @@ impl VarlitStreamReader {
         })
     }
 
+    /// The spec this handle was opened with, after the stream's resource
+    /// limits were applied.
+    pub fn spec(&self) -> FormatSpec {
+        self.spec
+    }
+
     /// The EOF of this handle's confirmed generation.
     pub fn committed_len(&self) -> u64 {
         self.snapshot.len()

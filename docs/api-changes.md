@@ -137,8 +137,8 @@ here to let later releases add to it without breaking callers.
 | `KeyedStorage { free_space_permille, change_budget }` fields and literals; `KeyedStorage::budget()` | `#[non_exhaustive]`: `KeyedStorage::IN_PLACE.with_free_space_percent(p).with_change_budget(b)`, read with `free_space_percent()` (percent, not permille) and `change_budget()` (renamed from `budget()`; the effective budget, 64 MiB when unset) |
 | Public fields, struct literals and `Default` of `RecordIndexEntry` (`entry.block_id`, `entry.record_offset`, `RecordIndexEntry::default()`) | `#[non_exhaustive]`, read-only: `block_id()`, `block_version()`, `sequence()`, `record_offset()`, `payload_offset()`, `payload_len()`, `footer_offset()`, `prev_same_block_offset()`, `prev_same_key_offset()`, `is_committed()` (was `committed`). Page buffers start from `RecordIndexEntry::EMPTY` (`vec![RecordIndexEntry::EMPTY; n]`). `flags`, `checksum`, `uncompressed_len_hint` and `mutable_flags` have no getter: use `is_compressed()`, `is_chunked()`, `is_dead()`. Entries can no longer be forged or edited outside the crate |
 | `MatrixKey { scan, ch }` literals and `key.scan`, `key.ch` | `MatrixKey::new(row, col)` (unchanged) and `key.row()`, `key.col()`: the first and second declared dimension |
-| Generated `AppReader::from_inner(reader) -> AppReader` | `AppReader::from_inner(reader) -> Result<AppReader>` |
-| Generated `AppReader::from_inner` / `AppWriter::from_inner` wrapped any handle | Both refuse a handle whose spec has another magic (`Error::InvalidMagic`) or another computed schema hash (`Error::SchemaHashMismatch`); read limits may differ. `AppFormat::open_reader` and the other generated constructors are unchanged |
+| Generated `AppReader::from_inner(reader) -> AppReader`, and the same for `AppWriter`, `AppLayoutReader`, `AppLayoutWriter`, `AppStreamReader` and `AppStreamWriter` | `from_inner(handle) -> Result<Self>` on all six |
+| Generated `from_inner` wrapped any handle | Each refuses a handle whose spec has another magic (`Error::InvalidMagic`) or another computed schema hash (`Error::SchemaHashMismatch`); limits may differ. `AppFormat::open_reader`, `open_layout_reader`, `open_stream_reader` and the other generated constructors are unchanged. `LayoutSegmentInfo` wrappers (`AppPartInfo::from_inner`) hold no spec and still wrap any value |
 
 `ReadLimits::max_sidecar_len`, `with_max_sidecar_len` and the DSL key
 `limits { sidecar: .. }` are removed with the sidecar API; delete the
@@ -153,6 +153,7 @@ wrappers reach the same things:
 | `FormatSpecBuilder::keyed_storage`, `ring_bytes`, `ring_growth_percent`, `anchors`, `device_flush` | The builder forms of `FormatSpec::with_keyed_storage`, `with_ring_bytes`, `with_ring_growth_percent`, `with_anchors` and `with_device_flush`; a built spec now reproduces every setting a generated spec carries |
 | `VarlitReader::keyed_storage_stats`, `VarlitWriter::keyed_storage_stats`, generated reader and writer `keyed_storage_stats` (keyed-storage formats) | As `VarlitFile::keyed_storage_stats`, without going through `file()` |
 | Generated reader `inner(&self) -> &VarlitReader` | Borrow the wrapped reader, as the generated writer's `inner()` does |
+| `VarlitStreamReader::spec()`, `VarlitStreamWriter::spec()` | The spec a stream handle was opened with, as `VarlitReader::spec()` and `LayoutReader::spec()` return theirs |
 | `VarlitFile::metadata_into(key, &mut out)`, `VarlitReader::metadata_into` | `metadata(key)` into the caller's buffer; `false` with `out` empty when the key has no value |
 
 ### Caller-owned decoding
