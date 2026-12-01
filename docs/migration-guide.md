@@ -19,10 +19,10 @@ matrix spec's schema hash includes its tile shape, so matrix files written by
 format declares a schema hash); recreate them from their source. Stream files
 written by 0.13.0 keep their durable boundary in a header block instead of a
 `.vks` sidecar (see [Stream state sidecar removed](#stream-state-sidecar-removed));
-0.12.x is not tested against them. Files written by a 0.13
+0.12.x is not tested against them. Files written by a 0.13.0-alpha
 pre-release are not guaranteed to open with 0.13.0; matrix files from an
-earlier pre-release are already refused with `InvalidMatrixLayout`. Rewrite
-them from their source with the release before keeping them. Indexed files (a native
+early pre-release are refused with `InvalidMatrixLayout`. Rewrite them from
+their source with 0.13.0. Indexed files (a native
 primary with a `.vki` sidecar) are no longer supported; see
 [Indexed primary removed](#indexed-primary-removed).
 

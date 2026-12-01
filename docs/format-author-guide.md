@@ -122,7 +122,12 @@ it can change between builds without affecting files already written. Its
 manual form is `FormatSpec::with_ring_bytes`, one setting whatever uses the
 ring. `ring_growth` (0 to 100, default 12) is how large a share of the file
 the ring may grow to (`FormatSpec::with_ring_growth_percent`; above 100 is
-refused). `change_budget = B` in `in_place(..)` bounds what one round of
+refused). The ring grows by appending segments when publications outrun
+checkpoints, and a segment stays in the file once added: a file updated in
+place grows by up to that share in exchange for fewer checkpoints. In the
+`cells` benchmark (1 GB of 1 KiB cells updated 64 at a time) the default grew
+the file by 35 MB and made 42 % more updates per second than `ring_growth: 0`,
+which keeps the ring at its first segment and the file at its size. `change_budget = B` in `in_place(..)` bounds what one round of
 changes allocates (1 MiB to 1 TiB, default 64 MiB). Both ring options are
 refused in a format with neither keyed storage nor matrix blocks; none of the
 three is part of the schema hash.

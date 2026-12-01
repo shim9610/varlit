@@ -4,16 +4,32 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
-## 0.13.0-alpha.2 - unreleased
-
-Not yet published. `0.13.0-alpha.2` is the version on the main branch while
-the tiled matrix storage is still being tested: the API and the file layouts
-introduced here may change before 0.13.0, and a file written by a
-pre-release is not guaranteed to open with the release.
+## 0.13.0 - 2026-12-01
 
 This release has breaking API and format changes; see the
 [upgrade notes](docs/api-changes.md#0130). Update the Cargo dependency
-requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
+requirement from `0.12.1` to `0.13.0`. Files written by the 0.13.0-alpha
+pre-releases are not guaranteed to open with 0.13.0: rewrite them from their
+source with this release. Schema fingerprints are unchanged.
+
+- Fixed: a cold matrix cell read waited for two random pages one after the
+  other, the tile header that holds the commit bitmap and then the cell's
+  slot, because the computed tile layout keeps the bitmap in the tile header
+  instead of a separate bitmap area. The slot is now hinted to the kernel
+  before the header is read (`posix_fadvise(WILLNEED)` on Linux and FreeBSD,
+  `F_RDADVISE` on macOS), so both pages are fetched together. In the dense
+  `oltp` benchmark (Linux, 1 GB, 5 runs per side) 20,000 cold point reads
+  took 0.69 s instead of 1.31 s; warm reads are unchanged.
+- Changed: a reader caches the published chunk offsets of a growing matrix
+  block (64 per block, allocated when the handle opens) instead of reading
+  the offset again for every cell. An offset is written once and never
+  changes; one read without validation is cached only after its pass
+  settles.
+- Documented: the segments a write-ahead ring grows by stay in the file. A
+  format that updates in place grows by up to its `ring_growth` share of the
+  file (default 12 %) in exchange for fewer checkpoints; in the `cells`
+  benchmark (1 GB) the default grew the file by 35 MB and made 42 % more
+  updates per second than `ring_growth: 0`, which keeps one segment.
 
 - Breaking: the public API is narrowed for stability: `#[non_exhaustive]` on
   policy, status, output, option and descriptor types; descriptors are built
@@ -50,7 +66,7 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   `limits { sidecar: .. }` are removed: nothing read a sidecar any more.
   `VarlitFile::prime_keyed_tails` is now `#[doc(hidden)]` like the writer's:
   only generated writers call it. See the
-  [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
+  [upgrade notes](docs/api-changes.md#removed-and-changed-during-the-013-pre-releases).
 - Breaking: the public fields of `FormatSpec`, `IndexPolicy`, `KeyedStorage`,
   `RecordIndexEntry` and `MatrixKey` are private, so their layout can change
   without a breaking change. Read through getters named after the field
@@ -63,7 +79,7 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   `Default`: fill page buffers with `RecordIndexEntry::EMPTY`; its framing
   words (`flags`, `checksum`, `mutable_flags`, `uncompressed_len_hint`) have no
   getter. Schema hashes and the file format are unchanged. See the
-  [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
+  [upgrade notes](docs/api-changes.md#removed-and-changed-during-the-013-pre-releases).
 - Breaking: missing pieces of the public API are filled in, and reads that
   returned a fresh `Vec` per call fill the caller's buffer instead.
   `matrix_cell_payload` and `read_matrix_aux` on `VarlitFile`, `VarlitReader`
@@ -87,7 +103,7 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   `keyed_storage_stats()` on `VarlitReader`, `VarlitWriter` and the
   generated reader and writer of a keyed-storage format; `inner()` on the
   generated reader. See the
-  [upgrade notes](docs/api-changes.md#removed-and-changed-in-0130-alpha2).
+  [upgrade notes](docs/api-changes.md#removed-and-changed-during-the-013-pre-releases).
 - Breaking: the block identity tuple `(u32, Option<Endian>, bool, u64)` is
   replaced by `BlockIdentity` (`BlockIdentity::new(id, endian, keyed,
   fingerprint)`, read with `id()`, `endian()`, `is_keyed()` and

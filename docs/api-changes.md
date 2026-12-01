@@ -106,7 +106,7 @@ here to let later releases add to it without breaking callers.
 - **Exact pins:** `varlit` depends on `varlit-core` and `varlit-macros` with
   `=` requirements, because generated code relies on the matching core.
 
-### Removed and changed in 0.13.0-alpha.2
+### Removed and changed during the 0.13 pre-releases
 
 | Removed | Use instead |
 | --- | --- |

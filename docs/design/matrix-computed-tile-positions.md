@@ -161,5 +161,5 @@ space. Overflow regions still carry spilled publications.
 ## Compatibility
 
 Layout version 2 files are refused with `InvalidMatrixLayout` (the version is
-checked at open). 0.13 is still a pre-release, so no converter from version 2
-is provided; the 0.12 converter writes version 3.
+checked at open). Only 0.13 pre-releases wrote version 2, so no converter
+from it is provided; the 0.12 converter writes version 3.

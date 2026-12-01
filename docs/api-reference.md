@@ -235,7 +235,7 @@ does:
 Use the generated `Format::spec()` path unless you need derive-first or manual
 registry construction.
 
-**Reading a spec.** `FormatSpec`'s fields are private (since 0.13.0-alpha.2),
+**Reading a spec.** `FormatSpec`'s fields are private (since 0.13.0),
 so its layout can change without a breaking change. Every setting is read
 through a getter named after it, and set through the `with_*` methods above
 (`with_version(version)` and `with_endian(endian)` set the two that had none):
@@ -379,8 +379,12 @@ storage never read them. The `max_matrix_*` limits remain and are enforced at
 open.
 
 A tiled reader keeps no commit-bitmap cache. It reads a tile's commit bitmap
-with the cells it is reading and checks the bitmap's CRC32 on every read. What
-it does keep is a fixed-size table of resolved tile positions and, for its
+with the cells it is reading and checks the bitmap's CRC32 on every read. A
+single-cell read asks the kernel for the cell's slot (`posix_fadvise(WILLNEED)`
+on Linux and FreeBSD, `F_RDADVISE` on macOS) before it reads the tile header,
+so on a cold cache the two pages are fetched together. What a reader keeps is
+the offset of each chunk of a growing block once it has read it (64 per block,
+allocated at open; an offset never changes once published) and, for its
 snapshot, an overlay of the ranges published since the last checkpoint (see
 [durability](durability-model.md#what-readers-see)).
 
