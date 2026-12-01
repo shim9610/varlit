@@ -24,7 +24,6 @@ impl FormatSpecBuilder {
             matrix_blocks: &[],
             matrix_aux: &[],
             growing_matrix: None,
-            chunk_compression: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
             read_limits: ReadLimits::MISSING,
@@ -144,10 +143,6 @@ impl FormatSpecBuilder {
         self
     }
 
-    pub const fn chunk_compression(mut self, compression: VariableCompression) -> Self {
-        self.chunk_compression = Some(compression);
-        self
-    }
 
     pub const fn growing_matrix_dimension(
         mut self,
@@ -204,7 +199,6 @@ impl FormatSpecBuilder {
         )
         .with_matrix_aux(self.matrix_aux)
         .with_optional_growing_matrix(self.growing_matrix)
-        .with_optional_chunk_compression(self.chunk_compression)
         .with_block_identities(self.block_identities)
         .with_layout(self.layout)
         .with_read_limits(self.read_limits);

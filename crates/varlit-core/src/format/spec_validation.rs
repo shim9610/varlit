@@ -666,17 +666,6 @@ impl FormatSpec {
                 ));
             }
         }
-        if self.chunk_compression.is_some() && self.growing_matrix.is_none() {
-            return Err(Error::InvalidFormatSpec(
-                "chunk compression requires a growing matrix dimension",
-            ));
-        }
-        // Tiles are rewritten in place, which a compressed tile cannot be.
-        if self.chunk_compression.is_some() {
-            return Err(Error::InvalidFormatSpec(
-                "matrix tiles are rewritten in place and cannot be compressed",
-            ));
-        }
         if !self.matrix_aux.is_empty() && self.matrix_blocks.is_empty() {
             return Err(Error::InvalidFormatSpec(
                 "matrix aux requires at least one matrix block",

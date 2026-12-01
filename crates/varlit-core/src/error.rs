@@ -322,6 +322,12 @@ pub enum Error {
     KeyedChainRequiresKeyedApi { block_id: u32 },
 
     #[error(
+        "block {block_id}: a previous same-key offset was given, but this format does not chain \
+         keyed offsets (index policy without keyed_offset_chain), so it would not be stored"
+    )]
+    KeyedChainNotDeclared { block_id: u32 },
+
+    #[error(
         "block {block_id} is keyed and this format stores keyed blocks in place: write it with \
          put_keyed and remove it with remove_keyed, not by appending to the log"
     )]

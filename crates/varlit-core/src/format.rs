@@ -1133,8 +1133,6 @@ pub struct FormatSpec {
     pub matrix_aux: &'static [MatrixAuxDescriptor],
     /// The dimension that grows past its declared extent, if any.
     pub growing_matrix: Option<GrowingMatrixDimension>,
-    /// How a chunk's slot regions are compressed, if at all.
-    pub chunk_compression: Option<VariableCompression>,
     /// Bytes of the write-ahead ring a new matrix file reserves; `None` for
     /// the default (16 MiB). A reader may fall behind by as many
     /// publications as fit in it before its snapshot expires.
@@ -1300,7 +1298,6 @@ pub struct FormatSpecBuilder {
     matrix_blocks: &'static [MatrixBlockDescriptor],
     matrix_aux: &'static [MatrixAuxDescriptor],
     growing_matrix: Option<GrowingMatrixDimension>,
-    chunk_compression: Option<VariableCompression>,
     block_identities: &'static [(u32, Option<Endian>, bool, u64)],
     layout: LayoutSpec,
     read_limits: ReadLimits,

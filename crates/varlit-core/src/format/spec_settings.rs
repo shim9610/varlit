@@ -52,7 +52,6 @@ impl FormatSpec {
             matrix_blocks: &[],
             matrix_aux: &[],
             growing_matrix: None,
-            chunk_compression: None,
             matrix_ring_bytes: None,
             ring_growth_percent: None,
             keyed_storage: None,
@@ -209,32 +208,7 @@ impl FormatSpec {
         self
     }
 
-    /// Compresses each matrix block's slot region inside a chunk record.
-    ///
-    /// A chunk is written whole, so an unfilled one costs its full size on
-    /// disk regardless of occupancy. Compression and `rows_per_chunk` control
-    /// that storage tradeoff.
-    ///
-    /// **What it costs is one sub-block decode per cell read** instead of a
-    /// `stride`-byte positional read. Only the *slot regions* are compressed:
-    /// the prefix, the descriptors, the commit maps and the checksum tables
-    /// stay plain, so addressing a cell, reading its commit bit and checking
-    /// its checksum all still cost what they cost.
-    ///
-    /// Inert when not declared: a format that does not call this writes
-    /// byte-identical chunks and hashes identically.
-    pub const fn with_chunk_compression(mut self, compression: VariableCompression) -> Self {
-        self.chunk_compression = Some(compression);
-        self
-    }
 
-    pub(crate) const fn with_optional_chunk_compression(
-        mut self,
-        compression: Option<VariableCompression>,
-    ) -> Self {
-        self.chunk_compression = compression;
-        self
-    }
 
     /// The smallest write-ahead ring a file may declare
     /// ([`Self::with_matrix_ring_bytes`], [`KeyedStorage::with_ring_bytes`],

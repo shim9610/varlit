@@ -1167,5 +1167,5 @@ impl crate::TryClone for RecordIndexEntry {
 }
 
 include!("file/matrix_numeric.rs");
-include!("file/bypass_catalogue.rs");
 include!("file/mutation_permit.rs");
+include!("file/bypass_catalogue.rs");

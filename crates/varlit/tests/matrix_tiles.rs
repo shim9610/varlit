@@ -296,20 +296,6 @@ fn damage_in_place_is_reported_and_a_category_clear_recovers() -> varlit::Result
     Ok(())
 }
 
-/// Compression cannot coexist with cells rewritten in place.
-#[test]
-fn chunk_compression_is_refused() {
-    let compressed = spec()
-        .with_growing_matrix_dimension("row", 4)
-        .with_chunk_compression(varlit::VariableCompression::zstd(
-            varlit::CompressionHeaderMode::RecordExplicit,
-        ));
-    assert!(matches!(
-        compressed.validate(),
-        Err(Error::InvalidFormatSpec(_))
-    ));
-}
-
 /// A cell read is charged against `MaterializedBytes` before anything is
 /// allocated for it.
 #[test]

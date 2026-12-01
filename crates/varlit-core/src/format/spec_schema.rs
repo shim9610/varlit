@@ -175,10 +175,6 @@ impl FormatSpec {
             hash.write_bytes(b"keyed-storage-v1");
             hash.write_bytes(&keyed.free_space_permille.to_le_bytes());
         }
-        if let Some(compression) = self.chunk_compression {
-            hash.write_bytes(b"chunk-compression-v1");
-            hash.write_u8(compression_algorithm_hash_byte(compression.algorithm));
-        }
         // Folded only when declared, like the growing dimension above: the
         // region is bytes in the header, so it moves `append_log_start` and
         // every record offset with it. A build that ignored the declaration

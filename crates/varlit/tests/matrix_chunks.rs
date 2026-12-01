@@ -1034,25 +1034,6 @@ fn an_unfilled_chunk_costs_its_whole_size() -> varlit::Result<()> {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Chunk compression: refused for tiled cells (see `matrix_tiles.rs`), and
-// named by its own message when the matrix has no growing dimension
-// ---------------------------------------------------------------------------
-
-#[test]
-fn chunk_compression_requires_a_growing_dimension() {
-    assert!(matches!(
-        base_spec()
-            .with_chunk_compression(varlit::VariableCompression::zstd(
-                varlit::CompressionHeaderMode::RecordExplicit,
-            ))
-            .validate(),
-        Err(Error::InvalidFormatSpec(
-            "chunk compression requires a growing matrix dimension"
-        )),
-    ));
-}
-
-// ---------------------------------------------------------------------------
 // Hostile input: a chunk record's own extent is the wall
 // ---------------------------------------------------------------------------
 //

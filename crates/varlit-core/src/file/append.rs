@@ -242,6 +242,7 @@ impl VarlitFile {
         block: &T,
         prev_same_key_offset: Option<u64>,
     ) -> Result<AppendInfo> {
+        self.refuse_unstored_predecessor(T::ID, prev_same_key_offset)?;
         // the caller owns this block's keyed chain, so any tail map
         // this file cached for the block id can no longer be trusted - the
         // record's key is not observable here.
@@ -380,10 +381,22 @@ impl VarlitFile {
     where
         T: VarlitKeyedBlock,
     {
+        self.refuse_unstored_predecessor(T::ID, prev_same_key_offset)?;
         // the caller owns this block's keyed chain; drop the cached
         // tail map so a later maintained append rebuilds it.
         self.keyed_tails.invalidate(T::ID);
         self.delete_with_prev_key_info_unlinked::<T>(key, prev_same_key_offset)
+    }
+
+    /// Refuses a caller-given predecessor the format has no field for: the
+    /// record footer stores one only under `keyed_offset_chain`, and a link
+    /// the caller believes written but that is dropped would break its chain
+    /// silently.
+    fn refuse_unstored_predecessor(&self, block_id: u32, previous: Option<u64>) -> Result<()> {
+        if previous.is_some() && !self.spec.index_policy.keyed_offset_chain {
+            return Err(Error::KeyedChainNotDeclared { block_id });
+        }
+        Ok(())
     }
 
     fn delete_with_prev_key_info_unlinked<T>(

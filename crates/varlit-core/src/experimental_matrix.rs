@@ -285,7 +285,6 @@ impl Geometry {
         if spec.matrix_blocks.is_empty()
             || spec.blocks.iter().any(|b| b.kind != BlockKind::Matrix)
             || !spec.matrix_aux.is_empty()
-            || spec.chunk_compression.is_some()
         {
             return Err(invalid(
                 "reuse currently supports uncompressed matrix-only schemas without auxiliary regions",

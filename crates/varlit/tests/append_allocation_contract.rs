@@ -229,73 +229,36 @@ const PUSHES: u64 = 1_000;
 const SMALL: usize = 256;
 const LARGE: usize = 256 * 1024;
 
-/// Measured, on this tree, at 1,000 pushes of a 256 KiB payload:
-///
-/// |                      | allocations/push | bytes/push | >=64 KiB allocations/push |
-/// | ---                  | ---              | ---        | ---                       |
-/// | before (`to_vec`)    | 6.01             | 786,594    | 3.000                     |
-/// | after (`Cow`)        | 5.01             | 524,426    | 2.000                     |
-/// | after (writer scratch) | 2.01           | 262,168    | 1.000                     |
-///
-/// The `Cow` round removed exactly one allocation per push and one payload with
-/// it. The third row is `encode_to_vec_limited`'s buffer — findings [45, 53],
-/// left outstanding by that round and closed by giving `VarlitFile` the
-/// reusable `record_buffer` the two stream writers already had. It takes three
-/// allocations per push, not one: the encode's own `Vec` plus the growth
-/// reallocations it made getting to 256 KiB, all of which a warmed buffer
-/// already has capacity for.
-///
-/// One payload-proportional allocation remains and is NOT this fix — the
-/// macro's per-field `Vec`, findings [5, 33, 54].
-const MAX_PAYLOAD_COPIES: f64 = 1.0;
-
-/// How many payloads' worth of bytes one push allocates, derived from the two
-/// sizes rather than from either alone.
-///
-/// This is the discriminator the single-size form does not give. A "fix" that
-/// staged into a reused scratch buffer holds `allocations/push` flat while
-/// keeping the memcpy, and a fix that only borrowed in the
-/// no-compression-declared branch still copies on the second spec; both leave
-/// this ratio at 3.0.
-fn payload_copies_per_push(small: Counts, large: Counts) -> f64 {
-    let extra_bytes = (large.bytes - small.bytes) as f64 / PUSHES as f64;
-    extra_bytes / (LARGE - SMALL) as f64
+/// CLAUDE.md's contract for data paths: after open, a push allocates nothing.
+/// Earlier rounds measured 6.01, then 5.01, then 2.01 allocations per push of a
+/// 256 KiB payload (an owned payload copy, the encoder's own `Vec`, the
+/// footer buffer and its magic); each was removed, and a settled push now
+/// allocates nothing at either payload size. Asserted exactly, so any
+/// allocation that comes back fails here.
+fn assert_allocates_nothing(label: &str, counts: Counts) {
+    assert_eq!(
+        (counts.allocations, counts.bytes, counts.large),
+        (0, 0, 0),
+        "{label}: {PUSHES} settled pushes made {} allocations of {} bytes ({} of at least \
+         {LARGE_THRESHOLD} bytes); a push after open must allocate nothing",
+        counts.allocations,
+        counts.bytes,
+        counts.large,
+    );
 }
 
 /// The default configuration: no compression declared anywhere. This is route
 /// one of four, and it is what every `varlit_format!` without a `compression:`
 /// clause gets.
 #[test]
-fn a_default_append_copies_the_payload_no_more_than_the_encoder_does() {
+fn a_settled_default_append_allocates_nothing() {
     let small = plain_window(SMALL);
     let large = plain_window(LARGE);
     report("plain/small", SMALL, small);
     report("plain/large", LARGE, large);
 
-    let copies = payload_copies_per_push(small, large);
-    assert!(
-        copies <= MAX_PAYLOAD_COPIES + 0.05,
-        "each push allocated {copies:.3} payloads' worth of bytes; before the writer \
-         scratch it was 2.0, and before the `Cow` 3.0",
-    );
-    assert!(
-        large.large <= MAX_PAYLOAD_COPIES as u64 * PUSHES,
-        "each push made {} allocations of at least {LARGE_THRESHOLD} bytes; before this fix it \
-         was 3 per push",
-        large.large as f64 / PUSHES as f64,
-    );
-    // 2.01 now, 5.01 before the writer scratch, 6.01 before the `Cow`. The
-    // ceiling is loose because the +0.01 is the resident index's amortised
-    // growth, not a per-record cost.
-    assert!(
-        large.allocations <= 2 * PUSHES + PUSHES / 2,
-        "allocations/push was {:.2}; before the writer scratch it was 5.01",
-        large.allocations as f64 / PUSHES as f64,
-    );
-    assert_eq!(
-        small.large, 0,
-        "a 256-byte payload must produce no large allocation at all",
-    );
+    assert_allocates_nothing("plain/small", small);
+    assert_allocates_nothing("plain/large", large);
 }
 
 /// A spec that DOES declare compression, with every payload below
@@ -303,21 +266,14 @@ fn a_default_append_copies_the_payload_no_more_than_the_encoder_does() {
 /// applied only to the "no compression declared" branch.
 #[cfg(feature = "compression-zstd")]
 #[test]
-fn a_declared_compression_spec_below_the_minimum_copies_no_more_either() {
+fn a_declared_compression_spec_below_the_minimum_allocates_nothing_either() {
     let small = declared_window(SMALL);
     let large = declared_window(LARGE);
     report("declared/small", SMALL, small);
     report("declared/large", LARGE, large);
 
-    let copies = payload_copies_per_push(small, large);
-    assert!(
-        copies <= MAX_PAYLOAD_COPIES + 0.05,
-        "declaring compression added a payload copy to a payload that is never compressed: \
-         {copies:.3} payloads' worth per push",
-    );
-    assert!(large.large <= MAX_PAYLOAD_COPIES as u64 * PUSHES);
-    assert!(large.allocations <= 2 * PUSHES + PUSHES / 2);
-    assert_eq!(small.large, 0);
+    assert_allocates_nothing("declared/small", small);
+    assert_allocates_nothing("declared/large", large);
 }
 
 /// Byte identity. The whole point of the change is that it moves no byte: the
@@ -453,6 +409,8 @@ fn writing_a_record_footer_allocates_nothing_per_record() {
     // Signed on purpose: an unsigned difference would underflow rather than
     // fail if the footer spec ever came in *under* the footerless one, and a
     // silent wrap reads as a pass.
+    assert_allocates_nothing("plain/small", plain);
+    assert_allocates_nothing("footer/small", footer);
     let extra_allocations = footer.allocations as i64 - plain.allocations as i64;
     let extra_bytes = footer.bytes as i64 - plain.bytes as i64;
     assert_eq!(

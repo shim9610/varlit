@@ -503,10 +503,10 @@ fn writer_forwarders_read_and_chain_like_the_file() -> varlit::Result<()> {
     // Metadata written through the writer replaces the earlier value.
     writer.write_metadata("owner", b"writer")?;
 
-    // A hand-linked chain for a new key: the first record has no predecessor,
-    // the delete names the first as its own. This format keeps no keyed offset
-    // chain in its footers, so the offsets are not stored; what must hold is
-    // that the records land and keyed reads see them in order.
+    // A hand-linked chain for a new key. This format keeps no keyed offset
+    // chain in its footers, so a predecessor it could not store is refused
+    // rather than dropped; without one the records land and keyed reads see
+    // them in order.
     let first = writer.push_with_prev_key_info(
         &Note {
             id: 40,
@@ -520,7 +520,21 @@ fn writer_forwarders_read_and_chain_like_the_file() -> varlit::Result<()> {
             .materialized_keyed_blocks::<Note>()?
             .contains_key(&40)
     );
-    let deleted = writer.delete_with_prev_key_info::<Note>(&40, Some(first.record_offset))?;
+    assert!(matches!(
+        writer.delete_with_prev_key_info::<Note>(&40, Some(first.record_offset)),
+        Err(varlit::Error::KeyedChainNotDeclared { .. })
+    ));
+    assert!(matches!(
+        writer.push_with_prev_key_info(
+            &Note {
+                id: 40,
+                body: String::from("linked"),
+            },
+            Some(first.record_offset),
+        ),
+        Err(varlit::Error::KeyedChainNotDeclared { .. })
+    ));
+    let deleted = writer.delete_with_prev_key_info::<Note>(&40, None)?;
     assert!(deleted.record_offset > first.record_offset);
 
     let mut tails: HashMap<u64, u64> = HashMap::new();

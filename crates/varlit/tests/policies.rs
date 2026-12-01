@@ -980,28 +980,6 @@ fn format_spec_builder_reproduces_every_setting_of_a_generated_spec() -> varlit:
     assert!(!grid.header_slots.blocks.is_empty());
     assert_eq!(grid.matrix_aux.len(), 1);
 
-    // A builder that sets chunk compression always builds a spec that
-    // validation refuses: matrix tiles are rewritten in place.
-    assert!(matches!(
-        FormatSpec::builder()
-            .magic(grid.magic)
-            .blocks(grid.blocks)
-            .block_identities(grid.block_identities)
-            .matrix_spec(
-                grid.matrix_dimensions,
-                grid.matrix_commits,
-                grid.matrix_blocks
-            )
-            .growing_matrix_dimension("row", 4)
-            .read_limits(varlit::ReadLimits::STANDARD)
-            .chunk_compression(varlit::VariableCompression::zstd(
-                CompressionHeaderMode::RecordExplicit
-            ))
-            .build(),
-        Err(Error::InvalidFormatSpec(
-            "matrix tiles are rewritten in place and cannot be compressed"
-        ))
-    ));
     Ok(())
 }
 

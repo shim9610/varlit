@@ -559,9 +559,8 @@ Modes:
 - `format_contract`: the static schema is the compression contract.
 
 `ChunkedBytes` is a value-level helper for caller-managed blobs. It is not
-part of matrix storage. Matrix tiles are rewritten in place and cannot be
-compressed; a format declaring chunk compression is refused with
-`InvalidFormatSpec`.
+part of matrix storage. Matrix tiles are rewritten in place, so matrix
+storage has no compression option.
 
 ## Integrity And Recovery
 

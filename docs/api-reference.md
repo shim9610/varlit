@@ -200,7 +200,6 @@ does:
 | `with_anchors(AnchorPolicy)` | whether created files carry anchors |
 | `with_header_slots(slots)` | reserve an [editable header region](#an-editable-region-in-the-header); changes the computed schema hash |
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
-| `with_chunk_compression(compression)` | compress each matrix block's slot regions inside a chunk record; inert unless called |
 | `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)) |
 | `with_matrix_ring_bytes(bytes)` | write-ahead ring size for new matrix files |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |

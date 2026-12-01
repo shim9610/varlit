@@ -1436,6 +1436,10 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("primed.varlit"); { let mut w = OwnershipIndex::spec().create_writer(&path)?; for id in 0..3 { w.push_keyed(&OwnedEntry { id, value: id })?; } w.sync()?; } let inner = OwnershipIndex::spec().open_writer(&path)?; let mut w: OwnershipIndexWriter = OwnershipIndexWriter::from_inner(inner)?; let info = w.inner_mut().push_keyed_info(&OwnedEntry { id: 1, value: 10 })?; assert!(info.prev_same_key_offset.is_some(), "priming must find the key written before open"); w.inner_mut().sync()?; Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("primed.varlit"); { let mut w = OwnershipIndex::spec().create_writer(&path)?; for id in 0..64 { w.push_keyed(&OwnedEntry { id, value: id })?; } w.sync()?; } let spec = OwnershipIndex::spec().with_read_limits(varlit::ReadLimits::STANDARD.with_max_materialized_bytes(1)); let inner = spec.open_writer(&path)?; assert!(OwnershipIndexWriter::from_inner(inner).is_err(), "priming must refuse a record over the materialization limit"); Ok(()) }
     ),
+    contract!("core/error.rs::error::Error::variant:KeyedChainNotDeclared@7edcc3a549c1fda0",
+        valid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("chainless"))?; assert!(!ProbeFormat::spec().index_policy.keyed_offset_chain); assert!(matches!(file.push_with_prev_key_info(&Probe { value: 1 }, Some(0)), Err(varlit::Error::KeyedChainNotDeclared { .. }))); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("unlinked"))?; assert!(!matches!(file.push_with_prev_key_info(&Probe { value: 1 }, None), Err(varlit::Error::KeyedChainNotDeclared { .. }))); Ok(()) }
+    ),
     contract!("core/error.rs::error::Error::variant:KeyedStorageRequiresPut@5bc555a630a8d4da",
         valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; assert!(matches!(file.push_info(&KeyedValue { id: 9, bytes: vec![] }), Err(varlit::Error::KeyedStorageRequiresPut { block_id: 83 }))); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; assert!(!matches!(file.push_info(&Probe { value: 1 }), Err(varlit::Error::KeyedStorageRequiresPut { .. }))); Ok(()) }
@@ -2479,7 +2483,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:matrix_spec_tokens@383f344053ea4f0e", generated "spec",
         valid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks[0].effective_tile(), <GridCell as varlit::VarlitMatrixBlock>::TILE); spec.validate()?; Ok(()) },
-        invalid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks.len(), 1); assert!(spec.with_chunk_compression(varlit::VariableCompression::zstd(varlit::CompressionHeaderMode::RecordExplicit)).validate().is_err()); Ok(()) }
+        invalid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks.len(), 1); assert!(spec.with_growing_matrix_dimension("no-such-dimension", 4).validate().is_err()); Ok(()) }
     ),
     contract!("macros/modules/format_parse.rs::format_parse::generator:parse_inline_block@10f98627b27aed98", generated "spec",
         valid { assert_eq!(GridMatrix::spec().matrix_blocks[0].category, "data"); Ok(()) },

@@ -25,6 +25,13 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Breaking: `FormatSpec::with_chunk_compression`, `FormatSpecBuilder::chunk_compression`
+  and the `chunk_compression` field are removed. Every spec that set them was
+  refused by validation: matrix tiles are rewritten in place and cannot be
+  compressed.
+- Changed: `push_with_prev_key_info` and `delete_with_prev_key_info` refuse a
+  previous same-key offset with `Error::KeyedChainNotDeclared` when the format
+  does not chain keyed offsets, instead of dropping it silently.
 - Changed: `check_file` reports no `sidecar.coherence` check. It only ever
   reported `NotApplicable` once the disk-index companion was removed.
 - Changed: the default native open starts from an anchor in more cases

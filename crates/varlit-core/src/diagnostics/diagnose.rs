@@ -352,6 +352,7 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
         | Error::ZeroCopyPayloadSizeMismatch { .. }
         | Error::ZeroCopyAlignmentMismatch { .. }
         | Error::KeyedChainRequiresKeyedApi { .. }
+        | Error::KeyedChainNotDeclared { .. }
         | Error::KeyedStorageRequiresPut { .. }
         | Error::KeyedStorageBusy
         | Error::NoResidentDirectory { .. }
