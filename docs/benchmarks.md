@@ -29,6 +29,7 @@ Varlit format built for each workload.
 | analytics | one format per candidate layout | finite-keyed records, one per column chunk, zstd, zone-map record per row group | [`analytics/vl.rs`](../tools/format-bench/src/analytics/vl.rs) |
 | mixed, mixed-live | `MIXEDNSB` | native append log, one record per type per burst, explicit transaction markers with a single-barrier durable commit | [`mixed/vl_native.rs`](../tools/format-bench/src/mixed/vl_native.rs) |
 | cells | `CELLGRID` | matrix block, 1 KiB cells overwritten in place | [`cells/varlit_matrix.rs`](../tools/format-bench/src/cells/varlit_matrix.rs) |
+| sim | `SIMGRID1` (`SIMROWS1` for the `keyed` candidates) | a matrix block for the fixed fields and keyed storage for the particle lists, sharing one write-ahead ring (or keyed storage alone, one record per cell) | [`sim/vl.rs`](../tools/format-bench/src/sim/vl.rs) |
 
 ## Purpose
 
@@ -38,9 +39,10 @@ Varlit format built for each workload.
    expected to win those; the point is to know by how much it loses, and to
    find what to fix.
 2. **Check Varlit's own cases.** High-rate typed streams with live followers
-   (`mixed`, `mixed-live`) and bounded cells updated in place (`cells`) are
-   what Varlit is for. There it must win on throughput and freshness while
-   never showing a reader an inconsistent or torn state.
+   (`mixed`, `mixed-live`), bounded cells updated in place (`cells`) and
+   checkpoints of a running simulation (`sim`) are what Varlit is for.
+   There it must win on throughput and freshness while never showing a
+   reader an inconsistent or torn state.
 3. **Catch regressions between Varlit revisions.** `ab.py` runs two builds
    alternately on one machine and flags a change only when the run ranges do
    not overlap and the medians differ by 5 % or more.
@@ -59,6 +61,11 @@ in-memory oracle, and a mismatch fails the run instead of producing a figure.
 | `mixed` | Varlit | three typed streams written flat out, four live followers; throughput, publish p99, inconsistent views |
 | `mixed-live` | Varlit | the same in real time with a 10 ms freshness bound and every window durable; late windows, views seen before durable |
 | `cells` | Varlit matrix | fixed 1 KiB cells updated in place, 64 per atomic update, four followers; update rate, follower lag, torn or corrupt reads |
+| `sim` | Varlit matrix and keyed storage | a grid whose cells carry a fixed field and a particle list that changes length; 1024 cells per atomic, durable step, two followers; steps per second, follower lag, space growth, torn or corrupt reads. `FB_OBJECTS` adds objects that appear and disappear |
+
+Not every run includes `sim`: the two runs below predate it. Every setting
+(environment variables, candidate layouts) is listed in the harness
+[README](../tools/format-bench/README.md#settings).
 
 Rules that apply to every engine:
 
