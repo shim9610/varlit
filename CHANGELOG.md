@@ -30,6 +30,10 @@ source with this release. Schema fingerprints are unchanged.
   the offset again for every cell. An offset is written once and never
   changes; one read without validation is cached only after its pass
   settles.
+- Dependencies: `crc32fast` 1.5.6, `zerocopy` 0.8.66 and `zstd` 0.14.5,
+  whose bundled C library moves from zstd 1.5.7 to 1.6.0. Files and data
+  checksums are unchanged: the compression, codec and core tests, and the
+  0.13 pre-release fixture, pass on the new versions.
 - Documented: the segments a write-ahead ring grows by stay in the file. A
   format that updates in place grows by up to its `ring_growth` share of the
   file (default 12 %) in exchange for fewer checkpoints; in the `cells`
