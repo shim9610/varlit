@@ -863,12 +863,15 @@ jobs:
     # time: QEMU's user mode crashes itself, about once in fifty runs, when
     # several threads unwind at once (`decoder_contracts`; never serially and
     # never natively). Debug info is left out to keep the cross build within
-    # the runner's disk.
+    # the runner's disk. Emulation magnifies the runner's speed: the same
+    # commit's tests took 41 to 46 minutes on some runners and about twice as
+    # long, test binary by test binary, on others, so the limit leaves room
+    # for the slower ones.
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
     name: test (all-features, s390x big-endian, QEMU)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       RUST_TEST_THREADS: 1
