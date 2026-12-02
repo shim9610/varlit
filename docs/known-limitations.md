@@ -57,6 +57,13 @@ cells that were never committed or were cleared, because a slot checksum shows
 that a cell was written, not that it was committed. Directory pages, commit
 flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
 
+A cold single-cell read waits for two pages of a tile, its header (which holds
+the commit bitmap) and the cell's slot; the reader hints the slot to the
+kernel first so the two are fetched together. On macOS the hint
+(`F_RDADVISE`) is a costly call: in the `oltp` benchmark (1 GB) it took
+18.6 % off cold point reads by median, with overlapping ranges, and made reads
+from the page cache 27 % slower. A macOS-specific read path is future work.
+
 <a id="2-native-apis-bounded-memory-does-not-remove-scan-and-scratch-io"></a>
 <a id="21-native-open-can-still-scan-the-input"></a>
 <a id="22-a-keyed-writers-construction-cost-scales-with-block-types-times-index-size"></a>

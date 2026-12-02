@@ -22,7 +22,9 @@ source with this release. Schema fingerprints are unchanged.
   1 GB (1.42 to 0.92 s, 3 runs per side) and 1.29 s instead of 2.00 s at
   10 GB. The hint is a system call per cell read, so reads from the page
   cache take a little longer: 20,000 warm point reads took 0.069 s instead
-  of 0.064 s.
+  of 0.064 s. On macOS (Apple M4, 1 GB) cold point reads took 2.90 s instead
+  of 3.56 s by median, with overlapping ranges, and warm point reads 0.044 s
+  instead of 0.034 s (see [known limitations](docs/known-limitations.md)).
 - Changed: a reader caches the published chunk offsets of a growing matrix
   block (64 per block, allocated when the handle opens) instead of reading
   the offset again for every cell. An offset is written once and never
