@@ -942,10 +942,23 @@ fn matrix_aux_region_access(case: PerfCase) -> varlit::Result<()> {
     };
     let elapsed = timed(|| write_aux(0))?;
     // The first publication may append one overflow region for its staged
-    // bytes and index; after that, aux writes reuse the space.
-    let stable_len = metadata(&path)?.len();
-    assert!(stable_len >= created_len);
-    write_aux(1)?;
+    // bytes and index; after that, aux writes reuse the space, except that
+    // the write-ahead ring may grow by segments up to its
+    // `ring_growth_percent` share of the file. Once it has, writes reuse
+    // everything.
+    let first_len = metadata(&path)?.len();
+    assert!(first_len >= created_len);
+    let ring_share = first_len / 100 * u64::from(spec.ring_growth_percent());
+    let mut stable_len = first_len;
+    for round in 1..=3 {
+        write_aux(round)?;
+        stable_len = metadata(&path)?.len();
+        assert!(
+            stable_len <= first_len + ring_share,
+            "round {round}: {stable_len} bytes, past the ring's share over {first_len}"
+        );
+    }
+    write_aux(4)?;
     assert_eq!(metadata(&path)?.len(), stable_len);
     report("matrix aux write", case.records, &path, elapsed);
 
@@ -1081,11 +1094,25 @@ fn matrix_direct_access_with_spec(
     };
     let elapsed = timed(|| overwrite(1))?;
     // The first overwrite publication may append one overflow region for
-    // its staged bytes and index; after that, overwrites reuse the space.
+    // its staged bytes and index; after that, overwrites reuse the space,
+    // except that the write-ahead ring may grow by segments up to its
+    // `ring_growth_percent` share of the file. Once it has, overwrites
+    // reuse everything.
     let overwritten_len = metadata(&path)?.len();
     assert!(overwritten_len >= stable_len);
-    overwrite(2)?;
-    assert_eq!(metadata(&path)?.len(), overwritten_len);
+    let ring_share = overwritten_len / 100 * u64::from(spec.ring_growth_percent());
+    let mut settled_len = overwritten_len;
+    for round in 2..=4 {
+        overwrite(round)?;
+        let len = metadata(&path)?.len();
+        assert!(
+            len <= overwritten_len + ring_share,
+            "round {round}: {len} bytes, past the ring's share over {overwritten_len}"
+        );
+        settled_len = len;
+    }
+    overwrite(5)?;
+    assert_eq!(metadata(&path)?.len(), settled_len);
     report(
         &format!("{label_prefix} overwrite"),
         overwrite_count,
