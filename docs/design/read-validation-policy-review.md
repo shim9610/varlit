@@ -31,7 +31,7 @@ let options = StreamOptions {
 | `STRUCTURE_ONLY` | On | Off |
 | `TRUSTED` | Off | Off |
 
-`ReadValidation { data_crc, structure }` also accepts the two booleans directly.
+`ReadValidation::new(data_crc, structure)` also accepts the two booleans directly.
 `ReadLimits::read_validation = None` is the compatibility default. Missing
 runtime declarations preserve a format's selection; `overlay` replaces it only
 with an explicit selection, and `tighten` retains an existing declaration. This

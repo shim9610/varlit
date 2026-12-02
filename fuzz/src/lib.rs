@@ -30,7 +30,6 @@ varlit_format! {
             matrix_crc: 1_048_576;
             matrix_metadata: 1_048_576;
             matrix_slot_region: 2_097_152;
-            sidecar: 2_097_152;
             mmap: 2_097_152;
         }
         endian: little;
@@ -83,7 +82,6 @@ varlit_format! {
             matrix_crc: 65_536;
             matrix_metadata: 65_536;
             matrix_slot_region: 1_048_576;
-            sidecar: 1_048_576;
             mmap: 2_097_152;
         }
         endian: little;
@@ -124,7 +122,6 @@ varlit_format! {
             matrix_crc: 1_048_576;
             matrix_metadata: 1_048_576;
             matrix_slot_region: 2_097_152;
-            sidecar: 2_097_152;
             mmap: 2_097_152;
         }
         endian: little;
@@ -171,7 +168,6 @@ varlit_format! {
             matrix_crc: 1_048_576;
             matrix_metadata: 1_048_576;
             matrix_slot_region: 2_097_152;
-            sidecar: 2_097_152;
             mmap: 2_097_152;
         }
         endian: little;

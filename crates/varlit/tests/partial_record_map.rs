@@ -117,9 +117,9 @@ fn find_stops_at_the_answer_instead_of_at_the_end() -> varlit::Result<()> {
     // The map, asked for the first `Note`. It is the 7th record.
     let mut buffer = Vec::new();
     let mut map = file.record_map(&mut buffer)?;
-    let (hit, walked) = framed(|| map.find(|entry| entry.block_id == Note::ID));
+    let (hit, walked) = framed(|| map.find(|entry| entry.block_id() == Note::ID));
     let hit = hit?.expect("a note");
-    assert_eq!(hit.block_id, Note::ID);
+    assert_eq!(hit.block_id(), Note::ID);
     assert_eq!(
         walked, 7,
         "the first note is the 7th record; the walk must stop there"
@@ -143,16 +143,18 @@ fn a_second_question_resumes_and_a_repeat_reads_nothing() -> varlit::Result<()> 
 
     let mut buffer = Vec::new();
     let mut map = file.record_map(&mut buffer)?;
-    let (first, walked_first) = framed(|| map.find(|entry| entry.block_id == Note::ID));
+    let (first, walked_first) = framed(|| map.find(|entry| entry.block_id() == Note::ID));
     let first = first?.expect("a note");
 
     // The next note is six records further on, so the second question costs
     // those six and not another walk from the start.
     let (second, walked_second) = framed(|| {
-        map.find(|entry| entry.block_id == Note::ID && entry.record_offset > first.record_offset)
+        map.find(|entry| {
+            entry.block_id() == Note::ID && entry.record_offset() > first.record_offset()
+        })
     });
     let second = second?.expect("a second note");
-    assert!(second.record_offset > first.record_offset);
+    assert!(second.record_offset() > first.record_offset());
     assert_eq!(walked_first, 7);
     assert_eq!(
         walked_second, 7,
@@ -160,7 +162,7 @@ fn a_second_question_resumes_and_a_repeat_reads_nothing() -> varlit::Result<()> 
     );
 
     // Asking again for something already framed reads nothing at all.
-    let (again, walked_again) = framed(|| map.find(|entry| entry.block_id == Note::ID));
+    let (again, walked_again) = framed(|| map.find(|entry| entry.block_id() == Note::ID));
     assert_eq!(again?.expect("a note"), first);
     assert_eq!(walked_again, 0, "a question the prefix already answers");
     Ok(())
@@ -199,7 +201,7 @@ fn the_map_is_a_directory_every_read_already_understands() -> varlit::Result<()>
         ticks.len(),
         map.entries()
             .iter()
-            .filter(|entry| entry.block_id == Tick::ID)
+            .filter(|entry| entry.block_id() == Tick::ID)
             .count()
     );
     assert!(!ticks.is_empty());
@@ -208,7 +210,7 @@ fn the_map_is_a_directory_every_read_already_understands() -> varlit::Result<()>
     // is only possible because the map borrows the buffer and not the file.
     let mut payload = Vec::new();
     file.read_payload_into(&ticks[0], &mut payload)?;
-    assert_eq!(payload.len() as u64, ticks[0].payload_len);
+    assert_eq!(payload.len() as u64, ticks[0].payload_len());
     Ok(())
 }
 

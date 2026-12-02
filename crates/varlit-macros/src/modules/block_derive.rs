@@ -718,7 +718,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                 type View = #view_ident;
 
                 fn view_from_fields(
-                    walk: ::varlit::__core::FieldWalk<'_>,
+                    walk: ::varlit::__core::__private::FieldWalk<'_>,
                 ) -> ::varlit::__core::Result<#view_ident> {
                     #(#view_slots)*
                     walk(&mut |field_id, span| {

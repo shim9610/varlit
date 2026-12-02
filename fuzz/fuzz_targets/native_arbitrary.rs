@@ -22,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
             // SAFETY: this target owns the file and does not mutate it while
             // the mapping or any returned window is alive.
             if let Ok(mapped) = unsafe { reader.mmap_payloads() } {
-                let mut first = vec![varlit::RecordIndexEntry::default(); 16];
+                let mut first = vec![varlit::RecordIndexEntry::EMPTY; 16];
                 let filled = reader
                     .index_entries(&mut first)
                     .map_or(0, |page| page.filled);

@@ -106,7 +106,7 @@ fn check_range(file: &VarlitFile, range: std::ops::Range<usize>) -> varlit::Resu
             continue;
         }
         assert_eq!(part.payload_window(entry)?, whole.payload_window(entry)?);
-        if entry.block_id == Doc::ID {
+        if entry.block_id() == Doc::ID {
             part.decode_block_into(entry, &mut scratch, &mut a)?;
             whole.decode_block_into(entry, &mut scratch, &mut b)?;
             file.decode_block_into(entry, &mut scratch, &mut c)?;
@@ -121,7 +121,7 @@ fn check_range(file: &VarlitFile, range: std::ops::Range<usize>) -> varlit::Resu
     // Block positions count within the range.
     let ticks: Vec<_> = entries[range.clone()]
         .iter()
-        .filter(|e| e.block_id == Tick::ID)
+        .filter(|e| e.block_id() == Tick::ID)
         .collect();
     for (i, entry) in ticks.iter().enumerate() {
         assert_eq!(
@@ -219,12 +219,12 @@ fn the_mapping_ceiling_applies_to_the_range_not_the_file() -> varlit::Result<()>
     };
     let extent = |r: std::ops::Range<usize>| {
         let last = &entries[r.end - 1];
-        last.checked_physical_end().unwrap() - entries[r.start].record_offset
+        last.checked_physical_end().unwrap() - entries[r.start].record_offset()
     };
     let window = 0..10;
     let ceiling = extent(window.clone());
     let spec = RangeFormat::spec();
-    let mut limits = spec.read_limits;
+    let mut limits = spec.read_limits();
     limits.max_mmap_len = ReadLimit::Finite(ceiling);
     let file = VarlitFile::open_readonly(spec.with_read_limits(limits), &path)?;
     // SAFETY: the file is not modified while mapped.
@@ -243,7 +243,7 @@ fn the_mapping_ceiling_applies_to_the_range_not_the_file() -> varlit::Result<()>
             }
             let part = file.mmap_payload_range(start..end)?;
             for entry in part.index_entries() {
-                if entry.block_id == Doc::ID {
+                if entry.block_id() == Doc::ID {
                     part.decode_block_into(entry, &mut scratch, &mut out)?;
                     assert_eq!(out, doc(out.id));
                 }
@@ -279,7 +279,7 @@ fn a_following_reader_maps_only_the_appended_records() -> varlit::Result<()> {
         let fresh = unsafe { reader.mmap_payload_range(seen..now)? };
         assert_eq!(fresh.len(), now - seen);
         for entry in fresh.index_entries() {
-            if entry.block_id == Doc::ID {
+            if entry.block_id() == Doc::ID {
                 fresh.decode_block_into(entry, &mut scratch, &mut out)?;
                 ids.push(out.id);
             }

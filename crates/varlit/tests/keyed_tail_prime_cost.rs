@@ -176,7 +176,7 @@ fn reading_one_block_reads_that_blocks_records_and_not_the_file() -> Result<()> 
 /// builder. Both create and open use this, so the schema hash agrees.
 fn digest_spec() -> varlit::FormatSpec {
     let mut spec = FourKeyedFormat::spec();
-    spec.index_policy = spec.index_policy.with_open_digest_on_flush(true);
+    spec = spec.with_index_policy(spec.index_policy().with_open_digest_on_flush(true));
     spec
 }
 

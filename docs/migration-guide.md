@@ -19,10 +19,10 @@ matrix spec's schema hash includes its tile shape, so matrix files written by
 format declares a schema hash); recreate them from their source. Stream files
 written by 0.13.0 keep their durable boundary in a header block instead of a
 `.vks` sidecar (see [Stream state sidecar removed](#stream-state-sidecar-removed));
-0.12.x is not tested against them. Files written by a 0.13
+0.12.x is not tested against them. Files written by a 0.13.0-alpha
 pre-release are not guaranteed to open with 0.13.0; matrix files from an
-earlier pre-release are already refused with `InvalidMatrixLayout`. Rewrite
-them from their source with the release before keeping them. Indexed files (a native
+early pre-release are refused with `InvalidMatrixLayout`. Rewrite them from
+their source with 0.13.0. Indexed files (a native
 primary with a `.vki` sidecar) are no longer supported; see
 [Indexed primary removed](#indexed-primary-removed).
 
@@ -54,7 +54,8 @@ Matrix behavior changes: open runs no matrix verification; call
 `verify_matrix_metadata()`. A damaged tile commit bitmap is
 `InvalidMatrixLayout` until `clear_matrix_category` resets it. A matrix reader
 that falls behind the write-ahead ring gets `SnapshotExpired` and must
-`follow()`. `matrix_generation_path()` returns the primary path. `diagnose_file`
+`follow()`. `matrix_generation_path()` was removed: the matrix lives in the
+primary file, so use `path()`. `diagnose_file`
 on a matrix file runs `verify_matrix_metadata()` and reports each finding as
 `file.matrix.recovery_finding`, or the error `file.matrix.verification_failed`
 if verification fails. See
@@ -228,9 +229,16 @@ there is no automatic migration path for these surfaces:
   whenever its emitted bytes change. Wrapping such a codec in
   `Option`/`Vec`/array/map/tuple does not satisfy the requirement: the
   container fold propagates the missing identity outward.
-- The matrix sidecar envelope is version 3. Version-1/2 sidecars are refused
-  as `MatrixSidecarMismatch("sidecar version")` and simply regenerate —
-  sidecars are regenerable resume state, not data.
+- The matrix sidecar API is removed: `write_matrix_sidecar`,
+  `read_matrix_sidecar`, `read_matrix_sidecar_with_generation`,
+  `matrix_sidecar_resume_signal`, `matrix_verified_sidecar_resume_signal`,
+  `matrix_verified_sidecar_resume_signal_with_generation`,
+  `MatrixSidecarManifest`, the errors `InvalidMatrixSidecar`,
+  `MatrixSidecarMismatch` and `MatrixSidecarChecksumMismatch`, and the
+  sidecar-only `MatrixResumeSignal` variants and
+  `MatrixRecoveryAction::DiscardSidecar`. Use `matrix_resume_signal(category)`
+  for commit progress, and keep resume state in your own records or matrix
+  aux. Existing sidecar files are not read; delete them.
 - In 0.13.0 the `VMAT` matrix layout (version 5 with `MCRC` version 2 in
   0.12.x) is replaced by tiled matrix storage. The schema hash of a matrix spec
   includes its tile shape, so files written with any `VMAT` layout version are
@@ -522,7 +530,7 @@ Then, for one file:
    `read_matrix_cell::<old::T>(key)`, write the matching value with
    `write_matrix_cell(key, &new_value)` and `commit_matrix_cell::<new::T>(key)`.
    Skip cells that were never committed; 0.13 starts them uncommitted too.
-5. Copy each aux region with `matrix_aux_len` and `read_matrix_aux` on the
+5. Copy each aux region with `matrix_aux_len` and `read_matrix_aux_into` on the
    source and `write_matrix_aux` on the destination.
 6. `sync()` the destination, verify it (`verify_matrix_metadata()`, and the
    generated `check_file` if the application uses it), then rename it over
@@ -550,7 +558,7 @@ target.sync()?;
 ```
 
 `new::Cell::from(old::Cell)` is a field-by-field conversion the application
-writes; the two types hold the same fields. Matrix sidecars are resume state
-and are not converted: delete them and let the application write new ones.
+writes; the two types hold the same fields. Matrix sidecar files from 0.12 are
+not read by 0.13.0: delete them.
 Cell-by-cell copying reads and writes every committed cell once; for a large
 matrix, copy a row at a time with `read_matrix_row_into` instead.

@@ -121,8 +121,8 @@ fn a_directory_from_a_superseded_generation_is_refused() -> varlit::Result<()> {
     let mut moved = Vec::new();
     fresh.index_entries_into(&mut moved)?;
     assert_ne!(
-        held.iter().map(|e| e.record_offset).collect::<Vec<_>>(),
-        moved.iter().map(|e| e.record_offset).collect::<Vec<_>>(),
+        held.iter().map(|e| e.record_offset()).collect::<Vec<_>>(),
+        moved.iter().map(|e| e.record_offset()).collect::<Vec<_>>(),
         "the replacement must move the records for this to be worth refusing",
     );
 

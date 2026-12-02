@@ -588,7 +588,7 @@ impl Reader {
                 )?;
                 let mut entries = Vec::new();
                 f.block_entries_into::<Chunk>(&mut entries)?;
-                assert!(entries.iter().all(|entry| entry.committed));
+                assert!(entries.iter().all(|entry| entry.is_committed()));
                 Self::NativeWindow(f, entries, None)
             }
             "stream" => {
@@ -651,7 +651,7 @@ impl Reader {
                 Self::NativeWindow(f, entries, cached) => {
                     if cached.as_ref().is_none_or(|(ordinal, _)| *ordinal != chunk) {
                         let entry = entries.get(chunk).ok_or("missing confirmed mapped chunk")?;
-                        assert!(entry.committed);
+                        assert!(entry.is_committed());
                         // SAFETY: the private benchmark writer only appends complete Chunk
                         // records and commit markers. It never replaces/truncates the backing
                         // file, rewrites records or uses a growing matrix. A fixed-length
@@ -754,16 +754,16 @@ impl Reader {
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         while entries.len() < expected {
             if f.follow()? != 0 {
-                let anchor = entries.last().map(|entry| entry.record_offset);
+                let anchor = entries.last().map(|entry| entry.record_offset());
                 let mut appended = Vec::new();
                 let mut found = anchor.is_none();
                 for entry in f.block_chain(Chunk::ID)? {
                     let entry = entry?;
-                    if Some(entry.record_offset) == anchor {
+                    if Some(entry.record_offset()) == anchor {
                         found = true;
                         break;
                     }
-                    assert!(entry.committed);
+                    assert!(entry.is_committed());
                     appended.push(entry);
                 }
                 assert!(found, "append-only native prefix changed");

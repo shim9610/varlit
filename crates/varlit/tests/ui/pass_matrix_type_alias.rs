@@ -37,7 +37,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
         }
         endian: little;
         schema_hash: computed;
@@ -81,5 +80,5 @@ fn main() {
     assert_eq!(cell.window, [4, 5, 6, 7]);
 
     let spec = AliasMatrixFormat::spec();
-    assert_ne!(spec.schema_hash, 0);
+    assert_ne!(spec.schema_hash(), 0);
 }

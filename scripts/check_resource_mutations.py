@@ -68,8 +68,22 @@ def function(source, name):
 
 
 
+def module_text(path):
+    """`path`'s text with every top-level `include!("...");` line replaced by
+    the included file, recursively: a module split across included files is
+    read as one source, in the order the compiler sees it."""
+    lines = []
+    for line in Path(path).read_text().splitlines(keepends=True):
+        match = re.fullmatch(r'include!\("([^"]+)"\);\n?', line)
+        if match:
+            lines.append(module_text(Path(path).parent / match.group(1)))
+        else:
+            lines.append(line)
+    return ''.join(lines)
+
+
 def decoder_fixture():
-    source = (SRC/'codec.rs').read_text()
+    source = module_text(SRC/'codec.rs')
     def body(name):
         start = re.search(r'fn ' + name + r'[(<]', source).start()
         opening = source.index('{', start); depth = 1; end = opening + 1
@@ -120,7 +134,7 @@ def bindings():
               ('scratch_index/tree.rs', '!height_matches(', 2),
               ('chunks.rs', 'table_extent(header.chunk_count as usize, encoded.len())', 1)]
     for path, text, count in checks:
-        if (SRC/path).read_text().count(text) != count:
+        if module_text(SRC/path).count(text) != count:
             raise ValueError(f'production binding missing or ambiguous: {path}: {text}')
     return checks
 

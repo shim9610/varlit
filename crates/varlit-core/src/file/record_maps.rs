@@ -11,7 +11,7 @@ pub enum LazyOpenSource {
     /// it. A handful of records were framed — the commit marker it names, what
     /// follows that marker, and one per block tail — and no more.
     ///
-    /// The route [`IndexPolicy::header_tails`] exists for: unlike the digest,
+    /// The route [`IndexPolicy::header_tails()`] exists for: unlike the digest,
     /// nothing appended to the file can move this table or bury it.
     HeaderTails,
     /// The trailing digest record was framed; no user records were scanned.
@@ -181,7 +181,7 @@ impl RecordDirectory for Vec<RecordIndexEntry> {
 /// ```ignore
 /// let mut buffer = Vec::new();
 /// let mut map = file.record_map(&mut buffer)?;         // no read yet
-/// let hit = map.find(|entry| entry.block_id == Note::ID)?;
+/// let hit = map.find(|entry| entry.block_id() == Note::ID)?;
 /// if let Some(entry) = hit {
 ///     let note: Note = file.decode_block_into(&entry, &mut payload)?;
 /// }
@@ -752,6 +752,7 @@ impl PageCursor {
 /// final page: the walk does not read ahead to find out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
+#[non_exhaustive]
 pub struct Page {
     pub filled: usize,
     pub next: Option<PageCursor>,
@@ -779,7 +780,27 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
     }
 
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        self.file.metadata_in(self.directory, key)
+        let Some(entry) = self.file.metadata_in(self.directory, key)? else {
+            return Ok(None);
+        };
+        let mut budget = MaterializationBudget::new(self.file.spec);
+        let mut payload = ScratchLoan::new(&self.file.record_cache);
+        self.file
+            .read_metadata_record(&entry, &mut budget, &mut payload)?;
+        let (_, value): (String, Vec<u8>) = budget.decode(&payload, self.file.spec.endian)?;
+        Ok(Some(value))
+    }
+
+    /// [`Self::metadata`] into the caller's buffer: `out` is cleared and
+    /// holds the newest value for `key`; `false` with `out` empty when no
+    /// record in this directory carries `key`. The same limits apply.
+    pub fn metadata_into(&self, key: &str, out: &mut Vec<u8>) -> Result<bool> {
+        out.clear();
+        let Some(entry) = self.file.metadata_in(self.directory, key)? else {
+            return Ok(false);
+        };
+        self.file.metadata_value_into(&entry, out)?;
+        Ok(true)
     }
 
     pub fn all_metadata_into(&self, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
@@ -867,20 +888,29 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
     }
 }
 
-#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+/// What the index knows about one record: where it is, which block it holds,
+/// its sequence and how it links to its neighbours.
+///
+/// Entries come from the file — the paged `index_entries`, a record map, the
+/// `*_into` collections — and are read through getters. The fields are
+/// private and the type is `#[non_exhaustive]`, so code outside the crate
+/// cannot make an entry that names a record the file did not frame; the one
+/// value it can make is [`Self::EMPTY`], a slot for a page buffer.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RecordIndexEntry {
-    pub block_id: u32,
-    pub block_version: u16,
-    pub flags: u16,
-    pub sequence: u64,
-    pub record_offset: u64,
-    pub payload_offset: u64,
-    pub payload_len: u64,
-    pub checksum: u32,
-    pub uncompressed_len_hint: u32,
-    pub footer_offset: Option<u64>,
-    pub prev_same_block_offset: Option<u64>,
-    pub prev_same_key_offset: Option<u64>,
+    pub(crate) block_id: u32,
+    pub(crate) block_version: u16,
+    pub(crate) flags: u16,
+    pub(crate) sequence: u64,
+    pub(crate) record_offset: u64,
+    pub(crate) payload_offset: u64,
+    pub(crate) payload_len: u64,
+    pub(crate) checksum: u32,
+    pub(crate) uncompressed_len_hint: u32,
+    pub(crate) footer_offset: Option<u64>,
+    pub(crate) prev_same_block_offset: Option<u64>,
+    pub(crate) prev_same_key_offset: Option<u64>,
     /// The trailing footer word this record carries.
     ///
     /// Always `0` under [`LivenessPolicy::None`], which is every format that
@@ -888,6 +918,6 @@ pub struct RecordIndexEntry {
     /// mutable flags — the only part of a written record that can change
     /// without rewriting it, and the only field here that is not covered by the
     /// record's checksum.
-    pub mutable_flags: u32,
-    pub committed: bool,
+    pub(crate) mutable_flags: u32,
+    pub(crate) committed: bool,
 }

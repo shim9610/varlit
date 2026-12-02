@@ -1,0 +1,5 @@
+error: ring_growth bounds the write-ahead ring of matrix blocks or keyed_storage; this format has neither
+ --> tests/ui/fail_ring_growth_without_ring.rs:7:22
+  |
+7 |         ring_growth: 25;
+  |                      ^^

@@ -67,9 +67,9 @@ fn check(reader: &VarlitReader, row: u32, epoch: u64, groups: u64) -> Result {
     Ok(())
 }
 fn epoch(reader: &VarlitReader) -> Result<u64> {
-    Ok(u64::from_le_bytes(
-        reader.read_matrix_aux("epoch", 0, 8)?.try_into().unwrap(),
-    ))
+    let mut bytes = Vec::with_capacity(8);
+    reader.read_matrix_aux_into("epoch", 0, 8, &mut bytes)?;
+    Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
 }
 fn open(path: &Path) -> varlit::Result<VarlitReader> {
     Soak::spec().open_reader_with_resource_limits(path, ReadLimits::STANDARD)

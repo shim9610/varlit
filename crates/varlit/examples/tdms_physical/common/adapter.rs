@@ -62,7 +62,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -278,8 +277,11 @@ pub(super) fn load_tdms_state(path: &Path) -> varlit::Result<TdmsReadReport> {
         assert!(segment.toc_mask()? & TDMS_TOC_RAW_DATA != 0);
         assert_eq!(segment.toc_mask()? & TDMS_TOC_INTERLEAVED_DATA, 0);
         append_version = segment.version()?;
-        let metadata = parse_tdms_metadata(&reader.read_tdms_segment_metadata(index)?)?;
-        let raw = reader.read_tdms_segment_raw(index)?;
+        let mut metadata_bytes = Vec::new();
+        reader.read_tdms_segment_metadata_into(index, &mut metadata_bytes)?;
+        let metadata = parse_tdms_metadata(&metadata_bytes)?;
+        let mut raw = Vec::new();
+        reader.read_tdms_segment_raw_into(index, &mut raw)?;
         reducer_input.push((
             segment.as_layout_segment_info(),
             TdmsSegmentPayload { metadata, raw },

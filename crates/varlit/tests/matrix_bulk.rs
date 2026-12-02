@@ -417,25 +417,6 @@ fn column_snapshots_follow_deletes_and_budget_refusals() -> varlit::Result<()> {
     Ok(())
 }
 
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
-}
-
-/// Runs a caller-owned-output read that reports presence; `None` when absent.
-#[allow(dead_code)]
-fn filled<T: varlit::VarlitEmpty>(
-    read: impl FnOnce(&mut T) -> varlit::Result<bool>,
-) -> varlit::Result<Option<T>> {
-    let mut out = T::empty();
-    Ok(read(&mut out)?.then_some(out))
-}
-
 /// A run written in one call reads back like cells written and committed one
 /// by one: from a start inside a row, across rows, tile rows and tiles
 /// (8-byte cells: 64 x 128 default tiles over a 200-wide keyspace), over

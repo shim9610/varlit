@@ -1,7 +1,7 @@
 #[path = "support/pages.rs"]
 mod pages;
 
-use std::fs::{File, OpenOptions, remove_file};
+use std::fs::{OpenOptions, remove_file};
 use std::io::{Seek, SeekFrom, Write};
 use std::panic::catch_unwind;
 use std::path::PathBuf;
@@ -34,7 +34,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -70,7 +69,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -112,94 +110,29 @@ fn payload_reads_check_extent_limit_and_physical_end() -> varlit::Result<()> {
     let entry = crate::pages::all_entries!(file)[0].clone();
     drop(file);
 
-    assert_eq!(
-        StorageFormat::read_payload_limited(&entry, &path, logical.len() as u64)?,
-        logical
-    );
+    let reader = StorageFormat::open_readonly(&path)?;
+    let mut out = Vec::new();
+    reader.read_payload_into(&entry, &mut out)?;
+    assert_eq!(out, logical);
+    let tight = varlit::ReadLimits::missing().with_max_record_payload_len(logical.len() as u64 - 1);
+    // Refused by the open's record walk or by the read, before allocating.
     assert!(matches!(
-        StorageFormat::read_payload_limited(&entry, &path, logical.len() as u64 - 1),
-        Err(Error::LimitExceeded {
-            resource: "payload",
-            ..
-        })
-    ));
-    assert_eq!(
-        StorageFormat::read_logical_payload_limited(
-            &entry,
-            &path,
-            logical.len() as u64,
-            logical.len() as u64
-        )?,
-        logical
-    );
-
-    let mut beyond_eof = entry.clone();
-    beyond_eof.payload_offset = std::fs::metadata(&path)?.len();
-    beyond_eof.payload_len = 1;
-    assert!(matches!(
-        StorageFormat::read_payload(&beyond_eof, &path),
-        Err(Error::UnexpectedEof)
-    ));
-
-    let payload_end = entry.payload_offset + entry.payload_len;
-    let mut missing_footer = entry.clone();
-    missing_footer.footer_offset = Some(payload_end);
-    assert!(matches!(
-        StorageFormat::read_payload_limited(&missing_footer, &path, logical.len() as u64),
-        Err(Error::UnexpectedEof)
-    ));
-
-    let mut misplaced_footer = entry.clone();
-    misplaced_footer.footer_offset = Some(payload_end - 1);
-    assert!(matches!(
-        StorageFormat::read_payload(&misplaced_footer, &path),
-        Err(Error::CorruptTail { .. })
-    ));
-
-    let mut overflow = entry;
-    overflow.payload_offset = u64::MAX - 1;
-    overflow.payload_len = 4;
-    overflow.footer_offset = None;
-    assert!(matches!(
-        overflow.checked_physical_end(),
-        Err(Error::LengthOverflow { .. })
-    ));
-    assert_eq!(overflow.physical_end(), u64::MAX);
-
-    cleanup(&path);
-    Ok(())
-}
-
-#[test]
-fn sparse_payload_rejects_standard_limit_before_reading() -> varlit::Result<()> {
-    let path = temp_path("sparse_payload_limit");
-    cleanup(&path);
-    let payload_len = 64 * 1024 * 1024 + 1;
-    File::create(&path)?.set_len(payload_len)?;
-    let entry = varlit::RecordIndexEntry {
-        block_id: StorageValue::ID,
-        block_version: StorageValue::VERSION,
-        flags: 0,
-        sequence: 0,
-        record_offset: 0,
-        payload_offset: 0,
-        payload_len,
-        checksum: 0,
-        uncompressed_len_hint: 0,
-        footer_offset: None,
-        prev_same_block_offset: None,
-        prev_same_key_offset: None,
-        mutable_flags: 0,
-        committed: true,
-    };
-
-    assert!(matches!(
-        StorageFormat::read_payload(&entry, &path),
+        StorageFormat::open_readonly_with_limits(&path, tight)
+            .and_then(|limited| limited.read_payload_into(&entry, &mut out)),
         Err(Error::LimitExceeded {
             resource: "record payload length",
             ..
         })
     ));
+    reader.read_logical_payload_into(&entry, &mut out)?;
+    assert_eq!(out, logical);
+
+    drop(reader);
+    // Entries with forged extents (past the end of the file, a footer that is
+    // not there, an overflowing end) can no longer be built outside the
+    // crate; `a_read_refuses_an_entry_whose_extents_the_file_does_not_hold`
+    // in varlit-core's file tests covers them.
+    assert_eq!(entry.checked_physical_end()?, entry.physical_end());
 
     cleanup(&path);
     Ok(())
@@ -214,7 +147,7 @@ fn hostile_on_disk_payload_lengths_fail_without_panicking_or_allocating() -> var
     let entry = crate::pages::all_entries!(writer)[0].clone();
     drop(writer);
 
-    let payload_len_offset = entry.record_offset + 16;
+    let payload_len_offset = entry.record_offset() + 16;
     let file_len = std::fs::metadata(&path)?.len();
     for hostile_len in [file_len, u64::MAX] {
         let mut file = OpenOptions::new().write(true).open(&path)?;
@@ -245,27 +178,26 @@ fn logical_limit_does_not_cap_compressed_storage_overhead() -> varlit::Result<()
     let mut file = StorageCompressionFormat::create(&path)?;
     file.push(&value)?;
     let entry = crate::pages::all_entries!(file)[0].clone();
-    assert!(entry.payload_len > logical.len() as u64);
+    assert!(entry.payload_len() > logical.len() as u64);
     drop(file);
 
-    assert_eq!(
-        StorageCompressionFormat::read_logical_payload_limited(
-            &entry,
-            &path,
-            entry.payload_len,
-            logical.len() as u64
-        )?,
-        logical
-    );
+    // A logical ceiling equal to the logical length admits the record
+    // although its stored (compressed) bytes are longer.
+    let exact = varlit::ReadLimits::missing()
+        .with_max_record_payload_len(entry.payload_len())
+        .with_max_logical_payload_len(logical.len() as u64);
+    let reader = StorageCompressionFormat::open_readonly_with_limits(&path, exact)?;
+    let mut out = Vec::new();
+    reader.read_logical_payload_into(&entry, &mut out)?;
+    assert_eq!(out, logical);
+    drop(reader);
+
+    let stored = varlit::ReadLimits::missing().with_max_record_payload_len(entry.payload_len() - 1);
     assert!(matches!(
-        StorageCompressionFormat::read_logical_payload_limited(
-            &entry,
-            &path,
-            entry.payload_len - 1,
-            logical.len() as u64
-        ),
+        StorageCompressionFormat::open_readonly_with_limits(&path, stored)
+            .and_then(|reader| reader.read_logical_payload_into(&entry, &mut out)),
         Err(Error::LimitExceeded {
-            resource: "payload",
+            resource: "record payload length",
             ..
         })
     ));
@@ -273,7 +205,8 @@ fn logical_limit_does_not_cap_compressed_storage_overhead() -> varlit::Result<()
     let runtime =
         varlit::ReadLimits::missing().with_max_logical_payload_len(logical.len() as u64 - 1);
     assert!(matches!(
-        StorageCompressionFormat::read_logical_payload_with_resource_limits(&entry, &path, runtime),
+        StorageCompressionFormat::open_readonly_with_limits(&path, runtime)
+            .and_then(|reader| reader.read_logical_payload_into(&entry, &mut out)),
         Err(Error::LimitExceeded {
             resource: "logical payload length",
             ..
@@ -294,7 +227,7 @@ fn mmap_constructor_rejects_a_stale_index_extent() -> varlit::Result<()> {
     drop(file);
 
     let reader = StorageFormat::open_readonly(&path)?;
-    let truncated_len = crate::pages::all_entries!(reader)[0].payload_offset;
+    let truncated_len = crate::pages::all_entries!(reader)[0].payload_offset();
     OpenOptions::new()
         .write(true)
         .open(&path)?

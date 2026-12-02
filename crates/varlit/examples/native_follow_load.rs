@@ -86,10 +86,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     let mut spec = Format::spec();
     if residency == "nonresident" {
-        spec = spec.with_block_residency(&[BlockResidencyDescriptor {
-            block_id: 1,
-            resident: false,
-        }]);
+        spec = spec.with_block_residency(const { &[BlockResidencyDescriptor::new(1, false)] });
     } else if residency != "resident" {
         return Err("residency".into());
     }

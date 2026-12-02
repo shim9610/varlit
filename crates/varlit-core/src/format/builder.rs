@@ -24,10 +24,14 @@ impl FormatSpecBuilder {
             matrix_blocks: &[],
             matrix_aux: &[],
             growing_matrix: None,
-            chunk_compression: None,
+            ring_bytes: None,
+            ring_growth_percent: FormatSpec::DEFAULT_RING_GROWTH_PERCENT,
+            keyed_storage: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
             read_limits: ReadLimits::MISSING,
+            anchors: crate::AnchorPolicy::DEFAULT,
+            device_flush: crate::DeviceFlush::Full,
         }
     }
 
@@ -135,17 +139,9 @@ impl FormatSpecBuilder {
         self
     }
 
-    /// See [`FormatSpec::block_identities`].
-    pub const fn block_identities(
-        mut self,
-        block_identities: &'static [(u32, Option<Endian>, bool, u64)],
-    ) -> Self {
+    /// See [`FormatSpec::block_identities()`].
+    pub const fn block_identities(mut self, block_identities: &'static [BlockIdentity]) -> Self {
         self.block_identities = block_identities;
-        self
-    }
-
-    pub const fn chunk_compression(mut self, compression: VariableCompression) -> Self {
-        self.chunk_compression = Some(compression);
         self
     }
 
@@ -158,6 +154,36 @@ impl FormatSpecBuilder {
             name,
             rows_per_chunk,
         });
+        self
+    }
+
+    /// See [`FormatSpec::with_ring_bytes`].
+    pub const fn ring_bytes(mut self, bytes: u64) -> Self {
+        self.ring_bytes = Some(bytes);
+        self
+    }
+
+    /// See [`FormatSpec::with_ring_growth_percent`].
+    pub const fn ring_growth_percent(mut self, percent: u8) -> Self {
+        self.ring_growth_percent = percent;
+        self
+    }
+
+    /// See [`FormatSpec::with_keyed_storage`].
+    pub const fn keyed_storage(mut self, storage: KeyedStorage) -> Self {
+        self.keyed_storage = Some(storage);
+        self
+    }
+
+    /// See [`FormatSpec::with_anchors`].
+    pub const fn anchors(mut self, anchors: crate::AnchorPolicy) -> Self {
+        self.anchors = anchors;
+        self
+    }
+
+    /// See [`FormatSpec::with_device_flush`].
+    pub const fn device_flush(mut self, device_flush: crate::DeviceFlush) -> Self {
+        self.device_flush = device_flush;
         self
     }
 
@@ -204,10 +230,20 @@ impl FormatSpecBuilder {
         )
         .with_matrix_aux(self.matrix_aux)
         .with_optional_growing_matrix(self.growing_matrix)
-        .with_optional_chunk_compression(self.chunk_compression)
         .with_block_identities(self.block_identities)
         .with_layout(self.layout)
-        .with_read_limits(self.read_limits);
+        .with_read_limits(self.read_limits)
+        .with_ring_growth_percent(self.ring_growth_percent)
+        .with_anchors(self.anchors)
+        .with_device_flush(self.device_flush);
+        let spec = match self.ring_bytes {
+            Some(bytes) => spec.with_ring_bytes(bytes),
+            None => spec,
+        };
+        let spec = match self.keyed_storage {
+            Some(storage) => spec.with_keyed_storage(storage),
+            None => spec,
+        };
         spec.validate()?;
         Ok(spec)
     }

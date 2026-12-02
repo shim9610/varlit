@@ -75,7 +75,7 @@ fn main() -> Result<()> {
     output.try_reserve_exact(
         entries
             .iter()
-            .map(|e| e.payload_len as usize)
+            .map(|e| e.payload_len() as usize)
             .max()
             .unwrap(),
     )?;

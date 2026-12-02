@@ -173,11 +173,11 @@ fn snapshot(path: &Path) -> varlit::Result<Snapshot> {
         .iter()
         .map(|entry| {
             (
-                entry.sequence,
-                entry.record_offset,
-                entry.payload_len,
-                entry.prev_same_key_offset,
-                entry.committed,
+                entry.sequence(),
+                entry.record_offset(),
+                entry.payload_len(),
+                entry.prev_same_key_offset(),
+                entry.is_committed(),
             )
         })
         .collect();
@@ -508,16 +508,6 @@ fn the_writer_still_deletes_after_a_key_trait_panic() -> varlit::Result<()> {
         "the retried delete must have removed key 1 and left key 2 alone",
     );
     Ok(())
-}
-
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
 }
 
 /// Runs a caller-owned-output read that reports presence; `None` when absent.

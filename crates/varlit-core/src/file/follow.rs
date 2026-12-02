@@ -112,12 +112,6 @@ impl VarlitFile {
         self.tiles_read().ok().map(|(tiles, _)| tiles.generation())
     }
 
-    /// The file holding the matrix. Tiled matrices keep everything, the
-    /// write-ahead ring included, in the primary file, so this is its path.
-    pub fn matrix_generation_path(&self) -> Option<&Path> {
-        self.spec.has_matrix_blocks().then_some(self.path.as_path())
-    }
-
     /// Extends this handle to records appended since it opened.
     ///
     /// A handle fixes its snapshot length when it opens, and every read is

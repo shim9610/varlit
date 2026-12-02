@@ -315,6 +315,7 @@ pub(crate) enum Segment {
 /// What an anchor records: the record spanning or starting at its logical
 /// offset, as known when the log reached it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Anchor {
     /// Which anchor this is (`k >= 1`).
     pub k: u64,

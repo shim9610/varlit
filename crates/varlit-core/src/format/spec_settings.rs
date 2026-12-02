@@ -7,11 +7,11 @@ impl FormatSpec {
     /// v2 (, pre-1.0 breaking change): hashes the field encoding
     /// ordinal in declaration order and folds in per-block endian,
     /// keyedness, and generated codec identity from
-    /// [`FormatSpec::block_identities`]. Values computed by v1 do not match
+    /// [`FormatSpec::block_identities()`]. Values computed by v1 do not match
     /// v2 for any spec.
     ///
     /// v3 (, pre-1.0 breaking change): the generated block fingerprints
-    /// folded in from [`FormatSpec::block_identities`] now resolve every
+    /// folded in from [`FormatSpec::block_identities()`] now resolve every
     /// field's codec through [`crate::VarlitEncode::SCHEMA_ID`] instead of the
     /// field type's source spelling, so two custom nested codecs that spell
     /// their field type identically but emit different bytes no longer share
@@ -52,8 +52,8 @@ impl FormatSpec {
             matrix_blocks: &[],
             matrix_aux: &[],
             growing_matrix: None,
-            chunk_compression: None,
-            matrix_ring_bytes: None,
+            ring_bytes: None,
+            ring_growth_percent: Self::DEFAULT_RING_GROWTH_PERCENT,
             keyed_storage: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
@@ -71,6 +71,21 @@ impl FormatSpec {
     /// its header, which the header alone determines.
     pub const fn effective_anchors(&self) -> crate::AnchorPolicy {
         self.anchors
+    }
+
+    /// Sets the format version files of this spec record and opens require.
+    /// A file written under another version does not open with the result.
+    pub const fn with_version(mut self, version: u16) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Sets the byte order blocks are encoded in unless a block overrides
+    /// it. Part of the schema hash: a file written in one order does not open
+    /// with a spec declaring the other.
+    pub const fn with_endian(mut self, endian: Endian) -> Self {
+        self.endian = endian;
+        self
     }
 
     /// Sets whether files this spec creates carry anchors.
@@ -93,17 +108,17 @@ impl FormatSpec {
         self
     }
 
-    /// Pins [`FormatSpec::schema_hash`] to `hash`; `0` disables the
+    /// Pins [`FormatSpec::schema_hash()`] to `hash`; `0` disables the
     /// open-time comparison.
     pub const fn with_schema_hash(mut self, hash: u64) -> Self {
         self.schema_hash = hash;
         self
     }
 
-    /// Pins [`FormatSpec::schema_hash`] to the computed hash, opting this
+    /// Pins [`FormatSpec::schema_hash()`] to the computed hash, opting this
     /// format into the open-time schema-hash equality check. Without this
     /// (or an explicit non-zero literal), `schema_hash` stays `0` and the
-    /// comparison is disabled; see [`FormatSpec::schema_hash`].
+    /// comparison is disabled; see [`FormatSpec::schema_hash()`].
     pub fn with_computed_schema_hash(mut self) -> Self {
         self.schema_hash = self.computed_schema_hash();
         self
@@ -111,12 +126,12 @@ impl FormatSpec {
 
     /// Attaches the per-block schema identities folded into
     /// [`FormatSpec::computed_schema_hash`]; see
-    /// [`FormatSpec::block_identities`]. Call before
+    /// [`FormatSpec::block_identities()`]. Call before
     /// [`FormatSpec::with_computed_schema_hash`] so the pinned hash covers
     /// the identities.
     pub const fn with_block_identities(
         mut self,
-        block_identities: &'static [(u32, Option<Endian>, bool, u64)],
+        block_identities: &'static [BlockIdentity],
     ) -> Self {
         self.block_identities = block_identities;
         self
@@ -208,43 +223,54 @@ impl FormatSpec {
         self
     }
 
-    /// Compresses each matrix block's slot region inside a chunk record.
-    ///
-    /// A chunk is written whole, so an unfilled one costs its full size on
-    /// disk regardless of occupancy. Compression and `rows_per_chunk` control
-    /// that storage tradeoff.
-    ///
-    /// **What it costs is one sub-block decode per cell read** instead of a
-    /// `stride`-byte positional read. Only the *slot regions* are compressed:
-    /// the prefix, the descriptors, the commit maps and the checksum tables
-    /// stay plain, so addressing a cell, reading its commit bit and checking
-    /// its checksum all still cost what they cost.
-    ///
-    /// Inert when not declared: a format that does not call this writes
-    /// byte-identical chunks and hashes identically.
-    pub const fn with_chunk_compression(mut self, compression: VariableCompression) -> Self {
-        self.chunk_compression = Some(compression);
+    /// The smallest write-ahead ring a file may declare
+    /// ([`Self::with_ring_bytes`], `ring_bytes` in `varlit_format!`): its
+    /// header page and room for a few frames. A smaller declared ring is
+    /// rounded up to it when the file is created.
+    pub const MIN_RING_BYTES: u64 = crate::matrix_tiles::wal::MIN_RING;
+
+    /// The largest write-ahead ring a file may declare: a format constant,
+    /// so a ring length read from a file is bounded without a declared
+    /// limit. Each handle keeps an index of the ring's ranges sized by the
+    /// ring, about a fifth of its bytes.
+    pub const MAX_RING_BYTES: u64 = crate::matrix_tiles::wal::MAX_RING_BYTES;
+
+    /// Reserves `bytes` of write-ahead ring in new files: the one ring that
+    /// matrix blocks, keyed storage, or both publish through. A reader can
+    /// keep a snapshot across as many publications as fit in it. A ring
+    /// past [`Self::MAX_RING_BYTES`] (or the declared record payload limit)
+    /// fails the create; one under [`Self::MIN_RING_BYTES`] is rounded up.
+    /// Unset, each kind keeps its default: with matrix blocks, room for two
+    /// rewrites of every declared cell, from 256 KiB to 16 MiB (at least
+    /// 2 MiB when keyed storage shares the ring); keyed storage alone, 2 MiB.
+    pub const fn with_ring_bytes(mut self, bytes: u64) -> Self {
+        self.ring_bytes = Some(bytes);
         self
     }
 
-    pub(crate) const fn with_optional_chunk_compression(
-        mut self,
-        compression: Option<VariableCompression>,
-    ) -> Self {
-        self.chunk_compression = compression;
+    /// How large a write-ahead ring may grow by default: this percent of
+    /// what the file holds.
+    pub const DEFAULT_RING_GROWTH_PERCENT: u8 = 12;
+
+    /// Lets the write-ahead ring grow to `percent` of what the file holds
+    /// (0 to 100; 0 keeps it at its first record). A larger share puts
+    /// publications in place in fewer, larger batches, at the cost of the
+    /// disk the ring takes. [`Self::validate`] refuses a value above 100.
+    pub const fn with_ring_growth_percent(mut self, percent: u8) -> Self {
+        self.ring_growth_percent = percent;
         self
     }
 
-    /// Reserves `bytes` of write-ahead ring in new matrix files. A reader can
-    /// keep a snapshot across as many publications as fit in it.
-    pub const fn with_matrix_ring_bytes(mut self, bytes: u64) -> Self {
-        self.matrix_ring_bytes = Some(bytes);
-        self
+    /// The share of the file the write-ahead ring may grow to, in percent:
+    /// the declared value, or [`Self::DEFAULT_RING_GROWTH_PERCENT`].
+    pub const fn ring_growth_percent(&self) -> u8 {
+        self.ring_growth_percent
     }
 
-    /// The ring size new matrix files get, when declared.
-    pub const fn matrix_ring_bytes(&self) -> Option<u64> {
-        self.matrix_ring_bytes
+    /// The write-ahead ring size new files get, when declared; `None` for
+    /// the default of the format's kind.
+    pub const fn ring_bytes(&self) -> Option<u64> {
+        self.ring_bytes
     }
 
     /// Stores keyed blocks in place (see [`KeyedStorage`]).

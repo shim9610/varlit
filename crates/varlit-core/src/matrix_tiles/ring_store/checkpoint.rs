@@ -59,10 +59,12 @@ impl RingStore {
     /// through the copy buffer; a range a newer generation of the same
     /// checkpoint rewrites whole is skipped.
     pub(crate) fn checkpoint(&mut self, store: &mut dyn TileStore, need: u64) -> Result<()> {
+        // A checkpoint still settling finishes first: this one starts from
+        // its header.
+        self.settle(store)?;
         // The copy buffer is about to coalesce the checkpoint's writes.
         self.write_held(store)?;
         let header = self.header;
-        let ring = self.ring;
         if header.published == header.checkpointed {
             return Ok(());
         }
@@ -73,7 +75,131 @@ impl RingStore {
         } else {
             self.checkpoint_choice(store, need)?
         };
+        self.copy_in_place(store, target, new_tail)?;
+        self.barrier(store)?;
 
+        let mut done = self.header;
+        done.checkpointed = target;
+        done.reclaimed = target;
+        done.tail = new_tail;
+        done.tail_gen = target + 1;
+        self.write_header(store, done)?;
+        // The new tail must be durable before its old space is reused, or a
+        // crash could leave a header pointing at overwritten frames.
+        self.barrier(store)?;
+        self.stats.checkpoints += 1;
+        self.drop_in_place(target)
+    }
+
+    /// Puts the oldest published generations in place, as
+    /// [`Self::checkpoint`] does, until the frames of those left take at most
+    /// `keep` bytes of the ring (`0`: every one), but with no barrier of its
+    /// own: it settles on the barriers of the publications that follow (see
+    /// [`Settling`]). Until it settles, the ring space it frees is not
+    /// reused; a frame that needs it settles it at once. Nothing to do while
+    /// an earlier one settles.
+    pub(crate) fn checkpoint_lazily(&mut self, store: &mut dyn TileStore, keep: u64) -> Result<()> {
+        if self.settling.is_some() || self.header.published == self.header.checkpointed {
+            return Ok(());
+        }
+        self.write_held(store)?;
+        let before = self.header;
+        let (target, tail) = if keep == 0 {
+            (before.published, before.head)
+        } else {
+            self.oldest_leaving(store, keep)?
+        };
+        self.copy_in_place(store, target, tail)?;
+        self.settling = Some(Settling {
+            stage: Settle::Copied,
+            target,
+            tail,
+            before,
+        });
+        self.stats.checkpoints += 1;
+        Ok(())
+    }
+
+    /// The newest published generation whose checkpoint leaves at most
+    /// `keep` ring bytes of frames after it, and where its frames end: the
+    /// fewest, oldest generations that do.
+    fn oldest_leaving(&mut self, store: &mut dyn TileStore, keep: u64) -> Result<(u64, u64)> {
+        let header = self.header;
+        let ring = self.ring;
+        let mut chosen: Option<(u64, u64)> = None;
+        wal::scan(
+            store,
+            ring,
+            header.tail,
+            header.checkpointed + 1,
+            header.published,
+            &mut self.scratch,
+            &mut |_, event| {
+                if let ScanEvent::Committed(generation, end) = event
+                    && chosen.is_none()
+                    && ring.used(end, header.head) <= keep
+                {
+                    chosen = Some((generation, end));
+                }
+                Ok(())
+            },
+        )?;
+        Ok(chosen.unwrap_or((header.published, header.head)))
+    }
+
+    /// Finishes a settling checkpoint now: a barrier for its pages, its
+    /// header, a barrier for the header.
+    pub(super) fn settle(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        while let Some(settling) = self.settling {
+            match settling.stage {
+                Settle::Copied | Settle::Written => self.barrier(store)?,
+                Settle::Durable => self.write_header(store, self.header)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// A barrier: everything written before it is durable. A settling
+    /// checkpoint moves on with it.
+    pub(super) fn barrier(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        store.sync()?;
+        self.stats.barriers += 1;
+        if let Some(settling) = &mut self.settling {
+            match settling.stage {
+                Settle::Copied => settling.stage = Settle::Durable,
+                Settle::Durable => {}
+                Settle::Written => {
+                    let target = settling.target;
+                    self.settling = None;
+                    self.drop_in_place(target)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets the ranges and indexes of generations up to `target`, all in
+    /// place and durably checkpointed.
+    fn drop_in_place(&mut self, target: u64) -> Result<()> {
+        let cache = self
+            .cache
+            .get_mut()
+            .map_err(|_| Error::InvalidMatrixLayout)?;
+        self.layers.drop_in_place(target, cache);
+        Ok(())
+    }
+
+    /// Raises the mark to `target`, then copies the published generations
+    /// up to it, whose frames end at `new_tail`, to their places. Nothing is
+    /// made durable.
+    fn copy_in_place(
+        &mut self,
+        store: &mut dyn TileStore,
+        target: u64,
+        new_tail: u64,
+    ) -> Result<()> {
+        let header = self.header;
+        let ring = self.ring;
         // Readers must see the mark before anything in place changes.
         let mut marked = self.header;
         marked.mark = marked.mark.max(target);
@@ -144,32 +270,13 @@ impl RingStore {
                                 Io::Read(_) => Err(Error::InvalidMatrixLayout),
                             },
                         ),
-                        ScanEvent::Committed(..) => Ok(()),
+                        ScanEvent::Committed(..) | ScanEvent::Check(..) => Ok(()),
                     },
                 )?;
             }
             out.flush(store)?;
             self.stats.in_place_writes += out.writes;
         }
-        store.sync()?;
-        self.stats.barriers += 1;
-
-        let mut done = self.header;
-        done.checkpointed = target;
-        done.reclaimed = target;
-        done.tail = new_tail;
-        done.tail_gen = target + 1;
-        self.write_header(store, done)?;
-        // The new tail must be durable before its old space is reused, or a
-        // crash could leave a header pointing at overwritten frames.
-        store.sync()?;
-        self.stats.barriers += 1;
-        self.stats.checkpoints += 1;
-        let cache = self
-            .cache
-            .get_mut()
-            .map_err(|_| Error::InvalidMatrixLayout)?;
-        self.layers.drop_in_place(target, cache);
         Ok(())
     }
 
@@ -186,14 +293,44 @@ impl RingStore {
     /// are simply overwritten by the next one.
     fn recover(&mut self, store: &mut dyn TileStore) -> Result<()> {
         let header = self.header;
+        let mut end = self.adopt_published(store, u64::MAX)?;
+        // The newest publication the header does not confirm may have been
+        // cut short by the crash: bytes it wrote straight to the file are
+        // checked against the CRCs its frames recorded, and a publication
+        // whose bytes did not all arrive never happened.
+        if end.published > header.published.max(header.checkpointed)
+            && !self.checks_hold(store, end.start, end.published)?
+        {
+            end = self.adopt_published(store, end.published - 1)?;
+        }
+        // The frames are the authority on what was published; a header
+        // written after them may not have reached the disk.
+        let mut found = header;
+        found.published = end.published.max(header.checkpointed);
+        found.head = if end.published > header.checkpointed {
+            end.head
+        } else {
+            header.tail
+        };
+        self.cursor = found.head;
+        if found != header {
+            self.write_header(store, found)?;
+        }
+        Ok(())
+    }
+
+    /// Scans the ring from the header's tail into this writer's overlay,
+    /// up to generation `max_gen`.
+    fn adopt_published(&mut self, store: &mut dyn TileStore, max_gen: u64) -> Result<wal::ScanEnd> {
+        let header = self.header;
         self.layers.clear();
         let layers = &mut self.layers;
-        let end = wal::scan(
+        wal::scan(
             store,
             self.ring,
             header.tail,
             header.checkpointed + 1,
-            u64::MAX,
+            max_gen,
             &mut self.scratch,
             &mut |_, event| match event {
                 ScanEvent::Entry(generation, entry) => {
@@ -213,23 +350,49 @@ impl RingStore {
                     }
                 }
                 ScanEvent::Index(generation, root) => layers.push_index(generation, root),
-                ScanEvent::Committed(..) => Ok(()),
+                ScanEvent::Committed(..) | ScanEvent::Check(..) => Ok(()),
+            },
+        )
+    }
+
+    /// Whether every check of `generation`, whose frames start at ring
+    /// offset `start`, matches the bytes in the file now.
+    fn checks_hold(
+        &mut self,
+        store: &mut dyn TileStore,
+        start: u64,
+        generation: u64,
+    ) -> Result<bool> {
+        let mut hold = true;
+        wal::scan(
+            store,
+            self.ring,
+            start,
+            generation,
+            generation,
+            &mut self.scratch,
+            &mut |source, event| {
+                if let ScanEvent::Check(_, target, len, crc) = event
+                    && hold
+                {
+                    let mut hasher = crc32fast::Hasher::new();
+                    let mut buf = [0u8; 4096];
+                    let mut done = 0u64;
+                    while done < u64::from(len) {
+                        let n = crate::width::bounded(u64::from(len) - done, buf.len());
+                        if source.read_at(target + done, &mut buf[..n]).is_err() {
+                            hold = false;
+                            return Ok(());
+                        }
+                        hasher.update(&buf[..n]);
+                        done += n as u64;
+                    }
+                    hold = hasher.finalize() == crc;
+                }
+                Ok(())
             },
         )?;
-        // The frames are the authority on what was published; a header
-        // written after them may not have reached the disk.
-        let mut found = header;
-        found.published = end.published.max(header.checkpointed);
-        found.head = if end.published > header.checkpointed {
-            end.head
-        } else {
-            header.tail
-        };
-        self.cursor = found.head;
-        if found != header {
-            self.write_header(store, found)?;
-        }
-        Ok(())
+        Ok(hold)
     }
 
     /// Finds the overflow regions a reopened matrix already has, walking the
@@ -271,7 +434,18 @@ impl RingStore {
         Ok(())
     }
 
+    /// Writes `header` as the next one. The first header written after a
+    /// settling checkpoint's pages are durable also records that checkpoint.
     fn write_header(&mut self, store: &mut dyn TileStore, mut header: RingHeader) -> Result<()> {
+        if let Some(settling) = &mut self.settling
+            && settling.stage == Settle::Durable
+        {
+            header.checkpointed = settling.target;
+            header.reclaimed = settling.target;
+            header.tail = settling.tail;
+            header.tail_gen = settling.target + 1;
+            settling.stage = Settle::Written;
+        }
         header.seq = self.header.seq + 1;
         store.write_at(self.ring.slot_for(header.seq), &header.encode())?;
         self.header = header;

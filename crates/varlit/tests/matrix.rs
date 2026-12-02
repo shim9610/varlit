@@ -4,11 +4,9 @@ mod pages;
 #[path = "support/source_tree.rs"]
 mod source_tree;
 
-#[cfg(any(feature = "integrity", feature = "mmap"))]
+#[cfg(feature = "mmap")]
 use std::fs::OpenOptions;
 use std::fs::{File, metadata, remove_file};
-#[cfg(feature = "integrity")]
-use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -39,7 +37,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -799,6 +796,88 @@ fn matrix_write_cell_bounds_hostile_encode_at_the_slot_stride() -> varlit::Resul
 }
 
 #[test]
+fn packed_bitmap_sets_reads_and_refuses_ordinals_past_its_length() -> varlit::Result<()> {
+    let mut bitmap = varlit::PackedBitmap::new(20)?;
+    assert_eq!(bitmap.bit_len(), 20);
+    assert_eq!(bitmap.as_bytes(), &[0, 0, 0], "20 bits round up to 3 bytes");
+    bitmap.set(0, true)?;
+    bitmap.set(9, true)?;
+    bitmap.set(19, true)?;
+    assert!(bitmap.get(0)? && bitmap.get(9)? && bitmap.get(19)?);
+    assert!(!bitmap.get(1)?);
+    assert_eq!(bitmap.as_bytes(), &[0b0000_0001, 0b0000_0010, 0b0000_1000]);
+    bitmap.set(9, false)?;
+    assert!(!bitmap.get(9)?);
+    assert_eq!(bitmap.as_bytes()[1], 0);
+
+    // Ordinal 20 is inside the last byte but past the bit length: refused.
+    assert!(matches!(
+        bitmap.get(20),
+        Err(Error::InvalidCanonicalEncoding(_))
+    ));
+    assert!(matches!(
+        bitmap.set(20, true),
+        Err(Error::InvalidCanonicalEncoding(_))
+    ));
+
+    let empty = <varlit::PackedBitmap as varlit::VarlitEmpty>::empty();
+    assert_eq!(empty.bit_len(), 0);
+    assert!(empty.as_bytes().is_empty());
+    assert!(empty.get(0).is_err());
+
+    let copy = varlit::TryClone::try_clone(&bitmap)?;
+    assert_eq!(copy, bitmap);
+    Ok(())
+}
+
+#[test]
+fn packed_bitmap_codec_roundtrips_and_rejects_a_length_mismatch() -> varlit::Result<()> {
+    let mut bitmap = varlit::PackedBitmap::new(12)?;
+    bitmap.set(3, true)?;
+    bitmap.set(11, true)?;
+    let bytes = varlit::encode_to_vec(&bitmap, Endian::Little)?;
+    // The encoding is the bit length followed by the byte payload.
+    let mut expected = varlit::encode_to_vec(&12u64, Endian::Little)?;
+    expected.extend(varlit::encode_to_vec(
+        &bitmap.as_bytes().to_vec(),
+        Endian::Little,
+    )?);
+    assert_eq!(bytes, expected);
+    let decoded: varlit::PackedBitmap = varlit::decode_from_slice(&bytes, Endian::Little)?;
+    assert_eq!(decoded, bitmap);
+
+    // A bit length of 20 needs 3 bytes; a 2-byte payload is malformed input.
+    let mut mismatched = varlit::encode_to_vec(&20u64, Endian::Little)?;
+    mismatched.extend(varlit::encode_to_vec(&vec![0u8; 2], Endian::Little)?);
+    assert!(matches!(
+        varlit::decode_from_slice::<varlit::PackedBitmap>(&mismatched, Endian::Little),
+        Err(Error::InvalidCanonicalEncoding(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn matrix_dimensions_convert_look_up_and_clone() -> varlit::Result<()> {
+    let dims: MatrixDimensions = [("scan", 3), ("ch", 2)].into();
+    assert_eq!(dims, MatrixDimensions::from_pairs([("scan", 3), ("ch", 2)]));
+    assert_eq!(dims.get("scan"), Some(3));
+    assert_eq!(dims.get("ch"), Some(2));
+    assert_eq!(dims.get("missing"), None);
+    let names: Vec<(&str, u64)> = dims
+        .values()
+        .iter()
+        .map(|value| (value.name.as_str(), value.value))
+        .collect();
+    assert_eq!(
+        names,
+        vec![("scan", 3), ("ch", 2)],
+        "declaration order is kept"
+    );
+    assert_eq!(varlit::TryClone::try_clone(&dims)?, dims);
+    Ok(())
+}
+
+#[test]
 fn matrix_spec_rejects_duplicate_cell_categories() {
     static BLOCKS: &[BlockDescriptor] = &[
         BlockDescriptor::new(
@@ -874,7 +953,10 @@ fn format_first_matrix_dsl_generates_typed_api() -> varlit::Result<()> {
         let key = GeneratedCellKey { scan: 1, ch: 0 };
         assert_eq!(writer.thumbnail_aux_len()?, 16);
         writer.write_thumbnail_aux(2, &[5, 6, 7])?;
-        assert_eq!(writer.read_thumbnail_aux(0, 6)?, vec![0, 0, 5, 6, 7, 0]);
+        assert_eq!(
+            read_bytes(|o| writer.read_thumbnail_aux_into(0, 6, o))?,
+            vec![0, 0, 5, 6, 7, 0]
+        );
         writer.write_generated_cell(key, &GeneratedCell { value: 42 })?;
         assert_eq!(
             writer.generated_cell_status(GeneratedCellKey { scan: 0, ch: 0 })?,
@@ -890,7 +972,10 @@ fn format_first_matrix_dsl_generates_typed_api() -> varlit::Result<()> {
         let reader = GeneratedMatrixFormat::open_reader(&path)?;
         let key = GeneratedCellKey { scan: 1, ch: 0 };
         assert_eq!(reader.thumbnail_aux_len()?, 16);
-        assert_eq!(reader.read_thumbnail_aux(2, 3)?, vec![5, 6, 7]);
+        assert_eq!(
+            read_bytes(|o| reader.read_thumbnail_aux_into(2, 3, o))?,
+            vec![5, 6, 7]
+        );
         assert_eq!(
             reader.generated_cell_status(key)?,
             MatrixCellStatus::Committed
@@ -1112,14 +1197,17 @@ fn matrix_aux_region_is_preallocated_noncommit_storage() -> varlit::Result<()> {
         let dims = MatrixDimensions::from_pairs([("scan", 2), ("ch", 2)]);
         let mut writer = spec.create_writer_with_dims(&path, dims)?;
         assert_eq!(writer.matrix_aux_len("thumbnail")?, 16);
-        assert_eq!(writer.read_matrix_aux("thumbnail", 0, 16)?, vec![0; 16]);
+        assert_eq!(
+            read_bytes(|o| writer.read_matrix_aux_into("thumbnail", 0, 16, o))?,
+            vec![0; 16]
+        );
         len_after_create = metadata(&path)?.len();
 
         writer.write_matrix_aux("thumbnail", 4, &[1, 2, 3, 4])?;
         writer.sync()?;
         assert_eq!(metadata(&path)?.len(), len_after_create);
         assert_eq!(
-            writer.read_matrix_aux("thumbnail", 0, 8)?,
+            read_bytes(|o| writer.read_matrix_aux_into("thumbnail", 0, 8, o))?,
             vec![0, 0, 0, 0, 1, 2, 3, 4]
         );
         assert!(matches!(
@@ -1135,9 +1223,12 @@ fn matrix_aux_region_is_preallocated_noncommit_storage() -> varlit::Result<()> {
     {
         let reader = spec.open_reader(&path)?;
         assert_eq!(reader.matrix_aux_len("thumbnail")?, 16);
-        assert_eq!(reader.read_matrix_aux("thumbnail", 4, 4)?, vec![1, 2, 3, 4]);
+        assert_eq!(
+            read_bytes(|o| reader.read_matrix_aux_into("thumbnail", 4, 4, o))?,
+            vec![1, 2, 3, 4]
+        );
         assert!(matches!(
-            reader.read_matrix_aux("missing", 0, 1),
+            read_bytes(|o| reader.read_matrix_aux_into("missing", 0, 1, o)),
             Err(Error::MatrixAuxMissing(name)) if name == "missing"
         ));
     }
@@ -1231,114 +1322,86 @@ fn matrix_byte_copy_migration_scaffold_copies_compatible_committed_slot() -> var
     Ok(())
 }
 
+/// Every matrix read and resume query a `VarlitWriter` offers answers what the
+/// file it wraps holds: rows and columns of committed cells, the single and
+/// per-channel commit flags and the resume signal. A reader opened afterwards
+/// agrees.
 #[cfg(feature = "integrity")]
 #[test]
-fn matrix_verified_sidecar_checks_parent_identity_and_payload_crc() -> varlit::Result<()> {
-    let path = temp_path("matrix_sidecar_manifest");
-    let sidecar = path.with_extension("sidecar");
+fn writer_matrix_reads_and_resume_queries_forward_to_the_file() -> varlit::Result<()> {
+    let path = temp_path("matrix_writer_forwarders");
     cleanup(&path);
-    let _ = remove_file(&sidecar);
     let spec = matrix_crc_spec();
+    let dims = MatrixDimensions::from_pairs([("scan", 3), ("ch", 2)]);
 
-    {
-        let dims = MatrixDimensions::from_pairs([("scan", 2), ("ch", 2)]);
-        let mut writer = spec.create_writer_with_dims(&path, dims)?;
-        writer.write_matrix_cell(MatrixKey::new(0, 0), &MatrixCell { value: 1 })?;
-        writer.commit_matrix_cell::<MatrixCell>(MatrixKey::new(0, 0))?;
-        let manifest = writer.write_matrix_sidecar("analysis", &sidecar, 7, b"resume-state-v1")?;
-        assert_eq!(manifest.category, "analysis");
-        assert_eq!(manifest.generation, 7);
-        assert_eq!(manifest.payload_len, b"resume-state-v1".len() as u64);
-        writer.sync()?;
-    }
-
-    {
-        let reader = spec.open_reader(&path)?;
-        assert_eq!(
-            reader.matrix_verified_sidecar_resume_signal("analysis", &sidecar)?,
-            MatrixResumeSignal::ResumeAvailable {
-                committed: 1,
-                total: 4
+    let mut writer = varlit::VarlitWriter::create_new_with_dims(spec, &path, dims.clone())?;
+    // Every cell but (0, 0) is written and committed, so the category is
+    // partially committed: five of six.
+    for scan in 0..3u64 {
+        for ch in 0..2u64 {
+            if (scan, ch) == (0, 0) {
+                continue;
             }
-        );
-        assert_eq!(
-            reader
-                .matrix_verified_sidecar_resume_signal_with_generation("analysis", &sidecar, 7)?,
-            MatrixResumeSignal::ResumeAvailable {
-                committed: 1,
-                total: 4
-            }
-        );
-        assert_eq!(
-            reader
-                .matrix_verified_sidecar_resume_signal_with_generation("analysis", &sidecar, 8)?,
-            MatrixResumeSignal::DiscardRecommended
-        );
-        let (manifest, payload) = reader.read_matrix_sidecar("analysis", &sidecar)?;
-        assert_eq!(manifest.format_magic, b"MTX");
-        assert_eq!(payload, b"resume-state-v1");
-        assert!(matches!(
-            reader.read_matrix_sidecar_with_generation("analysis", &sidecar, 8),
-            Err(Error::MatrixSidecarMismatch("generation"))
-        ));
-        assert!(matches!(
-            reader.read_matrix_sidecar("master_grid", &sidecar),
-            Err(Error::MatrixSidecarMismatch("category"))
-        ));
+            let key = MatrixKey::new(scan, ch);
+            let value = u32::try_from(scan * 10 + ch).expect("small");
+            writer.write_matrix_cell(key, &MatrixCell { value })?;
+            writer.commit_matrix_cell::<MatrixCell>(key)?;
+        }
+    }
+    assert!(!writer.is_matrix_single_committed("master_grid")?);
+    writer.set_matrix_single_committed("master_grid", true)?;
+    writer.set_matrix_channel_committed("threshold", 1, true)?;
+    assert!(writer.is_matrix_single_committed("master_grid")?);
+    assert!(writer.is_matrix_channel_committed("threshold", 1)?);
+    assert!(!writer.is_matrix_channel_committed("threshold", 0)?);
+
+    let mut row = vec![MatrixCell { value: 0 }; 2];
+    writer.read_matrix_row_into(2, &mut row)?;
+    assert_eq!(
+        row,
+        vec![MatrixCell { value: 20 }, MatrixCell { value: 21 }]
+    );
+    let mut column = [0u8; 12];
+    writer.read_matrix_column_bytes_into::<MatrixCell>(MatrixKey::new(0, 1), &mut column)?;
+    let values: Vec<u32> = column
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| u32::from_le_bytes(*bytes))
+        .collect();
+    assert_eq!(values, vec![1, 11, 21]);
+    assert!(
+        writer
+            .read_matrix_column_bytes_into::<MatrixCell>(MatrixKey::new(0, 0), &mut column)
+            .is_err(),
+        "a column through an uncommitted cell is refused"
+    );
+    writer.sync()?;
+    let generation = writer.matrix_generation();
+    assert!(generation.is_some(), "a matrix file has a generation");
+
+    // Five of six cells committed: a partial category.
+    let partial = MatrixResumeSignal::Partial {
+        committed: 5,
+        total: 6,
+    };
+    assert_eq!(writer.matrix_resume_signal("analysis")?, partial);
+    drop(writer);
+
+    // create_new_with_dims never truncates an existing file.
+    match varlit::VarlitWriter::create_new_with_dims(spec, &path, dims) {
+        Err(Error::Io(error)) => assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists),
+        other => panic!("expected AlreadyExists, got {other:?}"),
     }
 
-    {
-        let mut file = OpenOptions::new().read(true).write(true).open(&sidecar)?;
-        let len = file.metadata()?.len();
-        file.seek(SeekFrom::Start(len - 1))?;
-        file.write_all(&[0xFF])?;
-    }
-
-    {
-        let reader = spec.open_reader(&path)?;
-        assert_eq!(
-            reader.matrix_verified_sidecar_resume_signal("analysis", &sidecar)?,
-            MatrixResumeSignal::DiscardRecommended
-        );
-        assert!(matches!(
-            reader.read_matrix_sidecar("analysis", &sidecar),
-            Err(Error::MatrixSidecarChecksumMismatch { .. })
-        ));
-    }
-
-    remove_file(&sidecar)?;
-    cleanup(&path);
-    Ok(())
-}
-
-#[cfg(feature = "integrity")]
-#[test]
-fn matrix_sidecar_identity_uses_computed_schema_hash() -> varlit::Result<()> {
-    let path = temp_path("matrix_sidecar_schema_hash");
-    let sidecar = path.with_extension("sidecar");
-    cleanup(&path);
-    let _ = remove_file(&sidecar);
-    let spec = matrix_crc_spec().with_schema_hash(0xCAFE_BABE);
-    let computed = spec.computed_schema_hash();
-    assert_ne!(spec.schema_hash, computed);
-
-    {
-        let dims = MatrixDimensions::from_pairs([("scan", 1), ("ch", 1)]);
-        let mut writer = spec.create_writer_with_dims(&path, dims)?;
-        let manifest = writer.write_matrix_sidecar("analysis", &sidecar, 1, b"resume")?;
-        assert_eq!(manifest.schema_hash, computed);
-        assert_ne!(manifest.schema_hash, spec.schema_hash);
-        writer.sync()?;
-    }
-
-    {
-        let reader = spec.open_reader(&path)?;
-        let (manifest, payload) = reader.read_matrix_sidecar("analysis", &sidecar)?;
-        assert_eq!(manifest.schema_hash, computed);
-        assert_eq!(payload, b"resume");
-    }
-
-    remove_file(&sidecar)?;
+    let reader = spec.open_reader(&path)?;
+    assert_eq!(reader.matrix_generation(), generation);
+    assert_eq!(reader.matrix_resume_signal("analysis")?, partial);
+    assert_eq!(
+        val(|o| reader.read_matrix_cell::<MatrixCell>(MatrixKey::new(1, 1), o))?,
+        MatrixCell { value: 11 }
+    );
+    drop(reader);
     cleanup(&path);
     Ok(())
 }
@@ -1399,7 +1462,7 @@ fn matrix_mmap_rejects_backing_file_truncated_after_open() -> varlit::Result<()>
     drop(writer);
 
     let reader = spec.open_reader(&path)?;
-    let append_log_start = crate::pages::all_entries!(reader)[0].record_offset;
+    let append_log_start = crate::pages::all_entries!(reader)[0].record_offset();
     OpenOptions::new()
         .write(true)
         .open(&path)?
@@ -1573,60 +1636,6 @@ fn cleanup(path: &PathBuf) {
     }
 }
 
-/// the post-commit outcome carries nothing that owns heap.
-///
-/// After `commit_matrix_cell` the cell is authoritative, and the two remaining
-/// steps build `Error::MatrixCommittedButDurabilityUnproven` or
-/// `Error::MatrixCommittedButHookFailed`. Both box their event and their
-/// source, so each construction allocates twice *after* publication; a review
-/// harness failed the very next allocation at each branch and both children
-/// terminated on a 56-byte allocation while the reopened file held the
-/// committed values. The crate's answer is a stated policy rather than a code
-/// change (see "Allocator Failure And Published Outcomes" in
-/// `docs/durability-model.md`): those are shape-sized allocations, fixed by the
-/// type and never by a file length or caller count, and shape-sized allocation
-/// is infallible and abort-on-refusal.
-///
-/// That policy is only true while the event stays shape-sized. `event.clone()`
-/// runs after the commit too, and a `String` or `Vec` field added to
-/// `MatrixCommitEvent` would make it a *content-sized* allocation on the
-/// post-publication path — the exact thing the policy says does not happen
-/// there. The destructuring below is exhaustive with no `..`, so adding a field
-/// fails to compile here, and the `Copy` bound then refuses a field that owns
-/// heap.
-#[test]
-fn the_post_commit_event_stays_shape_sized() {
-    fn assert_shape_sized<T: Copy>(_field: T) {}
-
-    let event = varlit::MatrixCommitEvent {
-        block_id: MatrixCell::ID,
-        category: "cells",
-        key: MatrixKey::new(3, 5),
-        slot_offset: 4096,
-        slot_len: 4,
-    };
-    // Exhaustive on purpose: no `..` arm, so a new field breaks this test
-    // rather than the policy.
-    let varlit::MatrixCommitEvent {
-        block_id,
-        category,
-        key,
-        slot_offset,
-        slot_len,
-    } = event.clone();
-    assert_shape_sized(block_id);
-    assert_shape_sized(category);
-    assert_shape_sized(key);
-    assert_shape_sized(slot_offset);
-    assert_shape_sized(slot_len);
-
-    assert_eq!(block_id, MatrixCell::ID);
-    assert_eq!(category, "cells");
-    assert_eq!(key, MatrixKey::new(3, 5));
-    assert_eq!(slot_offset, 4096);
-    assert_eq!(slot_len, 4);
-}
-
 /// Keep the documented preflight reservation and fallback publication facts
 /// aligned across the durability guide, API reference and public rustdoc.
 #[test]
@@ -1725,10 +1734,10 @@ varlit_format! {
 fn a_declared_tile_reaches_the_block_and_the_spec() {
     use varlit::VarlitMatrixBlock;
     assert_eq!(TiledCell::TILE, [2, 8]);
-    assert_eq!(PlainCell::TILE, varlit::matrix_default_tile(8));
+    assert_eq!(PlainCell::TILE, varlit::__private::matrix_default_tile(8));
     let spec = TiledMatrixFormat::spec();
     let tile_of = |id| {
-        spec.matrix_blocks
+        spec.matrix_blocks()
             .iter()
             .find(|block| block.block_id == id)
             .unwrap()
@@ -1737,4 +1746,84 @@ fn a_declared_tile_reaches_the_block_and_the_spec() {
     assert_eq!(tile_of(310), [2, 8]);
     assert_eq!(tile_of(311), PlainCell::TILE);
     spec.validate().unwrap();
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
+}
+
+#[test]
+fn matrix_payload_and_aux_reads_fill_the_callers_buffer() -> varlit::Result<()> {
+    let path = temp_path("matrix_into");
+    cleanup(&path);
+    let spec = matrix_aux_spec();
+    let key = MatrixKey::new(1, 0);
+    let dims = MatrixDimensions::from_pairs([("scan", 2), ("ch", 2)]);
+    let mut writer = spec.create_writer_with_dims(&path, dims)?;
+    writer
+        .file_mut()
+        .write_matrix_cell_payload::<MatrixCell>(key, &[1, 2, 3, 4])?;
+    writer.commit_matrix_cell::<MatrixCell>(key)?;
+    writer.write_matrix_aux("thumbnail", 2, &[7, 8, 9])?;
+    writer.sync()?;
+
+    // A dirty buffer, longer than the result, ends exactly the result.
+    let mut out = vec![0xee; 64];
+    writer.matrix_cell_payload_into::<MatrixCell>(key, &mut out)?;
+    assert_eq!(out, [1, 2, 3, 4]);
+    out.resize(64, 0xee);
+    writer.read_matrix_aux_into("thumbnail", 1, 5, &mut out)?;
+    assert_eq!(out, [0, 7, 8, 9, 0]);
+    out.resize(64, 0xee);
+    writer
+        .file()
+        .matrix_cell_payload_into::<MatrixCell>(key, &mut out)?;
+    assert_eq!(out, [1, 2, 3, 4]);
+    out.resize(64, 0xee);
+    writer
+        .file()
+        .read_matrix_aux_into("thumbnail", 1, 5, &mut out)?;
+    assert_eq!(out, [0, 7, 8, 9, 0]);
+    drop(writer);
+
+    let reader = spec.open_reader(&path)?;
+    out.resize(64, 0xee);
+    reader.matrix_cell_payload_into::<MatrixCell>(key, &mut out)?;
+    assert_eq!(out, [1, 2, 3, 4]);
+    // The same bytes the typed read decodes.
+    let mut cell = MatrixCell { value: 0 };
+    reader.read_matrix_cell::<MatrixCell>(key, &mut cell)?;
+    assert_eq!(cell.value, u32::from_le_bytes([1, 2, 3, 4]));
+    out.resize(64, 0xee);
+    reader.read_matrix_aux_into("thumbnail", 1, 5, &mut out)?;
+    assert_eq!(out, [0, 7, 8, 9, 0]);
+    assert!(matches!(
+        reader.matrix_cell_payload_into::<MatrixCell>(MatrixKey::new(0, 1), &mut out),
+        Err(Error::MatrixNotCommitted)
+    ));
+    assert!(matches!(
+        reader.read_matrix_aux_into("thumbnail", 12, 8, &mut out),
+        Err(Error::MatrixAuxOutOfBounds { .. })
+    ));
+    drop(reader);
+
+    // The materialized-bytes limit applies as it did to the owned reads.
+    let limited = spec.with_read_limits(ReadLimits::STANDARD.with_max_materialized_bytes(3));
+    let reader = limited.open_reader(&path)?;
+    assert!(matches!(
+        reader.matrix_cell_payload_into::<MatrixCell>(key, &mut out),
+        Err(Error::LimitExceeded { .. })
+    ));
+    assert!(matches!(
+        reader.read_matrix_aux_into("thumbnail", 0, 4, &mut out),
+        Err(Error::LimitExceeded { .. })
+    ));
+    reader.read_matrix_aux_into("thumbnail", 2, 3, &mut out)?;
+    assert_eq!(out, [7, 8, 9]);
+    drop(reader);
+    cleanup(&path);
+    Ok(())
 }

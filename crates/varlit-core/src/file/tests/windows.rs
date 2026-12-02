@@ -1,0 +1,197 @@
+// Windows replacement semantics: sharing violations, concurrent ReplaceFileW,
+// retained handles and external truncation.
+
+// Included by `tests.rs`, whose module it shares.
+
+#[cfg(windows)]
+#[test]
+fn windows_sharing_violation_preserves_generation_and_allows_retry() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("sharing.varlit");
+    let spec = replace_test_spec();
+    {
+        let mut initial = VarlitFile::create(spec, &path)?;
+        initial.push(&ReplaceTestBlock { value: 1 })?;
+        initial.flush()?;
+    }
+
+    let old_reader = VarlitFile::open_readonly(spec, &path)?;
+    let old_blocks = all_blocks!(old_reader, ReplaceTestBlock)?;
+    let mut writer = VarlitFile::open(spec, &path)?;
+    let blocker = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&path)?;
+
+    assert!(matches!(
+        writer.replace_fixed(0, &ReplaceTestBlock { value: 2 }),
+        Err(Error::Io(_))
+    ));
+    assert_eq!(
+        all_blocks!(writer, ReplaceTestBlock)?.get_value(0)?,
+        Some(ReplaceTestBlock { value: 1 })
+    );
+    assert_eq!(
+        old_blocks.get_value(0)?,
+        Some(ReplaceTestBlock { value: 1 })
+    );
+    assert_no_rewrite_temps(directory.path())?;
+
+    drop(blocker);
+    writer.replace_fixed(0, &ReplaceTestBlock { value: 2 })?;
+    assert_eq!(
+        old_blocks.get_value(0)?,
+        Some(ReplaceTestBlock { value: 1 })
+    );
+    assert_eq!(
+        all_blocks!(VarlitFile::open_readonly(spec, &path)?, ReplaceTestBlock)?.get_value(0)?,
+        Some(ReplaceTestBlock { value: 2 })
+    );
+    assert_no_rewrite_temps(directory.path())?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_concurrent_replacefilew_keeps_whole_generations_and_old_handle() -> Result<()> {
+    use std::sync::{Arc, Barrier};
+
+    for round in 0..64u32 {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("target.bin");
+        let replacement_a = directory.path().join("a.bin");
+        let replacement_b = directory.path().join("b.bin");
+        let old = vec![0x11; 16 * 1024];
+        let a = vec![0xA5; 16 * 1024];
+        let b = vec![0x5A; 16 * 1024];
+        std::fs::write(&target, &old)?;
+        std::fs::write(&replacement_a, &a)?;
+        std::fs::write(&replacement_b, &b)?;
+        let mut old_handle = File::open(&target)?;
+
+        let barrier = Arc::new(Barrier::new(3));
+        let first_barrier = Arc::clone(&barrier);
+        let first_target = target.clone();
+        let first = std::thread::spawn(move || {
+            first_barrier.wait();
+            replace_path_atomically(&replacement_a, &first_target, crate::DeviceFlush::Full)
+        });
+        let second_barrier = Arc::clone(&barrier);
+        let second_target = target.clone();
+        let second = std::thread::spawn(move || {
+            second_barrier.wait();
+            replace_path_atomically(&replacement_b, &second_target, crate::DeviceFlush::Full)
+        });
+        barrier.wait();
+        let first = first.join().expect("first ReplaceFileW thread panicked");
+        let second = second.join().expect("second ReplaceFileW thread panicked");
+
+        assert!(
+            first.is_ok() || second.is_ok(),
+            "round {round}: both replacements failed"
+        );
+        let unreconciled_indeterminate_loser = [&first, &second]
+            .into_iter()
+            .any(|result| matches!(result, Err(Error::ReplacePublicationIndeterminate { .. })));
+        match std::fs::read(&target) {
+            Ok(published) => {
+                assert!(
+                    published == old || published == a || published == b,
+                    "round {round}: target was a partial or mixed generation (len={}, first={:?}, first_result={first:?}, second_result={second:?})",
+                    published.len(),
+                    published.first()
+                );
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && unreconciled_indeterminate_loser =>
+            {
+                // Documented ReplaceFileW outcome: on 1176 with no backup
+                // name, the losing replace can unlink the target name. The
+                // loser must have reported the unreconciled
+                // ReplacePublicationIndeterminate error  so its
+                // caller preserves the temp file and poisons the writer.
+            }
+            Err(error) => panic!(
+                "round {round}: reading target failed without an indeterminate loser \
+                 (error={error:?}, first_result={first:?}, second_result={second:?})"
+            ),
+        }
+        let mut retained = Vec::new();
+        old_handle.seek(SeekFrom::Start(0))?;
+        old_handle.read_to_end(&mut retained)?;
+        assert_eq!(retained, old, "round {round}: old handle was rebound");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_replacefilew_rejects_retained_replacement_handle() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let directory = tempfile::tempdir()?;
+    let target = directory.path().join("target.bin");
+    let replacement = directory.path().join("replacement.bin");
+    let old = vec![0x11; 4 * 1024];
+    let new = vec![0xA5; 4 * 1024];
+    std::fs::write(&target, &old)?;
+    std::fs::write(&replacement, &new)?;
+    let mut retained = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(&replacement)?;
+
+    assert!(matches!(
+        replace_path_atomically(&replacement, &target, crate::DeviceFlush::Full),
+        Err(Error::Io(_))
+    ));
+    assert_eq!(std::fs::read(&target)?, old);
+    retained.seek(SeekFrom::Start(0))?;
+    let mut retained_bytes = Vec::new();
+    retained.read_to_end(&mut retained_bytes)?;
+    assert_eq!(retained_bytes, new);
+    drop(retained);
+    replace_path_atomically(&replacement, &target, crate::DeviceFlush::Full)?;
+    assert_eq!(std::fs::read(&target)?, new);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_external_truncate_returns_error_without_rebinding_or_panicking() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("truncate.varlit");
+    let spec = replace_test_spec();
+    {
+        let mut writer = VarlitFile::create(spec, &path)?;
+        writer.push(&ReplaceTestBlock { value: 7 })?;
+        writer.flush()?;
+    }
+
+    let reader = VarlitFile::open_readonly(spec, &path)?;
+    assert_eq!(all_blocks!(reader, ReplaceTestBlock)?.len(), 1);
+    OpenOptions::new().write(true).open(&path)?.set_len(0)?;
+    // The reader's snapshot still names the record; reading it now fails
+    // instead of rebinding to the truncated file or panicking.
+    assert!(all_blocks!(reader, ReplaceTestBlock).is_err());
+    Ok(())
+}
+
+fn assert_no_rewrite_temps(directory: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let name = entry?.file_name();
+        assert!(
+            !name.to_string_lossy().contains(".rewrite."),
+            "rewrite temp leaked after failed publication"
+        );
+    }
+    Ok(())
+}

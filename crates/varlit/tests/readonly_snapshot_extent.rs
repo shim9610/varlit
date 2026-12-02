@@ -60,7 +60,6 @@ varlit_format! {
             matrix_crc: 16_000_000;
             matrix_metadata: 33_554_432;
             matrix_slot_region: 1_073_741_824;
-            sidecar: 33_554_432;
             mmap: 1_073_741_824;
         }
         endian: little;
@@ -71,10 +70,7 @@ varlit_format! {
     }
 }
 
-const LINES_NON_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor {
-    block_id: 70,
-    resident: false,
-}];
+const LINES_NON_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor::new(70, false)];
 
 /// The exact affected configuration: at least one block declared
 /// `resident: false`, and a commit policy that leaves no resident record after
@@ -114,7 +110,7 @@ fn a_markerless_read_only_handle_reaches_every_non_resident_record() -> varlit::
     let mut line = Line::empty();
     for step in file.block_chain(Line::ID)? {
         let entry = step?;
-        file.read_block_at::<Line>(entry.record_offset, &mut scratch, &mut line)?;
+        file.read_block_at::<Line>(entry.record_offset(), &mut scratch, &mut line)?;
         walked.push(line.clone());
     }
     walked.reverse();
@@ -206,7 +202,7 @@ fn a_torn_trailing_record_leaves_the_snapshot_at_the_last_complete_one() -> varl
         file.block_chain(Line::ID)?
             .next()
             .expect("at least one link")?
-            .record_offset
+            .record_offset()
     };
     let physical = std::fs::metadata(&*path)?.len();
     let torn = std::fs::OpenOptions::new().write(true).open(&*path)?;
@@ -220,7 +216,7 @@ fn a_torn_trailing_record_leaves_the_snapshot_at_the_last_complete_one() -> varl
     let mut line = Line::empty();
     for step in file.block_chain(Line::ID)? {
         let entry = step?;
-        file.read_block_at::<Line>(entry.record_offset, &mut scratch, &mut line)?;
+        file.read_block_at::<Line>(entry.record_offset(), &mut scratch, &mut line)?;
         walked += 1;
     }
     assert_eq!(
@@ -273,8 +269,8 @@ fn without_residency_the_snapshot_still_ends_at_the_last_index_entry() -> varlit
         let mut scratch = Vec::new();
         let mut line = Line::empty();
         for entry in entries {
-            if entry.block_id == Line::ID {
-                file.read_block_at::<Line>(entry.record_offset, &mut scratch, &mut line)?;
+            if entry.block_id() == Line::ID {
+                file.read_block_at::<Line>(entry.record_offset(), &mut scratch, &mut line)?;
             }
         }
         assert!(

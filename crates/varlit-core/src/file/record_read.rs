@@ -44,6 +44,7 @@ impl RecordCursor {
 
 /// One call's worth of a record read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RecordPage {
     /// Checked bytes written to the front of the caller's buffer.
     pub filled: usize,

@@ -14,7 +14,7 @@ fn any_ring() -> Ring {
     // is an offset in a file.
     kani::assume((MIN_RING..=MAX_RING_BYTES).contains(&len));
     kani::assume(base.checked_add(len).is_some());
-    Ring { base, len }
+    Ring::single(base, len)
 }
 
 /// A stored header is believed exactly when its generations are ordered as
@@ -161,6 +161,12 @@ fn a_placed_frame_never_overwrites_a_kept_frame() {
         }
         FramePlan::Checkpoint => {
             assert!(tail != cursor);
+            None
+        }
+        FramePlan::Grow => {
+            // Only from the last segment of a ring that does not wrap, with
+            // frames kept: a segment after it is free.
+            assert!(tail < cursor);
             None
         }
         FramePlan::TooLarge => {

@@ -83,7 +83,7 @@ and compile-time schema validation.
   `compression-zstd` and `integrity`, it stores zstd-compressed chunks with
   per-chunk CRC32 validation and can be used inside variable fields or aux
   payloads.
-- The generated `Format::read_payload(&entry, path)`, `scan()`, and mmap payload windows expose physical stored bytes. Typed reads, migrations, and merge/materialization use logical payloads and transparently decompress when needed.
+- `read_payload_into(&entry, &mut buf)` on an open handle, `scan()`, and mmap payload windows expose physical stored bytes. Typed reads, migrations, and merge/materialization use logical payloads and transparently decompress when needed.
 - Endian priority is block override, then format setting, then little-endian default in macros.
 
 ### File-header flags and anchors
@@ -214,7 +214,8 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   a record with `RECORD_FLAG_IN_PLACE` the record checksum leaves the payload
   out (it still covers what the integrity policy covers outside the payload);
   the payload carries its own CRC32s
-  (`checksum_record_fields` in `file.rs`). The record validator refuses
+  (`checksum_record_fields` in `file.rs`; for keyed blocks, a CRC32 per
+  page, see Keyed Storage Wire Contract). The record validator refuses
   `RECORD_FLAG_IN_PLACE` on any other block id, and `RECORD_FLAG_IN_PLACE`
   missing on `0xFFFF_FFF3`, with `InvalidCanonicalEncoding("in-place record
   flag disagrees with block id")`, and a block version outside `1..=7` with
@@ -276,7 +277,11 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
     commit category in declaration order, `ceil(channels / 8)` bytes rounded
     up to a multiple of 256; channel `c` is bit `c % 8` of byte `c / 8`;
   - then one region per declared aux, `byte_len` rounded up to a multiple of
-    256, in declaration order.
+    256, in declaration order;
+  - then, when the format also declares keyed storage, one 256-byte page
+    whose first 8 bytes are the payload offset of the keyed storage's
+    metadata record (see Keyed Storage With A Matrix), written once at
+    create.
 - Per-channel bitmaps and aux regions are staged in whole 256-byte pages
   counted from the start of the extra area. The extra area has no checksum of
   its own.
@@ -290,7 +295,7 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 ### Cells, Tiles And Slots
 
 - Each matrix block has a tile shape `[rows, cols]`: the declared `tile`, or,
-  when none is declared, `matrix_default_tile(slot_stride)` — the largest
+  when none is declared, the default for the slot stride — the largest
   power of two of cells whose `slot_stride + 4` bytes fit 64 KiB (at least
   one), split as `[cells / cols, cols]` with `cols = 2^ceil(log2(cells) / 2)`.
   Spec validation refuses an empty tile, one over `2^20` cells, or one whose
@@ -400,15 +405,33 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 ### Write-Ahead Ring
 
 The ring record's payload holds two 128-byte header slots at offsets 0 and
-128, and frames from offset 4096 to the end of the payload, written
-circularly.
+128, the segment table from offset 256, and frames from offset 4096 to the
+end of the payload. The ring grows by segments: internal records (kind 5,
+like the ring record) appended later, each holding as many frame bytes as
+the first record. Frames are written circularly through the segments.
+
+- Segment table: an entry of 16 bytes for each segment after the first, at
+  `256 + 16 * (index - 1)`: the file offset of the segment's frame area
+  `u64`, the CRC32 of the index `u64` and that offset `u64` `u32`, four zero
+  bytes. Just before each such frame area is the segment's 24-byte stamp:
+  `magic b"VRSG" | index u32 | ring record payload offset u64 | CRC32 of
+  those 16 bytes u32 | four zero bytes`. The segments are the first record
+  and then the longest run of entries that check out, whose frame area lies
+  after the first record and inside the file, and whose stamp is in place.
+  A writer appends a segment, writes its stamp and makes both durable before
+  it writes the entry; the entry becomes durable with the barrier before the
+  commit frame of the first publication that writes in the segment. An entry
+  is never changed.
+- Ring offsets run through the segments in table order: offset `x` is byte
+  `x mod S` of segment `x / S`, `S` being the frame bytes of one segment. A
+  frame never crosses from one segment to the next.
 
 - Ring header:
 
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VRNG"` |
-  | 4..6 | version `u16` = 1 |
+  | 4..6 | version `u16`: 2 (1, written before rings grew, reads the same) |
   | 8..16 | `seq` |
   | 16..24 | `checkpointed`: every generation up to it is in place and durable |
   | 24..32 | `mark`: the file may hold values of generations up to it |
@@ -419,7 +442,11 @@ circularly.
   | 64..72 | `published`: newest committed generation |
   | 72..76 | CRC32 of bytes 0..72 |
 
-  Ring offsets are relative to the start of the frame area. A header with
+  Ring offsets are relative to the start of the frame area. A header is
+  believed when its offsets lie anywhere the ring may grow to (32
+  segments); a writer or reader that has read the segment table refuses one
+  whose `tail` or `head` lies outside the segments the table names
+  (`InvalidMatrixLayout`). A header with
   sequence `seq` is written to slot `seq % 2`. A slot is valid when its magic,
   version and CRC32 match and `reclaimed <= checkpointed <= published`. The
   current header is the valid slot with the higher `seq`; when neither slot is
@@ -430,7 +457,7 @@ circularly.
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VWFR"` |
-  | 4..8 | flags `u32`: `1` commit, `2` wrap, `4` index |
+  | 4..8 | flags `u32`: `1` commit, `2` wrap, `4` index, `8` checks |
   | 8..16 | generation `u64` |
   | 16..20 | frame length `u32`, CRC32 included |
   | 20..24 | entry count `u32` |
@@ -441,9 +468,15 @@ circularly.
   entry count of 0 and holds, instead of entries, the root of the
   generation's on-disk index (see Publication Indexes): root page offset
   `u64`, height `u32` (at most 16), four zero bytes, range count `u64`, then
-  four zero bytes before the frame CRC32. A wrap marker is a 40-byte frame with the wrap
-  flag and no entries; it sends the scan to ring offset 0. With fewer than 40
-  bytes left before the end of the ring, the scan wraps without a marker.
+  four zero bytes before the frame CRC32. A checks frame (flag `8`, alone)
+  holds `count` 16-byte entries, `target u64 | len u32 | crc32 u32`, and no
+  bytes after them: bytes its generation wrote straight to the file, in space
+  the file held at the last publication, instead of through the ring. It
+  comes before the generation's commit frame, and a checkpoint copies nothing
+  from it. A wrap marker is a 40-byte frame with the wrap
+  flag and no entries; it sends the scan to the start of the next segment,
+  or to ring offset 0 after the last. With fewer than 40 bytes left before
+  the end of a segment, the scan goes on there without a marker.
 - A publication is one generation: one or more frames carrying the same
   generation number, the last with the commit flag. The writer keeps each frame
   at most a quarter of the ring. Once a publication's frames would take more
@@ -464,7 +497,12 @@ circularly.
   magic, unknown flags, a `requires` past the file's current length, a length
   under 36, not a multiple of 8 or past the end of the ring, a generation
   other than the expected next one, a CRC32 mismatch, entries that overrun the
-  frame, or an index frame whose length, count or descriptor is wrong.
+  frame, a check whose range lies past the file's length, or an index frame
+  whose length, count or descriptor is wrong. A writer's recovery then reads
+  back the checks of the newest generation the ring header does not name as
+  published: if any range no longer matches its CRC32, that generation never
+  completed (its barrier did not return) and the recovery shows the one
+  before it.
   Entries of a generation count only once its commit frame is read; frames of
   a generation that never committed are ignored
   (`unpublished_and_torn_publications_never_reach_a_reopen`). A scan streams
@@ -486,9 +524,14 @@ circularly.
   area. Every range staged at one place is the same range, so a read inside
   one is served by the newest copy covering it, in the ring or in an index,
   with one read.
-- Checkpoint: when a frame does not fit, the writer puts the oldest committed
-  generations in place until the frame fits and at least half the ring is
-  free. It first writes a header raising `mark` to the last generation being
+- Growth: when a frame fits nowhere, the cursor is in the last segment and
+  the kept frames do not wrap, a writer below its most segments (8 by
+  default) whose overlay is under three quarters full appends a segment
+  instead of checkpointing. A publication may likewise grow the ring before
+  its frames would take more than half of it.
+- Checkpoint: when a frame does not fit and the ring may not grow, the
+  writer puts the oldest committed generations in place until the frame
+  fits and at least half the ring is free. It first writes a header raising `mark` to the last generation being
   applied, then writes the ranges of those generations in place in ring
   order (each generation's ring entries, then its index in key order, so the
   newest bytes of each target land last), syncs, writes
@@ -498,9 +541,11 @@ circularly.
   frames again (the writer published or checked them), and skips a range
   whose target a later range of the same checkpoint rewrites whole. No publication is refused for its size: a range too large
   for a frame, like a publication too large for the ring, goes to an index.
-- Ring size: `FormatSpec::with_matrix_ring_bytes`, or by default twice the
+- Ring size: `FormatSpec::with_ring_bytes` (one setting for the matrix's
+  ring and the keyed storage that shares it), or by default twice the
   slot bytes of the create-time extents over all blocks, clamped to
-  `[256 KiB, 16 MiB]` and to the record payload limit. A declared size over
+  `[256 KiB, 16 MiB]` and to the record payload limit, and at least 2 MiB
+  when the format also declares keyed storage. A declared size over
   `MAX_RING_BYTES` (64 MiB) is `LimitExceeded`. The writer raises a size below
   `MIN_RING` to `MIN_RING` and rounds it up to a multiple of 8.
 
@@ -608,8 +653,33 @@ Regions, Publication Indexes and Snapshots And Overlay applies unchanged. All
 integers are little-endian. Its records have block id `0xFFFF_FFF3` and block
 versions 6 and 7 (see the table under Records): the metadata and blocks of
 pages. The schema hash folds `keyed-storage-v1` and the free-space ratio. A
-format cannot declare both keyed storage and matrix blocks, nor keyed storage
-and `keyed_offset_chain`.
+format cannot declare both keyed storage and `keyed_offset_chain`; with
+matrix blocks, see Keyed Storage With A Matrix.
+
+### Keyed Storage With A Matrix
+
+A format that declares keyed storage and matrix blocks has one write-ahead
+ring, the matrix's, and both engines publish through it as one generation.
+
+- The matrix's metadata record is the first record of the log, as for any
+  matrix. Keyed storage's metadata record is appended after the matrix's
+  regions at create; its offset is in the matrix metadata's extra area (see
+  Metadata Record (`VMTA`)), and its ring field names the matrix's ring. An
+  open that finds the two rings different is refused. The overflow region
+  list is the matrix metadata's; keyed storage's overflow head stays `0`.
+- The ring is the matrix's ring size or keyed storage's (its declared size,
+  else 2 MiB), whichever is larger.
+- Only `sync` publishes: a put or remove never ends a round, because a round's
+  publication would publish the matrix's staged changes with it. A `sync`
+  that stages more than the ring holds streams past it into a publication
+  index, as a large matrix publication does. Pages freed during the changes
+  of one `sync` are reused only after it.
+- A reader reads both engines through one ring reader, so a matrix cell and a
+  keyed record always come from the same generation. The checkpoints keyed
+  storage runs after a publication that fills half the ring apply to the
+  matrix's ranges too; a reader they move past gets `SnapshotExpired` and
+  follows.
+- A file whose format declares only one of them is laid out as before.
 
 ### Metadata Record (`VKMT`)
 
@@ -650,17 +720,34 @@ and `keyed_offset_chain`.
   accepts blocks of up to 4096 pages (16 MiB). Pages are
   carved from the last block in order; a new block is appended when it is
   used up and the free list has none to give.
+- Every page starts on a 4096-byte boundary of the file, so writing a page
+  dirties one page of the host's cache, not two. A new block's payload is
+  4095 bytes longer than its pages: they start at the first boundary in it,
+  and the zero bytes before and after them are never read. Pages placed in a
+  reclaimed overflow region end at the last boundary at or below the end of
+  its free space; the bytes between are counted as carved and left unused.
+  Tree pointers and free-list links are absolute file offsets, so a reader
+  never computes a page's place from its record.
 - A page's first 16 bytes are its link while it is free (`next free page
   u64 | the generation that freed it u64`); the tree and overflow pages
   leave them zero.
-- A free page is taken again once the ring's `mark` reaches the generation
-  that freed it. The writer raises `mark` to its last publication without
-  putting anything in place when freed pages have waited past the
-  free-space ratio of the record bytes (at least 1 MiB, at most half the
-  change budget), and at the end of every round; readers older than it
-  expire.
+- A free page may be taken again at once. Until a checkpoint passes the
+  generation that freed it, its new bytes go through the ring; a
+  checkpoint raises `mark` before it writes anything in place, so no
+  reader older than that sees them. Once the checkpoint has passed it, the
+  bytes past its link may be written straight to the file. The writer also
+  raises `mark` to its last publication at the end of every round; readers
+  older than it expire.
 - An overflow page: link (16) | `magic b"VKOV"` | bytes used `u16` | zero
-  `u16` | next overflow page `u64` | up to 4064 bytes.
+  `u16` | next overflow page `u64` | checksum `u32` | up to 4060 bytes.
+- Every tree and overflow page carries the CRC32 of its bytes past the link
+  (bytes 16 to 4096) computed with its checksum field zero: at byte 28 of a
+  tree page, byte 32 of an overflow page. The writer stores it whenever it
+  writes the page. A page read whole from the file (not one the ring or a
+  cache supplies) is checked when the format's read validation checks data
+  (`ReadValidation::data_crc`); a mismatch, or a magic that names no page,
+  is `InvalidCanonicalEncoding`. A trusted file (`data_crc` off) reads the
+  page as it is. The link is left out because freeing a page rewrites it.
 
 ### The Tree (`VKLF`, `VKIN`)
 
@@ -674,14 +761,14 @@ and `keyed_offset_chain`.
   with their headers). A read takes the key fields from the key it looked
   up.
 - A tree page: link (16) | header (`magic b"VKLF"` for a leaf or `b"VKIN"`
-  for an interior page `| count u16 | high u16 | garbage u16 | six zero
-  bytes`) | `count` entries (`offset u16 | length u16`, sorted by key) from
+  for an interior page `| count u16 | high u16 | garbage u16 | two zero
+  bytes | checksum u32`) | `count` entries (`offset u16 | length u16`, sorted by key) from
   byte 32 up | cells from the end of the page down to `high` (0 stands for
   4096). `garbage` counts the bytes of removed cells not yet reclaimed.
 - A leaf cell: `flags u8 | key length (LEB128) | value length (LEB128) |
   the record's first bytes | overflow page u64` (the page only when `flags`
   is 1). The record is the key then the value. A record of up to 1024 bytes
-  is held whole; past that the cell holds `256 + (total - 256) mod 4064`
+  is held whole; past that the cell holds `256 + (total - 256) mod 4060`
   bytes, or 256 when that would pass 1024, so its overflow pages are full
   but for the last.
 - An interior cell: `child page u64 | flags u8 | separator length (LEB128)
@@ -711,16 +798,17 @@ and `keyed_offset_chain`.
   page buffers: past either, the writer publishes the round and raises the
   mark to it, so a `sync` that changes more is several publications, each
   atomic. The ring is 2 MiB unless the format declares another size.
-- After a publication that leaves half the ring or more taken by
-  publications, the writer puts all of them in place (raising `mark` to the
+- After a publication that leaves publications taking half of what the
+  ring may grow to or more, the writer puts all of them in place (raising `mark` to the
   last), so a frame rarely finds no room and checkpoints only some.
 - A reader keeps up to 512 tree pages (2 MiB, allocated when it opens) of
   its generation in memory and empties them when it follows. A lookup whose
   pages all come from there does not read the ring header: its answer is
   its generation's.
 - `sync` publishes the changes staged since the last publication as one
-  generation. A writer that stops without one publishes nothing past the last
-  round it ended: a put or remove that ends a round publishes everything
+  generation (with a matrix in the format, rounds do not end: see Keyed
+  Storage With A Matrix). A writer that stops without one publishes nothing
+  past the last round it ended: a put or remove that ends a round publishes everything
   staged up to and including it, so changes larger than a round reach readers
   (and survive a reopen) in round-sized atomic steps before the `sync`.
 - Pages freed by deleting most keys stay in the file for new keys to take;
@@ -830,10 +918,11 @@ and `keyed_offset_chain`.
   codecs, compression policy, adapter, or caller validation.
 - `ChunkedBytes::decode_to_vec_limited(limit)` is provided for callers that
   need an explicit decompressed-size ceiling.
-- `RecordIndexEntry::read_payload_limited(path, limit)` validates the stored
-  extent and caller byte ceiling before allocation.
-- `RecordIndexEntry::read_logical_payload_limited(spec, path, physical_limit,
-  logical_limit)` applies both caller ceilings before allocating the complete
+- `read_payload_into(&entry, &mut buf)` on an open handle validates the stored
+  extent against the handle's snapshot and its `record_payload` limit before
+  allocation.
+- `read_logical_payload_into(&entry, &mut buf)` applies the handle's
+  `record_payload` and `logical_payload` limits before allocating the complete
   stored payload or decompressed logical payload.
 - Boolean decoders accept only canonical bytes `0` and `1`. Map decoders reject
   duplicate destination keys before decoding a duplicate value.
@@ -851,7 +940,7 @@ and `keyed_offset_chain`.
 - Duplicate key fields, missing key fields, duplicate block ids, and reserved block ids fail at compile time where macro input makes that possible.
 - `varlit_format!` supports the legacy registry form `pub struct Format { blocks: [A, B]; }` and the format-first form `pub format Format { blocks { fixed A(...) { ... } } }`.
 - In format-first form, block structs, `VarlitBlock` implementations, typed reader/writer wrappers, and typed read/write traits are generated from the format declaration.
-- `varlit_format!` supports `magic`, `version`, optional `limits`, `endian`, optional `schema_hash`, optional `commit`, optional `integrity`, optional `index`, optional `recovery`, optional `manifest`, optional `liveness` (`none` or `footer_flags`), optional `keyed_storage` (`in_place` or `in_place(free_space = N%)`, N from 1 to 5), optional `header_slots { .. }`, optional `extension`, optional `compression`, optional `preset` / `layout`, optional `dims` / `aux` for matrices, and `blocks`.
+- `varlit_format!` supports `magic`, `version`, optional `limits`, `endian`, optional `schema_hash`, optional `commit`, optional `integrity`, optional `index`, optional `recovery`, optional `manifest`, optional `liveness` (`none` or `footer_flags`), optional `keyed_storage` (`in_place` or `in_place(free_space = N%, change_budget = B)`, each option optional and at most once, N from 1 to 5, B from 1 MiB to 1 TiB; `change_budget` is not part of the schema hash), optional `ring_bytes` (the one write-ahead ring of new files, `FormatSpec::with_ring_bytes`: keyed storage's alone, a matrix's, or the ring they share, from `FormatSpec::MIN_RING_BYTES` to `FormatSpec::MAX_RING_BYTES`, checked at compile time; not part of the schema hash), optional `ring_growth` (`FormatSpec::with_ring_growth_percent`, 0 to 100, checked at compile time; not part of the schema hash; `ring_bytes` and `ring_growth` are refused in a format with neither matrix blocks nor keyed storage), optional `header_slots { .. }`, optional `extension`, optional `compression`, optional `preset` / `layout`, optional `dims` / `aux` for matrices, and `blocks`.
 - `limits { ... }` is an optional, partial set of operational defaults. Unknown
   and duplicate keys are compile errors. Limits do not affect wire bytes,
   schema hashes, or manifests. Ordinary handles fill missing fields from
@@ -1024,7 +1113,7 @@ This section pins the P0-P2 implementation contracts so worker agents can implem
 
 - Compression is opt-in and disabled by default.
 - Runtime policy enum: `CompressionPolicy::{None, VariableBlocks(VariableCompression)}`.
-- Runtime block override descriptor: `BlockCompressionDescriptor { block_id, compression }`.
+- Runtime block override descriptor: `BlockCompressionDescriptor::new(block_id, compression)`.
 - `VariableCompression` includes `algorithm`, `level`, `header_mode`, `min_uncompressed_len`, `only_if_smaller`, and `max_uncompressed_len`.
 - The first algorithm is `CompressionAlgorithm::Zstd`, behind the `compression-zstd` feature.
 - Block-specific compression applies only to registered `variable` block ids, rejects duplicates, and is limited to `CompressionHeaderMode::RecordExplicit` so each compressed record remains self-describing without changing file-header semantics.

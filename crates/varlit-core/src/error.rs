@@ -322,6 +322,12 @@ pub enum Error {
     KeyedChainRequiresKeyedApi { block_id: u32 },
 
     #[error(
+        "block {block_id}: a previous same-key offset was given, but this format does not chain \
+         keyed offsets (index policy without keyed_offset_chain), so it would not be stored"
+    )]
+    KeyedChainNotDeclared { block_id: u32 },
+
+    #[error(
         "block {block_id} is keyed and this format stores keyed blocks in place: write it with \
          put_keyed and remove it with remove_keyed, not by appending to the log"
     )]
@@ -606,15 +612,6 @@ pub enum Error {
     )]
     LazyWriterIndexPolicy { policy: &'static str },
 
-    #[error("invalid matrix sidecar envelope")]
-    InvalidMatrixSidecar,
-
-    #[error("matrix sidecar does not match parent: {0}")]
-    MatrixSidecarMismatch(&'static str),
-
-    #[error("matrix sidecar checksum mismatch: expected {expected:#010x}, got {actual:#010x}")]
-    MatrixSidecarChecksumMismatch { expected: u32, actual: u32 },
-
     #[error(
         "matrix checksum mismatch at offset {offset}: expected {expected:#010x}, got {actual:#010x}"
     )]
@@ -753,8 +750,6 @@ impl Error {
 pub enum AllocationFailureContext {
     /// The append happened; its requested Immediate boundary failed.
     Appended { sequence: u64 },
-    /// The record was published; the derived index needs repair.
-    PublishedIndex { sequence: u64 },
     /// The replacement was published; this handle could not rebind to it.
     PublishedRebind {
         sequence: u64,

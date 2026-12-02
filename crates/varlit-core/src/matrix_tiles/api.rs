@@ -12,6 +12,7 @@
 //!   writes of overlapping ranges never leave overlapping units in the ring.
 
 use super::reader_lock::ReaderLock;
+use super::ring_store::RingStore;
 
 use super::geometry::{BlockGeom, Geometry, TileCoord, after_pages, checked_bitmap, seal_bitmap};
 use super::store::{TileSource, TileStore};
@@ -47,6 +48,10 @@ pub(crate) struct Names {
     per_channel: Vec<(&'static str, u64, u64)>,
     /// `(name, offset, byte_len)`.
     aux: Vec<(&'static str, u64, u64)>,
+    /// Where in the metadata record the keyed storage's metadata offset is,
+    /// for a format that also declares keyed storage (which then shares the
+    /// matrix's ring).
+    pub(crate) keyed: Option<u64>,
 }
 
 /// The two ways a handle holds the engine.
@@ -64,8 +69,6 @@ pub(crate) struct TiledMatrix {
     names: Names,
     pub(crate) engine: Engine,
     pub(crate) meta: u64,
-    /// Distinguishes this matrix from any earlier one at the same path.
-    pub(crate) creation_id: [u8; 16],
     /// Whether reads check each cell's checksum: the read-validation
     /// policy's `data_crc`. A commit bitmap's checksum is always checked
     /// before its bits are trusted; tile headers are checked only by
@@ -213,6 +216,7 @@ pub(crate) fn plan(
         singles: Vec::new(),
         per_channel: Vec::new(),
         aux: Vec::new(),
+        keyed: None,
     };
     // A block's extents are its own two dimensions; an open reads the
     // stored ones from the block's region entry.
@@ -281,6 +285,10 @@ pub(crate) fn plan(
     for aux in spec.matrix_aux {
         push_fallible(&mut names.aux, (aux.name, at, aux.byte_len), "matrix plan")?;
         at = after_pages(at, aux.byte_len, EXTRA_PAGE).ok_or(Error::InvalidMatrixLayout)?;
+    }
+    if spec.keyed_storage.is_some() {
+        names.keyed = Some(at);
+        at = after_pages(at, 8, EXTRA_PAGE).ok_or(Error::InvalidMatrixLayout)?;
     }
     geom.extra_len = at - geom.extra_at();
     Ok((geom, names))
@@ -363,12 +371,22 @@ impl TiledMatrix {
                     .saturating_mul(block.slot_len()),
             )
         });
-        let ring = match spec.matrix_ring_bytes() {
+        // A declared ring is the ring, shared with keyed storage when the
+        // format declares both. The default: the matrix default, and when
+        // keyed storage publishes through this ring too, at least the ring
+        // keyed storage alone would have had.
+        let ring = match spec.ring_bytes() {
             Some(declared) => declared,
-            None => cell_bytes
-                .saturating_mul(2)
-                .clamp(MIN_DEFAULT_RING_BYTES, DEFAULT_RING_BYTES)
-                .min(payload_limit),
+            None => {
+                let matrix = cell_bytes
+                    .saturating_mul(2)
+                    .clamp(MIN_DEFAULT_RING_BYTES, DEFAULT_RING_BYTES)
+                    .min(payload_limit);
+                match spec.keyed_storage {
+                    Some(_) => matrix.max(crate::keyed_heap::DEFAULT_RING_BYTES),
+                    None => matrix,
+                }
+            }
         };
         if ring > super::wal::MAX_RING_BYTES {
             return Err(Error::LimitExceeded {
@@ -392,7 +410,8 @@ impl TiledMatrix {
             check_declared(spec, ReadLimitKey::MatrixCrcBytes, block.cells() * 4)?;
         }
         check_declared(spec, ReadLimitKey::MatrixMetadataBytes, geom.meta_len())?;
-        let writer = TileWriter::create(store, geom.try_clone()?, ring, creation_id)?;
+        let mut writer = TileWriter::create(store, geom.try_clone()?, ring, creation_id)?;
+        writer.engine.set_growth_percent(spec.ring_growth_percent());
         // The block pair's extents are in the metadata record, so an open
         // needs no dims.
         let meta = writer.meta;
@@ -403,7 +422,6 @@ impl TiledMatrix {
             names,
             engine: Engine::Writer(Box::new(writer)),
             meta,
-            creation_id,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),
@@ -415,7 +433,7 @@ impl TiledMatrix {
         spec: FormatSpec,
         source: &dyn TileSource,
         meta: u64,
-    ) -> Result<(Geometry, Names, [u8; 16])> {
+    ) -> Result<(Geometry, Names)> {
         let mut fixed = [0u8; crate::width::small(super::geometry::META_FIXED_LEN)];
         source.read_at(meta, &mut fixed)?;
         let pair = Geometry::decode_dims(&fixed);
@@ -441,7 +459,7 @@ impl TiledMatrix {
         geom.decode_meta(&fixed)?;
         // Each block's extents and region, written once at create.
         super::view::read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
-        Ok((geom, names, Geometry::decode_creation_id(&fixed)))
+        Ok((geom, names))
     }
 
     pub(crate) fn open_writer(
@@ -449,8 +467,9 @@ impl TiledMatrix {
         store: &mut dyn TileStore,
         meta: u64,
     ) -> Result<Self> {
-        let (geom, names, creation_id) = Self::opened_shape(spec, store, meta)?;
-        let writer = TileWriter::open(store, geom.try_clone()?, meta)?;
+        let (geom, names) = Self::opened_shape(spec, store, meta)?;
+        let mut writer = TileWriter::open(store, geom.try_clone()?, meta)?;
+        writer.engine.set_growth_percent(spec.ring_growth_percent());
         let scratch = MatrixScratch::for_geometry(&geom)?;
         let payloads = MatrixScratch::payload_batch(&geom)?;
         Ok(Self {
@@ -458,7 +477,6 @@ impl TiledMatrix {
             names,
             engine: Engine::Writer(Box::new(writer)),
             meta,
-            creation_id,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),
@@ -470,7 +488,7 @@ impl TiledMatrix {
         source: &dyn TileSource,
         meta: u64,
     ) -> Result<Self> {
-        let (geom, names, creation_id) = Self::opened_shape(spec, source, meta)?;
+        let (geom, names) = Self::opened_shape(spec, source, meta)?;
         let reader = TileReader::open(source, geom.try_clone()?, meta)?;
         let scratch = MatrixScratch::for_geometry(&geom)?;
         let payloads = MatrixScratch::payload_batch(&geom)?;
@@ -479,7 +497,6 @@ impl TiledMatrix {
             names,
             engine: Engine::Reader(ReaderLock::new(reader)),
             meta,
-            creation_id,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),
@@ -541,6 +558,37 @@ impl TiledMatrix {
         matches!(&self.engine, Engine::Writer(writer) if writer.engine.is_dirty())
     }
 
+    /// The writer's ring, for keyed storage that shares it.
+    pub(crate) fn ring(&self) -> Result<&RingStore> {
+        Ok(&self.writer_ref()?.engine)
+    }
+
+    /// The writer's ring, for keyed storage that shares it.
+    pub(crate) fn ring_mut(&mut self) -> Result<&mut RingStore> {
+        Ok(&mut self.writer()?.engine)
+    }
+
+    /// Runs `op` with the reader's ring reader, for keyed storage that
+    /// shares the ring: both then read one generation.
+    pub(crate) fn with_ring_reader<R>(
+        &self,
+        op: impl FnOnce(&mut super::view::RingReader) -> Result<R>,
+    ) -> Result<R> {
+        match &self.engine {
+            Engine::Reader(reader) => op(&mut reader
+                .lock()
+                .map_err(|_| Error::InvalidMatrixLayout)?
+                .reader),
+            Engine::Writer(_) => Err(Error::InvalidMatrixLayout),
+        }
+    }
+
+    /// Where the keyed storage's metadata offset is kept in the metadata
+    /// record, when the format declares keyed storage.
+    pub(crate) const fn keyed_meta_field(&self) -> Option<u64> {
+        self.names.keyed
+    }
+
     // ---- publication ----
 
     pub(crate) fn publish(&mut self, store: &mut dyn TileStore) -> Result<u64> {
@@ -577,6 +625,8 @@ trait RegionAccess {
     fn read(&mut self, at: u64, buf: &mut [u8]) -> Result<()>;
     /// Whether this view shows the tile whose header is `header`.
     fn visible(&self, header: &[u8]) -> bool;
+    /// [`TileSource::will_need`] for bytes this pass reads next.
+    fn will_need(&self, at: u64, len: u64);
 
     /// Reads `tile`'s header and commit bitmap unit into `buf` with one
     /// read and leaves the checked unit at its front: all zero when this
@@ -611,6 +661,9 @@ impl RegionAccess for WriterAccess<'_> {
     fn visible(&self, header: &[u8]) -> bool {
         self.writer.state(header) != TileState::New
     }
+    fn will_need(&self, at: u64, len: u64) {
+        self.source.will_need(at, len);
+    }
 }
 
 struct ReaderAccess<'a> {
@@ -634,6 +687,9 @@ impl RegionAccess for ReaderAccess<'_> {
     }
     fn visible(&self, header: &[u8]) -> bool {
         self.reader.visible(header)
+    }
+    fn will_need(&self, at: u64, len: u64) {
+        self.source.will_need(at, len);
     }
 }
 

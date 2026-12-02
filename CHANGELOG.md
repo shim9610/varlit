@@ -4,16 +4,41 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
-## 0.13.0-alpha.2 - unreleased
-
-Not yet published. `0.13.0-alpha.2` is the version on the main branch while
-the tiled matrix storage is still being tested: the API and the file layouts
-introduced here may change before 0.13.0, and a file written by a
-pre-release is not guaranteed to open with the release.
+## 0.13.0 - 2026-12-01
 
 This release has breaking API and format changes; see the
 [upgrade notes](docs/api-changes.md#0130). Update the Cargo dependency
-requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
+requirement from `0.12.1` to `0.13.0`. Files written by the 0.13.0-alpha
+pre-releases are not guaranteed to open with 0.13.0: rewrite them from their
+source with this release. Schema fingerprints are unchanged.
+
+- Fixed: a cold matrix cell read waited for two random pages one after the
+  other, the tile header that holds the commit bitmap and then the cell's
+  slot, because the computed tile layout keeps the bitmap in the tile header
+  instead of a separate bitmap area. The slot is now hinted to the kernel
+  before the header is read (`posix_fadvise(WILLNEED)` on Linux and FreeBSD,
+  `F_RDADVISE` on macOS), so both pages are fetched together. In the dense
+  `oltp` benchmark on Linux, 20,000 cold point reads took 35 % less time at
+  1 GB (1.42 to 0.92 s, 3 runs per side) and 1.29 s instead of 2.00 s at
+  10 GB. The hint is a system call per cell read, so reads from the page
+  cache take a little longer: 20,000 warm point reads took 0.069 s instead
+  of 0.064 s. On macOS (Apple M4, 1 GB) cold point reads took 2.90 s instead
+  of 3.56 s by median, with overlapping ranges, and warm point reads 0.044 s
+  instead of 0.034 s (see [known limitations](docs/known-limitations.md)).
+- Changed: a reader caches the published chunk offsets of a growing matrix
+  block (64 per block, allocated when the handle opens) instead of reading
+  the offset again for every cell. An offset is written once and never
+  changes; one read without validation is cached only after its pass
+  settles.
+- Dependencies: `crc32fast` 1.5.6, `zerocopy` 0.8.66 and `zstd` 0.14.5,
+  whose bundled C library moves from zstd 1.5.7 to 1.6.0. Files and data
+  checksums are unchanged: the compression, codec and core tests, and the
+  0.13 pre-release fixture, pass on the new versions.
+- Documented: the segments a write-ahead ring grows by stay in the file. A
+  format that updates in place grows by up to its `ring_growth` share of the
+  file (default 12 %) in exchange for fewer checkpoints; in the `cells`
+  benchmark (1 GB) the default grew the file by 35 MB and made 42 % more
+  updates per second than `ring_growth: 0`, which keeps one segment.
 
 - Breaking: the public API is narrowed for stability: `#[non_exhaustive]` on
   policy, status, output, option and descriptor types; descriptors are built
@@ -25,6 +50,126 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   renamed `__test-fault-injection`; `varlit` pins `varlit-core` and
   `varlit-macros` with `=`. See the
   [upgrade notes](docs/api-changes.md#api-stability).
+- Breaking: dead and legacy public API is removed. The matrix sidecar API
+  (`write_matrix_sidecar`, `read_matrix_sidecar`,
+  `read_matrix_sidecar_with_generation`, `matrix_sidecar_resume_signal`,
+  `matrix_verified_sidecar_resume_signal`,
+  `matrix_verified_sidecar_resume_signal_with_generation` on `VarlitFile`,
+  `VarlitReader` and `VarlitWriter`, and `MatrixSidecarManifest`) with the
+  errors `InvalidMatrixSidecar`, `MatrixSidecarMismatch` and
+  `MatrixSidecarChecksumMismatch`, the `MatrixResumeSignal` variants
+  `ResumeAvailable`, `RestartRecommended` and `DiscardRecommended`,
+  `MatrixRecoveryAction::DiscardSidecar` and `MatrixCorruptionKind::Sidecar`:
+  use `matrix_resume_signal(category)` and keep resume state in your own
+  records or matrix aux. `matrix_generation_path()` on the file, reader,
+  writer and generated handles: use `path()`, the matrix lives in the
+  primary file. The generated path-taking `read_payload`,
+  `read_payload_limited`, `read_logical_payload`,
+  `read_logical_payload_limited` and
+  `read_logical_payload_with_resource_limits`, and the hidden
+  `RecordIndexEntry::__read_payload*` helpers: read through an open handle's
+  `read_payload_into` / `read_logical_payload_into`, opened with
+  `open_readonly_with_limits` for stricter ceilings.
+  `AllocationFailureContext::PublishedIndex`, which nothing produced.
+  `ReadLimits::max_sidecar_len`, `with_max_sidecar_len` and the DSL key
+  `limits { sidecar: .. }` are removed: nothing read a sidecar any more.
+  `VarlitFile::prime_keyed_tails` is now `#[doc(hidden)]` like the writer's:
+  only generated writers call it. See the
+  [upgrade notes](docs/api-changes.md#removed-and-changed-during-the-013-pre-releases).
+- Breaking: the public fields of `FormatSpec`, `IndexPolicy`, `KeyedStorage`,
+  `RecordIndexEntry` and `MatrixKey` are private, so their layout can change
+  without a breaking change. Read through getters named after the field
+  (`spec.read_limits()`, `policy.header_tails()`, `entry.record_offset()`,
+  `key.row()`/`key.col()`, ...) and set through the `with_*` methods;
+  `FormatSpec::with_version` and `with_endian` are new. `IndexPolicy`,
+  `KeyedStorage` and `RecordIndexEntry` are `#[non_exhaustive]`.
+  `KeyedStorage::budget()` is renamed `change_budget()`, and the stored
+  permille reads as `free_space_percent()`. `RecordIndexEntry` loses
+  `Default`: fill page buffers with `RecordIndexEntry::EMPTY`; its framing
+  words (`flags`, `checksum`, `mutable_flags`, `uncompressed_len_hint`) have no
+  getter. Schema hashes and the file format are unchanged. See the
+  [upgrade notes](docs/api-changes.md#removed-and-changed-during-the-013-pre-releases).
+- Breaking: missing pieces of the public API are filled in, and reads that
+  returned a fresh `Vec` per call fill the caller's buffer instead.
+  `matrix_cell_payload` and `read_matrix_aux` on `VarlitFile`, `VarlitReader`
+  and `VarlitWriter` become `matrix_cell_payload_into(key, &mut out)` and
+  `read_matrix_aux_into(name, offset, len, &mut out)`; generated
+  `read_<aux>_aux(offset, len)` becomes `read_<aux>_aux_into(offset, len,
+  &mut out)`; `LayoutReader::read_metadata`, `read_metadata_range`,
+  `read_raw`, `read_raw_range` and their generated per-segment forms
+  (`read_<segment>_metadata`, ...) become `*_into` taking `&mut Vec<u8>`.
+  The buffer is cleared and ends exactly the bytes read; the same read limits
+  apply, and growth fails with `AllocationFailed` rather than aborting.
+  `VarlitFile::metadata_into`, `VarlitReader::metadata_into` and
+  `with_directory(&dir)?.metadata_into` are new
+  (`metadata` stays). Generated readers', layout handles' and stream
+  handles' `from_inner` now return `Result`, and every generated reader's and
+  writer's `from_inner` (file, layout and stream) refuses a handle whose spec
+  has another magic (`InvalidMagic`) or another computed schema hash
+  (`SchemaHashMismatch`). New: `VarlitStreamReader::spec` and
+  `VarlitStreamWriter::spec`; `FormatSpecBuilder::keyed_storage`,
+  `ring_bytes`, `ring_growth_percent`, `anchors` and `device_flush`;
+  `keyed_storage_stats()` on `VarlitReader`, `VarlitWriter` and the
+  generated reader and writer of a keyed-storage format; `inner()` on the
+  generated reader. See the
+  [upgrade notes](docs/api-changes.md#removed-and-changed-during-the-013-pre-releases).
+- Breaking: the block identity tuple `(u32, Option<Endian>, bool, u64)` is
+  replaced by `BlockIdentity` (`BlockIdentity::new(id, endian, keyed,
+  fingerprint)`, read with `id()`, `endian()`, `is_keyed()` and
+  `fingerprint()`), in `VarlitBlock::IDENTITY`,
+  `FormatSpec::block_identities`, `with_block_identities`,
+  `block_identity()` and `FormatSpecBuilder::block_identities`. The computed
+  schema hash is unchanged (`block_identity_type_keeps_the_computed_schema_hash`
+  pins it).
+- Breaking: more public types are `#[non_exhaustive]`: the enums `Endian`,
+  `LayoutPreset`, `SegmentRepeat`, `LayoutPartKind`, `LayoutBytesSource`,
+  `LayoutFieldType`, `LayoutFieldSource`, `LayoutAnchor`, `LayoutValue`,
+  `TaggedValue` and `ChunkLayout` (a `match` needs a `_` arm), and the structs
+  `BlockEvent`, `ImmediateEvent`, `MatrixCommitEvent`, `Anchor`,
+  `LayoutSegmentInfo`, `LayoutTailInfo`, `AdapterTailStatus`, `Diagnostic`,
+  `FormatDiagnostics`, `SchemaBlockDescriptor`, `SchemaFieldDescriptor`,
+  `BatchAppendError`, `Page`, `MatrixPage`, `RecordPage`, `ReadValidation`,
+  `HeaderSlots`, `BlockCompressionDescriptor`, `BlockResidencyDescriptor`,
+  `GrowingMatrixDimension` and `MatrixRegion` (fields stay readable). New
+  constructors replace struct literals: `BlockResidencyDescriptor::new`,
+  `BlockCompressionDescriptor::new`, `ReadValidation::new`,
+  `LayoutTailInfo::new`, `LayoutSegmentInfo::new` and
+  `MatrixCommitEvent::new`.
+- Breaking: `FieldWalk`, `matrix_default_tile` and
+  `MATRIX_DEFAULT_TILE_BYTES` moved from the crate root to the hidden
+  `varlit::__private`; only generated code uses them. A matrix block's
+  default tile is still reported by `MatrixBlockDescriptor::effective_tile()`
+  and `VarlitMatrixBlock::TILE`.
+- Breaking: `FormatSpec::with_chunk_compression`, `FormatSpecBuilder::chunk_compression`
+  and the `chunk_compression` field are removed. Every spec that set them was
+  refused by validation: matrix tiles are rewritten in place and cannot be
+  compressed.
+- Breaking: one write-ahead ring setting. `FormatSpec::with_ring_bytes(bytes)`
+  and `FormatSpec::ring_bytes()` (field `ring_bytes`) size the ring of new
+  files whatever uses it: matrix blocks, keyed storage, or both sharing it.
+  `FormatSpec::with_matrix_ring_bytes`, `matrix_ring_bytes()` and the
+  `matrix_ring_bytes` field, and `KeyedStorage::with_ring_bytes` and the
+  `KeyedStorage::ring_bytes` field are removed. Unset, each kind keeps its
+  default (a matrix: two rewrites of its declared cells within 256 KiB to
+  16 MiB, at least 2 MiB when keyed storage shares it; keyed storage alone:
+  2 MiB). A declared ring in a format with both is now exactly that ring;
+  before, the API raised a matrix ring to keyed storage's (2 MiB by
+  default). Schema hashes and file layouts are unchanged.
+- Breaking: `FormatSpec::with_ring_growth_percent` no longer clamps a value
+  above 100 to 100: `validate()` (and so every create and open) refuses it
+  with `InvalidFormatSpec`.
+- Added: `varlit_format!` keys `ring_growth: P;` (0 to 100, emits
+  `with_ring_growth_percent`) and `change_budget = B` in
+  `keyed_storage: in_place(..)` (1 MiB to 1 TiB, emits
+  `KeyedStorage::with_change_budget`), checked when the crate compiles.
+  `ring_bytes: N;` now emits `FormatSpec::with_ring_bytes` once;
+  `ring_growth` without matrix blocks or keyed storage is refused, like
+  `ring_bytes`.
+- Changed: `push_with_prev_key_info` and `delete_with_prev_key_info` refuse a
+  previous same-key offset with `Error::KeyedChainNotDeclared` when the format
+  does not chain keyed offsets, instead of dropping it silently.
+- Changed: `check_file` reports no `sidecar.coherence` check. It only ever
+  reported `NotApplicable` once the disk-index companion was removed.
 - Changed: the default native open starts from an anchor in more cases
   instead of walking the whole file. It now searches every anchor from the
   newest back (past damaged summaries, and past an uncommitted tail in a
@@ -44,6 +189,42 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   at open, sized by the declared `max_record_payload_len`.
 - Breaking: `MatrixSnapshotExpired` is renamed `SnapshotExpired`; keyed
   storage reports it too.
+- Changed: the write-ahead ring grows by segments (records appended as
+  holes, 8 segments at most by default) instead of checkpointing whenever
+  its first record is full, and checkpoints once publications fill half of
+  what it may grow to. Checkpoints are fewer and larger; a reader's memory
+  stays sized by the first record. Ring header version 2; a version 1 ring
+  reads as one segment.
+- Fixed: a matrix or keyed reader that read while the writer streamed a
+  publication larger than the ring past it, and then followed, kept the
+  index of every such publication even after it was in place; after eight
+  of them `follow()` failed with `InvalidMatrixLayout` until the reader
+  was reopened.
+- Fixed: keyed storage pages carry a CRC32 again (lost when keyed storage
+  became a B-tree), checked when a page is read from the file unless the
+  file is read trusted (`ReadValidation::data_crc` off): a flipped bit in a
+  page in place was returned as data. Keyed metadata version 7; overflow
+  pages hold 4060 bytes.
+- Changed: the keyed writer no longer checksums every tree page it reads to
+  skip writing back an unchanged one, and finds a buffer to reuse with a
+  clock instead of scanning for the least recently used: a put takes about
+  half the instructions it did.
+- Changed: a keyed leaf that overflows moves cells into a neighbour with
+  room before it splits, as SQLite spreads cells over siblings. Leaves stay
+  fuller when records are rewritten with other sizes, so the file grows
+  less.
+- Changed: a freed keyed page is taken again by the next change instead of
+  waiting for the ring's mark; its bytes go through the ring until a
+  checkpoint. A file rewriting its records grows less, and the writer no
+  longer expires readers to reuse pages. The free-space ratio no longer
+  delays reuse.
+- Added: keyed batches: `put_keyed_many` and `remove_keyed_many` on
+  `VarlitFile` and `VarlitWriter`, and the generated `put_<block>_many` and
+  `remove_<block>_many`. A batch checks every item before changing
+  anything, and sizes the next heap block for itself.
+- Changed: keyed heap blocks are appended as holes and grow to the larger of
+  1 MiB and an eighth of the file's pages (16 MiB at most), so a growing
+  file appends a block, and pays its barrier, less often.
 - Added: `close()` on `VarlitFile`, `VarlitWriter` and `VarlitStreamWriter`
   syncs and releases the writer, reporting every failure. A debug build warns
   on stderr when a writer is dropped with records appended since its last
@@ -67,6 +248,48 @@ requirement to `0.13.0` to use it. Schema fingerprints are unchanged.
   [the design](docs/design/matrix-computed-tile-positions.md). On Windows a
   file is marked sparse before its first region is appended, so NTFS keeps
   the region's unwritten tiles as holes instead of allocating them.
+- Added: a format may declare keyed storage and matrix blocks together.
+  Keyed storage then publishes through the matrix's write-ahead ring, and
+  every `sync` publishes both as one generation: a step that changes matrix
+  cells and keyed records is seen whole or not at all, by readers and after a
+  crash, and a reader reads both at one generation. In such a format no put or
+  remove ends a round on its own; a `sync` larger than the ring streams past
+  it. Formats that declare only one of them are unchanged.
+- Changed: a publication pays one barrier when what it wrote straight to the
+  file went into space the file already held (keyed overflow pages, pages
+  carved from free space). A frame of checks before the commit frame names
+  those bytes with their CRC32s, and a recovery that finds the newest
+  publication unconfirmed reads them back and drops it if any did not
+  arrive; before, every such publication made them durable first, a second
+  barrier. The ring gains a frame kind (flag 8): an earlier build stops its
+  scan at the first such frame and shows the publication before it.
+  Publications that append a record still pay two barriers.
+- Fixed: a keyed-storage file whose create stopped after the file header (the
+  create failed, or the process died) opened, and failed only at the first
+  keyed call. Every open now refuses it at once: the keyed metadata must
+  check out and name a ring the file holds. Such a file holds no data;
+  create it again. Matrix formats already refused it when their matrix
+  opened.
+- Added: `ring_bytes: N;` in `varlit_format!` sizes the write-ahead ring of
+  new files (keyed storage alone, or a matrix's ring shared with keyed
+  storage), checked at compile time against the new
+  `FormatSpec::MIN_RING_BYTES` and `FormatSpec::MAX_RING_BYTES`. A ring past
+  the bound given through the API (now `FormatSpec::with_ring_bytes`) is refused at create
+  with `LimitExceeded` instead of by the record payload limit.
+- Fixed: keyed storage pages start on 4096-byte boundaries of the file again.
+  The 0.12 matrix layout aligned its pages; the record-based storage that
+  replaced it did not, so every keyed page sat across two pages of the host's
+  cache and each page write dirtied both. In the simulation benchmark the
+  cache pages a step dirties fell from 1.92 to 1.46 times the bytes written,
+  and throughput rose 6% (matrix and keyed storage) to 12% (keyed storage
+  alone), and 10% with matrix and keyed storage at 2 GB. Each new block
+  holds up to 4095 more bytes.
+- Changed: a keyed-storage checkpoint no longer syncs twice on its own. Its
+  pages become durable with the next publication's barrier and the header
+  that frees its ring space with the one after; until then the ring space,
+  overflow regions and pages it frees are not reused. In the simulation
+  benchmark this cut fsyncs by 17% and the median publication from 38 ms to
+  14 ms; throughput is unchanged.
 - Added: each matrix block has extents of its own: a block's
   `dims = [rows, cols]` may name any two of the format's `dims`, and its
   region is sized by them, so a format can hold matrices of different shapes

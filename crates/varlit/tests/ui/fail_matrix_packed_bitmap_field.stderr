@@ -6,7 +6,7 @@ error[E0080]: evaluation panicked: matrix fields must have a width fixed by thei
  5 | |         magic: b"PBMX";
  6 | |         version: 1;
 ...  |
-39 | | }
+38 | | }
    | |_^ evaluation of `<BadCell as varlit::VarlitMatrixBlock>::SLOT_STRIDE` failed inside this call
    |
 note: inside `<BadCell as VarlitMatrixBlock>::SLOT_STRIDE::__varlit_matrix_encoded_width`
@@ -17,7 +17,7 @@ note: inside `<BadCell as VarlitMatrixBlock>::SLOT_STRIDE::__varlit_matrix_encod
  5 | |         magic: b"PBMX";
  6 | |         version: 1;
 ...  |
-39 | | }
+38 | | }
    | |_^ the failure occurred here
 
 note: erroneous constant encountered
@@ -28,7 +28,7 @@ note: erroneous constant encountered
  5 | |         magic: b"PBMX";
  6 | |         version: 1;
 ...  |
-39 | | }
+38 | | }
    | |_^
    |
    = note: this note originates in the macro `varlit_format` (in Nightly builds, run with -Z macro-backtrace for more info)

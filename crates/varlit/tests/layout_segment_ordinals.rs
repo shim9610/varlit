@@ -115,12 +115,12 @@ fn typed_layout_segment_lookup_is_not_quadratic() -> varlit::Result<()> {
     assert!(reader.data_segment(SEGMENTS)?.is_none());
     assert!(reader.data_segment(SEGMENTS + 5_000)?.is_none());
     // The byte-region readers agree with the ordinal they were handed.
+    let mut bytes = Vec::new();
     for index in [0usize, 1, SEGMENTS / 2, SEGMENTS - 1] {
-        assert_eq!(
-            reader.read_data_segment_raw(index)?,
-            (index as u32).to_le_bytes()
-        );
-        assert_eq!(reader.read_data_segment_metadata(index)?, b"m");
+        reader.read_data_segment_raw_into(index, &mut bytes)?;
+        assert_eq!(bytes, (index as u32).to_le_bytes());
+        reader.read_data_segment_metadata_into(index, &mut bytes)?;
+        assert_eq!(bytes, b"m");
     }
 
     // ---- cost ----
@@ -167,10 +167,11 @@ fn typed_layout_segment_lookup_is_not_quadratic() -> varlit::Result<()> {
     // A warmed reader can move to a new owner thread without rebuilding its
     // local ordinal table. Reads on the destination still need only `&self`.
     std::thread::spawn(move || {
-        assert_eq!(
-            reader.read_data_segment_raw(SEGMENTS - 1).unwrap(),
-            ((SEGMENTS - 1) as u32).to_le_bytes()
-        );
+        let mut bytes = Vec::new();
+        reader
+            .read_data_segment_raw_into(SEGMENTS - 1, &mut bytes)
+            .unwrap();
+        assert_eq!(bytes, ((SEGMENTS - 1) as u32).to_le_bytes());
     })
     .join()
     .expect("reader owner thread");

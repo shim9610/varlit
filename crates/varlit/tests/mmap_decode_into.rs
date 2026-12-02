@@ -154,13 +154,13 @@ fn mapped_decode_refuses_at_the_same_materialization_limit() -> varlit::Result<(
         let file = PlainFormat::open_readonly(&path)?;
         let mut entries = Vec::new();
         file.block_entries_into::<Doc>(&mut entries)?;
-        entries[0].payload_len
+        entries[0].payload_len()
     };
     // The decoded value materializes more than its payload, so find the exact
     // ceiling the copying read needs and require the mapped read to agree.
     let accepts = |limit: u64| -> varlit::Result<(bool, bool)> {
         let spec = PlainFormat::spec();
-        let mut limits = spec.read_limits;
+        let mut limits = spec.read_limits();
         limits.max_materialized_bytes = ReadLimit::Finite(limit);
         let file = VarlitFile::open_readonly(spec.with_read_limits(limits), &path)?;
         let mut entries = Vec::new();

@@ -65,7 +65,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -86,7 +85,7 @@ varlit_format! {
 fn combo_spec() -> FormatSpec {
     SegmentTailFormat::spec().with_index_policy(
         SegmentTailFormat::spec()
-            .index_policy
+            .index_policy()
             .with_segment_on_flush(true),
     )
 }
@@ -129,7 +128,7 @@ fn newest_valid_slot(bytes: &[u8]) -> Option<Slot> {
         .windows(4)
         .position(|window| window == b"VBTT")
         .filter(|offset| *offset < 512)?;
-    let capacity = SegmentTailFormat::spec().blocks.len() + RESERVED_ENTRIES;
+    let capacity = SegmentTailFormat::spec().blocks().len() + RESERVED_ENTRIES;
     let slot_len = SLOT_HEADER_LEN + capacity * ENTRY_LEN + SLOT_CRC_LEN;
     (0..SLOTS)
         .filter_map(|index| {

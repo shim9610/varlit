@@ -7,11 +7,11 @@
 //! log, each holding `rows_per_chunk` rows of every matrix block, and each with
 //! the matrix region's layout. Chunk 0 **is** the region.
 //!
-//! What these tests pin, in the order §6 of the spec lists them: the option is
-//! inert when off; growth needs no advance knowledge; a value that never
-//! arrived stays absent across a write rather than blocking it; a late write
-//! into a written chunk is refused rather than dropped; and a cell read does not
-//! materialise the chunk it lives in.
+//! What these tests pin: the option is inert when off; growth needs no advance
+//! knowledge; a value that never arrived stays absent across a write rather
+//! than blocking it; a late write into a written chunk lands in it (chunk
+//! records are rewritten in place); and a cell read does not materialise the
+//! chunk it lives in.
 
 // Shared fixtures require integrity. Compression success cases additionally
 // require their backend; the integrity-only job checks the missing-backend error.
@@ -220,7 +220,7 @@ fn a_format_without_the_declaration_writes_no_chunk_record() -> varlit::Result<(
     assert!(
         !crate::pages::all_entries!(reader)
             .iter()
-            .any(|entry| entry.block_id == varlit::__private::MATRIX_CHUNK_BLOCK_ID),
+            .any(|entry| entry.block_id() == varlit::__private::MATRIX_CHUNK_BLOCK_ID),
     );
     Ok(())
 }
@@ -500,7 +500,7 @@ fn a_writer_reads_back_what_it_just_wrote_into_the_open_chunk() -> varlit::Resul
         "the writer must see its own committed cell before it is written",
     );
     assert_eq!(
-        writer.matrix_cell_payload::<Sample>(cell)?.len(),
+        read_bytes(|o| writer.matrix_cell_payload_into::<Sample>(cell, o))?.len(),
         Sample::SLOT_STRIDE as usize,
     );
     assert_eq!(
@@ -859,8 +859,8 @@ fn a_chunk_that_could_never_be_written_is_refused_at_create() -> varlit::Result<
     // property that a failed write keeps its chunk moved to a unit test in
     // `file.rs` (`a_failed_chunk_write_keeps_the_chunk`), which says so.
     let path = temp_path("ceiling_mismatch");
-    let tight =
-        growing_spec().with_read_limits(growing_spec().read_limits.with_max_record_payload_len(64));
+    let tight = growing_spec()
+        .with_read_limits(growing_spec().read_limits().with_max_record_payload_len(64));
     assert!(matches!(
         tight.create_writer_with_dims(path.path(), dims()),
         Err(Error::LimitExceeded {
@@ -876,7 +876,7 @@ fn a_chunk_that_could_never_be_written_is_refused_at_create() -> varlit::Result<
 // ---------------------------------------------------------------------------
 
 #[test]
-fn clearing_a_category_counts_the_open_chunk_and_refuses_a_written_one() -> varlit::Result<()> {
+fn clearing_a_category_counts_the_open_chunk_and_reaches_a_written_one() -> varlit::Result<()> {
     // `clear_matrix_category` cleared the matrix region only, so a caller
     // asking for a clean category got one silently: chunked rows stayed
     // committed, stayed readable, and were not in the count.
@@ -900,11 +900,9 @@ fn clearing_a_category_counts_the_open_chunk_and_refuses_a_written_one() -> varl
         MatrixCellStatus::NotCommitted,
     );
 
-    // A written chunk is reached too, and counted. This asserted a refusal
-    // until 2026-08-09: "a written chunk is a written record, and records are
-    // not rewritten" stopped being true when a chunk record became rewritable
-    // in place, and the cost of reaching them — a reload and a rewrite per
-    // chunk — is what clearing a category is, not a reason to refuse it.
+    // A written chunk is reached too, and counted: chunk records are
+    // rewritten in place, and reaching them (a reload and a rewrite per chunk)
+    // is what clearing a category is.
     writer.write_matrix_cell(chunked, &Sample { value: 3 })?;
     writer.commit_matrix_cell::<Sample>(chunked)?;
     writer.flush()?;
@@ -985,12 +983,10 @@ fn compression_cannot_be_declared_on_a_matrix_block() {
     // `prepare_user_record_payload`, which is the only place compression is
     // applied. Pinned so the claim cannot be made again.
     static COMPRESSED: &[varlit::BlockCompressionDescriptor] =
-        &[varlit::BlockCompressionDescriptor {
-            block_id: Sample::ID,
-            compression: varlit::VariableCompression::zstd(
-                varlit::CompressionHeaderMode::RecordExplicit,
-            ),
-        }];
+        &[varlit::BlockCompressionDescriptor::new(
+            Sample::ID,
+            varlit::VariableCompression::zstd(varlit::CompressionHeaderMode::RecordExplicit),
+        )];
     assert!(matches!(
         growing_spec().with_block_compression(COMPRESSED).validate(),
         Err(Error::InvalidFormatSpec(
@@ -1034,56 +1030,6 @@ fn an_unfilled_chunk_costs_its_whole_size() -> varlit::Result<()> {
 // ---------------------------------------------------------------------------
 // The cost of a chunked read must not scale with the file
 // ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Chunk compression: the knob for the sparse cost
-// ---------------------------------------------------------------------------
-
-fn compressed_spec() -> FormatSpec {
-    growing_spec().with_chunk_compression(varlit::VariableCompression::zstd(
-        varlit::CompressionHeaderMode::RecordExplicit,
-    ))
-}
-
-#[test]
-fn chunk_compression_is_inert_when_not_declared() {
-    assert!(growing_spec().chunk_compression.is_none());
-    assert_ne!(
-        compressed_spec().computed_schema_hash(),
-        growing_spec().computed_schema_hash(),
-        "a compressed chunk is not the file the plain spec describes",
-    );
-}
-
-#[test]
-fn chunk_compression_requires_a_growing_dimension() {
-    assert!(matches!(
-        base_spec()
-            .with_chunk_compression(varlit::VariableCompression::zstd(
-                varlit::CompressionHeaderMode::RecordExplicit,
-            ))
-            .validate(),
-        Err(Error::InvalidFormatSpec(
-            "chunk compression requires a growing matrix dimension"
-        )),
-    ));
-}
-
-/// Tiled cells are rewritten in place, so a compressed matrix is refused
-/// when the file is created, before any missing compression backend matters.
-#[cfg(not(feature = "compression-zstd"))]
-#[test]
-fn chunk_compression_is_refused_at_creation_without_a_backend() {
-    let path = temp_path("missing_compression_backend");
-    assert!(matches!(
-        compressed_spec().create_writer_with_dims(path.path(), dims()),
-        Err(Error::InvalidFormatSpec(_))
-    ));
-    assert!(
-        !path.path().exists(),
-        "a refused spec must not create the file"
-    );
-}
 
 // ---------------------------------------------------------------------------
 // Hostile input: a chunk record's own extent is the wall
@@ -1195,7 +1141,7 @@ fn a_type_that_disagrees_with_the_schema_is_refused_on_a_chunked_row() -> varlit
 }
 
 #[test]
-fn clearing_a_category_does_not_write_a_dead_chunk() -> varlit::Result<()> {
+fn a_chunk_row_written_after_a_clear_survives_a_reopen() -> varlit::Result<()> {
     let path = temp_path("clear_then_write");
     let mut writer = growing_spec().create_writer_with_dims(path.path(), dims())?;
     // One committed cell in chunk 1, then clear it away and flush.
@@ -1206,9 +1152,8 @@ fn clearing_a_category_does_not_write_a_dead_chunk() -> varlit::Result<()> {
     writer.flush()?;
     writer.sync()?;
 
-    // `dirty` used to survive the clear, so the flush written an
-    // all-uncommitted chunk record -- and a written chunk refuses every later
-    // write to its rows, permanently.
+    // A write into the cleared chunk after it reached the file must land in
+    // it, and the cleared cell must stay cleared, across a reopen.
     writer.write_matrix_cell(key(ROWS_PER_CHUNK, 1), &Sample { value: 4 })?;
     writer.commit_matrix_cell::<Sample>(key(ROWS_PER_CHUNK, 1))?;
     writer.flush()?;
@@ -1233,7 +1178,7 @@ fn clearing_a_category_does_not_write_a_dead_chunk() -> varlit::Result<()> {
 /// the block-offset chain on itself, which the digest needs to be reachable.
 fn digest_growing_spec() -> FormatSpec {
     let spec = growing_spec();
-    spec.with_index_policy(spec.index_policy.with_open_digest_on_flush(true))
+    spec.with_index_policy(spec.index_policy().with_open_digest_on_flush(true))
 }
 
 /// A lazy handle updates a written chunk rather than writing a second record
@@ -1340,4 +1285,11 @@ fn sync_after_a_chunk_write_leaves_the_digest_usable() -> varlit::Result<()> {
         "writing the chunk left the digest buried, so the lazy open fell back to the scan",
     );
     Ok(())
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

@@ -488,22 +488,22 @@ fn a_generated_keyed_writer_spills_long_keys_and_keeps_tombstone_predecessors() 
     let entries: Vec<_> = records
         .iter()
         .filter(|r| {
-            r.block_id == <Labelled as varlit::VarlitBlock>::ID
-                || r.block_id == varlit::__private::TOMBSTONE_BLOCK_ID
+            r.block_id() == <Labelled as varlit::VarlitBlock>::ID
+                || r.block_id() == varlit::__private::TOMBSTONE_BLOCK_ID
         })
         .collect();
     assert_eq!(entries.len(), 14);
     assert_eq!(
-        entries[11].prev_same_key_offset,
-        Some(entries[0].record_offset)
+        entries[11].prev_same_key_offset(),
+        Some(entries[0].record_offset())
     );
     assert_eq!(
-        entries[12].prev_same_key_offset,
-        Some(entries[11].record_offset)
+        entries[12].prev_same_key_offset(),
+        Some(entries[11].record_offset())
     );
     assert_eq!(
-        entries[13].prev_same_key_offset,
-        Some(entries[12].record_offset)
+        entries[13].prev_same_key_offset(),
+        Some(entries[12].record_offset())
     );
     Ok(())
 }
@@ -614,36 +614,4 @@ fn steady_state_generated_keyed_appends_do_not_grow_resident_memory() -> varlit:
         "every key must still resolve after the steady-state run",
     );
     Ok(())
-}
-
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
-}
-
-/// Runs a caller-owned-output read that reports presence; `None` when absent.
-#[allow(dead_code)]
-fn filled<T: varlit::VarlitEmpty>(
-    read: impl FnOnce(&mut T) -> varlit::Result<bool>,
-) -> varlit::Result<Option<T>> {
-    let mut out = T::empty();
-    Ok(read(&mut out)?.then_some(out))
-}
-
-/// Drains a streaming walk into an owned `Vec`, reusing one decode target.
-#[allow(dead_code)]
-fn collect_stream<T: varlit::VarlitBlock + varlit::VarlitEmpty + Clone>(
-    mut stream: varlit::StreamingBlocks<T>,
-) -> varlit::Result<Vec<T>> {
-    let mut out = T::empty();
-    let mut all = Vec::new();
-    while stream.next_into(&mut out)? {
-        all.push(out.clone());
-    }
-    Ok(all)
 }

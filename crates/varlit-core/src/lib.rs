@@ -130,10 +130,10 @@ pub use fallible::TryClone;
 #[cfg(feature = "zero-copy")]
 pub use file::RawView;
 pub use file::{
-    AppendInfo, BlockChain, BlockEvent, DefragmentReport, DirectoryRead, FieldSpan, FieldWalk,
+    AppendInfo, BlockChain, BlockEvent, DefragmentReport, DirectoryRead, FieldSpan,
     FileMatrixDurabilityBarrier, KeyedChain, KeyedMergeEstimate, LazyOpenSource,
-    MatrixDurabilityBarrier, MatrixNumeric, MatrixSidecarManifest, OpenMode, Page, PageCursor,
-    RecordCursor, RecordDirectory, RecordIndexEntry, RecordMap, RecordPage, RecoveryReport,
+    MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page, PageCursor, RecordCursor,
+    RecordDirectory, RecordIndexEntry, RecordMap, RecordPage, RecoveryReport,
     ReplacePublicationFailure, ReplacementInfo, SchemaBlockDescriptor, SchemaFieldDescriptor,
     SchemaManifest, VarlitFile, VarlitReader, VarlitView, VarlitWriter, WriterLockBreakPolicy,
     WriterLockInfo, classify_replace_publication_error, clear_stale_writer_lock,
@@ -143,18 +143,18 @@ pub use file::{
 #[cfg(feature = "mmap")]
 pub use file::{MmapMatrix, MmapPayloadWindow, MmapPayloads};
 pub use format::{
-    BlockCompressionDescriptor, BlockDescriptor, BlockKind, BlockResidencyDescriptor, CommitPolicy,
-    CompressionAlgorithm, CompressionHeaderMode, CompressionLevel, CompressionPolicy, Endian,
-    FieldDescriptor, FieldPresence, FileHeaderDescriptor, FooterDescriptor, FormatSpec,
-    FormatSpecBuilder, GrowingMatrixDimension, HeaderSlotIntegrity, HeaderSlots, IndexPolicy,
-    IntegrityPolicy, IntegrityVerification, KeyedStorage, KeyedStorageStats, LayoutAnchor,
-    LayoutBytesSource, LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType, LayoutFinalize,
-    LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec, LeadInDescriptor,
-    LivenessPolicy, MATRIX_DEFAULT_TILE_BYTES, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS,
-    ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor,
-    MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor, RawRegionDescriptor,
-    ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits, SegmentDescriptor,
-    SegmentRepeat, TransactionMarkerMode, VariableCompression, matrix_default_tile,
+    BlockCompressionDescriptor, BlockDescriptor, BlockIdentity, BlockKind,
+    BlockResidencyDescriptor, CommitPolicy, CompressionAlgorithm, CompressionHeaderMode,
+    CompressionLevel, CompressionPolicy, Endian, FieldDescriptor, FieldPresence,
+    FileHeaderDescriptor, FooterDescriptor, FormatSpec, FormatSpecBuilder, GrowingMatrixDimension,
+    HeaderSlotIntegrity, HeaderSlots, IndexPolicy, IntegrityPolicy, IntegrityVerification,
+    KeyedStorage, KeyedStorageStats, LayoutAnchor, LayoutBytesSource, LayoutFieldDescriptor,
+    LayoutFieldSource, LayoutFieldType, LayoutFinalize, LayoutPartDescriptor, LayoutPartKind,
+    LayoutPreset, LayoutSpec, LeadInDescriptor, LivenessPolicy, MATRIX_MAX_TILE_BYTES,
+    MATRIX_MAX_TILE_CELLS, ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor,
+    MatrixCommitDescriptor, MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor,
+    RawRegionDescriptor, ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits,
+    SegmentDescriptor, SegmentRepeat, TransactionMarkerMode, VariableCompression,
 };
 /// Introspection of a format's resolved physical layout. Unstable: these
 /// types follow the implementation and may change in any release.
@@ -222,5 +222,9 @@ pub mod __private {
         OP_BLOCK_ID, OPEN_DIGEST_BLOCK_ID, RECORD_MUTABLE_FLAG_DEAD, RecordField, RecordFields,
         SEGMENT_BLOCK_ID, TOMBSTONE_BLOCK_ID, view_set, view_wire_mismatch,
     };
+    // Generated `VarlitView` impls name the walk type; generated matrix blocks
+    // compute their default tile.
+    pub use crate::file::FieldWalk;
+    pub use crate::format::{MATRIX_DEFAULT_TILE_BYTES, matrix_default_tile};
     pub use crate::sync_marker::SYNC_BLOCK_ID;
 }

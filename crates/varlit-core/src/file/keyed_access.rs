@@ -9,21 +9,41 @@
 //! [`VarlitFile::sync`], or earlier by a put or remove that ends a round
 //! (one that filled the change budget or the ring), which publishes
 //! everything staged up to and including it.
+//!
+//! In a format that also declares matrix blocks, the heap's metadata follows
+//! the matrix's (the matrix metadata records its offset) and the heap uses
+//! the matrix's ring: its writer borrows the matrix writer's ring, its reader
+//! the matrix reader's ring reader, and only `sync` publishes, both engines
+//! in one generation.
 
 use super::matrix_tiles_io::{FileTiles, FileTilesRead};
 use super::*;
+use crate::keyed_heap::DEFAULT_RING_BYTES;
 use crate::keyed_heap::heap::{KeyedHeap, Tuning};
 use crate::keyed_heap::reader::KeyedReader;
+use crate::matrix_tiles::ring_store::RingStore;
+use crate::matrix_tiles::store::{TileSource, TileStore};
+use crate::matrix_tiles::view::RingReader;
 
-/// The default write-ahead ring of a new file's keyed storage. The ring is
-/// a fixed part of the file; the writer ends a round before a publication
-/// outgrows it, so a small ring costs more publications during bulk loads,
-/// not file space.
-const DEFAULT_RING_BYTES: u64 = 2 << 20;
+/// Keyed storage's writer: the heap and, unless the format also declares a
+/// matrix whose ring it shares, its own ring.
+pub(super) struct KeyedWriter {
+    heap: KeyedHeap,
+    ring: Option<RingStore>,
+}
+
+/// Keyed storage's reader: its snapshot and, unless the matrix's ring reader
+/// is shared, its own ring reader.
+pub(super) struct KeyedRead {
+    keyed: KeyedReader,
+    ring: Option<RingReader>,
+    /// On a shared ring, the generation the keyed state was last read at.
+    adopted: u64,
+}
 
 pub(super) enum KeyedEngine {
-    Writer(Box<KeyedHeap>),
-    Reader(Box<std::cell::RefCell<KeyedReader>>),
+    Writer(Box<KeyedWriter>),
+    Reader(Box<std::cell::RefCell<KeyedRead>>),
 }
 
 impl std::fmt::Debug for KeyedEngine {
@@ -37,33 +57,125 @@ impl std::fmt::Debug for KeyedEngine {
 
 impl VarlitFile {
     /// Lays out empty keyed storage as the first record of a new file, when
-    /// the format declares it.
+    /// the format declares it and no matrix.
     pub(super) fn create_keyed_storage(&mut self) -> Result<()> {
         let Some(keyed) = self.spec.keyed_storage else {
             return Ok(());
         };
+        if self.spec.has_matrix_blocks() {
+            return Ok(());
+        }
         let expected = self.keyed_meta_offset()?;
-        let ring = keyed.ring_bytes.unwrap_or(DEFAULT_RING_BYTES);
+        let ring = self.spec.ring_bytes().unwrap_or(DEFAULT_RING_BYTES);
+        let tuning = self.keyed_tuning();
         let mut store = FileTiles::new(self);
-        let heap = KeyedHeap::create(
+        let (heap, mut ring) = KeyedHeap::create(
             &mut store,
             ring,
             keyed.free_space_permille,
-            keyed.budget(),
-            Tuning::DEFAULT,
+            keyed.change_budget(),
+            tuning,
         )?;
         if heap.meta != expected {
             return Err(Error::InvalidCanonicalEncoding(
                 "keyed storage metadata is not the first record",
             ));
         }
-        let _ = self.keyed.set(KeyedEngine::Writer(Box::new(heap)));
+        ring.set_growth_percent(self.spec.ring_growth_percent());
+        let _ = self.keyed.set(KeyedEngine::Writer(Box::new(KeyedWriter {
+            heap,
+            ring: Some(ring),
+        })));
         Ok(())
     }
 
-    /// The payload offset of the keyed storage metadata: the first record.
+    /// Lays out empty keyed storage on a new file's matrix ring, when the
+    /// format declares both, and records its metadata offset in the
+    /// matrix's metadata record.
+    pub(super) fn create_keyed_storage_on_matrix(&mut self) -> Result<()> {
+        let Some(keyed) = self.spec.keyed_storage else {
+            return Ok(());
+        };
+        let tuning = self.keyed_tuning();
+        let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
+        let result = (|| -> Result<KeyedHeap> {
+            let field = tiles.keyed_meta_field().ok_or(Error::InvalidMatrixLayout)?;
+            let mut store = FileTiles::new(self);
+            let heap = KeyedHeap::create_on(
+                &mut store,
+                tiles.ring_mut()?,
+                keyed.free_space_permille,
+                keyed.change_budget(),
+                tuning,
+            )?;
+            store.write_at(tiles.meta + field, &heap.meta.to_le_bytes())?;
+            store.sync()?;
+            Ok(heap)
+        })();
+        let _ = self.tiles.set(tiles);
+        let heap = result?;
+        let _ = self.keyed.set(KeyedEngine::Writer(Box::new(KeyedWriter {
+            heap,
+            ring: None,
+        })));
+        Ok(())
+    }
+
+    /// Whether keyed storage publishes through the matrix's ring.
+    fn keyed_shares_ring(&self) -> bool {
+        self.spec.keyed_storage.is_some() && self.spec.has_matrix_blocks()
+    }
+
+    /// The payload offset of the keyed storage metadata: the first record,
+    /// or, in a file with a matrix, the offset the matrix's metadata keeps.
     fn keyed_meta_offset(&self) -> Result<u64> {
-        Ok(append_log_start_for_file(self)? + RECORD_HEADER_LEN)
+        if !self.keyed_shares_ring() {
+            return Ok(append_log_start_for_file(self)? + RECORD_HEADER_LEN);
+        }
+        let (tiles, source) = self.tiles_read()?;
+        let field = tiles.keyed_meta_field().ok_or(Error::InvalidMatrixLayout)?;
+        let mut bytes = [0u8; 8];
+        source.read_at(tiles.meta + field, &mut bytes)?;
+        match u64::from_le_bytes(bytes) {
+            0 => Err(Error::InvalidCanonicalEncoding(
+                "the matrix names no keyed storage metadata",
+            )),
+            at => Ok(at),
+        }
+    }
+
+    /// Refuses, when the file is opened, a keyed-storage file whose
+    /// creation stopped before its keyed storage metadata was written (the
+    /// create failed or the process died after the file header): it holds
+    /// no data, and every keyed call on it would fail. Create it again. A
+    /// matrix format is checked by opening its matrix.
+    pub(super) fn check_keyed_storage_created(&self) -> Result<()> {
+        if self.spec.keyed_storage.is_none() || self.spec.has_matrix_blocks() {
+            return Ok(());
+        }
+        let at = self.keyed_meta_offset()?;
+        // The metadata's fixed part checks out and names a ring the file
+        // holds: a create that stopped wrote the record but not the ring.
+        let len = self.file.len()?;
+        let mut fixed = [0u8; crate::width::small(crate::keyed_heap::META_FIXED_LEN)];
+        let present = at
+            .checked_add(fixed.len() as u64)
+            .is_some_and(|end| end <= len)
+            && self.file.read_logical_exact(at, &mut fixed).is_ok()
+            && crate::keyed_heap::Fixed::decode(&fixed).is_ok_and(|fixed| {
+                fixed
+                    .ring
+                    .0
+                    .checked_add(fixed.ring.1)
+                    .is_some_and(|end| end <= len)
+            });
+        if present {
+            Ok(())
+        } else {
+            Err(Error::InvalidCanonicalEncoding(
+                "keyed storage metadata is missing: the file's creation did not finish; create it again",
+            ))
+        }
     }
 
     fn require_keyed_storage(&self) -> Result<()> {
@@ -75,27 +187,104 @@ impl VarlitFile {
         Ok(())
     }
 
-    /// Runs `op` on the keyed storage writer, opening it first.
+    /// Runs `op` on the keyed storage writer and its ring, opening it
+    /// first.
     fn with_keyed_writer<R>(
         &mut self,
-        op: impl FnOnce(&mut KeyedHeap, &mut FileTiles<'_>) -> Result<R>,
+        op: impl FnOnce(&mut KeyedHeap, &mut RingStore, &mut FileTiles<'_>) -> Result<R>,
     ) -> Result<R> {
         self.require_keyed_storage()?;
         self.check_write()?;
-        let mut heap = match self.keyed.take() {
-            Some(KeyedEngine::Writer(heap)) => heap,
+        if self.keyed_shares_ring() {
+            self.ensure_tiles_writer()?;
+        }
+        let meta = match self.keyed.get() {
+            Some(KeyedEngine::Writer(_)) => None,
+            _ => Some(self.keyed_meta_offset()?),
+        };
+        let mut writer = match self.keyed.take() {
+            Some(KeyedEngine::Writer(writer)) => writer,
             _ => {
-                let meta = self.keyed_meta_offset()?;
-                Box::new(KeyedHeap::open(
-                    &mut FileTiles::new(self),
-                    meta,
-                    Tuning::DEFAULT,
-                )?)
+                let meta = meta.ok_or(Error::InvalidMatrixLayout)?;
+                Box::new(self.open_keyed_writer(meta)?)
             }
         };
-        let result = op(&mut heap, &mut FileTiles::new(self));
-        let _ = self.keyed.set(KeyedEngine::Writer(heap));
+        let result = match writer.ring.as_mut() {
+            Some(ring) => op(&mut writer.heap, ring, &mut FileTiles::new(self)),
+            None => match self.tiles.take() {
+                Some(mut tiles) => {
+                    let result = match tiles.ring_mut() {
+                        Ok(ring) => op(&mut writer.heap, ring, &mut FileTiles::new(self)),
+                        Err(error) => Err(error),
+                    };
+                    let _ = self.tiles.set(tiles);
+                    result
+                }
+                None => Err(Error::MatrixLayoutMissing),
+            },
+        };
+        let _ = self.keyed.set(KeyedEngine::Writer(writer));
         result
+    }
+
+    /// Opens keyed storage that shares the matrix's ring as this writable
+    /// handle's keyed writer, when the format declares both and it is not
+    /// open yet.
+    pub(super) fn ensure_keyed_writer_on_matrix(&mut self) -> Result<()> {
+        if !self.keyed_shares_ring() || matches!(self.keyed.get(), Some(KeyedEngine::Writer(_))) {
+            return Ok(());
+        }
+        let meta = self.keyed_meta_offset()?;
+        let writer = self.open_keyed_writer(meta)?;
+        let _ = self.keyed.take();
+        let _ = self.keyed.set(KeyedEngine::Writer(Box::new(writer)));
+        Ok(())
+    }
+
+    /// The writer's knobs: checks of the pages it reads follow the format's
+    /// read validation (off for a trusted file).
+    fn keyed_tuning(&self) -> Tuning {
+        Tuning {
+            verify: self.keyed_verify(),
+            ..Tuning::DEFAULT
+        }
+    }
+
+    /// Whether keyed pages read from the file have their checksum checked:
+    /// the format's data checks, which a trusted file turns off.
+    fn keyed_verify(&self) -> bool {
+        self.spec.read_validation().data_crc
+    }
+
+    fn open_keyed_writer(&mut self, meta: u64) -> Result<KeyedWriter> {
+        let tuning = self.keyed_tuning();
+        if !self.keyed_shares_ring() {
+            let (heap, mut ring) = KeyedHeap::open(&mut FileTiles::new(self), meta, tuning)?;
+            ring.set_growth_percent(self.spec.ring_growth_percent());
+            return Ok(KeyedWriter {
+                heap,
+                ring: Some(ring),
+            });
+        }
+        let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
+        let heap = match tiles.ring_mut() {
+            Ok(ring) => KeyedHeap::open_on(&mut FileTiles::new(self), ring, meta, tuning),
+            Err(error) => Err(error),
+        };
+        let _ = self.tiles.set(tiles);
+        Ok(KeyedWriter {
+            heap: heap?,
+            ring: None,
+        })
+    }
+
+    /// The ring a keyed writer's `&self` reads go through: its own, or the
+    /// matrix writer's.
+    fn keyed_writer_ring<'a>(&'a self, writer: &'a KeyedWriter) -> Result<&'a RingStore> {
+        match writer.ring.as_ref() {
+            Some(ring) => Ok(ring),
+            None => self.tiles.get().ok_or(Error::MatrixLayoutMissing)?.ring(),
+        }
     }
 
     /// The keyed storage as this handle reads it: its writer's staged view,
@@ -103,16 +292,59 @@ impl VarlitFile {
     fn keyed_engine(&self) -> Result<&KeyedEngine> {
         self.require_keyed_storage()?;
         if self.keyed.get().is_none() {
-            let reader = KeyedReader::open(&FileTilesRead(&self.file), self.keyed_meta_offset()?)?;
+            if self.keyed_shares_ring() && self.mode == OpenMode::ReadWrite {
+                // Opened with the matrix writer (`open_tiles_now`).
+                return Err(Error::MatrixLayoutMissing);
+            }
+            let meta = self.keyed_meta_offset()?;
+            let verify = self.keyed_verify();
+            let source = FileTilesRead(&self.file);
+            let read = if self.keyed_shares_ring() {
+                let (tiles, _) = self.tiles_read()?;
+                let (keyed, adopted) = tiles.with_ring_reader(|ring| {
+                    let mut keyed = KeyedReader::open_on(&source, ring, meta)?;
+                    keyed.set_verify(verify);
+                    Ok((keyed, ring.snapshot()))
+                })?;
+                KeyedRead {
+                    keyed,
+                    ring: None,
+                    adopted,
+                }
+            } else {
+                let (mut keyed, ring) = KeyedReader::open(&source, meta)?;
+                keyed.set_verify(verify);
+                let adopted = ring.snapshot();
+                KeyedRead {
+                    keyed,
+                    ring: Some(ring),
+                    adopted,
+                }
+            };
             let _ = self
                 .keyed
-                .set(KeyedEngine::Reader(Box::new(std::cell::RefCell::new(
-                    reader,
-                ))));
+                .set(KeyedEngine::Reader(Box::new(std::cell::RefCell::new(read))));
         }
         self.keyed.get().ok_or(Error::InvalidFormatSpec(
             "the format declares no keyed storage",
         ))
+    }
+
+    /// Runs `op` on a keyed reader and the ring reader it reads through.
+    fn with_keyed_read<R>(
+        &self,
+        read: &std::cell::RefCell<KeyedRead>,
+        op: impl FnOnce(&mut KeyedReader, &mut RingReader) -> Result<R>,
+    ) -> Result<R> {
+        let mut read = read.try_borrow_mut().map_err(|_| Error::KeyedStorageBusy)?;
+        let KeyedRead { keyed, ring, .. } = &mut *read;
+        match ring {
+            Some(ring) => op(keyed, ring),
+            None => self
+                .tiles_read()?
+                .0
+                .with_ring_reader(|ring| op(keyed, ring)),
+        }
     }
 
     /// Stores `block` as the one record of its key, replacing the one there
@@ -136,7 +368,88 @@ impl VarlitFile {
             encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
             let (key, payload) = buffer.split_at(key_end);
             let key = &key[KEY_ENVELOPE..];
-            self.with_keyed_writer(|heap, store| heap.put(store, T::ID, key, payload))
+            self.with_keyed_writer(|heap, ring, store| heap.put(store, ring, T::ID, key, payload))
+        })();
+        self.record_buffer = buffer;
+        result
+    }
+
+    /// Stores every block of `blocks` as the one record of its key, as
+    /// [`Self::put_keyed`] would one after another: a key given twice keeps
+    /// its later block. Visible to readers after the same [`Self::sync`].
+    ///
+    /// Every block is encoded and checked against the format's limits
+    /// before any is stored, so a block that cannot be stored leaves the
+    /// file as it was. The batch's size then sets the next heap block the
+    /// file appends: a batch takes one block where puts made one by one
+    /// would append several smaller ones. Blocks pass through the buffer
+    /// the handle reserved at open; nothing is allocated for the batch.
+    /// A failure while storing (an I/O error) may leave the blocks before
+    /// it stored, as a sequence of [`Self::put_keyed`] calls would.
+    pub fn put_keyed_many<T>(&mut self, blocks: &[T]) -> Result<()>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let () = crate::traits::KeyedBlockContract::<T>::OK;
+        self.require_keyed_storage()?;
+        self.ensure_user_block::<T>()?;
+        crate::collections::ensure_registered_block::<T>(self.spec)?;
+        let endian = T::ENDIAN.unwrap_or(self.spec.endian);
+        let mut buffer = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            let mut bytes = 0u64;
+            for block in blocks {
+                encode_keyed_storage_key_into::<T>(self.spec, &block.key(), &mut buffer)?;
+                encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
+                bytes = bytes.saturating_add((buffer.len() - KEY_ENVELOPE) as u64);
+            }
+            let puts = blocks.len() as u64;
+            self.with_keyed_writer(|heap, _, _| {
+                heap.reserve_for(puts, bytes);
+                Ok(())
+            })?;
+            for block in blocks {
+                encode_keyed_storage_key_into::<T>(self.spec, &block.key(), &mut buffer)?;
+                let key_end = buffer.len();
+                encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
+                let (key, payload) = buffer.split_at(key_end);
+                let key = &key[KEY_ENVELOPE..];
+                self.with_keyed_writer(|heap, ring, store| {
+                    heap.put(store, ring, T::ID, key, payload)
+                })?;
+            }
+            Ok(())
+        })();
+        self.record_buffer = buffer;
+        result
+    }
+
+    /// Removes the record of every key of `keys`, as [`Self::remove_keyed`]
+    /// would one after another, and returns how many there were. Every key
+    /// is encoded and checked before any record is removed.
+    pub fn remove_keyed_many<T>(&mut self, keys: &[T::Key]) -> Result<u64>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let () = crate::traits::KeyedBlockContract::<T>::OK;
+        self.require_keyed_storage()?;
+        self.ensure_user_block::<T>()?;
+        let mut buffer = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            for key in keys {
+                encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
+            }
+            let mut removed = 0u64;
+            for key in keys {
+                encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
+                let key = &buffer[KEY_ENVELOPE..];
+                if self
+                    .with_keyed_writer(|heap, ring, store| heap.delete(store, ring, T::ID, key))?
+                {
+                    removed += 1;
+                }
+            }
+            Ok(removed)
         })();
         self.record_buffer = buffer;
         result
@@ -155,7 +468,7 @@ impl VarlitFile {
         let result = (|| {
             encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
             let key = &buffer[KEY_ENVELOPE..];
-            self.with_keyed_writer(|heap, store| heap.delete(store, T::ID, key))
+            self.with_keyed_writer(|heap, ring, store| heap.delete(store, ring, T::ID, key))
         })();
         self.record_buffer = buffer;
         result
@@ -189,12 +502,14 @@ impl VarlitFile {
         encode_keyed_storage_key_into::<T>(self.spec, key, scratch)?;
         let source = FileTilesRead(&self.file);
         match self.keyed_engine()? {
-            KeyedEngine::Writer(heap) => {
-                let Some(found) = heap.find(&source, T::ID, &scratch[KEY_ENVELOPE..])? else {
+            KeyedEngine::Writer(writer) => {
+                let ring = self.keyed_writer_ring(writer)?;
+                let heap = &writer.heap;
+                let Some(found) = heap.find(&source, ring, T::ID, &scratch[KEY_ENVELOPE..])? else {
                     return Ok(false);
                 };
                 read_into(scratch, found.payload_len(), |buf| {
-                    heap.read_payload(&source, &found, buf)
+                    heap.read_payload(&source, ring, &found, buf)
                 })?;
             }
             KeyedEngine::Reader(reader) => {
@@ -203,17 +518,19 @@ impl VarlitFile {
                     _ => u64::MAX,
                 };
                 let spec = self.spec;
-                let found = reader
-                    .try_borrow_mut()
-                    .map_err(|_| Error::KeyedStorageBusy)?
-                    .get(
+                let found = self.with_keyed_read(reader, |keyed, ring| {
+                    keyed.get(
                         &source,
-                        T::ID,
+                        ring,
+                        crate::keyed_heap::reader::Lookup {
+                            block_id: T::ID,
+                            key_at: KEY_ENVELOPE,
+                            max_payload,
+                        },
                         scratch,
-                        KEY_ENVELOPE,
-                        max_payload,
                         &mut |buf| encode_keyed_storage_key_into::<T>(spec, key, buf),
-                    )?;
+                    )
+                })?;
                 if !found {
                     return Ok(false);
                 }
@@ -232,10 +549,16 @@ impl VarlitFile {
     /// What the keyed storage holds, as this handle sees it.
     pub fn keyed_storage_stats(&self) -> Result<crate::KeyedStorageStats> {
         let (state, generation) = match self.keyed_engine()? {
-            KeyedEngine::Writer(heap) => (*heap.state(), heap.ring.published()),
+            KeyedEngine::Writer(writer) => (
+                *writer.heap.state(),
+                self.keyed_writer_ring(writer)?.published(),
+            ),
             KeyedEngine::Reader(reader) => {
-                let reader = reader.borrow();
-                (*reader.state(), reader.snapshot())
+                let state = *reader.borrow().keyed.state();
+                (
+                    state,
+                    self.with_keyed_read(reader, |_, ring| Ok(ring.snapshot()))?,
+                )
             }
         };
         Ok(crate::KeyedStorageStats {
@@ -308,18 +631,15 @@ impl VarlitFile {
             }
             Bound::Unbounded => None,
         };
-        let mut reader = match engine {
-            KeyedEngine::Reader(reader) => Some(
-                reader
-                    .try_borrow_mut()
-                    .map_err(|_| Error::KeyedStorageBusy)?,
-            ),
-            KeyedEngine::Writer(_) => None,
-        };
-        let cursor = match (engine, reader.as_deref_mut()) {
-            (KeyedEngine::Writer(heap), _) => heap.seek(&source, T::ID, from)?,
-            (_, Some(reader)) => reader.seek(&source, T::ID, from)?,
-            _ => return Err(Error::InvalidMatrixLayout),
+        let cursor = match engine {
+            KeyedEngine::Writer(writer) => {
+                writer
+                    .heap
+                    .seek(&source, self.keyed_writer_ring(writer)?, T::ID, from)?
+            }
+            KeyedEngine::Reader(reader) => {
+                self.with_keyed_read(reader, |keyed, ring| keyed.seek(&source, ring, T::ID, from))?
+            }
         };
         let Some(cursor) = cursor else {
             return Ok(0);
@@ -377,32 +697,78 @@ impl VarlitFile {
             visited += 1;
             visit(out)
         };
-        match (engine, reader.as_deref_mut()) {
-            (KeyedEngine::Writer(heap), _) => heap.scan(&source, cursor, &mut each)?,
-            (_, Some(reader)) => reader.scan(&source, cursor, &mut each)?,
-            _ => return Err(Error::InvalidMatrixLayout),
+        match engine {
+            KeyedEngine::Writer(writer) => {
+                writer
+                    .heap
+                    .scan(&source, self.keyed_writer_ring(writer)?, cursor, &mut each)?;
+            }
+            KeyedEngine::Reader(reader) => self.with_keyed_read(reader, |keyed, ring| {
+                keyed.scan(&source, ring, cursor, &mut each)
+            })?,
         }
         Ok(visited)
     }
 
+    /// Whether this handle's keyed storage writer holds changes not yet
+    /// published (on a shared ring, the matrix's count too).
+    pub(super) fn keyed_is_dirty(&self) -> bool {
+        match self.keyed.get() {
+            Some(KeyedEngine::Writer(writer)) => self
+                .keyed_writer_ring(writer)
+                .is_ok_and(|ring| writer.heap.is_dirty(ring)),
+            _ => false,
+        }
+    }
+
     /// Publishes the keyed storage writer's changes, if any: one generation
-    /// that readers adopt when they follow. Part of [`Self::sync`].
+    /// that readers adopt when they follow. Part of [`Self::sync`]. On a
+    /// shared ring the matrix's staged changes are published with them, in
+    /// the same generation.
     pub(super) fn publish_keyed(&mut self) -> Result<bool> {
-        if !matches!(self.keyed.get(), Some(KeyedEngine::Writer(heap)) if heap.is_dirty()) {
+        if !self.keyed_is_dirty() {
             return Ok(false);
         }
-        self.with_keyed_writer(|heap, store| heap.publish(store).map(drop))?;
+        if self.keyed_shares_ring() {
+            self.with_keyed_writer(|heap, ring, store| {
+                heap.stage_publication(store, ring)?;
+                ring.publish(store)?;
+                heap.after_publication(store, ring)
+            })?;
+        } else {
+            self.with_keyed_writer(|heap, ring, store| heap.publish(store, ring).map(drop))?;
+        }
         Ok(true)
     }
 
     /// Adopts the newest published keyed generation in a reader. Part of a
-    /// read-only handle's follow.
+    /// read-only handle's follow; on a shared ring the matrix reader has
+    /// followed first, and this reads the keyed state at its generation.
     pub(super) fn follow_keyed(&self) -> Result<()> {
-        if let Some(KeyedEngine::Reader(reader)) = self.keyed.get() {
-            reader
-                .try_borrow_mut()
+        if let Some(KeyedEngine::Reader(read)) = self.keyed.get() {
+            let source = FileTilesRead(&self.file);
+            let shared = read
+                .try_borrow()
                 .map_err(|_| Error::KeyedStorageBusy)?
-                .follow(&FileTilesRead(&self.file))?;
+                .ring
+                .is_none();
+            if shared {
+                let adopted = read
+                    .try_borrow()
+                    .map_err(|_| Error::KeyedStorageBusy)?
+                    .adopted;
+                let now = self.with_keyed_read(read, |keyed, ring| {
+                    if ring.snapshot() != adopted {
+                        keyed.adopt(&source, ring)?;
+                    }
+                    Ok(ring.snapshot())
+                })?;
+                read.try_borrow_mut()
+                    .map_err(|_| Error::KeyedStorageBusy)?
+                    .adopted = now;
+            } else {
+                self.with_keyed_read(read, |keyed, ring| keyed.follow(&source, ring).map(drop))?;
+            }
         }
         Ok(())
     }

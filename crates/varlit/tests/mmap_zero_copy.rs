@@ -208,7 +208,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -244,7 +243,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -273,11 +271,10 @@ fn mmap_payload_windows_match_indexed_payload_reads() -> varlit::Result<()> {
     let mmap = unsafe { file.mmap_payloads()? };
 
     let snapshot = crate::pages::all_entries!(file);
+    let mut stored = Vec::new();
     for entry in &snapshot {
-        assert_eq!(
-            mmap.payload_window(entry)?,
-            MmapFormat::read_payload(entry, &path)?
-        );
+        file.read_payload_into(entry, &mut stored)?;
+        assert_eq!(mmap.payload_window(entry)?, stored);
     }
 
     let first = mmap
@@ -329,8 +326,9 @@ fn mmap_rejects_entries_outside_snapshot() -> varlit::Result<()> {
     let file = MmapFormat::open_readonly(&path)?;
     // SAFETY: The fixture is not modified while the mapping is alive.
     let mmap = unsafe { file.mmap_payloads()? };
-    let mut forged: RecordIndexEntry = mmap.index_entries()[0].clone();
-    forged.sequence = forged.sequence.saturating_add(1);
+    // Entries cannot be forged outside the crate; an empty slot is the
+    // nearest thing a caller can hand over that the snapshot does not hold.
+    let forged = RecordIndexEntry::EMPTY;
 
     assert!(matches!(
         mmap.payload_window(&forged),
@@ -381,7 +379,7 @@ fn mapped_record_reads_verify_crc_before_exposing_bytes() -> varlit::Result<()> 
             drop(reader);
 
             let mut file = std::fs::OpenOptions::new().write(true).open(&path)?;
-            file.seek(SeekFrom::Start(entry.payload_offset))?;
+            file.seek(SeekFrom::Start(entry.payload_offset()))?;
             file.write_all(&999u32.to_le_bytes())?;
             file.sync_all()?;
             drop(file);
@@ -519,7 +517,7 @@ fn mapped_record_survives_append_with_eight_independent_readers() -> varlit::Res
                 let mut entries = Vec::new();
                 reader.block_entries_into::<MmapPoint>(&mut entries)?;
                 assert_eq!(entries.len(), 1);
-                assert!(entries[0].committed);
+                assert!(entries[0].is_committed());
                 // SAFETY: this test's only writer appends after the captured
                 // record. It never rewrites/truncates/replaces the file or uses
                 // growing matrix chunks. Every mapped record stays immutable
@@ -561,7 +559,7 @@ fn mapped_record_survives_append_with_eight_independent_readers() -> varlit::Res
                 assert!(reader.follow()? > 0);
                 reader.block_entries_into::<MmapPoint>(&mut entries)?;
                 assert_eq!(entries.len(), 2);
-                assert!(entries.iter().all(|entry| entry.committed));
+                assert!(entries.iter().all(|entry| entry.is_committed()));
                 assert!(snapshot.block_payload_window::<MmapPoint>(1)?.is_none());
                 assert_eq!(
                     decode_from_slice::<MmapPoint>(captured, Endian::Little)?,
@@ -796,7 +794,7 @@ fn individual_mapping_works_without_a_resident_directory_or_whole_file_budget() 
     let file = varlit::VarlitFile::open_readonly_without_directory(spec, &path, &mut entries)?;
     let points: Vec<_> = entries
         .iter()
-        .filter(|r| r.block_id == MmapPoint::ID)
+        .filter(|r| r.block_id() == MmapPoint::ID)
         .collect();
     // SAFETY: the writer is dropped and no process changes this fixture.
     let first = unsafe { file.mmap_payload_window(points[0])? };
@@ -812,8 +810,7 @@ fn individual_mapping_works_without_a_resident_directory_or_whole_file_budget() 
     );
     drop(first);
     assert_eq!(last.as_bytes().len(), 8);
-    let mut forged = points[31].clone();
-    forged.block_id += 1;
+    let forged = RecordIndexEntry::EMPTY;
     // SAFETY: immutable fixture; forged metadata is refused before mapping.
     assert!(matches!(
         unsafe { file.mmap_payload_window(&forged) },
@@ -848,11 +845,13 @@ fn payload_windows_are_slices_of_one_mapping_not_copies() -> varlit::Result<()> 
         let at = window.as_ptr() as usize;
         assert_eq!(
             (at - first) as u64,
-            entry.payload_offset - entries[0].payload_offset,
+            entry.payload_offset() - entries[0].payload_offset(),
             "a window is not where its payload is in the mapping"
         );
         assert_eq!(mmap.payload_window(entry)?.as_ptr() as usize, at);
-        assert_eq!(window, MmapFormat::read_payload(entry, &path)?);
+        let mut stored = Vec::new();
+        file.read_payload_into(entry, &mut stored)?;
+        assert_eq!(window, stored);
     }
     drop(mmap);
     drop(file);
@@ -874,7 +873,7 @@ fn the_index_copy_is_bounded_by_the_index_bytes_limit() -> varlit::Result<()> {
         }
         file.flush()?;
     }
-    let mut limits = MmapFormat::spec().read_limits;
+    let mut limits = MmapFormat::spec().read_limits();
     limits.max_index_bytes = varlit::ReadLimit::Finite(64);
     let file = MmapFormat::spec()
         .with_resource_limits(limits)
@@ -1041,7 +1040,7 @@ fn byteorder_fields_are_viewed_in_place_on_every_host() -> varlit::Result<()> {
     let entry = mmap
         .index_entries()
         .iter()
-        .find(|entry| entry.block_id == ByteorderPoint::ID)
+        .find(|entry| entry.block_id() == ByteorderPoint::ID)
         .expect("an entry for the point")
         .clone();
     let mut decoded = <ByteorderPoint as varlit::VarlitEmpty>::empty();

@@ -22,7 +22,8 @@ then overwritten in place. Each publication goes through a write-ahead ring in
 the same file and syncs the file once (twice when it appended tiles) before it
 is visible; a publication that needs ring space also runs a checkpoint, which
 syncs twice more. A reader that falls further behind than the ring holds gets
-`SnapshotExpired` and must `follow()`. `verify_matrix_metadata()` visits the tiles that exist; its cost is
+`SnapshotExpired` and must `follow()`; the ring is sized once per format
+(`ring_bytes`, `FormatSpec::with_ring_bytes`), at most 64 MiB. `verify_matrix_metadata()` visits the tiles that exist; its cost is
 proportional to written tiles, not to the cells a reader intends to access.
 
 `ReadLimits` has no matrix residency, verification or cache-size settings; they
@@ -56,6 +57,13 @@ cells that were never committed or were cleared, because a slot checksum shows
 that a cell was written, not that it was committed. Directory pages, commit
 flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
 
+A cold single-cell read waits for two pages of a tile, its header (which holds
+the commit bitmap) and the cell's slot; the reader hints the slot to the
+kernel first so the two are fetched together. On macOS the hint
+(`F_RDADVISE`) is a costly call: in the `oltp` benchmark (1 GB) it took
+18.6 % off cold point reads by median, with overlapping ranges, and made reads
+from the page cache 27 % slower. A macOS-specific read path is future work.
+
 <a id="2-native-apis-bounded-memory-does-not-remove-scan-and-scratch-io"></a>
 <a id="21-native-open-can-still-scan-the-input"></a>
 <a id="22-a-keyed-writers-construction-cost-scales-with-block-types-times-index-size"></a>
@@ -82,14 +90,14 @@ flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
   first). There are no secondary indexes: an application keeps its own.
 - **Not with matrices.** A format cannot declare both keyed storage and
   matrix blocks yet: each keeps its metadata as the first record.
-- **Pages can run down to a quarter full.** The B-tree splits a full page
-  in half, and a leaf under a quarter full merges with a neighbour when both
+- **Pages can run down to a quarter full.** A full leaf moves cells to a
+  neighbour when one has room and otherwise splits in half, and a leaf under a quarter full merges with a neighbour when both
   fit one page, so a leaf may hold as little as a quarter of a page; values
   over 1 KiB fill overflow pages but the last.
-- **Readers expire more often.** To reuse freed pages without putting the
-  ring in place, the writer raises the ring's mark to its last publication
-  once freed pages wait past the ratio, and at the end of every round: a
-  reader older than that gets `SnapshotExpired` and must `follow`.
+- **Readers expire at rounds and checkpoints.** The writer raises the
+  ring's mark to its last publication at the end of every round and at each
+  checkpoint: a reader older than that gets `SnapshotExpired` and must
+  `follow`.
 - **Deletes leave pages in the file.** Freed pages wait in a free list that
   new keys take from before the file grows; the file itself does not
   shrink. To reclaim it, copy the keys into a new file with `range_*` and
@@ -100,10 +108,12 @@ flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
   only the append log, so they refuse a keyed-storage format rather than
   lose or corrupt its keyed pages. An equal-size `replace_fixed` of an
   ordinary block still works.
-- **Two barriers per publication with updates.** New values written straight
-  to the file are made durable before the commit frame, so a `sync` that
-  wrote any costs two barriers instead of one, and every few publications a
-  checkpoint adds two more.
+- **Two barriers for a publication that grows the file.** Values written
+  straight into space the file already held are checked by CRC, so most
+  publications pay one barrier; one that appended a record (a new block of
+  pages, a new tile region), wrote more than 256 such ranges, or restaged one
+  of them pays two. Keyed checkpoints ride on the next publications'
+  barriers, but one whose ring space is needed sooner adds one or two.
 - **Records larger than the change budget** are written in one round for
   now; the streamed replacement and the `Refuse` policy are not implemented
   yet ([design](design/bounded-keyed-storage.md#bounds-at-the-extremes)).
@@ -169,8 +179,7 @@ open, or use a commit-marker policy.
 `flush()` alone does not publish a matrix generation; `sync()` or explicit
 Immediate does. See [durability](durability-model.md) for each storage policy.
 
-On Windows, replacing a file (rewrite, compaction, matrix sidecar
-publication) requires filesystem support for the native POSIX rename semantics
+On Windows, replacing a file (rewrite, compaction) requires filesystem support for the native POSIX rename semantics
 used by the implementation. Failure returns an OS error and
 poisons the writer; reconcile and reopen. Lock files coordinate cooperating
 writers. Unsupported native locking returns an error; advisory locks do not

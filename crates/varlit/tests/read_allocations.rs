@@ -249,7 +249,7 @@ fn settled_native_reads_allocate_nothing() -> varlit::Result<()> {
             Ok(())
         })?,
     ));
-    let mut index_page = vec![varlit::RecordIndexEntry::default(); 2];
+    let mut index_page = vec![varlit::RecordIndexEntry::EMPTY; 2];
     cases.push((
         "paged index_entries".into(),
         steady(4, || {

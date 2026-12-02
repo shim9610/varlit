@@ -223,6 +223,98 @@ fn the_accessors_agree_across_all_three_layers() {
     assert_eq!(used + free, capacity, "used and free partition the region");
 }
 
+// The same region declared `sealed`, so the writer's seal can be exercised.
+varlit_format! {
+    pub format SealedTails {
+        magic: b"HSSEALED";
+        version: 1;
+        schema_hash: computed;
+        header_slots {
+            capacity: 4096;
+            integrity: sealed;
+            blocks: [SealedIndex];
+        }
+        blocks {
+            variable SealedSample(id = 1) {
+                value: u64,
+            }
+            variable SealedIndex(id = 2) {
+                offsets: Vec<u64>,
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bare_varlit_writer_removes_a_block_and_frees_its_bytes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("w.varlit");
+
+    let mut writer = VarlitWriter::create(Tails::spec(), &path).expect("create");
+    writer
+        .write_header_block(&TailIndex { offsets: vec![5] })
+        .expect("write");
+    assert!(writer.header_slots_used().expect("used") > 0);
+    writer
+        .remove_header_block::<TailIndex>()
+        .expect("remove through the writer");
+    assert_eq!(writer.header_slots_used().expect("used"), 0);
+    assert_eq!(
+        filled(|out| writer.read_header_block::<TailIndex>(out)).expect("read"),
+        None
+    );
+    // A rolling region cannot be sealed, from the writer as from the file.
+    assert!(matches!(
+        writer.seal_header_slots(),
+        Err(varlit::Error::InvalidFormatSpec(_))
+    ));
+    drop(writer);
+
+    let reader = VarlitFile::open_readonly(Tails::spec(), &path).expect("reopen");
+    assert_eq!(
+        filled(|out| reader.read_header_block::<TailIndex>(out)).expect("read"),
+        None,
+        "the removal reached the disk"
+    );
+}
+
+#[test]
+fn a_bare_varlit_writer_seals_and_a_reader_sees_the_seal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sealed.varlit");
+
+    let mut writer = VarlitWriter::create(SealedTails::spec(), &path).expect("create");
+    writer
+        .write_header_block(&SealedIndex {
+            offsets: vec![1, 2],
+        })
+        .expect("write before the seal");
+    assert!(!writer.header_slots_sealed().expect("sealed"));
+    writer.seal_header_slots().expect("seal through the writer");
+    assert!(writer.header_slots_sealed().expect("sealed"));
+    assert!(matches!(
+        writer.write_header_block(&SealedIndex { offsets: vec![3] }),
+        Err(varlit::Error::InvalidFormatSpec(_))
+    ));
+    let used = writer.header_slots_used().expect("used");
+    let free = writer.header_slots_free_bytes().expect("free");
+    drop(writer);
+
+    let reader = varlit::VarlitReader::open(SealedTails::spec(), &path).expect("reader");
+    assert_eq!(reader.header_slots_capacity(), 4096);
+    assert_eq!(reader.header_slots_used().expect("used"), used);
+    assert_eq!(reader.header_slots_free_bytes().expect("free"), free);
+    assert_eq!(used + free, 4096);
+    assert!(reader.header_slots_sealed().expect("sealed"));
+    assert_eq!(
+        filled(|out| reader.read_header_block::<SealedIndex>(out)).expect("read"),
+        Some(SealedIndex {
+            offsets: vec![1, 2]
+        }),
+        "the sealed value is the one written before the seal"
+    );
+}
+
 /// Runs a caller-owned-output read and reports `None` when the slot is empty.
 fn filled<T: varlit::VarlitEmpty>(
     read: impl FnOnce(&mut T) -> varlit::Result<bool>,

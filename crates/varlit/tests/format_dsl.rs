@@ -54,7 +54,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -97,7 +96,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -151,7 +149,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -186,7 +183,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -221,7 +217,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -240,10 +235,13 @@ fn format_first_dsl_generates_typed_api_and_offset_chains() -> varlit::Result<()
     cleanup(&path);
 
     let spec = DslFormat::spec();
-    assert_ne!(spec.schema_hash, 0);
-    assert_eq!(spec.index_policy, IndexPolicy::new(true, true, true, true));
+    assert_ne!(spec.schema_hash(), 0);
     assert_eq!(
-        spec.commit_policy,
+        spec.index_policy(),
+        IndexPolicy::new(true, true, true, true)
+    );
+    assert_eq!(
+        spec.commit_policy(),
         CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlush)
     );
 
@@ -278,7 +276,7 @@ fn format_first_dsl_generates_typed_api_and_offset_chains() -> varlit::Result<()
     }
 
     assert_eq!(
-        &read_marker(&path, DslFormat::spec().magic.len())?,
+        &read_marker(&path, DslFormat::spec().magic().len())?,
         b"VARVE3"
     );
 
@@ -302,27 +300,27 @@ fn format_first_dsl_generates_typed_api_and_offset_chains() -> varlit::Result<()
     assert!(
         crate::pages::all_entries!(raw)
             .iter()
-            .any(|entry| entry.block_id == COMMIT_BLOCK_ID)
+            .any(|entry| entry.block_id() == COMMIT_BLOCK_ID)
     );
     assert!(
         crate::pages::all_entries!(raw)
             .iter()
-            .filter(|entry| entry.block_id == Point::ID)
-            .all(|entry| entry.footer_offset.is_some())
+            .filter(|entry| entry.block_id() == Point::ID)
+            .all(|entry| entry.footer_offset().is_some())
     );
     let raw_entries = crate::pages::all_entries!(raw);
     let user_entries = raw_entries
         .iter()
-        .filter(|entry| entry.block_id == User::ID)
+        .filter(|entry| entry.block_id() == User::ID)
         .collect::<Vec<_>>();
     assert_eq!(user_entries.len(), 2);
     assert_eq!(
-        user_entries[1].prev_same_block_offset,
-        Some(user_entries[0].record_offset)
+        user_entries[1].prev_same_block_offset(),
+        Some(user_entries[0].record_offset())
     );
     assert_eq!(
-        user_entries[1].prev_same_key_offset,
-        Some(user_entries[0].record_offset)
+        user_entries[1].prev_same_key_offset(),
+        Some(user_entries[0].record_offset())
     );
 
     cleanup(&path);
@@ -719,16 +717,6 @@ fn cleanup(path: &Path) {
     let mut lock = path.to_path_buf();
     lock.push(".lock");
     let _ = remove_file(lock);
-}
-
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
 }
 
 /// Runs a caller-owned-output read that reports presence; `None` when absent.

@@ -3,7 +3,7 @@
 
 use super::arena::FixedRanges;
 use super::fresh::{self, FRESH_AREA_LEN, FreshArea};
-use super::geometry::{Geometry, META_FRESH_AT, TILE_HEADER_LEN, TileCoord};
+use super::geometry::{GROWING_CHUNKS, Geometry, META_FRESH_AT, TILE_HEADER_LEN, TileCoord};
 use super::index::{self, Io, PageCache};
 use super::store::TileSource;
 use super::wal::{self, IndexRoot, Ring, RingHeader, SCAN_BUFFER, ScanEvent};
@@ -387,6 +387,10 @@ pub(crate) struct RingReader {
     scratch: Box<[u8]>,
     /// The last header a read validated against.
     seen: RingHeader,
+    /// The generation up to which `layers` hold nothing: what was in place
+    /// when they were last trimmed. Kept apart from `seen`, which a read
+    /// advances without trimming.
+    trimmed: u64,
 }
 impl RingReader {
     /// Opens the newest published snapshot of the ring at `ring`
@@ -401,6 +405,7 @@ impl RingReader {
             cache: PageCache::with_pages(index::DEFAULT_CACHE_PAGES)?,
             scratch: scan_buffer()?,
             seen: RingHeader::default(),
+            trimmed: 0,
         };
         reader.rebuild(source)?;
         Ok(reader)
@@ -429,7 +434,7 @@ impl RingReader {
                 }
             }
             ScanEvent::Index(generation, root) => layers.push_index(generation, root),
-            ScanEvent::Committed(..) => Ok(()),
+            ScanEvent::Committed(..) | ScanEvent::Check(..) => Ok(()),
         }
     }
 
@@ -438,6 +443,10 @@ impl RingReader {
         // slow reader (a loaded machine) may need several passes.
         for _ in 0..REBUILD_ATTEMPTS {
             let header = self.ring.read_header(source)?;
+            self.ring.load_segments(source)?;
+            if !header.fits(self.ring.area()) {
+                return Err(Error::InvalidMatrixLayout);
+            }
             self.layers.clear();
             let layers = &mut self.layers;
             let mut src = source;
@@ -460,6 +469,7 @@ impl RingReader {
                 self.snapshot = end.published;
                 self.scanned_head = end.head;
                 self.seen = after;
+                self.trimmed = header.checkpointed;
                 return Ok(());
             }
         }
@@ -472,6 +482,12 @@ impl RingReader {
     /// Adopts the newest published generation. Returns whether it changed.
     pub(crate) fn follow(&mut self, source: &dyn TileSource) -> Result<bool> {
         let header = self.ring.read_header(source)?;
+        // Segments the writer added before writing this header: read after
+        // it, the table names every segment it points into.
+        self.ring.load_segments(source)?;
+        if !header.fits(self.ring.area()) {
+            return Err(Error::InvalidMatrixLayout);
+        }
         if header.published == self.snapshot {
             self.seen = header;
             return Ok(false);
@@ -482,10 +498,12 @@ impl RingReader {
             self.rebuild(source)?;
             return Ok(true);
         }
-        // What the file already holds no longer needs the ring.
-        if header.checkpointed > self.seen.checkpointed {
+        // What the file already holds no longer needs the ring. A read may
+        // have seen this header already (`seen`), but only this trims.
+        if header.checkpointed > self.trimmed {
             self.layers
                 .drop_in_place(header.checkpointed, &mut self.cache);
+            self.trimmed = header.checkpointed;
         }
         let layers = &mut self.layers;
         let mut src = source;
@@ -616,6 +634,14 @@ pub(crate) struct TileReader {
     pub(crate) reader: RingReader,
     /// The fresh-tile area as of this snapshot (see [`super::fresh`]).
     pub(crate) fresh: FreshArea,
+    /// Published chunk offsets of growing blocks, [`GROWING_CHUNKS`] per
+    /// block, 0 where not read yet. A chunk's offset is written once, when
+    /// the chunk is appended, and never changes, so a value read and
+    /// validated once holds for every later snapshot. Allocated at open.
+    chunk_bases: Box<[u64]>,
+    /// A chunk offset read without validation, cached once the pass that
+    /// read it settles: `(block, chunk, base)`.
+    pending_chunk: Option<(usize, u64, u64)>,
 }
 
 impl TileReader {
@@ -628,12 +654,58 @@ impl TileReader {
         read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
         let reader = RingReader::open(source, ring)?;
         let fresh = read_fresh_area(source, meta)?;
+        let slots = geom
+            .blocks
+            .len()
+            .checked_mul(crate::width::index(GROWING_CHUNKS)?)
+            .ok_or(Error::InvalidMatrixLayout)?;
+        let mut chunk_bases = Vec::new();
+        chunk_bases
+            .try_reserve_exact(slots)
+            .map_err(|_| Error::AllocationFailed {
+                resource: "matrix chunk offsets",
+                requested: (slots as u64).saturating_mul(8),
+            })?;
+        chunk_bases.resize(slots, 0);
         Ok(Self {
             geom,
             meta,
             reader,
             fresh,
+            chunk_bases: chunk_bases.into_boxed_slice(),
+            pending_chunk: None,
         })
+    }
+
+    /// The cached offset of `block`'s chunk `chunk`, 0 when not cached.
+    fn cached_chunk(&self, block: usize, chunk: u64) -> u64 {
+        crate::width::index(GROWING_CHUNKS)
+            .ok()
+            .and_then(|per| block.checked_mul(per))
+            .and_then(|at| at.checked_add(usize::try_from(chunk).ok()?))
+            .and_then(|at| self.chunk_bases.get(at).copied())
+            .unwrap_or(0)
+    }
+
+    fn cache_chunk(&mut self, block: usize, chunk: u64, base: u64) {
+        let slot = crate::width::index(GROWING_CHUNKS)
+            .ok()
+            .and_then(|per| block.checked_mul(per))
+            .and_then(|at| at.checked_add(usize::try_from(chunk).ok()?))
+            .and_then(|at| self.chunk_bases.get_mut(at));
+        if let Some(slot) = slot {
+            *slot = base;
+        }
+    }
+
+    /// Ends a pass of unvalidated reads: a chunk offset it read is cached
+    /// when the pass `settled`, and forgotten otherwise.
+    pub(crate) fn finish_pass(&mut self, settled: bool) {
+        if let Some((block, chunk, base)) = self.pending_chunk.take()
+            && settled
+        {
+            self.cache_chunk(block, chunk, base);
+        }
     }
 
     /// Moves to the newest publication; `true` when it changed. The
@@ -662,12 +734,19 @@ impl TileReader {
     ) -> Result<Option<u64>> {
         match TileReader::locate(&self.geom, self.meta, block, coord)? {
             Located::At(offset) => Ok(Some(offset)),
-            Located::Chunk { at, index } => {
+            Located::Chunk { chunk, at, index } => {
+                let cached = self.cached_chunk(block, chunk);
+                if cached != 0 {
+                    return self.geom.tile_at(block, cached, index).map(Some);
+                }
                 let mut entry = [0u8; 8];
                 self.reader.read(source, at, &mut entry)?;
                 match u64::from_le_bytes(entry) {
                     0 => Ok(None),
-                    base => self.geom.tile_at(block, base, index).map(Some),
+                    base => {
+                        self.cache_chunk(block, chunk, base);
+                        self.geom.tile_at(block, base, index).map(Some)
+                    }
                 }
             }
         }
@@ -685,13 +764,20 @@ impl TileReader {
     ) -> Result<Option<u64>> {
         match TileReader::locate(&self.geom, self.meta, block, coord)? {
             Located::At(offset) => Ok(Some(offset)),
-            Located::Chunk { at, index } => {
+            Located::Chunk { chunk, at, index } => {
+                let cached = self.cached_chunk(block, chunk);
+                if cached != 0 {
+                    return self.geom.tile_at(block, cached, index).map(Some);
+                }
                 let mut entry = [0u8; 8];
                 let laid = self.reader.read_unsettled(source, at, &mut entry)?;
                 *oldest = (*oldest).min(laid);
                 match u64::from_le_bytes(entry) {
                     0 => Ok(None),
-                    base => self.geom.tile_at(block, base, index).map(Some),
+                    base => {
+                        self.pending_chunk = Some((block, chunk, base));
+                        self.geom.tile_at(block, base, index).map(Some)
+                    }
                 }
             }
         }
@@ -705,6 +791,7 @@ impl TileReader {
                 .map(Located::At);
         }
         Ok(Located::Chunk {
+            chunk,
             at: meta + geom.chunk_at(block, chunk),
             index,
         })
@@ -756,7 +843,7 @@ fn read_fresh_area(source: &dyn TileSource, meta: u64) -> Result<FreshArea> {
 /// offset is at `at` in the metadata record.
 enum Located {
     At(u64),
-    Chunk { at: u64, index: u64 },
+    Chunk { chunk: u64, at: u64, index: u64 },
 }
 
 /// Every range `layers` lays over the file, indexes oldest first and then

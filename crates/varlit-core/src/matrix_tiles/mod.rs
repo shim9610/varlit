@@ -44,6 +44,7 @@ pub(crate) mod index;
 mod reader_lock;
 pub(crate) mod ring_store;
 pub(crate) mod store;
+pub(crate) mod unit_cache;
 pub(crate) mod view;
 pub(crate) mod wal;
 pub(crate) mod writer;

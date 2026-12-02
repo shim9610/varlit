@@ -137,9 +137,15 @@ pub fn run(data: &[u8]) {
 
 const CORRUPT_KEYS: u16 = 16;
 
+/// The one value [`undamaged_keyed_file`] ever writes for `key`.
+fn written_value(key: u16) -> Vec<u8> {
+    let len = [3usize, 700, 5_000][usize::from(key) % 3];
+    (0..len).map(|i| (i as u8) ^ (key as u8)).collect()
+}
+
 /// The valid file [`run_corrupt`] damages, and what it holds: records of
 /// every size class (short, page-sized, overflowing), some removed, in two
-/// publications.
+/// publications. Each key is only ever written with [`written_value`].
 fn undamaged_keyed_file() -> &'static (Vec<u8>, Model) {
     static FILE: std::sync::OnceLock<(Vec<u8>, Model)> = std::sync::OnceLock::new();
     FILE.get_or_init(|| {
@@ -149,8 +155,7 @@ fn undamaged_keyed_file() -> &'static (Vec<u8>, Model) {
         let mut writer =
             varlit::VarlitFile::create(FuzzKeyedFormat::spec(), &path).expect("create");
         for key in 0..CORRUPT_KEYS {
-            let len = [3usize, 700, 5_000][usize::from(key) % 3];
-            let value: Vec<u8> = (0..len).map(|i| (i as u8) ^ (key as u8)).collect();
+            let value = written_value(key);
             writer
                 .put_keyed(&FuzzEntry {
                     key,
@@ -177,7 +182,10 @@ fn undamaged_keyed_file() -> &'static (Vec<u8>, Model) {
 /// overwrites, flips or cuts, then opened by a reader (lookups, a range, the
 /// stats, a follow) and by a writer (recovery, a put, a sync). Only soundness
 /// is owed: every refusal is an error, never a panic, a hang or a record that
-/// was never written. The undamaged file must read back exactly.
+/// was never written. A record read back from a damaged file may be missing
+/// (an earlier publication, or damage refused as absence), but a value it
+/// returns is the one written for its key: damaged bytes are never data. The
+/// undamaged file must read back exactly.
 pub fn run_corrupt(data: &[u8]) {
     let Some((&control, rest)) = data.split_first() else {
         return;
@@ -236,6 +244,12 @@ pub fn run_corrupt(data: &[u8]) {
                 Ok(true) => {
                     if pristine {
                         assert_eq!(Some(&out.value), model.get(&key), "key {key}");
+                    } else {
+                        assert!(
+                            out.value == written_value(key),
+                            "a damaged file returned {} bytes for key {key} that were never written",
+                            out.value.len()
+                        );
                     }
                 }
                 Ok(false) => assert!(!pristine || !model.contains_key(&key), "key {key} lost"),
@@ -243,7 +257,12 @@ pub fn run_corrupt(data: &[u8]) {
             }
         }
         let mut seen = 0u64;
-        let visited = reader.range_keyed::<FuzzEntry, _>(.., &mut out, &mut |_| {
+        let visited = reader.range_keyed::<FuzzEntry, _>(.., &mut out, &mut |entry| {
+            assert!(
+                entry.value == written_value(entry.key),
+                "a range over a damaged file returned bytes for key {} that were never written",
+                entry.key
+            );
             seen += 1;
             Ok(seen < 64)
         });

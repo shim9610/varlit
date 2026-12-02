@@ -3,50 +3,83 @@
 // Included by `file.rs`, whose module it shares.
 
 impl RecordIndexEntry {
-    /// Reads stored payload bytes by reopening the object currently named by
-    /// `path`.
-    ///
-    /// This is a low-level, non-snapshot convenience API. It does not prove
-    /// that the path still names the object from which this entry was indexed,
-    /// does not establish index membership or checksum validity, and applies
-    /// the standard physical payload ceiling. Prefer a typed
-    /// reader/collection, which remains bound to its opened snapshot. For an
-    /// explicitly path-based untrusted-input tool, use
-    /// `MyFormat::read_payload_limited` after establishing the entry's provenance.
-    ///
-    /// Generated format types expose this as `MyFormat::read_payload(&entry,
-    /// path)`, so the format is fixed when the binary is compiled; the header
-    /// read with it places the entry's logical offsets in an anchored file.
-    #[doc(hidden)]
-    pub fn __read_payload(&self, spec: FormatSpec, path: &Path) -> Result<Vec<u8>> {
-        // The ceiling is checked before any I/O, as it always was.
-        crate::ReadLimits::STANDARD.check(ReadLimitKey::RecordPayloadLen, self.payload_len)?;
-        let mut file = open_primary_by_path(spec, path)?;
-        let file_len = file.len()?;
-        self.validate_payload_extent(file_len)?;
-        self.read_payload_file_validated(&mut file)
+    /// An unfilled slot: what a caller fills a page buffer with before
+    /// passing it to `index_entries`. It names no record — offset 0 is the
+    /// file header — and is not a value any read returns.
+    pub const EMPTY: Self = Self {
+        block_id: 0,
+        block_version: 0,
+        flags: 0,
+        sequence: 0,
+        record_offset: 0,
+        payload_offset: 0,
+        payload_len: 0,
+        checksum: 0,
+        uncompressed_len_hint: 0,
+        footer_offset: None,
+        prev_same_block_offset: None,
+        prev_same_key_offset: None,
+        mutable_flags: 0,
+        committed: false,
+    };
+
+    /// The id of the block the record holds.
+    pub const fn block_id(&self) -> u32 {
+        self.block_id
     }
 
-    /// Reads stored payload bytes from the object currently named by `path`
-    /// after applying an allocation ceiling.
-    ///
-    /// This remains path-based and non-snapshot: pathname replacement can make
-    /// it read a different object with a compatible extent. The limit does not
-    /// establish index membership or checksum validity. High-level readers do
-    /// not use this method. Generated format types expose it as
-    /// `MyFormat::read_payload_limited(&entry, path, limit)`.
-    #[doc(hidden)]
-    pub fn __read_payload_limited(
-        &self,
-        spec: FormatSpec,
-        path: &Path,
-        limit: u64,
-    ) -> Result<Vec<u8>> {
-        ensure_payload_limit(PHYSICAL_PAYLOAD_RESOURCE, self.payload_len, limit)?;
-        let mut file = open_primary_by_path(spec, path)?;
-        let file_len = file.len()?;
-        self.validate_payload_extent(file_len)?;
-        self.read_payload_file_validated(&mut file)
+    /// The version of the block's encoding the record was written with.
+    pub const fn block_version(&self) -> u16 {
+        self.block_version
+    }
+
+    /// The record's append sequence, unique within the file.
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// Where the record starts: the offset of its header. This is the offset
+    /// the `*_at` reads and `mark_record_dead` take.
+    pub const fn record_offset(&self) -> u64 {
+        self.record_offset
+    }
+
+    /// Where the record's stored payload starts.
+    pub const fn payload_offset(&self) -> u64 {
+        self.payload_offset
+    }
+
+    /// Bytes of stored payload: the encoded length when the record is
+    /// compressed or chunked ([`Self::is_compressed`]), the logical length
+    /// otherwise.
+    pub const fn payload_len(&self) -> u64 {
+        self.payload_len
+    }
+
+    /// Where the record's footer starts, when the format writes one (an
+    /// offset chain, a segment chain or footer liveness flags).
+    pub const fn footer_offset(&self) -> Option<u64> {
+        self.footer_offset
+    }
+
+    /// The previous record of the same block, as the block offset chain
+    /// links it; `None` for the first, or when the format keeps no chain.
+    pub const fn prev_same_block_offset(&self) -> Option<u64> {
+        self.prev_same_block_offset
+    }
+
+    /// The previous record of the same key, as the keyed offset chain links
+    /// it; `None` for the first, for an unkeyed block, or when the format
+    /// keeps no keyed chain.
+    pub const fn prev_same_key_offset(&self) -> Option<u64> {
+        self.prev_same_key_offset
+    }
+
+    /// Whether a commit point covers the record. The index, record maps and
+    /// `record_entry_at` stop at the last commit point, so every entry they
+    /// hand out answers `true`; [`Self::EMPTY`] answers `false`.
+    pub const fn is_committed(&self) -> bool {
+        self.committed
     }
 
     /// Whether the stored payload is an encoding of the logical one
@@ -59,37 +92,6 @@ impl RecordIndexEntry {
     /// Whether the payload carries a CRC per 64 KiB chunk.
     pub fn is_chunked(&self) -> bool {
         self.flags & RECORD_FLAG_CHUNKED != 0
-    }
-
-    /// Reads and decodes through the current pathname with separate stored and
-    /// logical allocation ceilings.
-    ///
-    /// Generated format types expose this as `MyFormat::read_logical_payload`,
-    /// `MyFormat::read_logical_payload_limited` and
-    /// `MyFormat::read_logical_payload_with_resource_limits`, so the format is
-    /// fixed when the binary is compiled. Non-snapshot: the limits bound
-    /// allocation but do not establish index membership or record integrity.
-    #[doc(hidden)]
-    pub fn __read_logical_payload_limited(
-        &self,
-        spec: FormatSpec,
-        path: &Path,
-        physical_limit: u64,
-        logical_limit: u64,
-    ) -> Result<Vec<u8>> {
-        let spec = spec.resolve_entrypoint();
-        let mut file = open_primary_by_path(spec, path)?;
-        let file_len = file.len()?;
-        self.validate_payload_extent(file_len)?;
-        spec.read_limits
-            .check(ReadLimitKey::RecordPayloadLen, self.payload_len)?;
-        ensure_payload_limit(PHYSICAL_PAYLOAD_RESOURCE, self.payload_len, physical_limit)?;
-        let logical_len = self.logical_payload_len_before_allocation(spec, &mut file)?;
-        spec.read_limits
-            .check(ReadLimitKey::LogicalPayloadLen, logical_len)?;
-        ensure_payload_limit(LOGICAL_PAYLOAD_RESOURCE, logical_len, logical_limit)?;
-        let payload = self.read_payload_file_validated(&mut file)?;
-        decode_record_payload(spec, self, payload)
     }
 
     pub(crate) fn logical_payload_len_snapshot(

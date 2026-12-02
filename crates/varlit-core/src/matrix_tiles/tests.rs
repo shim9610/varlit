@@ -1,4 +1,5 @@
 use super::geometry::{BlockGeom, Geometry, Region};
+use super::store::TileSource;
 use super::store::memory::MemStore;
 use super::{TileReader, TileWriter};
 use crate::{Error, MatrixKey};
@@ -897,6 +898,451 @@ fn a_publication_larger_than_the_ring_streams_through_overflow_and_commits_whole
     }
 }
 
+/// Many publications each larger than the ring, each streamed through an
+/// index: a reader that follows every one (and reads while the next one
+/// streams, after the writer put the one before in place) and a reader
+/// that falls behind them all both follow, keeping only the indexes not in
+/// place yet (a reader holds at most a few).
+#[test]
+fn a_reader_behind_many_streamed_publications_follows_them() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    let meta = w.meta;
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let mut behind = TileReader::open(&store, wide_geometry(), meta).unwrap();
+    let streamed = super::view::MAX_INDEXES as u8 + 4;
+    let mut following = TileReader::open(&store, wide_geometry(), meta).unwrap();
+    for value in 2..2 + streamed {
+        wide_put_all(&mut w, &store, value);
+        // A read while the publication streams: the writer has already put
+        // the one before in place, and the read sees that header.
+        assert_eq!(
+            wide_seen(&mut following, &store, MatrixKey::new(5, 9)).unwrap(),
+            Some(value - 1)
+        );
+        w.engine.publish(&mut store.clone()).unwrap();
+        following.reader.follow(&store).unwrap();
+        assert_eq!(
+            wide_seen(&mut following, &store, MatrixKey::new(5, 9)).unwrap(),
+            Some(value)
+        );
+    }
+    assert!(
+        w.engine.stats.indexed >= u64::from(streamed),
+        "{:?}",
+        w.engine.stats
+    );
+    behind.reader.follow(&store).unwrap();
+    for key in wide_keys().step_by(31) {
+        assert_eq!(
+            wide_seen(&mut behind, &store, key).unwrap(),
+            Some(1 + streamed),
+            "{key:?}"
+        );
+    }
+}
+
+/// Writes `value` into the wide cells `keys` (one tile each, or so).
+fn wide_put(w: &mut TileWriter, store: &MemStore, keys: &[MatrixKey], value: u8) {
+    for &key in keys {
+        let (coord, index) = WIDE_CELLS.locate(key);
+        let tile = w.tile(&mut store.clone(), 0, coord, true).unwrap().unwrap();
+        w.engine
+            .stage(
+                &mut store.clone(),
+                tile + WIDE_CELLS.slot_at(index),
+                &wide_cell(value),
+            )
+            .unwrap();
+    }
+}
+
+/// A ring allowed to grow takes segments instead of checkpointing while
+/// publications pile up: a reader following every publication, a reader
+/// opened at the end and a reopened writer all see each publication whole,
+/// and the ring checkpoints less often than one that cannot grow.
+#[test]
+fn a_ring_that_may_grow_takes_segments_instead_of_checkpointing() {
+    let run = |max_segments: usize| {
+        let store = MemStore::new();
+        let mut w = TileWriter::create(
+            &mut store.clone(),
+            wide_geometry(),
+            super::wal::MIN_RING,
+            [7; 16],
+        )
+        .unwrap();
+        w.engine.set_max_segments(1);
+        let meta = w.meta;
+        wide_put_all(&mut w, &store, 1);
+        w.engine.publish(&mut store.clone()).unwrap();
+        w.engine.set_max_segments(max_segments);
+        let mut following = TileReader::open(&store, wide_geometry(), meta).unwrap();
+        let keys: Vec<MatrixKey> = wide_keys().collect();
+        let checkpoints = w.engine.stats.checkpoints;
+        for round in 0..24u8 {
+            // About 20 KiB a publication: three fit one segment.
+            let chunk: Vec<MatrixKey> = keys
+                .iter()
+                .copied()
+                .skip(usize::from(round) * 19)
+                .take(19)
+                .collect();
+            wide_put(&mut w, &store, &chunk, 2 + round);
+            w.engine.publish(&mut store.clone()).unwrap();
+            following.reader.follow(&store).unwrap();
+            for key in &chunk {
+                assert_eq!(
+                    wide_seen(&mut following, &store, *key).unwrap(),
+                    Some(2 + round)
+                );
+            }
+        }
+        let fresh_reader = TileReader::open(&store, wide_geometry(), meta);
+        let reopened = TileWriter::open(&mut store.clone(), wide_geometry(), meta);
+        let mut fresh_reader = fresh_reader.unwrap();
+        reopened.unwrap();
+        for (n, key) in keys.iter().take(24 * 19).enumerate() {
+            let want = 2 + (n / 19) as u8;
+            assert_eq!(
+                wide_seen(&mut fresh_reader, &store, *key).unwrap(),
+                Some(want),
+                "{key:?}"
+            );
+        }
+        (
+            w.engine.stats.segments,
+            w.engine.stats.checkpoints - checkpoints,
+            w.engine.ring.count,
+        )
+    };
+    let (fixed_segments, fixed_checkpoints, _) = run(1);
+    let (grown, grown_checkpoints, count) = run(4);
+    assert_eq!(fixed_segments, 0);
+    assert_eq!(grown, 3, "count {count}");
+    assert_eq!(count, 4);
+    assert!(
+        grown_checkpoints < fixed_checkpoints,
+        "{grown_checkpoints} checkpoints growing, {fixed_checkpoints} fixed"
+    );
+}
+
+/// A segment table entry that checks out but names space without its
+/// segment's stamp (space the file was cut back from and then reused) is
+/// not a segment: the ring keeps the segments before it.
+#[test]
+fn a_table_entry_naming_space_without_a_stamp_is_not_a_segment() {
+    use super::wal::Ring;
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    w.engine.set_max_segments(1);
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let ring = w.engine.ring;
+    // Space after the ring the file holds, as long as a segment.
+    let at = (ring.base + ring.len + 4096).next_multiple_of(4096);
+    assert!(at + ring.seg_area() <= store.len());
+    {
+        let mut shared = store.0.borrow_mut();
+        let slot = ring.table_slot(1) as usize;
+        shared.bytes[slot..slot + 16].copy_from_slice(&Ring::table_entry(1, at));
+    }
+    let loaded = Ring::within(ring.base, ring.len, &store).unwrap();
+    assert_eq!(loaded.count, 1);
+    // With the stamp in place the same entry is a segment.
+    {
+        let mut shared = store.0.borrow_mut();
+        let stamp = ring.segment_stamp(1);
+        let start = (at - super::wal::SEGMENT_STAMP) as usize;
+        shared.bytes[start..start + stamp.len()].copy_from_slice(&stamp);
+    }
+    let loaded = Ring::within(ring.base, ring.len, &store).unwrap();
+    assert_eq!(loaded.count, 2);
+    assert_eq!(loaded.segs[1], at);
+}
+
+/// A crash anywhere inside a publication that grows the ring (the sync that
+/// makes the new segment durable, the barrier before the commit, the one
+/// after it), keeping any prefix of the writes since the last sync, shows
+/// the publication whole or not at all, and every earlier one.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn a_crash_while_the_ring_grows_recovers_all_or_nothing() {
+    let keys: Vec<MatrixKey> = wide_keys().collect();
+    let chunk = |round: usize| -> Vec<MatrixKey> {
+        keys.iter().copied().skip(round * 19).take(19).collect()
+    };
+    // The writer as it is before round `rounds`, every round published.
+    let build = |rounds: usize| {
+        let store = MemStore::new();
+        let mut w = TileWriter::create(
+            &mut store.clone(),
+            wide_geometry(),
+            super::wal::MIN_RING,
+            [7; 16],
+        )
+        .unwrap();
+        // The load streams past a ring of one segment; the rounds after it
+        // may grow the ring.
+        w.engine.set_max_segments(1);
+        wide_put_all(&mut w, &store, 1);
+        w.engine.publish(&mut store.clone()).unwrap();
+        w.engine.set_max_segments(4);
+        for round in 0..rounds {
+            wide_put(&mut w, &store, &chunk(round), 2 + round as u8);
+            w.engine.publish(&mut store.clone()).unwrap();
+        }
+        (store, w)
+    };
+    // The first round whose publication grows the ring.
+    let (_, probe) = build(0);
+    drop(probe);
+    let mut growing = None;
+    for round in 0..24 {
+        let (store, mut w) = build(round);
+        let before = w.engine.stats.segments;
+        wide_put(&mut w, &store, &chunk(round), 2 + round as u8);
+        w.engine.publish(&mut store.clone()).unwrap();
+        if w.engine.stats.segments > before {
+            growing = Some(round);
+            break;
+        }
+    }
+    let round = growing.expect("no publication grew the ring");
+    // The sync that makes the new segment durable, while the round stages:
+    // nothing of it is published, and the file opens as it was.
+    {
+        let (store, mut w) = build(round);
+        let meta = w.meta;
+        store.fail_sync_in(1);
+        let mut failed = false;
+        for &key in &chunk(round) {
+            let (coord, index) = WIDE_CELLS.locate(key);
+            let tile = w.tile(&mut store.clone(), 0, coord, true).unwrap().unwrap();
+            if w.engine
+                .stage(
+                    &mut store.clone(),
+                    tile + WIDE_CELLS.slot_at(index),
+                    &wide_cell(2 + round as u8),
+                )
+                .is_err()
+            {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed, "the round staged without growing the ring");
+        let writes = store.writes_since_sync();
+        for keep in 0..=writes {
+            for torn in [0usize, 7, 4000] {
+                let crashed = store.crashed(keep, torn);
+                let what = format!("growing sync, keep {keep} of {writes}, torn {torn}");
+                TileWriter::open(&mut crashed.clone(), wide_geometry(), meta).unwrap();
+                let mut r = TileReader::open(&crashed, wide_geometry(), meta).unwrap();
+                for key in chunk(round) {
+                    assert_eq!(wide_seen(&mut r, &crashed, key).unwrap(), Some(1), "{what}");
+                }
+                for earlier in 0..round {
+                    assert_eq!(
+                        wide_seen(&mut r, &crashed, chunk(earlier)[0]).unwrap(),
+                        Some(2 + earlier as u8),
+                        "{what}: round {earlier}"
+                    );
+                }
+            }
+        }
+    }
+    let mut outcomes = [0usize; 2];
+    for fail_at in 1..=3u64 {
+        let (store, mut w) = build(round);
+        let meta = w.meta;
+        wide_put(&mut w, &store, &chunk(round), 2 + round as u8);
+        store.fail_sync_in(fail_at);
+        if w.engine.publish(&mut store.clone()).is_ok() {
+            continue;
+        }
+        let writes = store.writes_since_sync();
+        for keep in 0..=writes {
+            for torn in [0usize, 7, 4000] {
+                let crashed = store.crashed(keep, torn);
+                let what = format!("sync {fail_at}, keep {keep} of {writes}, torn {torn}");
+                // The writer recovers first: a commit frame the header does
+                // not show yet is adopted then, and the reader sees it.
+                TileWriter::open(&mut crashed.clone(), wide_geometry(), meta).unwrap();
+                let mut r = TileReader::open(&crashed, wide_geometry(), meta).unwrap();
+                let values: Vec<_> = chunk(round)
+                    .iter()
+                    .map(|key| wide_seen(&mut r, &crashed, *key).unwrap())
+                    .collect();
+                let old = values.iter().all(|v| *v == Some(1));
+                let new = values.iter().all(|v| *v == Some(2 + round as u8));
+                assert!(old || new, "{what}: {values:?}");
+                outcomes[usize::from(new)] += 1;
+                for earlier in 0..round {
+                    let key = chunk(earlier)[0];
+                    assert_eq!(
+                        wide_seen(&mut r, &crashed, key).unwrap(),
+                        Some(2 + earlier as u8),
+                        "{what}: round {earlier}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
+}
+
+/// Keyed heap pages start on 4 KiB boundaries of the file, in a new record
+/// (whose header puts its payload anywhere) and in space carved from a
+/// reclaimed overflow region (whose free space ends anywhere): a page write
+/// then dirties one page of the host's cache, not two.
+#[test]
+fn keyed_pages_are_placed_on_page_boundaries() {
+    let align = super::ring_store::PAGE_ALIGN;
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    // No region yet: the pages go in a new record.
+    for pages in [1u64, 3, 16] {
+        let at = w
+            .engine
+            .place_record(&mut store.clone(), super::RecordKind::Heap, pages * align)
+            .unwrap();
+        assert!(at.is_multiple_of(align), "{pages} new pages at {at}");
+        assert!(at + pages * align <= store.len(), "pages past the record");
+    }
+    assert_eq!(w.engine.stats.carved, 0);
+    // Large publications stream into overflow regions; once they are in
+    // place and reclaimed, pages are carved from the regions' free space.
+    for value in 1..4 {
+        wide_put_all(&mut w, &store, value);
+        w.engine.publish(&mut store.clone()).unwrap();
+    }
+    w.engine.checkpoint(&mut store.clone(), u64::MAX).unwrap();
+    assert!(w.engine.stats.overflow_appended > 0, "no overflow region");
+    let mut placed = Vec::new();
+    for pages in [1u64, 2, 5, 1, 7] {
+        let at = w
+            .engine
+            .place_record(&mut store.clone(), super::RecordKind::Heap, pages * align)
+            .unwrap();
+        assert!(at.is_multiple_of(align), "{pages} carved pages at {at}");
+        for &(other, len) in &placed {
+            assert!(at + pages * align <= other || other + len <= at, "overlap");
+        }
+        placed.push((at, pages * align));
+    }
+    assert!(w.engine.stats.carved > 0, "no pages were carved");
+}
+
+/// Bytes a publication writes straight into space the file held are checked
+/// instead of paid for with a barrier before the commit frame: one barrier
+/// per publication. A crash that keeps the commit frame but not those bytes
+/// loses the publication, which never returned; one that keeps them keeps
+/// it, even when its header did not reach the disk.
+#[test]
+fn direct_writes_into_held_space_are_checked_not_ordered() {
+    let align = super::ring_store::PAGE_ALIGN;
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    // Space the file holds once published: a page appended and published.
+    let page = w
+        .engine
+        .place_record(&mut store.clone(), super::RecordKind::Heap, align)
+        .unwrap();
+    w.engine.stage(&mut store.clone(), 4096, &[1; 8]).unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    let published = w.engine.published();
+    let barriers = w.engine.stats.barriers;
+    // The next publication writes the page straight to the file.
+    assert!(
+        w.engine
+            .write_unreferenced(&mut store.clone(), page + 16, &[0xAB; 4080])
+            .unwrap()
+    );
+    w.engine.stage(&mut store.clone(), 4096, &[2; 8]).unwrap();
+    // Its one barrier fails: the crash leaves any of the writes since.
+    store.fail_sync_in(1);
+    assert!(w.engine.publish(&mut store.clone()).is_err());
+    assert_eq!(
+        w.engine.stats.barriers, barriers,
+        "a barrier before the commit"
+    );
+    assert_eq!(w.engine.stats.checked_publications, 1);
+    let ring = (w.engine.ring.base, w.engine.ring.len);
+    let pending = store.writes_since_sync();
+    let mut both = false;
+    for skip in 0..pending {
+        let crashed = store.crashed_keeping(&|i| i != skip);
+        let reopened = super::ring_store::RingStore::open(&mut crashed.clone(), ring, 0).unwrap();
+        let mut bytes = [0u8; 4080];
+        crashed.read_at(page + 16, &mut bytes).unwrap();
+        if reopened.published() == published + 1 {
+            assert_eq!(
+                bytes, [0xAB; 4080],
+                "crash {skip}: the publication shows torn bytes"
+            );
+            both = true;
+        } else {
+            assert_eq!(reopened.published(), published, "crash {skip}");
+        }
+    }
+    assert!(both, "no crash kept the publication");
+    // A range staged over checked bytes in the same generation gives the
+    // checks up: a checkpoint would copy it over them.
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [8; 16],
+    )
+    .unwrap();
+    let page = w
+        .engine
+        .place_record(&mut store.clone(), super::RecordKind::Heap, align)
+        .unwrap();
+    w.engine.stage(&mut store.clone(), 4096, &[1; 8]).unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    let barriers = w.engine.stats.barriers;
+    w.engine
+        .write_unreferenced(&mut store.clone(), page + 16, &[0xCD; 4080])
+        .unwrap();
+    w.engine
+        .stage(&mut store.clone(), page + 16, &[0; 16])
+        .unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    assert_eq!(
+        w.engine.stats.barriers,
+        barriers + 2,
+        "the overlap paid the barrier"
+    );
+}
+
 #[test]
 fn overflow_regions_are_reused_once_no_reader_can_need_them() {
     let store = MemStore::new();
@@ -1018,4 +1464,64 @@ fn a_checkpoint_copies_a_rewritten_range_once() {
     assert_eq!(mine(&mut w, &mut store, key), Some(20));
     let mut r = TileReader::open(&store, geometry(false), w.meta).unwrap();
     assert_eq!(seen(&mut r, &store, key).unwrap(), Some(20));
+}
+
+/// A source that counts the reads that reach it.
+struct Counting<'a> {
+    inner: &'a MemStore,
+    reads: std::cell::Cell<usize>,
+}
+
+impl TileSource for Counting<'_> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> crate::Result<()> {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.read_at(offset, buf)
+    }
+    fn len(&self) -> crate::Result<u64> {
+        TileSource::len(self.inner)
+    }
+}
+
+#[test]
+fn a_reader_reads_a_published_chunk_offset_once() {
+    let store = MemStore::new();
+    let geom = geometry(true);
+    let mut w = TileWriter::create(&mut store.clone(), geom.clone(), 1 << 20, [7; 16]).unwrap();
+    // Row 20 is in chunk 2: its offset is an entry of the metadata.
+    let key = MatrixKey::new(20, 3);
+    put(&mut w, &mut store.clone(), key, 9);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let (coord, _) = BLOCK.locate(key);
+    let at = w.tile(&mut store.clone(), 0, coord, false).unwrap();
+    assert!(at.is_some());
+    let source = Counting {
+        inner: &store,
+        reads: std::cell::Cell::new(0),
+    };
+    let mut r = TileReader::open(&source, geom, w.meta).unwrap();
+    let lookup = |r: &mut TileReader| {
+        let before = source.reads.get();
+        let mut oldest = u64::MAX;
+        let found = r.tile_unsettled(&source, 0, coord, &mut oldest).unwrap();
+        assert_eq!(found, at);
+        source.reads.get() - before
+    };
+    // A pass that did not settle caches nothing.
+    assert!(lookup(&mut r) > 0);
+    r.finish_pass(false);
+    assert!(lookup(&mut r) > 0);
+    // Once a pass settles, the offset is not read again.
+    r.finish_pass(true);
+    assert_eq!(lookup(&mut r), 0);
+    r.finish_pass(true);
+    // A validated lookup uses the same cache.
+    let before = source.reads.get();
+    assert_eq!(r.tile(&source, 0, coord).unwrap(), at);
+    assert_eq!(source.reads.get(), before);
+    // A chunk not written yet is absent, and its absence is not cached.
+    let (empty, _) = BLOCK.locate(MatrixKey::new(100, 0));
+    assert_eq!(r.tile(&source, 0, empty).unwrap(), None);
+    let before = source.reads.get();
+    assert_eq!(r.tile(&source, 0, empty).unwrap(), None);
+    assert!(source.reads.get() > before);
 }

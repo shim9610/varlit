@@ -111,12 +111,12 @@ fn chain(path: &Path, block_id: u32) -> varlit::Result<Vec<ChainLink>> {
     let file = ResidentChainFormat::open(path)?;
     Ok(crate::pages::all_entries!(file)
         .iter()
-        .filter(|entry| entry.block_id == block_id)
+        .filter(|entry| entry.block_id() == block_id)
         .map(|entry| {
             (
-                entry.record_offset,
-                entry.prev_same_block_offset,
-                entry.prev_same_key_offset,
+                entry.record_offset(),
+                entry.prev_same_block_offset(),
+                entry.prev_same_key_offset(),
             )
         })
         .collect())
@@ -187,7 +187,7 @@ fn generic_push_accepts_keyed_blocks_without_keyed_chaining() -> varlit::Result<
     let file = ResidentPlainFormat::open(&path)?;
     assert_eq!(crate::pages::all_entries!(file).len(), 2);
     for entry in crate::pages::all_entries!(file) {
-        assert_eq!(entry.prev_same_key_offset, None);
+        assert_eq!(entry.prev_same_key_offset(), None);
     }
     Ok(())
 }
@@ -261,10 +261,10 @@ fn keyed_delete_links_the_predecessor_chain() -> varlit::Result<()> {
     let entries = crate::pages::all_entries!(opened);
     let tombstone = entries
         .iter()
-        .find(|entry| entry.block_id == varlit::__private::TOMBSTONE_BLOCK_ID)
+        .find(|entry| entry.block_id() == varlit::__private::TOMBSTONE_BLOCK_ID)
         .expect("tombstone record");
     assert_eq!(
-        tombstone.prev_same_key_offset,
+        tombstone.prev_same_key_offset(),
         Some(first.record_offset),
         "the tombstone must link to the record it supersedes"
     );
@@ -1063,12 +1063,12 @@ fn resident_keyed_tail_growth_spills_and_preserves_predecessors() -> varlit::Res
     let file = ResidentTailBudgetFormat::open(&path)?;
     let records: Vec<_> = crate::pages::all_entries!(file)
         .iter()
-        .filter(|r| r.block_id == <Budgeted as varlit::VarlitBlock>::ID)
+        .filter(|r| r.block_id() == <Budgeted as varlit::VarlitBlock>::ID)
         .map(|r| {
             (
-                r.record_offset,
-                r.prev_same_block_offset,
-                r.prev_same_key_offset,
+                r.record_offset(),
+                r.prev_same_block_offset(),
+                r.prev_same_key_offset(),
             )
         })
         .collect();

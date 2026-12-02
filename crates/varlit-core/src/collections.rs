@@ -345,11 +345,11 @@ struct BlockContract {
     keyed: bool,
     /// Declared endian **override**, exactly as
     /// [`crate::VarlitBlock::ENDIAN`] and
-    /// [`FormatSpec::block_identities`] spell it.
+    /// [`FormatSpec::block_identities()`] spell it.
     ///
     /// `None` is not "unknown": it is the positive declaration *"no override —
     /// inherit the format endian"*, which is why it is compared after
-    /// resolution through [`FormatSpec::endian`] rather than as an opaque
+    /// resolution through [`FormatSpec::endian()`] rather than as an opaque
     /// tag. See [`check_block_contract`].
     endian: Option<Endian>,
 }
@@ -403,13 +403,13 @@ fn ensure_block_contract<T: VarlitBlock>(spec: FormatSpec) -> Result<()> {
     // aliasing: nothing keyed by an address is consulted. `varlit_format!`
     // always emits identities, so this is the path every generated format
     // takes.
-    if let Some((_, endian, keyed, fingerprint)) = spec.block_identity(T::ID) {
+    if let Some(identity) = spec.block_identity(T::ID) {
         return check_block_contract::<T>(
             spec,
             BlockContract {
-                fingerprint,
-                keyed,
-                endian,
+                fingerprint: identity.fingerprint(),
+                keyed: identity.is_keyed(),
+                endian: identity.endian(),
             },
         );
     }

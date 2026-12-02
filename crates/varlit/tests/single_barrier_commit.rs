@@ -120,7 +120,7 @@ fn tear(path: &Path, payload_offset: u64) {
 fn an_intact_single_barrier_file_reads_every_commit() -> varlit::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     for spec in [Single::spec(), SingleTails::spec()] {
-        let path = dir.path().join(format!("intact-{:?}", spec.magic));
+        let path = dir.path().join(format!("intact-{:?}", spec.magic()));
         write_two(spec, &path, |f| f.commit_durable().map(|_| ()))?;
         let file = VarlitFile::open_readonly(spec, &path)?;
         assert_eq!(tags(&file)?, vec![0, 1, 2, 10, 11, 12]);
@@ -137,7 +137,7 @@ fn an_intact_single_barrier_file_reads_every_commit() -> varlit::Result<()> {
 fn a_torn_newest_transaction_is_not_committed_on_any_open_route() -> varlit::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     for spec in [Single::spec(), SingleTails::spec()] {
-        let path = dir.path().join(format!("torn-{:?}", spec.magic));
+        let path = dir.path().join(format!("torn-{:?}", spec.magic()));
         let b = write_two(spec, &path, |f| f.commit_durable().map(|_| ()))?;
         tear(&path, b[1]);
         let len_before = std::fs::metadata(&path).unwrap().len();
@@ -208,7 +208,7 @@ fn transactions_since_the_last_completed_barrier_roll_back_together() -> varlit:
 fn a_single_barrier_requires_header_and_payload_checksums() {
     let dir = tempfile::tempdir().unwrap();
     let mut spec = Single::spec();
-    spec.integrity_policy = IntegrityPolicy::Crc32;
+    spec = spec.with_integrity_policy(IntegrityPolicy::Crc32);
     assert!(matches!(
         VarlitFile::create(spec, dir.path().join("weak")),
         Err(Error::InvalidFormatSpec(_))

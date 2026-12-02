@@ -10,8 +10,14 @@
       "sources": [
         "crates/varlit-core/src/verification/record_extent.rs",
         "crates/varlit-core/src/file.rs",
+        "crates/varlit-core/src/file/matrix_numeric.rs",
+        "crates/varlit-core/src/file/bypass_catalogue.rs",
+        "crates/varlit-core/src/file/mutation_permit.rs",
         "crates/varlit-core/src/file/record_index_entry.rs",
         "crates/varlit-core/src/native_layout.rs",
+        "crates/varlit-core/src/native_layout/anchors.rs",
+        "crates/varlit-core/src/native_layout/header_fields.rs",
+        "crates/varlit-core/src/native_layout/tests.rs",
         "crates/varlit-core/src/verification/generated_file.rs"
       ],
       "scope": "full-width checked record extents and actual 32-byte native header/footer producer-consumer pairs",
@@ -172,6 +178,8 @@
       "sources": [
         "crates/varlit-core/src/verification/traversal.rs",
         "crates/varlit-core/src/scratch_index/tree.rs",
+        "crates/varlit-core/src/scratch_index/tree/tests.rs",
+        "crates/varlit-core/src/scratch_index/tree/corruption_guards.rs",
         "crates/varlit-core/src/verification/traversal_contracts.rs"
       ],
       "scope": "full-width decreasing fuel",
@@ -204,6 +212,12 @@
       ],
       "sources": [
         "crates/varlit-core/src/codec.rs",
+        "crates/varlit-core/src/codec/decoder.rs",
+        "crates/varlit-core/src/codec/scalars.rs",
+        "crates/varlit-core/src/codec/containers.rs",
+        "crates/varlit-core/src/codec/sequences.rs",
+        "crates/varlit-core/src/codec/tests.rs",
+        "crates/varlit-core/src/codec/test_mods.rs",
         "crates/varlit-core/src/verification/decoder.rs",
         "crates/varlit-core/src/verification/decoder_callers.rs"
       ],
@@ -393,6 +407,9 @@
         "crates/varlit-core/src/verification/matrix_geometry.rs",
         "crates/varlit-core/src/matrix_tiles/geometry.rs",
         "crates/varlit-core/src/format.rs",
+        "crates/varlit-core/src/format/descriptors.rs",
+        "crates/varlit-core/src/format/schema_hash.rs",
+        "crates/varlit-core/src/format/test_mods.rs",
         "crates/varlit-core/src/format/spec_validation.rs"
       ],
       "scope": "slot indexing for tiles with sides up to 63, slot byte ranges for every admitted cell count at four fixed strides, and tile offsets in a region for 1, 3, 7 or 255 tiles to a record of 1, 8, 61 or 4096 bytes each, with a stride slack of 0, 64 or 4096 bytes, any base, any place in a record and the first 256 records; and the end offset of a page-aligned metadata region for arbitrary offsets and lengths",

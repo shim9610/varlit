@@ -109,6 +109,8 @@ pub trait VarlitView: VarlitBlock {
 }
 
 /// Runs a visitor over every field of one record: `(field id, span)`.
+/// Generated `VarlitView` impls name it through `varlit::__private`.
+#[doc(hidden)]
 pub type FieldWalk<'a> =
     &'a mut dyn FnMut(&mut dyn FnMut(u32, FieldSpan) -> Result<()>) -> Result<()>;
 
