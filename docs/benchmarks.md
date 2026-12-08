@@ -93,7 +93,7 @@ run says nothing about the other.
 | Run | Machine | Data | Repeats | Full report |
 | --- | --- | --- | --- | --- |
 | macOS 1 GB (2026-12-02) | Mac mini, Apple M4 (10 cores), 16 GiB, internal SSD, APFS | 1 GB per scenario (grid 2 GiB) | 3, median | [results-mac/0.13.0.md](../tools/format-bench/results-mac/0.13.0.md) |
-| Linux 10 GB (2026-12-01) | Cloud VM, Intel Xeon 2.10 GHz (4 vCPUs), 15 GiB, virtio disk, ext4 | 10 GB per scenario | 1 | [results-10gb-0.13.0.md](../tools/format-bench/results-10gb-0.13.0.md) |
+| Linux 10 GB (2026-12-08) | Cloud VM, Intel Xeon 2.10 GHz (4 vCPUs), 15 GiB, virtio disk, ext4 | 10 GB per scenario | 1 | [results-10gb-0.13.0.md](../tools/format-bench/results-10gb-0.13.0.md) |
 
 Both runs use `device_flush: full` (on macOS, `F_FULLFSYNC` and SQLite
 `fullfsync`). Every benchmark process exited successfully, so every oracle
@@ -107,12 +107,18 @@ run in that scenario.
 cold single-cell read fetches both pages together. Against the commit before
 it (`d2b34df`, 3 runs per side at 1 GB), `oltp` cold point reads took 35 %
 less time on Linux (1.42 to 0.92 s) and 18.6 % less on macOS by median (3.56
-to 2.90 s, with overlapping ranges). The hint is a system call per read, and
+to 2.90 s, with overlapping ranges); the Linux A/B is in
+[results-10gb-20261201-prefetch.md](../tools/format-bench/results-10gb-20261201-prefetch.md). The hint is a system call per read, and
 costs more on macOS: warm point reads took 8.5 % longer on Linux and 27 %
 longer on macOS (0.034 to 0.044 s for 20,000 reads), branch sums 26.5 %
 longer on macOS. The `cells` growth is write-ahead ring segments, bounded by
 `ring_growth` (default 12 % of the file; see the
 [format author guide](format-author-guide.md)).
+
+The Linux run is of the released code (`e7e453c`); the macOS run is of
+`3171f70`, the same library code before the dependency update (`crc32fast`
+1.5.6, `zerocopy` 0.8.66, `zstd` 0.14.5). On Linux the update made no flagged
+change in a Varlit-only A/B at 1 GB (see the Linux report).
 
 ### grid
 
@@ -121,15 +127,15 @@ longer on macOS. The `cells` growth is write-ahead ring segments, bounded by
 | Metric | Run | Varlit | SQLite | HDF5 | Parquet |
 | --- | --- | --- | --- | --- | --- |
 | All reads (s, lower is better) | macOS 1 GB | 2.66 | 3.04 | 1.38 | 2.59 |
-| All reads (s, lower is better) | Linux 10 GB | 1.71 | 1.77 | 1.97 | 2.38 |
+| All reads (s, lower is better) | Linux 10 GB | 1.55 | 1.49 | 1.13 | 3.36 |
 | Time series (ms, lower is better) | macOS 1 GB | 83 | 31 | 18 | 26 |
-| Time series (ms, lower is better) | Linux 10 GB | 47 | 68 | 43 | 68 |
+| Time series (ms, lower is better) | Linux 10 GB | 48 | 60 | 45 | 117 |
 | 16 sub-cubes (ms, lower is better) | macOS 1 GB | 1694 | 2025 | 1040 | 1780 |
-| 16 sub-cubes (ms, lower is better) | Linux 10 GB | 955 | 937 | 1011 | 1191 |
+| 16 sub-cubes (ms, lower is better) | Linux 10 GB | 841 | 778 | 544 | 1897 |
 | Ensemble means (ms, lower is better) | macOS 1 GB | 53 | 127 | 53 | 58 |
-| Ensemble means (ms, lower is better) | Linux 10 GB | 53 | 53 | 68 | 74 |
+| Ensemble means (ms, lower is better) | Linux 10 GB | 41 | 38 | 55 | 99 |
 | Write (s, lower is better) | macOS 1 GB | 8.7 | 19.1 | 7.1 | 7.9 |
-| Write (s, lower is better) | Linux 10 GB | 22.8 | 60.9 | 22.0 | 38.6 |
+| Write (s, lower is better) | Linux 10 GB | 25.1 | 41.5 | 21.8 | 45.5 |
 | File size (MB) | macOS 1 GB | 2171 | 2466 | 2164 | 2161 |
 | File size (MB) | Linux 10 GB | 9979 | 11352 | 9935 | 9996 |
 
@@ -140,17 +146,17 @@ Accounts with dense ids; durable transfers, point reads, aggregates.
 | Metric | Run | Varlit | SQLite | HDF5 | Parquet |
 | --- | --- | --- | --- | --- | --- |
 | 1000 transfers (s, lower is better) | macOS 1 GB | 4.64 | 6.37 | 6.96 | 9.07 |
-| 1000 transfers (s, lower is better) | Linux 10 GB | 0.40 | 1.25 | 2.42 | 6.70 |
+| 1000 transfers (s, lower is better) | Linux 10 GB | 0.65 | 1.59 | 2.17 | 6.96 |
 | Transfer p99 (ms, lower is better) | macOS 1 GB | 9.98 | 62.60 | 11.87 | 12.97 |
-| Transfer p99 (ms, lower is better) | Linux 10 GB | 1.26 | 21.47 | 8.32 | 11.70 |
+| Transfer p99 (ms, lower is better) | Linux 10 GB | 1.92 | 25.28 | 5.10 | 12.52 |
 | 20k cold point reads (s, lower is better) | macOS 1 GB | 3.45 | 1.80 | 2.77 | 10.78 |
-| 20k cold point reads (s, lower is better) | Linux 10 GB | 1.29 | 1.25 | 6.85 | 138.00 |
+| 20k cold point reads (s, lower is better) | Linux 10 GB | 1.14 | 2.06 | 7.69 | 227.66 |
 | 20k warm point reads (s, lower is better) | macOS 1 GB | 0.043 | 0.049 | 0.796 | 5.706 |
-| 20k warm point reads (s, lower is better) | Linux 10 GB | 0.110 | 0.099 | 2.051 | 126.483 |
+| 20k warm point reads (s, lower is better) | Linux 10 GB | 0.110 | 0.111 | 2.199 | 213.613 |
 | 200 branch sums (s, lower is better) | macOS 1 GB | 0.043 | 0.025 | 0.074 | 0.141 |
-| 200 branch sums (s, lower is better) | Linux 10 GB | 0.087 | 0.075 | 0.238 | 1.226 |
+| 200 branch sums (s, lower is better) | Linux 10 GB | 0.119 | 0.073 | 0.235 | 2.231 |
 | Load (s, lower is better) | macOS 1 GB | 3.3 | 10.2 | 1.2 | 1.7 |
-| Load (s, lower is better) | Linux 10 GB | 31.3 | 190.9 | 28.7 | 41.7 |
+| Load (s, lower is better) | Linux 10 GB | 33.0 | 256.2 | 33.0 | 46.5 |
 | File size (MB) | macOS 1 GB | 1101 | 1137 | 1002 | 1176 |
 | File size (MB) | Linux 10 GB | 10859 | 11685 | 10017 | 11628 |
 
@@ -161,17 +167,17 @@ The same accounts with sparse 64-bit keys (Parquet not run).
 | Metric | Run | Varlit | SQLite | HDF5 | Parquet |
 | --- | --- | --- | --- | --- | --- |
 | 1000 transfers (s, lower is better) | macOS 1 GB | 4.82 | 4.94 | 7.98 | - |
-| 1000 transfers (s, lower is better) | Linux 10 GB | 1.40 | 1.93 | 9.16 | - |
+| 1000 transfers (s, lower is better) | Linux 10 GB | 1.05 | 1.31 | 8.28 | - |
 | Transfer p99 (ms, lower is better) | macOS 1 GB | 10.02 | 45.23 | 13.08 | - |
-| Transfer p99 (ms, lower is better) | Linux 10 GB | 2.81 | 24.44 | 13.76 | - |
+| Transfer p99 (ms, lower is better) | Linux 10 GB | 1.96 | 17.78 | 15.45 | - |
 | 20k cold point reads (s, lower is better) | macOS 1 GB | 2.03 | 1.70 | 6.02 | - |
-| 20k cold point reads (s, lower is better) | Linux 10 GB | 2.28 | 1.56 | 19.40 | - |
+| 20k cold point reads (s, lower is better) | Linux 10 GB | 1.81 | 1.59 | 16.51 | - |
 | 20k warm point reads (s, lower is better) | macOS 1 GB | 0.059 | 0.050 | 3.648 | - |
-| 20k warm point reads (s, lower is better) | Linux 10 GB | 0.134 | 0.131 | 9.362 | - |
+| 20k warm point reads (s, lower is better) | Linux 10 GB | 0.169 | 0.089 | 8.058 | - |
 | 200 branch sums (s, lower is better) | macOS 1 GB | 0.059 | 0.027 | 0.080 | - |
-| 200 branch sums (s, lower is better) | Linux 10 GB | 0.157 | 0.072 | 0.265 | - |
+| 200 branch sums (s, lower is better) | Linux 10 GB | 0.159 | 0.056 | 0.196 | - |
 | Load (s, lower is better) | macOS 1 GB | 9.2 | 10.5 | 1.0 | - |
-| Load (s, lower is better) | Linux 10 GB | 163.5 | 212.3 | 35.7 | - |
+| Load (s, lower is better) | Linux 10 GB | 234.3 | 215.4 | 27.7 | - |
 | File size (MB) | macOS 1 GB | 1395 | 1344 | 1156 | - |
 | File size (MB) | Linux 10 GB | 13688 | 13758 | 11556 | - |
 
@@ -182,11 +188,11 @@ Append-only 12-column table; cold queries.
 | Metric | Run | Varlit | SQLite | HDF5 | Parquet |
 | --- | --- | --- | --- | --- | --- |
 | Q1 group-by (s, lower is better) | macOS 1 GB | 0.247 | 3.923 | 0.296 | 0.276 |
-| Q1 group-by (s, lower is better) | Linux 10 GB | 4.424 | 85.238 | 5.445 | 4.509 |
+| Q1 group-by (s, lower is better) | Linux 10 GB | 4.232 | 69.713 | 5.102 | 4.390 |
 | Q2 20 range queries (s, lower is better) | macOS 1 GB | 0.036 | 0.005 | 0.040 | 0.035 |
-| Q2 20 range queries (s, lower is better) | Linux 10 GB | 0.077 | 0.128 | 0.089 | 0.068 |
+| Q2 20 range queries (s, lower is better) | Linux 10 GB | 0.081 | 0.104 | 0.086 | 0.058 |
 | Write (s, lower is better) | macOS 1 GB | 1.5 | 5.1 | 1.0 | 1.4 |
-| Write (s, lower is better) | Linux 10 GB | 35.2 | 99.6 | 25.0 | 37.9 |
+| Write (s, lower is better) | Linux 10 GB | 32.2 | 102.0 | 23.7 | 35.0 |
 | File size (MB) | macOS 1 GB | 625 | 1141 | 629 | 617 |
 | File size (MB) | Linux 10 GB | 6140 | 11427 | 6218 | 6108 |
 
@@ -197,15 +203,15 @@ Three typed streams written as fast as possible, four live followers.
 | Metric | Run | Varlit | SQLite | HDF5 | Parquet |
 | --- | --- | --- | --- | --- | --- |
 | Throughput (multiple of real time, higher is better) | macOS 1 GB | 9.12 | 1.92 | 3.29 | 1.23 |
-| Throughput (multiple of real time, higher is better) | Linux 10 GB | 4.11 | 1.69 | 3.33 | 1.03 |
+| Throughput (multiple of real time, higher is better) | Linux 10 GB | 5.27 | 1.92 | 4.74 | 1.28 |
 | Publish p99 (ms, lower is better) | macOS 1 GB | 35.82 | 133.29 | 75.89 | 160.29 |
-| Publish p99 (ms, lower is better) | Linux 10 GB | 44.79 | 145.12 | 86.09 | 272.06 |
+| Publish p99 (ms, lower is better) | Linux 10 GB | 37.99 | 120.60 | 59.64 | 199.57 |
 | Inconsistent views seen by followers (should be 0) | macOS 1 GB | 0 | 0 | 4 | 0 |
-| Inconsistent views seen by followers (should be 0) | Linux 10 GB | 0 | 0 | 44 | 0 |
+| Inconsistent views seen by followers (should be 0) | Linux 10 GB | 0 | 0 | 67 | 0 |
 | Late reader catch-up (s, lower is better) | macOS 1 GB | 0.48 | 1.00 | 0.62 | 1.70 |
-| Late reader catch-up (s, lower is better) | Linux 10 GB | 14.60 | 13.48 | 17.04 | 44.67 |
+| Late reader catch-up (s, lower is better) | Linux 10 GB | 11.29 | 11.45 | 12.35 | 39.59 |
 | Write (s, lower is better) | macOS 1 GB | 1.1 | 5.0 | 2.9 | 7.8 |
-| Write (s, lower is better) | Linux 10 GB | 23.4 | 57.0 | 28.9 | 93.3 |
+| Write (s, lower is better) | Linux 10 GB | 18.3 | 50.1 | 20.3 | 75.1 |
 | File size (MB) | macOS 1 GB | 1003 | 1008 | 1011 | 2007 |
 | File size (MB) | Linux 10 GB | 9972 | 9988 | 9992 | 20083 |
 
@@ -216,17 +222,17 @@ The same streams in real time, 10 ms freshness bound, every window durable.
 | Metric | Run | Varlit | SQLite | HDF5 | Parquet |
 | --- | --- | --- | --- | --- | --- |
 | Late windows (%, lower is better) | macOS 1 GB | 2.82 | 74.42 | 1.98 | 100.00 |
-| Late windows (%, lower is better) | Linux 10 GB | 2.86 | 34.54 | 5.13 | 100.00 |
+| Late windows (%, lower is better) | Linux 10 GB | 3.82 | 13.85 | 1.37 | 92.78 |
 | B-only follower late (%, lower is better) | macOS 1 GB | 2.50 | 72.42 | 1.98 | 100.00 |
-| B-only follower late (%, lower is better) | Linux 10 GB | 2.72 | 31.59 | 4.83 | 99.86 |
+| B-only follower late (%, lower is better) | Linux 10 GB | 3.69 | 12.00 | 1.21 | 78.18 |
 | Windows seen before durable (%, should be 0) | macOS 1 GB | 0.00 | 29.45 | 100.00 | 23.54 |
-| Windows seen before durable (%, should be 0) | Linux 10 GB | 0.01 | 30.12 | 89.87 | 13.35 |
+| Windows seen before durable (%, should be 0) | Linux 10 GB | 0.01 | 22.24 | 90.38 | 21.85 |
 | Inconsistent views (should be 0) | macOS 1 GB | 0 | 0 | 7 | 0 |
-| Inconsistent views (should be 0) | Linux 10 GB | 0 | 0 | 146 | 0 |
+| Inconsistent views (should be 0) | Linux 10 GB | 0 | 0 | 94 | 0 |
 | Publish p99 (ms, lower is better) | macOS 1 GB | 8.69 | 51.49 | 9.91 | 82.64 |
-| Publish p99 (ms, lower is better) | Linux 10 GB | 5.80 | 58.99 | 12.78 | 228.46 |
+| Publish p99 (ms, lower is better) | Linux 10 GB | 5.86 | 24.49 | 7.23 | 142.89 |
 | File size (MB) | macOS 1 GB | 1007 | 1005 | 1009 | 2009 |
-| File size (MB) | Linux 10 GB | 9972 | 9988 | 9992 | 20098 |
+| File size (MB) | Linux 10 GB | 9972 | 9988 | 9992 | 20156 |
 
 ### cells
 
@@ -235,15 +241,15 @@ Fixed 1 KiB cells updated in place, 64 per atomic update, four followers (Parque
 | Metric | Run | Varlit | SQLite | HDF5 | Parquet |
 | --- | --- | --- | --- | --- | --- |
 | Updates per second (higher is better) | macOS 1 GB | 225 | 141 | 168 | - |
-| Updates per second (higher is better) | Linux 10 GB | 355 | 365 | 129 | - |
+| Updates per second (higher is better) | Linux 10 GB | 468 | 327 | 197 | - |
 | Follower lag p99 (ms, lower is better) | macOS 1 GB | 6.21 | 8.17 | 0.52 | - |
-| Follower lag p99 (ms, lower is better) | Linux 10 GB | 4.33 | 3.30 | 5.15 | - |
+| Follower lag p99 (ms, lower is better) | Linux 10 GB | 5.88 | 2.26 | 4.59 | - |
 | Torn or corrupt reads (should be 0) | macOS 1 GB | 0 | 0 | 2361 | - |
-| Torn or corrupt reads (should be 0) | Linux 10 GB | 0 | 0 | 3456 | - |
+| Torn or corrupt reads (should be 0) | Linux 10 GB | 0 | 0 | 2663 | - |
 | File growth during updates (MB, lower is better) | macOS 1 GB | 50 | -1 | 0 | - |
 | File growth during updates (MB, lower is better) | Linux 10 GB | 17 | -1 | 0 | - |
 | Initial load (s, lower is better) | macOS 1 GB | 1.4 | 3.8 | 3.6 | - |
-| Initial load (s, lower is better) | Linux 10 GB | 24.7 | 88.3 | 67.1 | - |
+| Initial load (s, lower is better) | Linux 10 GB | 15.0 | 77.1 | 45.9 | - |
 | File size (MB) | macOS 1 GB | 1013 | 1265 | 959 | - |
 | File size (MB) | Linux 10 GB | 10101 | 13369 | 10077 | - |
 
@@ -254,17 +260,17 @@ Grid fields and variable particle lists, 1024 cells a step, two followers (Parqu
 | Metric | Run | Varlit | SQLite | HDF5 | Parquet |
 | --- | --- | --- | --- | --- | --- |
 | Steps per second (higher is better) | macOS 1 GB | 8.3 | 15.9 | 1.5 | - |
-| Steps per second (higher is better) | Linux 10 GB | 13.4 | 8.7 | 2.8 | - |
+| Steps per second (higher is better) | Linux 10 GB | 10.4 | 15.3 | 3.2 | - |
 | Publish p99 (ms, lower is better) | macOS 1 GB | 61.29 | 1345.21 | 1817.83 | - |
-| Publish p99 (ms, lower is better) | Linux 10 GB | 58.78 | 2215.32 | 328.76 | - |
+| Publish p99 (ms, lower is better) | Linux 10 GB | 26.48 | 766.40 | 269.45 | - |
 | Follower lag p99 (ms, lower is better) | macOS 1 GB | 62.98 | 35.33 | 6.63 | - |
-| Follower lag p99 (ms, lower is better) | Linux 10 GB | 64.96 | 67.49 | 22.77 | - |
+| Follower lag p99 (ms, lower is better) | Linux 10 GB | 30.47 | 32.27 | 19.63 | - |
 | Torn or corrupt reads (should be 0) | macOS 1 GB | 0 | 0 | 308321 | - |
-| Torn or corrupt reads (should be 0) | Linux 10 GB | 0 | 0 | 710328 | - |
+| Torn or corrupt reads (should be 0) | Linux 10 GB | 0 | 0 | 574156 | - |
 | File growth during steps (MB, lower is better) | macOS 1 GB | 302 | 234 | 17 | - |
 | File growth during steps (MB, lower is better) | Linux 10 GB | 954 | 666 | 70 | - |
 | Initial load (s, lower is better) | macOS 1 GB | 11.0 | 5.3 | 11.3 | - |
-| Initial load (s, lower is better) | Linux 10 GB | 75.0 | 89.0 | 173.4 | - |
+| Initial load (s, lower is better) | Linux 10 GB | 72.3 | 77.2 | 189.1 | - |
 | File size (MB) | macOS 1 GB | 1506 | 1343 | 1061 | - |
 | File size (MB) | Linux 10 GB | 12656 | 11760 | 10532 | - |
 
@@ -276,45 +282,46 @@ check in the same scenario, the failure is listed beside its value.
 
 | Scenario | Metric | Run | Varlit | Best value |
 | --- | --- | --- | --- | --- |
+| --- | --- | --- | --- | --- |
 | grid | All reads (s) | macOS 1 GB | 2.66 | HDF5 1.38 |
+| grid | All reads (s) | Linux 10 GB | 1.55 | HDF5 1.13 |
 | grid | Time series (ms) | macOS 1 GB | 83 | HDF5 18 |
-| grid | Time series (ms) | Linux 10 GB | 47 | HDF5 43 |
+| grid | Time series (ms) | Linux 10 GB | 48 | HDF5 45 |
 | grid | 16 sub-cubes (ms) | macOS 1 GB | 1694 | HDF5 1040 |
-| grid | 16 sub-cubes (ms) | Linux 10 GB | 955 | SQLite 937 |
+| grid | 16 sub-cubes (ms) | Linux 10 GB | 841 | HDF5 544 |
+| grid | Ensemble means (ms) | Linux 10 GB | 41 | SQLite 38 |
 | grid | Write (s) | macOS 1 GB | 8.7 | HDF5 7.1 |
-| grid | Write (s) | Linux 10 GB | 22.8 | HDF5 22.0 |
+| grid | Write (s) | Linux 10 GB | 25.1 | HDF5 21.8 |
 | oltp | 20k cold point reads (s) | macOS 1 GB | 3.45 | SQLite 1.80 |
-| oltp | 20k cold point reads (s) | Linux 10 GB | 1.29 | SQLite 1.25 |
-| oltp | 20k warm point reads (s) | Linux 10 GB | 0.110 | SQLite 0.099 |
 | oltp | 200 branch sums (s) | macOS 1 GB | 0.043 | SQLite 0.025 |
-| oltp | 200 branch sums (s) | Linux 10 GB | 0.087 | SQLite 0.075 |
+| oltp | 200 branch sums (s) | Linux 10 GB | 0.119 | SQLite 0.073 |
 | oltp | Load (s) | macOS 1 GB | 3.3 | HDF5 1.2 |
-| oltp | Load (s) | Linux 10 GB | 31.3 | HDF5 28.7 |
 | oltp-sparse | 20k cold point reads (s) | macOS 1 GB | 2.03 | SQLite 1.70 |
-| oltp-sparse | 20k cold point reads (s) | Linux 10 GB | 2.28 | SQLite 1.56 |
+| oltp-sparse | 20k cold point reads (s) | Linux 10 GB | 1.81 | SQLite 1.59 |
 | oltp-sparse | 20k warm point reads (s) | macOS 1 GB | 0.059 | SQLite 0.050 |
-| oltp-sparse | 20k warm point reads (s) | Linux 10 GB | 0.134 | SQLite 0.131 |
+| oltp-sparse | 20k warm point reads (s) | Linux 10 GB | 0.169 | SQLite 0.089 |
 | oltp-sparse | 200 branch sums (s) | macOS 1 GB | 0.059 | SQLite 0.027 |
-| oltp-sparse | 200 branch sums (s) | Linux 10 GB | 0.157 | SQLite 0.072 |
+| oltp-sparse | 200 branch sums (s) | Linux 10 GB | 0.159 | SQLite 0.056 |
 | oltp-sparse | Load (s) | macOS 1 GB | 9.2 | HDF5 1.0 |
-| oltp-sparse | Load (s) | Linux 10 GB | 163.5 | HDF5 35.7 |
+| oltp-sparse | Load (s) | Linux 10 GB | 234.3 | HDF5 27.7 |
 | analytics | Q2 20 range queries (s) | macOS 1 GB | 0.036 | SQLite 0.005 |
-| analytics | Q2 20 range queries (s) | Linux 10 GB | 0.077 | Parquet 0.068 |
+| analytics | Q2 20 range queries (s) | Linux 10 GB | 0.081 | Parquet 0.058 |
 | analytics | Write (s) | macOS 1 GB | 1.5 | HDF5 1.0 |
-| analytics | Write (s) | Linux 10 GB | 35.2 | HDF5 25.0 |
-| mixed | Late reader catch-up (s) | Linux 10 GB | 14.60 | SQLite 13.48 |
+| analytics | Write (s) | Linux 10 GB | 32.2 | HDF5 23.7 |
 | mixed-live | Late windows (%) | macOS 1 GB | 2.82 | HDF5 1.98; windows seen before durable: 100.00; inconsistent views: 7 |
+| mixed-live | Late windows (%) | Linux 10 GB | 3.82 | HDF5 1.37; windows seen before durable: 90.38; inconsistent views: 94 |
 | mixed-live | B-only follower late (%) | macOS 1 GB | 2.50 | HDF5 1.98; windows seen before durable: 100.00; inconsistent views: 7 |
-| cells | Updates per second | Linux 10 GB | 355 | SQLite 365 |
+| mixed-live | B-only follower late (%) | Linux 10 GB | 3.69 | HDF5 1.21; windows seen before durable: 90.38; inconsistent views: 94 |
 | cells | Follower lag p99 (ms) | macOS 1 GB | 6.21 | HDF5 0.52; torn or corrupt reads: 2361 |
-| cells | Follower lag p99 (ms) | Linux 10 GB | 4.33 | SQLite 3.30 |
+| cells | Follower lag p99 (ms) | Linux 10 GB | 5.88 | SQLite 2.26 |
 | cells | File growth during updates (MB) | macOS 1 GB | 50 | SQLite -1 |
 | cells | File growth during updates (MB) | Linux 10 GB | 17 | SQLite -1 |
 | sim | Steps per second | macOS 1 GB | 8.3 | SQLite 15.9 |
+| sim | Steps per second | Linux 10 GB | 10.4 | SQLite 15.3 |
 | sim | Follower lag p99 (ms) | macOS 1 GB | 62.98 | HDF5 6.63; torn or corrupt reads: 308321 |
-| sim | Follower lag p99 (ms) | Linux 10 GB | 64.96 | HDF5 22.77; torn or corrupt reads: 710328 |
+| sim | Follower lag p99 (ms) | Linux 10 GB | 30.47 | HDF5 19.63; torn or corrupt reads: 574156 |
 | sim | File growth during steps (MB) | macOS 1 GB | 302 | HDF5 17; torn or corrupt reads: 308321 |
-| sim | File growth during steps (MB) | Linux 10 GB | 954 | HDF5 70; torn or corrupt reads: 710328 |
+| sim | File growth during steps (MB) | Linux 10 GB | 954 | HDF5 70; torn or corrupt reads: 574156 |
 | sim | Initial load (s) | macOS 1 GB | 11.0 | SQLite 5.3 |
 
 ## Rerunning

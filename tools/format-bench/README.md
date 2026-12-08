@@ -296,11 +296,13 @@ objects exist exactly while they live.
 latest results. The latest full runs, both on 0.13.0, are Linux (4 vCPU
 cloud VM, 10 GB per scenario): [results-10gb-0.13.0.md](results-10gb-0.13.0.md),
 and macOS (Apple M4, 1 GB per scenario):
-[results-mac/0.13.0.md](results-mac/0.13.0.md). Each includes a Varlit-only
-A/B against `d2b34df`. Earlier runs: macOS
+[results-mac/0.13.0.md](results-mac/0.13.0.md). The Linux report includes a
+Varlit-only A/B of the dependency update, the macOS report one against
+`d2b34df`. Earlier runs: macOS
 [20261201](results-mac/20261201.md) (`d2b34df`) and
 [20261127](results-mac/20261127.md); Linux 10 GB
-[20261201](results-10gb-20261201.md) (`d2b34df`),
+[20261201-prefetch](results-10gb-20261201-prefetch.md) (`86a9d2f`, with an
+A/B against `d2b34df`), [20261201](results-10gb-20261201.md) (`d2b34df`),
 [20261127](results-10gb-20261127.md) and
 [20261118](results-10gb-20261118.md); Linux desktop
 [results-linux/20261129.md](results-linux/20261129.md). Older tables,

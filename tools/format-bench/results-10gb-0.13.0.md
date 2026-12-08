@@ -2,17 +2,19 @@
 
 Varlit, SQLite, HDF5 and Parquet on the eight scenarios of
 [`tools/format-bench`](README.md), each scaled to 10 GB of logical data, on
-the 0.13.0 library and harness (`86a9d2f`; the release commit differs only in
-version numbers and documents). One run per engine and scenario
+the released 0.13.0 code (`e7e453c`). One run per engine and scenario
 (`python3 run.py --data-gb 10 --repeats 1`), tables from `report.py`
 unchanged. All 29 benchmark processes exited successfully, so every oracle
 check passed.
 
-The pass before it, [results-10gb-20261201.md](results-10gb-20261201.md), ran
-at `d2b34df` on the same session's host (kernel build `fc-v1045`) a few hours
-earlier; the change between the two is the slot prefetch for cold matrix cell
-reads (see the A/B below). Compare engines within one pass, and revisions
-with the A/B.
+The pass before it,
+[results-10gb-20261201-prefetch.md](results-10gb-20261201-prefetch.md), ran
+the same library code at `86a9d2f`, before the dependency update, on a
+different host (kernel build `fc-v1045`; this one is `fc-v1362`). Between
+the two passes SQLite's own numbers moved by up to 60 % in some rows
+(`mixed-live` late windows 34.54 to 13.85 %), so the two passes are not
+comparable row by row. Compare engines within one pass, and revisions with
+the A/B below.
 
 ## Hardware and software
 
@@ -22,214 +24,236 @@ with the A/B.
 | CPU | Intel Xeon Processor @ 2.10 GHz, 4 vCPUs, 1 thread per core, L3 260 MiB |
 | Memory | 15 GiB, no swap |
 | Disk | virtio block device `/dev/vda`, ext4 (`rw,relatime,discard`), mq-deadline scheduler; 22 GB writable for the session at the start |
-| Disk probe | 1000 × 4 KiB `pwrite` + `fdatasync`: 0.194, 0.233, 0.205 s before the pass; 0.180 s after |
-| OS | Linux 6.18.44 (`fc-v1045`) |
+| Disk probe | 1000 × 4 KiB `pwrite` + `fdatasync`: 0.386, 0.294, 0.232 s before the pass; 0.239 s after |
+| OS | Linux 6.18.44 (`fc-v1362`) |
 | Toolchain | rustc 1.100.0, release builds |
 | Durability | `device_flush: full`; on Linux this is the plain `fsync`/`fdatasync` for every engine |
 | Cold reads | page cache evicted with `posix_fadvise(DONTNEED)`; `evict-check` went from 100 % to 0 % resident |
 
 The run was not gated (`--gate` off). The grid scenario runs under a 4 GiB
-memory cap; the other scenarios run without a cap. A low-priority test build
-(`nice -n 19`, two jobs, a few minutes) ran on the same host while the
-`cells` and `sim` scenarios of the pass were running.
+memory cap; the other scenarios run without a cap. Nothing else ran on the
+host during the pass.
 
 ## Results
 
 Times are wall clock; MB is the file size on disk at the end.
 
-### grid: 6-D f32 array, growing time axis, 4 GiB memory cap (favors HDF5)
+### grid: 6-D f32 array, growing time axis, 4 GiB memory cap (HDF5's case) (10 GB)
 
 | engine | all reads s | time series ms | 16 sub-cubes ms | ensemble means ms | write s | MB |
 |---|---|---|---|---|---|---|
-| varlit | 1.71 | 47 | 955 | 53 | 22.8 | 9979 |
-| hdf5 | 1.97 | 43 | 1011 | 68 | 22.0 | 9935 |
-| sqlite | 1.77 | 68 | 937 | 53 | 60.9 | 11352 |
-| parquet | 2.38 | 68 | 1191 | 74 | 38.6 | 9996 |
+| varlit | 1.55 | 48 | 841 | 41 | 25.1 | 9979 |
+| hdf5 | 1.13 | 45 | 544 | 55 | 21.8 | 9935 |
+| sqlite | 1.49 | 60 | 778 | 38 | 41.5 | 11352 |
+| parquet | 3.36 | 117 | 1897 | 99 | 45.5 | 9996 |
 
-### oltp: accounts with dense ids, durable transfers (favors SQLite)
-
-| engine | 1000 txn s | txn p99 ms | 20k cold points s | 20k warm points s | 200 branch sums s | load s | MB |
-|---|---|---|---|---|---|---|---|
-| varlit | 0.40 | 1.26 | 1.29 | 0.110 | 0.087 | 31.3 | 10859 |
-| sqlite | 1.25 | 21.47 | 1.25 | 0.099 | 0.075 | 190.9 | 11685 |
-| hdf5 | 2.42 | 8.32 | 6.85 | 2.051 | 0.238 | 28.7 | 10017 |
-| parquet | 6.70 | 11.70 | 138.00 | 126.483 | 1.226 | 41.7 | 11628 |
-
-### oltp-sparse: the same accounts with sparse 64-bit keys
+### oltp: accounts with dense ids, durable transfers (SQLite's case) (10 GB)
 
 | engine | 1000 txn s | txn p99 ms | 20k cold points s | 20k warm points s | 200 branch sums s | load s | MB |
 |---|---|---|---|---|---|---|---|
-| varlit | 1.40 | 2.81 | 2.28 | 0.134 | 0.157 | 163.5 | 13688 |
-| sqlite | 1.93 | 24.44 | 1.56 | 0.131 | 0.072 | 212.3 | 13758 |
-| hdf5 | 9.16 | 13.76 | 19.40 | 9.362 | 0.265 | 35.7 | 11556 |
+| varlit | 0.65 | 1.92 | 1.14 | 0.110 | 0.119 | 33.0 | 10859 |
+| sqlite | 1.59 | 25.28 | 2.06 | 0.111 | 0.073 | 256.2 | 11685 |
+| hdf5 | 2.17 | 5.10 | 7.69 | 2.199 | 0.235 | 33.0 | 10017 |
+| parquet | 6.96 | 12.52 | 227.66 | 213.613 | 2.231 | 46.5 | 11628 |
 
-### analytics: append-only 12-column table, cold queries (favors Parquet)
+### oltp-sparse: the same accounts with sparse 64-bit keys (10 GB)
+
+| engine | 1000 txn s | txn p99 ms | 20k cold points s | 20k warm points s | 200 branch sums s | load s | MB |
+|---|---|---|---|---|---|---|---|
+| varlit | 1.05 | 1.96 | 1.81 | 0.169 | 0.159 | 234.3 | 13688 |
+| sqlite | 1.31 | 17.78 | 1.59 | 0.089 | 0.056 | 215.4 | 13758 |
+| hdf5 | 8.28 | 15.45 | 16.51 | 8.058 | 0.196 | 27.7 | 11556 |
+
+### analytics: append-only 12-column table, cold queries (Parquet's case) (10 GB)
 
 | engine | Q1 group-by s | Q2 20 ranges s | write s | MB |
 |---|---|---|---|---|
-| varlit | 4.424 | 0.077 | 35.2 | 6140 |
-| parquet | 4.509 | 0.068 | 37.9 | 6108 |
-| sqlite | 85.238 | 0.128 | 99.6 | 11427 |
-| hdf5 | 5.445 | 0.089 | 25.0 | 6218 |
+| varlit | 4.232 | 0.081 | 32.2 | 6140 |
+| parquet | 4.390 | 0.058 | 35.0 | 6108 |
+| sqlite | 69.713 | 0.104 | 102.0 | 11427 |
+| hdf5 | 5.102 | 0.086 | 23.7 | 6218 |
 
-### mixed: three typed streams flat out, four live followers (favors Varlit)
+### mixed: three typed streams flat out, four live followers (Varlit's case) (10 GB)
 
 | engine | x real time | publish p99 ms | inconsistent views | late reader catch-up s | write s | MB |
 |---|---|---|---|---|---|---|
-| varlit | 4.11 | 44.79 | 0 | 14.60 | 23.4 | 9972 |
-| sqlite | 1.69 | 145.12 | 0 | 13.48 | 57.0 | 9988 |
-| hdf5 | 3.33 | 86.09 | 44 | 17.04 | 28.9 | 9992 |
-| parquet | 1.03 | 272.06 | 0 | 44.67 | 93.3 | 20083 |
+| varlit | 5.27 | 37.99 | 0 | 11.29 | 18.3 | 9972 |
+| sqlite | 1.92 | 120.60 | 0 | 11.45 | 50.1 | 9988 |
+| hdf5 | 4.74 | 59.64 | 67 | 12.35 | 20.3 | 9992 |
+| parquet | 1.28 | 199.57 | 0 | 39.59 | 75.1 | 20083 |
 
-### mixed-live: the same in real time, 10 ms freshness, every window durable
+### mixed-live: the same in real time, 10 ms freshness, every window durable (10 GB)
 
 | engine | late windows % | B-only follower late % | seen before durable % | inconsistent views | publish p99 ms | MB |
 |---|---|---|---|---|---|---|
-| varlit | 2.86 | 2.72 | 0.01 | 0 | 5.80 | 9972 |
-| sqlite | 34.54 | 31.59 | 30.12 | 0 | 58.99 | 9988 |
-| hdf5 | 5.13 | 4.83 | 89.87 | 146 | 12.78 | 9992 |
-| parquet | 100.00 | 99.86 | 13.35 | 0 | 228.46 | 20098 |
+| varlit | 3.82 | 3.69 | 0.01 | 0 | 5.86 | 9972 |
+| sqlite | 13.85 | 12.00 | 22.24 | 0 | 24.49 | 9988 |
+| hdf5 | 1.37 | 1.21 | 90.38 | 94 | 7.23 | 9992 |
+| parquet | 92.78 | 78.18 | 21.85 | 0 | 142.89 | 20156 |
 
-### cells: fixed 1 KiB cells updated in place, 64 per atomic update, four followers
+### cells: fixed 1 KiB cells updated in place, 64 per atomic update, four followers (10 GB)
 
 | engine | updates/s | follower lag p99 ms | torn + corrupt reads | growth MB | initial load s | MB |
 |---|---|---|---|---|---|---|
-| varlit | 355 | 4.33 | 0 | 17 | 24.7 | 10101 |
-| sqlite | 365 | 3.30 | 0 | -1 | 88.3 | 13369 |
-| hdf5 | 129 | 5.15 | 3456 | 0 | 67.1 | 10077 |
+| varlit | 468 | 5.88 | 0 | 17 | 15.0 | 10101 |
+| sqlite | 327 | 2.26 | 0 | -1 | 77.1 | 13369 |
+| hdf5 | 197 | 4.59 | 2663 | 0 | 45.9 | 10077 |
 
-### sim: grid fields and variable particle lists, 1024 cells a step, two followers
+### sim: grid fields and variable particle lists, 1024 cells a step, two followers (10 GB)
 
 | engine | steps/s | publish p99 ms | follower lag p99 ms | torn + corrupt reads | growth MB | initial load s | MB |
 |---|---|---|---|---|---|---|---|
-| varlit | 13.4 | 58.78 | 64.96 | 0 | 954 | 75.0 | 12656 |
-| sqlite | 8.7 | 2215.32 | 67.49 | 0 | 666 | 89.0 | 11760 |
-| hdf5 | 2.8 | 328.76 | 22.77 | 710328 | 70 | 173.4 | 10532 |
-
+| varlit | 10.4 | 26.48 | 30.47 | 0 | 954 | 72.3 | 12656 |
+| sqlite | 15.3 | 766.40 | 32.27 | 0 | 666 | 77.2 | 11760 |
+| hdf5 | 3.2 | 269.45 | 19.63 | 574156 | 70 | 189.1 | 10532 |
 
 ## Observations
 
-- **oltp.** Varlit took 0.40 s for 1000 durable transfers (SQLite 1.25 s) with
-  a p99 of 1.26 ms (SQLite 21.47 ms), and 31.3 s to load (SQLite 190.9 s).
-  Cold point reads were even: 1.29 s against SQLite's 1.25 s. In the pass
-  before the prefetch they took 2.00 s (SQLite 1.19 s).
-- **oltp-sparse.** Varlit took 1.40 s for the transfers (SQLite 1.93 s) with a
-  p99 of 2.81 ms (SQLite 24.44 ms). SQLite took less time on cold point reads
-  (1.56 s against 2.28 s) and branch sums (0.072 s against 0.157 s).
-- **grid.** Varlit measured the lowest time for all reads (1.71 s; SQLite
-  1.77 s, HDF5 1.97 s) and tied SQLite on the ensemble means (53 ms); HDF5 the lowest for the time
-  series (43 ms against 47 ms) and the write (22.0 s against 22.8 s); SQLite
-  the lowest for the sub-cubes (937 ms against 955 ms).
-- **analytics.** Varlit took 4.424 s for the group-by (Parquet 4.509 s) and
-  0.077 s for the range queries (Parquet 0.068 s).
-- **mixed / mixed-live.** Varlit showed no inconsistent views and 0.01 % of
-  windows before they were durable; HDF5 showed 44 and 146 inconsistent views
-  and exposed 90 % of windows before they were durable.
-- **cells.** SQLite made 365 updates per second, Varlit 355, HDF5 129. The
-  Varlit file grew 17 MB during the updates: write-ahead ring segments, which
+- **oltp.** Varlit took 0.65 s for 1000 durable transfers (SQLite 1.59 s)
+  with a p99 of 1.92 ms (SQLite 25.28 ms), and 33.0 s to load (SQLite
+  256.2 s). Cold point reads took 1.14 s (SQLite 2.06 s) and warm point reads
+  0.110 s (SQLite 0.111 s). SQLite took less time on branch sums (0.073 s
+  against 0.119 s).
+- **oltp-sparse.** Varlit took 1.05 s for the transfers (SQLite 1.31 s) with a
+  p99 of 1.96 ms (SQLite 17.78 ms). SQLite took less time on cold point reads
+  (1.59 s against 1.81 s), warm point reads (0.089 s against 0.169 s), branch
+  sums (0.056 s against 0.159 s) and the load (215.4 s against 234.3 s).
+- **grid.** HDF5 took the least time for all reads (1.13 s; SQLite 1.49 s,
+  Varlit 1.55 s, Parquet 3.36 s), the time series (45 ms; Varlit 48 ms), the
+  sub-cubes (544 ms; SQLite 778 ms, Varlit 841 ms) and the write (21.8 s;
+  Varlit 25.1 s). SQLite took the least for the ensemble means (38 ms; Varlit
+  41 ms).
+- **analytics.** Varlit took 4.232 s for the group-by (Parquet 4.390 s) and
+  0.081 s for the range queries (Parquet 0.058 s).
+- **mixed / mixed-live.** Varlit kept up at 5.27 × real time with the lowest
+  publish p99 (37.99 ms), showed no inconsistent views and 0.01 % of windows
+  before they were durable. HDF5 showed 67 and 94 inconsistent views and
+  exposed 90 % of windows before they were durable. In `mixed-live` HDF5 had
+  fewer late windows (1.37 % against Varlit's 3.82 %).
+- **cells.** Varlit made 468 updates per second, SQLite 327, HDF5 197; SQLite
+  had the lower follower lag p99 (2.26 ms against 5.88 ms). The Varlit file
+  grew 17 MB during the updates: write-ahead ring segments, which
   `ring_growth` bounds (see the
   [format author guide](../../docs/format-author-guide.md)). HDF5 followers
-  read 3456 torn or corrupt cells.
-- **sim.** Varlit made 13.4 steps per second (SQLite 8.7, HDF5 2.8) with a
-  publish p99 of 59 ms (SQLite 2215 ms). In the pass before, SQLite made 20.4
-  steps per second; Varlit made 13.4 in both. HDF5 followers read 710328
-  torn or corrupt values.
+  read 2663 torn or corrupt cells.
+- **sim.** SQLite made 15.3 steps per second, Varlit 10.4, HDF5 3.2. Varlit's
+  publish p99 was 26 ms (SQLite 766 ms). In the pass before, on the other
+  host, SQLite made 8.7 and Varlit 13.4; the A/B below shows no change in
+  Varlit's `sim` from the dependency update (−1.8 %, ranges overlapping).
+  HDF5 followers read 574156 torn or corrupt values.
 
-## Varlit A/B: 0.13.0 against `d2b34df`
+## Varlit A/B: dependency update
 
-Varlit only, on this host, right after the pass. Base `d2b34df` and head
-(the 0.13.0 code) were each built with their own harness
-(`--no-default-features`), then `ab.py` ran each side three times per
-scenario, alternating, at 1 GB. All 42 processes exited successfully.
+The released code differs from `86a9d2f` only in dependency versions
+(`crc32fast` 1.5.6, `zerocopy` 0.8.66, `zstd` 0.14.5 with zstd 1.6.0), in
+documents and in tests. Base is the harness built at `353aaba` (the library
+code of `86a9d2f`, old dependencies), head the harness built at `e7e453c`,
+both with `--no-default-features`. `ab.py` ran each side three times per
+scenario, alternating, at 1 GB, right after the pass. All 42 processes exited
+successfully.
 
-d2b34df vs 353aaba, 3 alternating runs per side, 1 GB per scenario. Median (min to max); change is head vs base. Flagged only when the ranges do not overlap and the medians differ by 5 % or more.
+pre-deps vs e7e453c, 3 alternating runs per side, 1 GB per scenario. Median (min to max); change is head vs base. Flagged only when the ranges do not overlap and the medians differ by 5 % or more.
 
 ### oltp: accounts with dense ids, durable transfers (SQLite's case)
 
 | metric | base | head | change | |
 |---|---|---|---|---|
-| 1000 txn s | 0.34 (0.30 to 0.37) | 0.32 (0.31 to 0.37) | -6.7% |  |
-| txn p99 ms | 0.88 (0.53 to 1.57) | 0.71 (0.62 to 0.72) | -20.1% |  |
-| 20k cold points s | 1.42 (1.42 to 1.46) | 0.92 (0.89 to 0.94) | -35.4% | improvement |
-| 20k warm points s | 0.064 (0.061 to 0.064) | 0.069 (0.068 to 0.074) | +8.5% | regression |
-| 200 branch sums s | 0.057 (0.055 to 0.069) | 0.067 (0.067 to 0.073) | +17.2% |  |
-| load s | 3.2 (3.1 to 3.3) | 3.1 (3.0 to 3.2) | -2.7% |  |
+| 1000 txn s | 0.28 (0.23 to 0.29) | 0.31 (0.30 to 0.48) | +9.5% | regression |
+| txn p99 ms | 0.42 (0.39 to 0.43) | 0.55 (0.43 to 4.20) | +28.8% | regression |
+| 20k cold points s | 0.77 (0.59 to 0.80) | 0.88 (0.83 to 0.95) | +14.8% | regression |
+| 20k warm points s | 0.062 (0.060 to 0.071) | 0.072 (0.062 to 0.078) | +16.3% |  |
+| 200 branch sums s | 0.060 (0.057 to 0.066) | 0.060 (0.057 to 0.071) | +0.9% |  |
+| load s | 2.9 (2.7 to 3.1) | 2.8 (2.7 to 3.1) | -4.5% |  |
 | MB | 1101 (1101 to 1101) | 1101 (1101 to 1101) | +0.0% |  |
 
 ### oltp-sparse: the same accounts with sparse 64-bit keys
 
 | metric | base | head | change | |
 |---|---|---|---|---|
-| 1000 txn s | 1.07 (1.04 to 1.11) | 1.03 (1.00 to 1.07) | -3.0% |  |
-| txn p99 ms | 2.22 (2.14 to 2.83) | 1.84 (1.65 to 3.30) | -16.8% |  |
-| 20k cold points s | 1.09 (1.04 to 1.11) | 1.12 (1.04 to 1.27) | +2.1% |  |
-| 20k warm points s | 0.107 (0.096 to 0.129) | 0.104 (0.100 to 0.131) | -2.2% |  |
-| 200 branch sums s | 0.110 (0.102 to 0.137) | 0.099 (0.098 to 0.106) | -10.4% |  |
-| load s | 13.9 (13.5 to 15.0) | 14.1 (13.0 to 14.9) | +1.4% |  |
+| 1000 txn s | 0.86 (0.82 to 0.87) | 0.89 (0.87 to 0.94) | +3.5% |  |
+| txn p99 ms | 1.03 (0.95 to 1.20) | 1.04 (0.99 to 1.65) | +0.7% |  |
+| 20k cold points s | 0.92 (0.90 to 0.93) | 0.93 (0.90 to 0.95) | +1.0% |  |
+| 20k warm points s | 0.092 (0.088 to 0.116) | 0.088 (0.088 to 0.098) | -4.8% |  |
+| 200 branch sums s | 0.088 (0.087 to 0.129) | 0.094 (0.085 to 0.117) | +7.5% |  |
+| load s | 13.6 (13.6 to 14.0) | 13.7 (13.5 to 13.9) | +0.4% |  |
 | MB | 1391 (1391 to 1391) | 1391 (1391 to 1391) | +0.0% |  |
 
 ### analytics: append-only 12-column table, cold queries (Parquet's case)
 
 | metric | base | head | change | |
 |---|---|---|---|---|
-| Q1 group-by s | 0.443 (0.424 to 0.524) | 0.468 (0.447 to 0.476) | +5.5% |  |
-| Q2 20 ranges s | 0.075 (0.074 to 0.101) | 0.082 (0.071 to 0.107) | +9.2% |  |
-| write s | 4.2 (4.1 to 4.5) | 4.2 (4.1 to 4.5) | -1.6% |  |
+| Q1 group-by s | 0.458 (0.374 to 0.550) | 0.371 (0.351 to 0.402) | -19.2% |  |
+| Q2 20 ranges s | 0.066 (0.063 to 0.077) | 0.066 (0.063 to 0.067) | +0.1% |  |
+| write s | 4.0 (3.8 to 4.1) | 4.0 (3.9 to 4.3) | +0.3% |  |
 | MB | 612 (612 to 612) | 612 (612 to 612) | +0.0% |  |
 
 ### mixed: three typed streams flat out, four live followers (Varlit's case)
 
 | metric | base | head | change | |
 |---|---|---|---|---|
-| x real time | 4.46 (4.40 to 4.69) | 4.42 (4.11 to 4.58) | -0.8% |  |
-| publish p99 ms | 25.65 (25.17 to 25.76) | 27.87 (27.20 to 36.43) | +8.7% | regression |
+| x real time | 5.48 (5.04 to 5.52) | 5.43 (5.04 to 5.68) | -0.9% |  |
+| publish p99 ms | 23.74 (22.47 to 32.92) | 22.00 (20.90 to 50.32) | -7.3% |  |
 | inconsistent views | 0 (0 to 0) | 0 (0 to 0) | +0.0% |  |
-| late reader catch-up s | 1.36 (1.33 to 1.43) | 1.35 (1.34 to 1.41) | -1.1% |  |
-| write s | 2.2 (2.1 to 2.2) | 2.2 (2.1 to 2.3) | +0.8% |  |
+| late reader catch-up s | 1.17 (1.13 to 1.23) | 1.19 (1.13 to 1.19) | +1.9% |  |
+| write s | 1.8 (1.7 to 1.9) | 1.8 (1.7 to 1.9) | +0.9% |  |
 | MB | 997 (997 to 997) | 997 (997 to 997) | +0.0% |  |
 
 ### mixed-live: the same in real time, 10 ms freshness, every window durable
 
 | metric | base | head | change | |
 |---|---|---|---|---|
-| late windows % | 0.03 (0.00 to 0.31) | 0.58 (0.02 to 1.23) | +1575.0% |  |
-| B-only follower late % | 0.00 (0.00 to 0.31) | 0.52 (0.00 to 0.94) | +0.0% |  |
-| seen before durable % | 0.00 (0.00 to 0.00) | 0.00 (0.00 to 0.00) | +0.0% |  |
+| late windows % | 0.59 (0.00 to 1.73) | 0.75 (0.00 to 0.95) | +26.5% |  |
+| B-only follower late % | 0.52 (0.00 to 1.77) | 0.73 (0.00 to 0.94) | +40.0% |  |
+| seen before durable % | 0.02 (0.00 to 0.02) | 0.00 (0.00 to 0.00) | -100.0% |  |
 | inconsistent views | 0 (0 to 0) | 0 (0 to 0) | +0.0% |  |
-| publish p99 ms | 4.24 (4.03 to 5.17) | 3.88 (3.85 to 4.82) | -8.6% |  |
+| publish p99 ms | 3.90 (3.09 to 4.96) | 4.31 (2.77 to 5.77) | +10.6% |  |
 | MB | 997 (997 to 997) | 997 (997 to 997) | +0.0% |  |
 
 ### cells: fixed 1 KiB cells updated in place, 64 per atomic update, four followers
 
 | metric | base | head | change | |
 |---|---|---|---|---|
-| updates/s | 610 (599 to 615) | 615 (538 to 625) | +0.9% |  |
-| follower lag p99 ms | 2.50 (2.43 to 2.65) | 2.99 (2.70 to 7.93) | +19.9% | regression |
+| updates/s | 651 (642 to 703) | 713 (644 to 739) | +9.6% |  |
+| follower lag p99 ms | 2.09 (1.90 to 3.11) | 2.59 (1.90 to 4.46) | +24.2% |  |
 | growth MB | 35 (35 to 35) | 35 (35 to 35) | +0.0% |  |
-| initial load s | 2.6 (2.5 to 2.8) | 2.5 (2.5 to 2.5) | -2.6% |  |
+| initial load s | 2.3 (2.3 to 2.3) | 2.3 (2.3 to 2.4) | +0.5% |  |
 | MB | 997 (997 to 997) | 997 (997 to 997) | +0.0% |  |
 
 ### sim: grid fields and variable particle lists, 1024 cells a step, two followers
 
 | metric | base | head | change | |
 |---|---|---|---|---|
-| steps/s | 17.0 (15.7 to 17.3) | 16.6 (16.0 to 17.1) | -2.4% |  |
-| publish p99 ms | 48.45 (30.61 to 49.31) | 49.72 (46.88 to 49.82) | +2.6% |  |
-| follower lag p99 ms | 51.51 (38.69 to 52.62) | 52.80 (49.43 to 53.13) | +2.5% |  |
+| steps/s | 19.9 (18.9 to 20.4) | 19.5 (18.9 to 19.6) | -1.8% |  |
+| publish p99 ms | 22.30 (20.71 to 25.90) | 23.61 (23.07 to 24.77) | +5.9% |  |
+| follower lag p99 ms | 26.29 (24.14 to 28.50) | 26.90 (25.77 to 27.90) | +2.3% |  |
 | growth MB | 308 (308 to 308) | 308 (308 to 308) | +0.0% |  |
-| initial load s | 6.8 (6.7 to 6.9) | 6.5 (6.3 to 6.7) | -4.7% |  |
+| initial load s | 6.7 (6.7 to 6.9) | 6.8 (6.6 to 6.9) | +1.4% |  |
 | MB | 1493 (1493 to 1493) | 1493 (1493 to 1493) | +0.0% |  |
 
+Three `oltp` rows were flagged. A second A/B of `oltp` alone, six runs per
+side, flagged none:
 
-The prefetch took 35 % off cold point reads (1.42 to 0.92 s). It costs a
-system call per cell read when the page is cached: warm point reads took
-8.5 % longer (0.064 to 0.069 s for 20,000 reads). Two other rows are
-flagged. `mixed` publish p99 (+8.7 %, 25.7 to 27.9 ms) uses no matrix, so the
-change does not touch it. `cells` follower lag p99 (+19.9 %) has one head run
-at 7.93 ms and the other two at 2.70 and 2.99 ms (base 2.43 to 2.65 ms). Its
-followers read with `read_matrix_run_bytes_into`, which does not issue the
-hint; on that path the change adds only the bookkeeping of the chunk offset
-cache when a pass settles. The cause of the slower run is open.
+pre-deps vs e7e453c, 6 alternating runs per side, 1 GB per scenario. Median (min to max); change is head vs base. Flagged only when the ranges do not overlap and the medians differ by 5 % or more.
+
+### oltp: accounts with dense ids, durable transfers (SQLite's case)
+
+| metric | base | head | change | |
+|---|---|---|---|---|
+| 1000 txn s | 0.26 (0.23 to 0.28) | 0.27 (0.23 to 0.34) | +4.4% |  |
+| txn p99 ms | 0.44 (0.37 to 0.51) | 0.53 (0.38 to 0.70) | +20.6% |  |
+| 20k cold points s | 0.83 (0.61 to 0.90) | 0.82 (0.74 to 0.89) | -1.1% |  |
+| 20k warm points s | 0.060 (0.058 to 0.062) | 0.064 (0.059 to 0.086) | +7.3% |  |
+| 200 branch sums s | 0.057 (0.056 to 0.058) | 0.059 (0.058 to 0.083) | +3.7% |  |
+| load s | 2.8 (2.7 to 3.0) | 2.8 (2.7 to 2.9) | +1.2% |  |
+| MB | 1101 (1101 to 1101) | 1101 (1101 to 1101) | +0.0% |  |
+
+Cold point reads did not change (0.83 to 0.82 s), and the transfers took
+4.4 % longer by median with overlapping ranges. The transfer p99 was higher
+by median in both A/Bs (+28.8 % and +20.6 %), with overlapping ranges in the
+second; it is a 0.1 ms difference at 1 GB and is not established. The
+`crc32fast` change on x86_64 caches CPU feature detection and shortens the
+final reduction, which removes work. On every other scenario the update made
+no flagged change.
 
 ## Reproducing
 
@@ -239,9 +263,7 @@ tools/format-bench/target/release/varlit-format-bench evict-check RUN_DIR
 cd tools/format-bench
 python3 run.py --data-gb 10 --repeats 1 --out RUN_DIR
 python3 report.py RUN_DIR
-python3 ab.py --base BASE_BIN --head HEAD_BIN --base-label d2b34df \
-  --head-label 0.13.0 --data-gb 1 --repeats 3 \
-  --only oltp,oltp-sparse,analytics,mixed,mixed-live,cells,sim --out AB_DIR
+python3 ab.py --base BASE_BIN --head HEAD_BIN --base-label pre-deps   --head-label e7e453c --data-gb 1 --repeats 3   --only oltp,oltp-sparse,analytics,mixed,mixed-live,cells,sim --out AB_DIR
 ```
 
 The run needs about 22 GB of free disk; files are removed after each engine.
