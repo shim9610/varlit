@@ -1233,7 +1233,16 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   key given twice keeps its later value. The batch's size sets the next
   heap block, so a large batch takes one block instead of several. The
   batch is applied in the order given, through the handle's buffers; it
-  allocates nothing.
+  allocates nothing. A batch makes the same reads and writes as one
+  `put_keyed` per item (422,060 and 422,051 read calls for the same 270,000
+  puts, measured 2026-12-08): what it adds is the check of every item
+  first. The order matters more than the call: the writer keeps 64 tree
+  pages, and keys handed over in ascending order walk the tree once
+  instead of evicting those pages, 253,000 read calls instead of 395,000
+  for the same puts. In the 1 GB `sim` benchmark neither the batch call nor
+  sorting changed steps per second beyond the run-to-run spread
+  (single puts 19.9 to 22.8, batch 18.2 to 20.2, sorted batch 21.2 to 23.2,
+  three runs each).
 - **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
   into a buffer the handle reserved at open, then decodes into `out`; it
   allocates nothing. The buffer is sized by the declared
@@ -1410,7 +1419,7 @@ do not grow the file, so there is nothing to reclaim. See [durability](durabilit
 | `commit_matrix_cell::<T>(key)` | mark a written cell visible |
 | `write_matrix_run_bytes::<T>(start, payloads)` | write and commit consecutive cells in storage order from encoded payloads (slot stride each); staged a tile row at a time, each tile's bitmap once |
 | `put_matrix_run::<T>(start, &values)` | write and commit consecutive cells in storage order from typed values: `write_matrix_run_bytes` with the encoding done for the caller. The run's keys and every value's encoding are checked before any cell is staged; values pass through the handle's buffer a bounded batch at a time. Generated as `put_<block>_run(start, &values)` |
-| `put_matrix_cells::<T>(&keys, &values)` | write and commit the cells `keys`, in order, as `put_matrix_cell` on each pair. Keys that follow one another in storage order are staged as one run, so a batch sorted by key costs per tile where it is dense. A repeated key keeps its last value. Checked before anything is staged |
+| `put_matrix_cells::<T>(&keys, &values)` | write and commit the cells `keys`, in order, as `put_matrix_cell` on each pair. Keys that follow one another in storage order are staged as one run. Scattered keys cost what `put_matrix_cell` on each costs: the call checks the whole batch first, it does not reduce I/O. A repeated key keeps its last value. Checked before anything is staged |
 | `read_matrix_cell::<T>(key, &mut out)` | decode committed cell into `out` or return `MatrixNotCommitted` |
 | `read_matrix_run_into::<T>(start, out)` | read consecutive cells into a caller-owned typed slice |
 | `read_matrix_run_bytes_into::<T>(start, out)` | read verified encoded cells into a byte slice, length divisible by slot stride |
