@@ -285,7 +285,7 @@ objects exist exactly while they live.
 
 | format | update | visible and durable |
 |---|---|---|
-| varlit | `ring16m`/`ring32m`/`ring64m`: one format, `matrix Field { v: [u8; 64] }` and keyed storage `variable Particles(key = [cell]) { data: Vec<u8> }`, sharing the matrix's ring (format `SIMGRID1`). `keyed...`: keyed storage alone, field and particle list in one record per cell (format `SIMROWS1`); `keyed-batch...` hands a step's records to `put_keyed_many` at once; `-grow<N>` sets the ring's growth share | `sync()`: one generation |
+| varlit | `ring16m`/`ring32m`/`ring64m`: one format, `matrix Field { v: [u8; 64] }` and keyed storage `variable Particles(key = [cell]) { data: Vec<u8> }`, sharing the matrix's ring (format `SIMGRID1`); `batch...` hands a step's fields to `put_matrix_cells` and its particle lists to `put_keyed_many` at once. `keyed...`: keyed storage alone, field and particle list in one record per cell (format `SIMROWS1`); `keyed-batch...` hands a step's records to `put_keyed_many` at once; `-grow<N>` sets the ring's growth share | `sync()`: one generation |
 | sqlite | `INSERT OR REPLACE` of a row (field BLOB, particles BLOB) per cell in one transaction, WAL, readers in a read transaction per poll. Candidates `p4096`, `p16384` (page size) and `p4096-split` (fields and particles in two tables) | `COMMIT` at `synchronous=FULL` |
 | hdf5 | (cells, 64) u8 dataset and a variable-length u8 dataset, `write_slice` per cell, SWMR | `H5Fflush` + fsync |
 | parquet | no in-place update: **FAIL** | |

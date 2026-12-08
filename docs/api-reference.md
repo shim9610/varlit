@@ -1409,6 +1409,8 @@ do not grow the file, so there is nothing to reclaim. See [durability](durabilit
 | `write_matrix_cell::<T>(key, &value)` | encode and write a slot, clearing commit first |
 | `commit_matrix_cell::<T>(key)` | mark a written cell visible |
 | `write_matrix_run_bytes::<T>(start, payloads)` | write and commit consecutive cells in storage order from encoded payloads (slot stride each); staged a tile row at a time, each tile's bitmap once |
+| `put_matrix_run::<T>(start, &values)` | write and commit consecutive cells in storage order from typed values: `write_matrix_run_bytes` with the encoding done for the caller. The run's keys and every value's encoding are checked before any cell is staged; values pass through the handle's buffer a bounded batch at a time. Generated as `put_<block>_run(start, &values)` |
+| `put_matrix_cells::<T>(&keys, &values)` | write and commit the cells `keys`, in order, as `put_matrix_cell` on each pair. Keys that follow one another in storage order are staged as one run, so a batch sorted by key costs per tile where it is dense. A repeated key keeps its last value. Checked before anything is staged |
 | `read_matrix_cell::<T>(key, &mut out)` | decode committed cell into `out` or return `MatrixNotCommitted` |
 | `read_matrix_run_into::<T>(start, out)` | read consecutive cells into a caller-owned typed slice |
 | `read_matrix_run_bytes_into::<T>(start, out)` | read verified encoded cells into a byte slice, length divisible by slot stride |

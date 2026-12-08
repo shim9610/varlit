@@ -81,6 +81,24 @@ impl TiledMatrix {
         })
     }
 
+    /// The key `offset` cells after `start` in `block_id`'s storage order
+    /// (row after row of the keyspace); an error when either is outside the
+    /// matrix.
+    pub(crate) fn run_key(&self, block_id: u32, start: MatrixKey, offset: u64) -> Result<MatrixKey> {
+        let block = self.block_index(block_id)?;
+        self.geom.check_key(block, start)?;
+        let width = self.geom.blocks[block].extent[1];
+        let at = start
+            .scan
+            .checked_mul(width)
+            .and_then(|at| at.checked_add(start.ch))
+            .and_then(|at| at.checked_add(offset))
+            .ok_or(Error::InvalidMatrixLayout)?;
+        let key = MatrixKey::new(at / width, at % width);
+        self.geom.check_key(block, key)?;
+        Ok(key)
+    }
+
     /// Writes and commits a run of cells: `payloads` holds consecutive
     /// cells' payloads in storage order (row after row of the keyspace) from
     /// `start`. Equivalent to [`Self::write_cell`] then [`Self::commit_cell`]

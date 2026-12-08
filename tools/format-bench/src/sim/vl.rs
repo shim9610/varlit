@@ -4,7 +4,9 @@
 //! `sync()` publishes a step's fields and particle lists as one generation.
 //! The initial grid is published every 65,536 cells. Readers follow; a read
 //! the writer's checkpoints moved past is run again after a follow.
-//! Candidates: ring size; `keyed`: field and particle list in one keyed
+//! Candidates: ring size; `batch`: a step's fields handed to
+//! `put_matrix_cells` and its particle lists to `put_keyed_many` once per
+//! publication instead of one put per cell; `keyed`: field and particle list in one keyed
 //! record per cell (keyed storage alone, no matrix), so a changed cell is one
 //! tree page; `keyed-batch`: the same records handed to `put_keyed_many`
 //! once per step (and per initial publication) instead of one `put_keyed`
@@ -17,6 +19,8 @@ pub const CANDIDATES: &[&str] = &[
     "ring16m",
     "ring32m",
     "ring64m",
+    "batch",
+    "batch-ring64m",
     "keyed",
     "keyed-ring64m",
     "keyed-batch",
@@ -115,7 +119,7 @@ const LOAD_PUBLISH: u32 = 1 << 16;
 
 fn spec(cand: &str) -> varlit::FormatSpec {
     let ring = match cand {
-        "ring64m" => 64 << 20,
+        "ring64m" | "batch-ring64m" => 64 << 20,
         "ring32m" => 32 << 20,
         _ => 16 << 20,
     };
@@ -130,6 +134,26 @@ pub struct W {
     list: Particles,
     obj: Obj,
     loading: bool,
+    /// Whether cells wait in `keys`, `fields` and `lists` (`[..used]`) for
+    /// one `put_matrix_cells` and one `put_keyed_many` before each
+    /// publication. They are kept across steps, so their buffers are reused.
+    batch: bool,
+    keys: Vec<MatrixKey>,
+    fields: Vec<Field>,
+    lists: Vec<Particles>,
+    used: usize,
+}
+impl W {
+    fn sync(&mut self) -> Result<()> {
+        if self.used > 0 {
+            self.f
+                .put_matrix_cells(&self.keys[..self.used], &self.fields[..self.used])?;
+            self.f.put_keyed_many(&self.lists[..self.used])?;
+            self.used = 0;
+        }
+        self.f.sync()?;
+        Ok(())
+    }
 }
 pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
     if cand.starts_with("keyed") {
@@ -150,28 +174,46 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
         list: Particles::empty(),
         obj: Obj::empty(),
         loading: true,
+        batch: cand.starts_with("batch"),
+        keys: Vec::new(),
+        fields: Vec::new(),
+        lists: Vec::new(),
+        used: 0,
     }))
 }
 impl SimWriter for W {
     fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
-        self.f.put_matrix_cell(key(id), &Field { v: *field })?;
-        self.list.cell = u64::from(id);
-        self.list.data.clear();
-        self.list.data.extend_from_slice(particles);
-        self.f.put_keyed(&self.list)?;
+        if self.batch {
+            if self.used == self.lists.len() {
+                self.keys.push(key(id));
+                self.fields.push(Field { v: *field });
+                self.lists.push(Particles::empty());
+            }
+            let at = self.used;
+            self.used += 1;
+            self.keys[at] = key(id);
+            self.fields[at].v = *field;
+            self.lists[at].cell = u64::from(id);
+            self.lists[at].data.clear();
+            self.lists[at].data.extend_from_slice(particles);
+        } else {
+            self.f.put_matrix_cell(key(id), &Field { v: *field })?;
+            self.list.cell = u64::from(id);
+            self.list.data.clear();
+            self.list.data.extend_from_slice(particles);
+            self.f.put_keyed(&self.list)?;
+        }
         if self.loading && (id + 1) % LOAD_PUBLISH == 0 {
-            self.f.sync()?;
+            self.sync()?;
         }
         Ok(())
     }
     fn loaded(&mut self) -> Result<()> {
         self.loading = false;
-        self.f.sync()?;
-        Ok(())
+        self.sync()
     }
     fn publish(&mut self) -> Result<()> {
-        self.f.sync()?;
-        Ok(())
+        self.sync()
     }
     fn put_object(&mut self, key: u64, data: &[u8]) -> Result<()> {
         self.obj.key = key;

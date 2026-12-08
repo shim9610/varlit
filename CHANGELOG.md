@@ -273,6 +273,12 @@ source with this release. Schema fingerprints are unchanged.
   `VarlitFile` and `VarlitWriter`, and the generated `put_<block>_many` and
   `remove_<block>_many`. A batch checks every item before changing
   anything, and sizes the next heap block for itself.
+- Added: typed matrix batches: `put_matrix_run(start, &values)` writes and
+  commits consecutive cells in storage order, and `put_matrix_cells(&keys,
+  &values)` the cells of any keys (consecutive keys are staged as one run),
+  on `VarlitFile` and `VarlitWriter`; the generated writer gets
+  `put_<block>_run`. A batch checks its keys and every value's encoding
+  before staging anything and allocates nothing.
 - Changed: keyed heap blocks are appended as holes and grow to the larger of
   1 MiB and an eighth of the file's pages (16 MiB at most), so a growing
   file appends a block, and pays its barrier, less often.

@@ -108,6 +108,7 @@ pub(super) fn matrix_writer_methods(
         let name = singular_method_name(ty);
         let write = format_ident!("write_{}", name);
         let put = format_ident!("put_{}", name);
+        let put_run = format_ident!("put_{}_run", name);
         let commit_method = format_ident!("commit_{}", name);
         let clear = format_ident!("clear_{}", name);
         let rebuild = format_ident!("rebuild_{}_commit_from_crc", name);
@@ -135,6 +136,18 @@ pub(super) fn matrix_writer_methods(
                     value: &#ty,
                 ) -> ::varlit::__core::Result<()> {
                     self.inner.put_matrix_cell::<#ty>(key.into(), value)
+                }
+
+                /// Writes and commits consecutive cells in storage order from
+                /// `start`, crossing rows: the same result as the put method
+                /// on each, staged a tile row at a time. Every value is
+                /// checked before any cell is staged.
+                pub fn #put_run(
+                    &mut self,
+                    start: #key_ty,
+                    values: &[#ty],
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.put_matrix_run::<#ty>(start.into(), values)
                 }
 
                 pub fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()> {
@@ -168,6 +181,14 @@ pub(super) fn matrix_writer_methods(
                     value: &#ty,
                 ) -> ::varlit::__core::Result<()>;
 
+                /// Writes and commits consecutive cells in storage order
+                /// from `start`.
+                fn #put_run(
+                    &mut self,
+                    start: #key_ty,
+                    values: &[#ty],
+                ) -> ::varlit::__core::Result<()>;
+
                 fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()>;
 
                 fn #rebuild(&mut self) -> ::varlit::__core::Result<u64>;
@@ -196,6 +217,14 @@ pub(super) fn matrix_writer_methods(
                     value: &#ty,
                 ) -> ::varlit::__core::Result<()> {
                     self.inner.put_matrix_cell::<#ty>(key.into(), value)
+                }
+
+                fn #put_run(
+                    &mut self,
+                    start: #key_ty,
+                    values: &[#ty],
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.put_matrix_run::<#ty>(start.into(), values)
                 }
 
                 fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()> {

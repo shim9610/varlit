@@ -893,6 +893,24 @@ impl VarlitWriter {
         self.file.put_matrix_cell(key, value)
     }
 
+    /// See [`VarlitFile::put_matrix_run`].
+    pub fn put_matrix_run<T: VarlitMatrixBlock>(
+        &mut self,
+        start: MatrixKey,
+        values: &[T],
+    ) -> Result<()> {
+        self.file.put_matrix_run(start, values)
+    }
+
+    /// See [`VarlitFile::put_matrix_cells`].
+    pub fn put_matrix_cells<T: VarlitMatrixBlock>(
+        &mut self,
+        keys: &[MatrixKey],
+        values: &[T],
+    ) -> Result<()> {
+        self.file.put_matrix_cells(keys, values)
+    }
+
     pub fn clear_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         self.file.clear_matrix_cell::<T>(key)
     }

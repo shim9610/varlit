@@ -79,6 +79,158 @@ impl VarlitFile {
         result
     }
 
+    /// Appends `value`'s `T::SLOT_STRIDE` encoded bytes to `encoded`.
+    fn encode_matrix_slot_after<T: VarlitMatrixBlock>(
+        &self,
+        value: &T,
+        encoded: &mut Vec<u8>,
+    ) -> Result<()> {
+        let before = encoded.len();
+        let mut encoder = crate::codec::Encoder::new_limited_appending(
+            T::ENDIAN.unwrap_or(self.spec.endian),
+            T::SLOT_STRIDE.saturating_add(1),
+            "matrix slot payload",
+            std::mem::take(encoded),
+        );
+        let result = value.encode_varlit(&mut encoder);
+        let (output, finished) = encoder.into_buffer_and_result();
+        *encoded = output;
+        let actual = (encoded.len() - before) as u64;
+        match result.and(finished) {
+            Ok(()) if actual == T::SLOT_STRIDE => Ok(()),
+            Ok(()) => Err(Error::MatrixSizeMismatch {
+                expected: T::SLOT_STRIDE,
+                actual,
+            }),
+            Err(Error::LimitExceeded { actual, .. }) => Err(Error::MatrixSizeMismatch {
+                expected: T::SLOT_STRIDE,
+                actual,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Writes and commits a run of cells: `values` are consecutive cells in
+    /// storage order from `start`, crossing rows. The same result as
+    /// [`Self::put_matrix_cell`] on each cell, visible to readers at the
+    /// next publication, at the cost [`Self::write_matrix_run_bytes`] has:
+    /// a run is staged a tile row at a time and each tile's commit bitmap
+    /// once, so loading many cells costs per tile, not per cell.
+    ///
+    /// The run's keys and every value's encoding are checked before any
+    /// cell is staged, so a value that does not encode to the slot size or
+    /// a run that leaves the matrix changes nothing. Values then pass
+    /// through the handle's record buffer a bounded batch at a time;
+    /// nothing is allocated for the run. A failure while staging (an I/O
+    /// error) may leave the cells before it staged, as a sequence of
+    /// [`Self::put_matrix_cell`] calls would.
+    pub fn put_matrix_run<T: VarlitMatrixBlock>(
+        &mut self,
+        start: MatrixKey,
+        values: &[T],
+    ) -> Result<()> {
+        crate::matrix::ensure_matrix_block::<T>(self.spec)?;
+        self.check_write()?;
+        if values.is_empty() {
+            return Ok(());
+        }
+        let stride = crate::width::index(T::SLOT_STRIDE)?;
+        let batch = crate::matrix_tiles::api::batch_cells(stride.max(1), values.len());
+        let mut encoded = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            self.matrix_mutation(|tiles, _| {
+                tiles.run_key(T::ID, start, values.len() as u64 - 1).map(drop)
+            })?;
+            for value in values {
+                self.encode_matrix_slot(value, &mut encoded)?;
+            }
+            let mut done = 0usize;
+            for chunk in values.chunks(batch) {
+                encoded.clear();
+                for value in chunk {
+                    self.encode_matrix_slot_after(value, &mut encoded)?;
+                }
+                self.matrix_mutation(|tiles, store| {
+                    let at = tiles.run_key(T::ID, start, done as u64)?;
+                    tiles.write_run(store, T::ID, at, &encoded)
+                })?;
+                done += chunk.len();
+            }
+            Ok(())
+        })();
+        self.record_buffer = encoded;
+        result
+    }
+
+    /// Writes and commits the cells `keys`, in order: the same result as
+    /// [`Self::put_matrix_cell`] on each `(keys[i], values[i])`, visible to
+    /// readers at the next publication. Keys that follow one another in
+    /// storage order are staged as one run ([`Self::put_matrix_run`]), so a
+    /// batch sorted by key costs per tile where it is dense; a key apart
+    /// from its neighbours costs what one `put_matrix_cell` does. A key may
+    /// repeat: the last value given for it is the one stored.
+    ///
+    /// Every key and every value's encoding is checked before any cell is
+    /// staged. Values pass through the handle's record buffer a bounded
+    /// batch at a time; nothing is allocated for the batch. A failure while
+    /// staging (an I/O error) may leave the cells before it staged.
+    pub fn put_matrix_cells<T: VarlitMatrixBlock>(
+        &mut self,
+        keys: &[MatrixKey],
+        values: &[T],
+    ) -> Result<()> {
+        crate::matrix::ensure_matrix_block::<T>(self.spec)?;
+        self.check_write()?;
+        if keys.len() != values.len() {
+            return Err(Error::MatrixSizeMismatch {
+                expected: keys.len() as u64,
+                actual: values.len() as u64,
+            });
+        }
+        let stride = crate::width::index(T::SLOT_STRIDE)?;
+        let batch = crate::matrix_tiles::api::batch_cells(stride.max(1), values.len());
+        let mut encoded = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            self.matrix_mutation(|tiles, _| {
+                keys.iter()
+                    .try_for_each(|key| tiles.run_key(T::ID, *key, 0).map(drop))
+            })?;
+            for value in values {
+                self.encode_matrix_slot(value, &mut encoded)?;
+            }
+            let mut done = 0usize;
+            while done < keys.len() {
+                // The keys from `done` that follow one another, up to a
+                // batch.
+                let mut count = 1usize;
+                encoded.clear();
+                self.encode_matrix_slot_after(&values[done], &mut encoded)?;
+                while count < batch && done + count < keys.len() {
+                    let follows = self.matrix_mutation(|tiles, _| {
+                        Ok(tiles.run_key(T::ID, keys[done + count - 1], 1).ok()
+                            == Some(keys[done + count]))
+                    })?;
+                    if !follows {
+                        break;
+                    }
+                    self.encode_matrix_slot_after(&values[done + count], &mut encoded)?;
+                    count += 1;
+                }
+                self.matrix_mutation(|tiles, store| {
+                    if count == 1 {
+                        tiles.put_cell(store, T::ID, keys[done], &encoded)
+                    } else {
+                        tiles.write_run(store, T::ID, keys[done], &encoded)
+                    }
+                })?;
+                done += count;
+            }
+            Ok(())
+        })();
+        self.record_buffer = encoded;
+        result
+    }
+
     pub fn write_matrix_cell_payload<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,
