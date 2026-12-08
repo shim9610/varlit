@@ -452,6 +452,65 @@ impl PrimaryFile {
         }
     }
 
+    /// Gives back the disk space of the logical range `offset..offset + len`,
+    /// which the caller left as a hole and has written nothing into but the
+    /// anchors [`Self::write_anchors_in`] put there. APFS on Apple Silicon
+    /// allocates and zero-fills a gap of up to 16 MiB when the file is
+    /// extended past it, by a write or by `ftruncate` alike (measured on
+    /// macOS 27, 2026-12-08: every gap from 64 KiB to 16 MiB took its full
+    /// size on disk, a 64 MiB gap took none); `F_PUNCHHOLE` frees it again.
+    /// Whole 4 KiB blocks between anchors are released, the anchors are left
+    /// alone. Only a request: a refusal leaves the range allocated and
+    /// reading as zeros, as it was. Nothing to do on other systems, whose
+    /// file systems keep such a gap a hole.
+    #[allow(unsafe_code, reason = "F_PUNCHHOLE through fcntl on Apple systems")]
+    #[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
+    pub(crate) fn release_hole(&self, offset: u64, len: u64) {
+        #[cfg(target_vendor = "apple")]
+        {
+            use std::os::fd::AsRawFd;
+            const BLOCK: u64 = 4096;
+            let fd = self.file.as_raw_fd();
+            let punch = |physical: u64, len: u64| {
+                let Some(end) = physical.checked_add(len) else {
+                    return;
+                };
+                let from = physical.div_ceil(BLOCK) * BLOCK;
+                let to = end / BLOCK * BLOCK;
+                if from >= to {
+                    return;
+                }
+                let (Ok(fp_offset), Ok(fp_length)) = (
+                    libc::off_t::try_from(from),
+                    libc::off_t::try_from(to - from),
+                ) else {
+                    return;
+                };
+                let hole = libc::fpunchhole_t {
+                    fp_flags: 0,
+                    reserved: 0,
+                    fp_offset,
+                    fp_length,
+                };
+                // SAFETY: `fd` is this handle's open file for the whole
+                // call, and `F_PUNCHHOLE` only reads the `fpunchhole_t` it
+                // is given, which outlives the call.
+                unsafe { libc::fcntl(fd, libc::F_PUNCHHOLE, &hole) };
+            };
+            match self.layout {
+                None => punch(offset, len),
+                Some(layout) => {
+                    let _ = layout.split(offset, len, |segment| {
+                        if let Segment::Data { physical, len, .. } = segment {
+                            punch(physical, len);
+                        }
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+
     /// Tells the kernel the logical range `offset..offset + len` is about to
     /// be read whole, so it can fetch it with large requests ahead of a reader
     /// that walks it a fixed buffer at a time. Only a hint: the pages go to the

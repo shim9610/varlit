@@ -390,6 +390,11 @@ impl RecordFile {
             self.file
                 .write_all_at(footer_at, footer_bytes, &mut anchors)?;
         }
+        if let AppendPayload::Hole { len } = payload {
+            // After the bytes past the hole are in the file: extending the
+            // file over the hole is what makes APFS fill it.
+            self.file.release_hole(header_end, len);
+        }
         let written = end;
         Ok(WrittenThrough::after_write(written))
     }

@@ -2081,7 +2081,7 @@ the counts of findings and recommended actions as the info diagnostic
 `file.matrix.recovery_report`. If verification itself fails, the report ends
 with the error `file.matrix.verification_failed`.
 
-A tiled matrix allocates what it writes and does not use sparse files or range
-removal, so `diagnose_file` reports no storage warnings for a matrix file.
+A tiled matrix never removes a range that holds data (the only blocks it gives
+back are those of a region's unwritten hole, on Apple systems), so `diagnose_file` reports no storage warnings for a matrix file.
 `matrix_storage_diagnostics()`, `MatrixStorageDiagnostics` and the zero-range
 and sparse-zeroing accessors on `MatrixRecoveryReport` were removed in 0.13.0.

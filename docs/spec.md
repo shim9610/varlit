@@ -225,7 +225,11 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   metadata record is the first record of the append log: its payload is read
   at `append_log_start + 32`. Region records are appended as holes: their
   headers, footers and the last anchor inside each are written, and a tile
-  never written takes no disk space on a file system with sparse files.
+  never written takes no disk space on a file system with sparse files. On
+  Apple systems the writer also asks for the hole's blocks back
+  (`F_PUNCHHOLE`): APFS on Apple Silicon otherwise allocates a gap of up to
+  16 MiB when the file is extended past it. Nothing read depends on either:
+  the range reads as zeros whether or not it takes space.
 - The matrix tile layout version is **3** (`LAYOUT_VERSION` in
   `matrix_tiles/geometry.rs`). It is stored in the metadata record and in
   every tile header. The schema hash of a matrix block folds `matrix-tile-v1`

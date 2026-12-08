@@ -25,6 +25,13 @@ source with this release. Schema fingerprints are unchanged.
   of 0.064 s. On macOS (Apple M4, 1 GB) cold point reads took 2.90 s instead
   of 3.56 s by median, with overlapping ranges, and warm point reads 0.044 s
   instead of 0.034 s (see [known limitations](docs/known-limitations.md)).
+- Fixed: on Apple Silicon a matrix with a growing dimension took far more
+  disk than it wrote. APFS there allocates and zero-fills a gap of up to
+  16 MiB when a file is extended past it, and each tile region is laid out
+  as such a gap: a matrix grown to row 1,000,000 with three tiles written
+  took 221 MB on disk (macOS 27, Apple M-series; under 16 MiB on Linux and
+  Intel macOS). The writer now gives the unwritten blocks of a region back
+  with `F_PUNCHHOLE` after laying it out. Contents are unchanged.
 - Fixed: walks that follow page links read from the file now end on any
   file, including one whose pages were crafted with valid checksums. The
   index of a matrix publication larger than the ring (a leaf chain that

@@ -44,7 +44,9 @@ generation in place, so a reader behind the newest published generation gets
 `SnapshotExpired` and must `follow()`. Staging alone can start one:
 overwriting one cell many times without a `sync` restages it each time, so a
 reader one publication behind can expire before the writer publishes again. A tiled matrix does not rely on
-sparse files, allocation maps or hole punching.
+sparse files, allocation maps or hole punching for what it reads: they only
+decide how much disk the unwritten part of a region takes. On a file system
+without holes a region takes its whole size.
 
 Dimensions are fixed at creation unless explicitly declared growing. Generic
 channel-selective reads of interleaved payloads are not provided; use planar
