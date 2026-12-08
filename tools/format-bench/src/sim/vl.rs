@@ -6,7 +6,8 @@
 //! the writer's checkpoints moved past is run again after a follow.
 //! Candidates: ring size; `batch`: a step's fields handed to
 //! `put_matrix_cells` and its particle lists to `put_keyed_many` once per
-//! publication instead of one put per cell; `keyed`: field and particle list in one keyed
+//! publication instead of one put per cell; `batch-sorted`: the same with the
+//! particle lists sorted by key first, so the keyed tree is walked in order; `keyed`: field and particle list in one keyed
 //! record per cell (keyed storage alone, no matrix), so a changed cell is one
 //! tree page; `keyed-batch`: the same records handed to `put_keyed_many`
 //! once per step (and per initial publication) instead of one `put_keyed`
@@ -21,6 +22,7 @@ pub const CANDIDATES: &[&str] = &[
     "ring64m",
     "batch",
     "batch-ring64m",
+    "batch-sorted",
     "keyed",
     "keyed-ring64m",
     "keyed-batch",
@@ -138,6 +140,8 @@ pub struct W {
     /// one `put_matrix_cells` and one `put_keyed_many` before each
     /// publication. They are kept across steps, so their buffers are reused.
     batch: bool,
+    /// Whether the particle lists of a batch are handed over in key order.
+    sorted: bool,
     keys: Vec<MatrixKey>,
     fields: Vec<Field>,
     lists: Vec<Particles>,
@@ -148,6 +152,10 @@ impl W {
         if self.used > 0 {
             self.f
                 .put_matrix_cells(&self.keys[..self.used], &self.fields[..self.used])?;
+            if self.sorted {
+                // Fields and lists are separate calls: each in key order.
+                self.lists[..self.used].sort_by_key(|list| list.cell);
+            }
             self.f.put_keyed_many(&self.lists[..self.used])?;
             self.used = 0;
         }
@@ -175,6 +183,7 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
         obj: Obj::empty(),
         loading: true,
         batch: cand.starts_with("batch"),
+        sorted: cand == "batch-sorted",
         keys: Vec::new(),
         fields: Vec::new(),
         lists: Vec::new(),
