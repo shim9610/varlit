@@ -139,7 +139,9 @@ impl VarlitFile {
         let mut encoded = std::mem::take(&mut self.record_buffer);
         let result = (|| {
             self.matrix_mutation(|tiles, _| {
-                tiles.run_key(T::ID, start, values.len() as u64 - 1).map(drop)
+                tiles
+                    .run_key(T::ID, start, values.len() as u64 - 1)
+                    .map(drop)
             })?;
             for value in values {
                 self.encode_matrix_slot(value, &mut encoded)?;

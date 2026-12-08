@@ -84,7 +84,12 @@ impl TiledMatrix {
     /// The key `offset` cells after `start` in `block_id`'s storage order
     /// (row after row of the keyspace); an error when either is outside the
     /// matrix.
-    pub(crate) fn run_key(&self, block_id: u32, start: MatrixKey, offset: u64) -> Result<MatrixKey> {
+    pub(crate) fn run_key(
+        &self,
+        block_id: u32,
+        start: MatrixKey,
+        offset: u64,
+    ) -> Result<MatrixKey> {
         let block = self.block_index(block_id)?;
         self.geom.check_key(block, start)?;
         let width = self.geom.blocks[block].extent[1];
