@@ -406,7 +406,7 @@ impl TiledMatrix {
                 }
                 Err(Error::SnapshotExpired {
                     snapshot: reader.reader.snapshot(),
-                    checkpointed: 0,
+                    checkpointed: reader.reader.checkpointed(),
                 })
             }
         }

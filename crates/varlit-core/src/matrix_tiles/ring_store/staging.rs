@@ -346,7 +346,7 @@ impl RingStore {
         let at = self.ring.at(frame.at + frame.len);
         let mut entry = [0u8; crate::width::small(ENTRY_HEADER)];
         entry[..8].copy_from_slice(&target.to_le_bytes());
-        let len32 = crate::width::field32(crate::width::small(len))?;
+        let len32 = crate::width::field32(crate::width::index(len)?)?;
         entry[8..].copy_from_slice(&len32.to_le_bytes());
         let header_len = entry.len();
         frame.hasher.update(&entry);
@@ -522,7 +522,7 @@ impl RingStore {
                 &mut |store, len| space.reserve(store, len, generation, reclaimed),
                 target,
                 at,
-                crate::width::field32(crate::width::small(len))?,
+                crate::width::field32(crate::width::index(len)?)?,
             )?;
             // Pages written back now keep room for clean pages a read can
             // evict.

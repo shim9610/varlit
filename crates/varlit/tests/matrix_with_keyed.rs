@@ -269,3 +269,33 @@ fn a_killed_writer_leaves_whole_steps() -> varlit::Result<()> {
     }
     Ok(())
 }
+
+/// A file created again at the same path is the same file object, emptied
+/// and rewritten. A reader opened before holds the old matrix's geometry and
+/// pages; `is_current` and `follow` tell it so, instead of reading the new
+/// file through them.
+#[test]
+fn a_reader_is_told_its_file_was_created_again_in_place() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sim");
+    let mut writer = spec().create_writer_with_dims(&path, dims())?;
+    step(&mut writer, 3)?;
+    writer.sync()?;
+    drop(writer);
+    let mut reader = spec().open_reader(&path)?;
+    assert_eq!(one_step(&reader, "first file")?, 3);
+    assert!(reader.is_current()?);
+    assert_eq!(reader.follow()?, 0);
+
+    let mut writer = spec().create_writer_with_dims(&path, dims())?;
+    step(&mut writer, 9)?;
+    writer.sync()?;
+    assert!(!reader.is_current()?, "the same object holds another file");
+    assert!(matches!(reader.follow(), Err(varlit::Error::FileRecreated)));
+    // The refusal is not a one-off: the handle never adopts the new file.
+    assert!(matches!(reader.follow(), Err(varlit::Error::FileRecreated)));
+    let reader = reader.reopen()?;
+    assert!(reader.is_current()?);
+    assert_eq!(one_step(&reader, "second file")?, 9);
+    Ok(())
+}

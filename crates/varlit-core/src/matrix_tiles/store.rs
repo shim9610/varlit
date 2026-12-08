@@ -49,6 +49,22 @@ pub(crate) trait TileStore: TileSource {
     fn sync(&mut self) -> Result<()>;
 }
 
+/// Whether the 16 bytes at `at` are still `creation`, the identity a handle
+/// read when it opened. They are written once when the storage is created,
+/// so they differ, or are missing, only when the file was emptied and
+/// created again in place.
+pub(crate) fn same_creation(source: &dyn TileSource, at: u64, creation: &[u8; 16]) -> Result<bool> {
+    let end = at
+        .checked_add(16)
+        .ok_or(crate::Error::InvalidMatrixLayout)?;
+    if source.len()? < end {
+        return Ok(false);
+    }
+    let mut now = [0u8; 16];
+    source.read_at(at, &mut now)?;
+    Ok(now == *creation)
+}
+
 #[cfg(test)]
 pub(crate) mod memory {
     //! An in-memory store whose crash keeps exactly what was synced plus any

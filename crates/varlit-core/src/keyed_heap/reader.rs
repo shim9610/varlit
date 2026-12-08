@@ -17,6 +17,8 @@ use crate::{Error, Result};
 /// one generation.
 pub(crate) struct KeyedReader {
     meta: u64,
+    /// The creation identity in the metadata record, as read at open.
+    creation: [u8; 16],
     state: State,
     roots: Roots,
     /// Tree pages of this snapshot, kept in memory taken at open.
@@ -48,12 +50,23 @@ impl KeyedReader {
         }
         let mut keyed = Self {
             meta,
+            creation: fixed.creation,
             state: State::default(),
             roots: Roots::default(),
             cache: PageCache::new()?,
         };
         keyed.load_state(source, reader)?;
         Ok(keyed)
+    }
+
+    /// Whether the file still holds the keyed storage this reader opened:
+    /// `false` once it was emptied and created again in place.
+    pub(crate) fn same_creation(&self, source: &dyn TileSource) -> Result<bool> {
+        crate::matrix_tiles::store::same_creation(
+            source,
+            self.meta + super::META_CREATION_AT,
+            &self.creation,
+        )
     }
 
     fn fixed(source: &dyn TileSource, meta: u64) -> Result<Fixed> {

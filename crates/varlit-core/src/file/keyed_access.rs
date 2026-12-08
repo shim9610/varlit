@@ -74,6 +74,7 @@ impl VarlitFile {
             ring,
             keyed.free_space_permille,
             keyed.change_budget(),
+            fresh_matrix_creation_nonce(),
             tuning,
         )?;
         if heap.meta != expected {
@@ -750,6 +751,20 @@ impl VarlitFile {
     /// Adopts the newest published keyed generation in a reader. Part of a
     /// read-only handle's follow; on a shared ring the matrix reader has
     /// followed first, and this reads the keyed state at its generation.
+    /// Whether the keyed storage this reader opened is still the one in its
+    /// file object. `true` for a writer and for a handle that has not opened
+    /// keyed storage.
+    pub(super) fn keyed_same_creation(&self) -> Result<bool> {
+        match self.keyed.get() {
+            Some(KeyedEngine::Reader(read)) => read
+                .try_borrow()
+                .map_err(|_| Error::KeyedStorageBusy)?
+                .keyed
+                .same_creation(&FileTilesRead(&self.file)),
+            _ => Ok(true),
+        }
+    }
+
     pub(super) fn follow_keyed(&self) -> Result<()> {
         if let Some(KeyedEngine::Reader(read)) = self.keyed.get() {
             let source = FileTilesRead(&self.file);

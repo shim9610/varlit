@@ -416,6 +416,12 @@ impl RingReader {
         self.snapshot
     }
 
+    /// The newest generation written in place, as this reader last read it
+    /// from the ring header.
+    pub(crate) const fn checkpointed(&self) -> u64 {
+        self.seen.checkpointed
+    }
+
     /// Adds what a scan reports to `layers`.
     fn adopt(layers: &mut Layers, event: ScanEvent, in_place: u64) -> Result<()> {
         match event {
@@ -795,34 +801,6 @@ impl TileReader {
             at: meta + geom.chunk_at(block, chunk),
             index,
         })
-    }
-
-    /// Calls `visit` with every present tile of `block`.
-    pub(crate) fn for_each_tile(
-        &mut self,
-        source: &dyn TileSource,
-        block: usize,
-        visit: &mut dyn FnMut(u64) -> Result<()>,
-    ) -> Result<()> {
-        let mut from = 0;
-        loop {
-            let (geom, meta, fresh) = (&self.geom, self.meta, self.fresh);
-            let reader = &mut self.reader;
-            let snapshot = reader.snapshot();
-            let Some((at, tile)) = next_present_tile(
-                geom,
-                meta,
-                block,
-                from,
-                &mut |at, buf| reader.read(source, at, buf),
-                &mut |header| fresh::visible_at(&fresh, snapshot, header),
-            )?
-            else {
-                return Ok(());
-            };
-            visit(tile)?;
-            from = at + 1;
-        }
     }
 }
 

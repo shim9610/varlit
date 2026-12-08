@@ -319,6 +319,7 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
         | Error::BlockKeyednessMismatch { .. }
         | Error::SchemaHashMismatch { .. }
         | Error::FormatVersionMismatch { .. }
+        | Error::StorageVersionMismatch { .. }
         | Error::EndianMismatch { .. }
         | Error::ReplaceSizeMismatch { .. }
         | Error::ReplacementKeyMismatch
@@ -335,6 +336,7 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
         | Error::MatrixNumericOutOfBounds { .. }
         | Error::MatrixNotCommitted
         | Error::SnapshotExpired { .. }
+        | Error::FileRecreated
         | Error::MatrixCellNotWritten
         | Error::LayoutFieldMissing(_)
         | Error::LayoutFieldUnexpected(_)

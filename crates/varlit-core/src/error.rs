@@ -286,6 +286,18 @@ pub enum Error {
     #[error("format version mismatch: expected {expected}, got {actual}")]
     FormatVersionMismatch { expected: u16, actual: u16 },
 
+    /// The file's matrix or keyed storage was laid out by another version of
+    /// the library than this build reads. Its metadata record is intact (its
+    /// checksum holds); only the layout version differs.
+    #[error(
+        "{storage} layout version mismatch: this build reads {expected}, the file has {actual}"
+    )]
+    StorageVersionMismatch {
+        storage: &'static str,
+        expected: u16,
+        actual: u16,
+    },
+
     #[error("writer lock is already held for {0}")]
     WriterLockHeld(String),
 
@@ -589,6 +601,13 @@ pub enum Error {
         "snapshot {snapshot} expired: generations up to {checkpointed} were written in place; follow to continue"
     )]
     SnapshotExpired { snapshot: u64, checkpointed: u64 },
+
+    /// The file this reader opened was emptied and created again at the same
+    /// path, in the same file object. What the reader holds describes the
+    /// file that was there before. Open a new reader
+    /// (`reopen_readonly`, `VarlitReader::reopen`).
+    #[error("the file was created again in place; reopen to read it")]
+    FileRecreated,
 
     #[error("matrix cell was not written before commit")]
     MatrixCellNotWritten,

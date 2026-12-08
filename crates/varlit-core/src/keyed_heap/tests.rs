@@ -28,7 +28,7 @@ impl KeyedHeap {
         budget: u64,
         tuning: Tuning,
     ) -> crate::Result<Self> {
-        let (heap, ring) = Heap::create(store, ring, ratio, budget, tuning)?;
+        let (heap, ring) = Heap::create(store, ring, ratio, budget, [7; 16], tuning)?;
         Ok(Self { heap, ring })
     }
     fn open(store: &mut dyn TileStore, meta: u64, tuning: Tuning) -> crate::Result<Self> {
@@ -1214,4 +1214,33 @@ fn freeing_an_overflow_chain_that_loops_or_ends_early_is_an_error() {
             "looped {looped}"
         );
     }
+}
+
+/// The fixed metadata carries the creation identity under its checksum, and
+/// an intact record of another layout version is named as that, not as
+/// damage.
+#[test]
+fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
+    let mut fixed = super::Fixed::new(50, MIN_BUDGET).unwrap();
+    fixed.ring = (4096, crate::matrix_tiles::wal::MIN_RING);
+    fixed.creation = [9; 16];
+    let mut bytes = fixed.encode();
+    assert_eq!(super::Fixed::decode(&bytes).unwrap(), fixed);
+    // A record written before the identity existed has zeros there.
+    fixed.creation = [0; 16];
+    assert_eq!(super::Fixed::decode(&fixed.encode()).unwrap(), fixed);
+
+    let other = super::META_VERSION + 1;
+    bytes[4..6].copy_from_slice(&other.to_le_bytes());
+    assert!(matches!(
+        super::Fixed::decode(&bytes),
+        Err(crate::Error::InvalidCanonicalEncoding(_))
+    ));
+    let crc = crc32fast::hash(&bytes[..56]);
+    bytes[56..60].copy_from_slice(&crc.to_le_bytes());
+    assert!(matches!(
+        super::Fixed::decode(&bytes),
+        Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", actual, .. })
+            if actual == other
+    ));
 }

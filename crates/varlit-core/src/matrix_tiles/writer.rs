@@ -289,21 +289,6 @@ impl TileWriter {
             &mut |header| self.state(header) != TileState::New,
         )
     }
-
-    /// Calls `visit` with every present tile of `block`.
-    pub(crate) fn for_each_tile_ref(
-        &self,
-        store: &dyn TileSource,
-        block: usize,
-        visit: &mut dyn FnMut(u64) -> Result<()>,
-    ) -> Result<()> {
-        let mut from = 0;
-        while let Some((at, tile)) = self.next_tile(store, block, from)? {
-            visit(tile)?;
-            from = at + 1;
-        }
-        Ok(())
-    }
 }
 
 /// Appends `tiles` tiles of `block` as hole records of `per_record` tiles

@@ -2043,6 +2043,8 @@ minor-version policy as the rest of the library.
 | `MatrixDimensionsRequired` | matrix file creation needs runtime dimensions |
 | `MatrixNotCommitted` | slot bytes exist but commit bit is clear |
 | `SnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
+| `FileRecreated` | `follow()` on a reader whose file was emptied and created again at the same path (the same file object): its matrix or keyed storage is another one than the reader opened. `is_current()` answers `false` for it. Open a new reader (`reopen`) |
+| `StorageVersionMismatch { storage, expected, actual }` | the file's matrix or keyed storage metadata is intact but was laid out by another library version than this build reads |
 | `MatrixChecksumMismatch { offset, expected, actual }` | a cell's slot bytes do not match their stored CRC32 |
 | `MatrixCellNotWritten` | `commit_matrix_cell` on a cell whose slot was never written |
 | `InvalidMatrixLayout` | matrix metadata, ring header or a tile commit bitmap failed its check, or the geometry does not fit this spec. A damaged commit bitmap is cleared with `clear_matrix_category`; see [recovery](recovery-model.md) |

@@ -35,6 +35,30 @@ source with this release. Schema fingerprints are unchanged.
   checks than a publication records) are each bounded by the file's length
   or the format's own limit, and return a corruption error past it. Kani
   proves the bounds; tests run each walk on such pages.
+- Fixed: a reader of a matrix or of keyed storage is told when its file was
+  emptied and created again at the same path. `create` on an existing path
+  rewrites the same file object, so `is_current()` answered `true` and
+  `follow()` went on with the geometry and pages of the file that was there
+  before. Both now compare the creation identity in the metadata record with
+  the one read at open: `is_current()` answers `false` and `follow()` returns
+  the new `Error::FileRecreated`. Keyed storage with its own ring keeps the
+  identity in bytes 8..24 of its metadata record, which were zero; records
+  written before hold zeros there and open as before.
+- Fixed: `verify_matrix_metadata` checked the tiles from a list of every tile
+  offset it had collected first, which grew with the matrix. It now visits
+  one tile at a time, and its report names at most 256 damaged tiles (every
+  damaged category is still recommended for clearing).
+- Changed: a typed matrix read started from inside a codec while another
+  typed read on the same handle is decoding is refused with
+  `InvalidCanonicalEncoding`, as a re-entered record read is. It used to
+  allocate a second staging buffer for the call.
+- Added: `Error::StorageVersionMismatch` for matrix or keyed storage metadata
+  that is intact but of another layout version; it was reported as damage.
+  A published end block whose version word is another one is refused at open
+  instead of being read as this version's.
+- Fixed: `SnapshotExpired` from a matrix region read named generation 0 as
+  the newest one written in place; it names the generation the ring header
+  shows. A staged range of 4 GiB or more is an error, not a panic.
 - Fixed: a matrix row or cell run whose last key would pass `u64::MAX` is
   refused instead of wrapping to a low key.
 - Fixed: a zero-length read-ahead hint is no longer passed to

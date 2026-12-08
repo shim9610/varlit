@@ -105,7 +105,14 @@ pub(crate) struct Fixed {
     pub ring: (u64, u64),
     /// Bytes one round may allocate before the writer publishes it.
     pub budget: u64,
+    /// What tells this keyed storage from any other created in the same
+    /// file object: written once at create, all zero when the storage
+    /// shares a matrix's ring (the matrix's metadata carries the identity).
+    pub creation: [u8; 16],
 }
+
+/// Where in the metadata record the creation identity is.
+pub(crate) const META_CREATION_AT: u64 = 8;
 
 impl Fixed {
     /// A fixed part for a new keyed storage, its ring not yet known.
@@ -124,6 +131,7 @@ impl Fixed {
             ratio_permille,
             ring: (0, 0),
             budget,
+            creation: [0; 16],
         })
     }
 
@@ -132,6 +140,7 @@ impl Fixed {
         out[0..4].copy_from_slice(META_MAGIC);
         out[4..6].copy_from_slice(&META_VERSION.to_le_bytes());
         out[6..8].copy_from_slice(&self.ratio_permille.to_le_bytes());
+        out[8..24].copy_from_slice(&self.creation);
         out[24..32].copy_from_slice(&self.ring.0.to_le_bytes());
         out[32..40].copy_from_slice(&self.ring.1.to_le_bytes());
         out[40..48].copy_from_slice(&self.budget.to_le_bytes());
@@ -143,18 +152,24 @@ impl Fixed {
     pub(crate) fn decode(bytes: &[u8; crate::width::small(META_FIXED_LEN)]) -> Result<Self> {
         let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight"));
         if &bytes[0..4] != META_MAGIC
-            || u16::from_le_bytes([bytes[4], bytes[5]]) != META_VERSION
             || crc32fast::hash(&bytes[..56])
                 != u32::from_le_bytes(bytes[56..60].try_into().expect("four"))
         {
             return Err(corrupt("keyed storage metadata"));
         }
+        // An intact record of another layout version is not damage.
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        if version != META_VERSION {
+            return Err(crate::Error::StorageVersionMismatch {
+                storage: "keyed storage",
+                expected: META_VERSION,
+                actual: version,
+            });
+        }
         let ratio_permille = u16::from_le_bytes([bytes[6], bytes[7]]);
         let ring = (word(24), word(32));
         let budget = word(40);
         if !(10..=50).contains(&ratio_permille)
-            || word(8) != 0
-            || word(16) != 0
             || !(MIN_BUDGET..=MAX_BUDGET).contains(&budget)
             || !(crate::matrix_tiles::wal::MIN_RING..=crate::matrix_tiles::wal::MAX_RING_BYTES)
                 .contains(&ring.1)
@@ -165,6 +180,7 @@ impl Fixed {
             ratio_permille,
             ring,
             budget,
+            creation: bytes[8..24].try_into().expect("sixteen"),
         })
     }
 }

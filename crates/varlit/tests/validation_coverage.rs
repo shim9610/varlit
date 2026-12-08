@@ -2456,6 +2456,14 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_directory, path) = grid_fixture()?; let spec = GridMatrix::spec().with_ring_bytes(80 * 1024); let _ = spec; let error = varlit::Error::SnapshotExpired { snapshot: 1, checkpointed: 2 }; assert!(error.to_string().contains("follow")); Ok(()) },
         invalid { let (_directory, path) = grid_fixture()?; let mut reader = GridMatrix::spec().open_reader(&path)?; reader.follow()?; let mut out = <GridCell as varlit::VarlitEmpty>::empty(); assert!(!matches!(reader.read_matrix_cell::<GridCell>(varlit::MatrixKey::new(0, 0), &mut out), Err(varlit::Error::SnapshotExpired { .. }))); Ok(()) }
     ),
+    contract!("core/error.rs::error::Error::variant:FileRecreated@02c1bf2e3ba9cf66",
+        valid { let (_directory, path) = grid_fixture()?; let mut reader = GridMatrix::spec().open_reader(&path)?; reader.follow()?; let mut writer = GridMatrix::create_writer_with_dims(&path, GridMatrixDims { row: 2, col: 2 })?; writer.sync()?; assert!(!reader.is_current()?); assert!(matches!(reader.follow(), Err(varlit::Error::FileRecreated))); Ok(()) },
+        invalid { let (_directory, path) = grid_fixture()?; let mut reader = GridMatrix::spec().open_reader(&path)?; let mut writer = GridMatrix::spec().open_writer(&path)?; writer.put_matrix_cell(varlit::MatrixKey::new(1, 1), &GridCell { value: 5 })?; writer.sync()?; assert!(reader.is_current()?); assert!(!matches!(reader.follow(), Err(varlit::Error::FileRecreated)), "a file its writer went on writing is the same file"); Ok(()) }
+    ),
+    contract!("core/error.rs::error::Error::variant:StorageVersionMismatch@2672d21ee85e5b73",
+        valid { let error = varlit::Error::StorageVersionMismatch { storage: "matrix", expected: 3, actual: 4 }; let text = error.to_string(); assert!(text.contains("matrix") && text.contains('3') && text.contains('4')); assert_eq!(varlit::classify_error(&error), varlit::classify_error(&varlit::Error::FormatVersionMismatch { expected: 3, actual: 4 })); Ok(()) },
+        invalid { let (_directory, path) = grid_fixture()?; assert!(!matches!(GridMatrix::spec().open_reader(&path).map(drop), Err(varlit::Error::StorageVersionMismatch { .. })), "a file of this build's layout version opens"); Ok(()) }
+    ),
     contract!("core/file.rs::file::const:MATRIX_TILE_BLOCK_ID@b881bce266fa8769",
         valid { let (_directory, path) = grid_fixture()?; let file = GridMatrix::spec().open_readonly(&path)?; let mut out = vec![varlit::RecordIndexEntry::EMPTY; 4]; let page = file.index_entries(&mut out)?; assert!(page.filled > 0); assert_eq!(out[0].block_id(), varlit::__private::MATRIX_TILE_BLOCK_ID); Ok(()) },
         invalid { assert_ne!(varlit::__private::MATRIX_TILE_BLOCK_ID, varlit::__private::MATRIX_CHUNK_BLOCK_ID); assert!(varlit::__private::MATRIX_TILE_BLOCK_ID >= 0xFFFF_FF00); Ok(()) }

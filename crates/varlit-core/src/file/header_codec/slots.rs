@@ -389,6 +389,19 @@ pub(crate) fn published_end_slots_at(header_len: u64, extensions: &[u8]) -> Resu
     if extent.payload_len != PUBLISHED_END_PAYLOAD_LEN {
         return Ok(None);
     }
+    // The version word is written once, when the file is created. A block of
+    // this length and another version is not one whose slots this build can
+    // read as a bound, and reading the file without the bound would show
+    // records past it.
+    let version = extensions
+        .get(extent.payload_in_extensions..)
+        .and_then(|payload| payload.get(..2))
+        .map(|word| u16::from_le_bytes([word[0], word[1]]));
+    if version != Some(crate::published_end::VERSION) {
+        return Err(Error::InvalidCanonicalEncoding(
+            "published end block of an unsupported version",
+        ));
+    }
     Ok(Some(
         extent.payload_offset + crate::published_end::SLOTS_AT as u64,
     ))

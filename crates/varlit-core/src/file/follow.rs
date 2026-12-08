@@ -16,6 +16,13 @@ impl VarlitFile {
     /// `false` also for a pathname that no longer exists: the handle is still
     /// readable, but nothing at that name is it.
     ///
+    /// `false` also when the object is the same and its contents are not: a
+    /// file created again at the same path is emptied and rewritten in
+    /// place. A handle with a matrix or keyed storage compares the creation
+    /// identity in the metadata record with the one it read at open (one
+    /// more read of 16 bytes); [`follow`](Self::follow) makes the same
+    /// comparison and returns [`Error::FileRecreated`].
+    ///
     /// # `false` does not always mean "republished"
     ///
     /// It means "this name did not resolve to my object", and *any* failure to
@@ -72,7 +79,20 @@ impl VarlitFile {
         // handle is fresh), and the rustdoc tells callers what to do about it:
         // a `reopen_readonly` that then fails is a reason to keep the handle
         // and retry, not to discard it.
-        Ok(path_resolves_to_object(&self.path, &mine))
+        Ok(path_resolves_to_object(&self.path, &mine) && self.same_creation()?)
+    }
+
+    /// Whether the matrix and keyed storage this handle opened are still
+    /// the ones in its file object: `false` once the file was emptied and
+    /// created again in place. A handle that opened neither answers `true`.
+    fn same_creation(&self) -> Result<bool> {
+        let source = matrix_tiles_io::FileTilesRead(&self.file);
+        if let Some(tiles) = self.tiles.get()
+            && !tiles.same_creation(&source)?
+        {
+            return Ok(false);
+        }
+        self.keyed_same_creation()
     }
 
     /// A fresh read-only handle on whatever the pathname resolves to now.
@@ -177,6 +197,13 @@ impl VarlitFile {
     /// **Primary-file replacement requires reopening.** Follow retains the
     /// primary file object this handle opened.
     ///
+    /// **A file created again in place requires reopening.** `create` on an
+    /// existing path empties and rewrites the same object. A handle with a
+    /// matrix or keyed storage sees that the creation identity in the
+    /// metadata record is not the one it opened and returns
+    /// [`crate::Error::FileRecreated`]; nothing it holds describes the new
+    /// file.
+    ///
     /// **A matrix advances to the newest published generation.** Follow reads
     /// the matrix's write-ahead ring and adopts the publications it holds,
     /// rebuilding from the tiles when the ring has already dropped frames this
@@ -197,6 +224,12 @@ impl VarlitFile {
         // The matrix first: its ring is read where it is, independent of the
         // record snapshot. A matrix-only publication answers `0`, as before;
         // `matrix_generation()` tells it apart.
+        // A file created again in place holds another matrix and other keyed
+        // storage at the offsets this handle cached: nothing it holds
+        // describes them.
+        if !self.same_creation()? {
+            return Err(Error::FileRecreated);
+        }
         if self.spec.has_matrix_blocks() {
             if self.tiles.get().is_none() {
                 self.tiles_read()?;

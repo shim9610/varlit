@@ -53,11 +53,11 @@ fn put(w: &mut TileWriter, store: &mut MemStore, key: MatrixKey, value: u64) {
 /// How many tiles of block 0 the writer finds present.
 fn present(w: &TileWriter, store: &MemStore) -> usize {
     let mut count = 0;
-    w.for_each_tile_ref(store, 0, &mut |_| {
+    let mut from = 0;
+    while let Some((at, _)) = w.next_tile(store, 0, from).unwrap() {
         count += 1;
-        Ok(())
-    })
-    .unwrap();
+        from = at + 1;
+    }
     count
 }
 
@@ -563,6 +563,28 @@ fn a_ring_length_outside_the_format_bounds_is_refused() {
         geom.encode_meta((4096, len), [1; 16], &mut meta);
         assert_eq!(geom.decode_meta(&meta).is_ok(), ok, "ring of {len}");
     }
+}
+
+/// A metadata record that is intact but of another layout version is named
+/// as that, not as damage; one whose checksum fails is damage whatever its
+/// version field says.
+#[test]
+fn a_metadata_record_of_another_layout_version_is_named() {
+    let geom = geometry(false);
+    let mut meta = vec![0u8; geom.meta_len() as usize];
+    geom.encode_meta((4096, super::wal::MIN_RING), [1; 16], &mut meta);
+    let other = super::geometry::LAYOUT_VERSION + 1;
+    meta[4..6].copy_from_slice(&other.to_le_bytes());
+    assert!(matches!(
+        geom.decode_meta(&meta),
+        Err(Error::InvalidMatrixLayout)
+    ));
+    let crc = crc32fast::hash(&meta[..64]);
+    meta[64..68].copy_from_slice(&crc.to_le_bytes());
+    assert!(matches!(
+        geom.decode_meta(&meta),
+        Err(Error::StorageVersionMismatch { storage: "matrix", actual, .. }) if actual == other
+    ));
 }
 
 /// A ring header whose checksum holds but whose offsets or generations are

@@ -188,12 +188,17 @@ the open scan treats an incomplete last record as damage and does not check
 whether a writer is still active. Open readers before heavy writing, retry the
 open, or use a commit-marker policy.
 Creating a file at a path that already holds one empties and rewrites the
-same file object. Readers opened on it before are not told: `is_current()`
-still answers `true`, because the object at the path is the one they hold, and
-what they have cached describes the old contents. The matrix metadata record
-carries a creation nonce, which a reader does not compare on `follow()`. Close
-or reopen readers before re-creating a file in place, or write the new file
-elsewhere and rename it over the old one, which `is_current()` does report.
+same file object. A reader of a matrix or of keyed storage compares the
+creation identity in the metadata record with the one it read at open:
+`is_current()` answers `false` and `follow()` returns `FileRecreated`, and the
+reader is reopened. The comparison happens only in those two calls. A read
+made between the re-creation and the next `follow()` is not told and can
+return an error or cells of the new file read through the old geometry, and a
+format with neither a matrix nor keyed storage has no such identity: its
+readers see a shorter file as an error on `follow()` and are otherwise not
+told. Close or reopen readers before re-creating a file in place, or write
+the new file elsewhere and rename it over the old one, which `is_current()`
+reports for every format.
 `flush()` alone does not publish a matrix generation; `sync()` or explicit
 Immediate does. See [durability](durability-model.md) for each storage policy.
 

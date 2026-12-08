@@ -122,15 +122,18 @@ pub(crate) struct KeyedHeap {
 impl KeyedHeap {
     /// Lays out empty keyed storage: the metadata record and a ring of
     /// `ring_len` bytes, published. A block type gets its tree when it
-    /// stores its first key. Returns the storage and its ring.
+    /// stores its first key. `creation` tells this storage from any other
+    /// created in the same file object. Returns the storage and its ring.
     pub(crate) fn create(
         store: &mut dyn TileStore,
         ring_len: u64,
         ratio_permille: u16,
         budget: u64,
+        creation: [u8; 16],
         tuning: Tuning,
     ) -> Result<(Self, RingStore)> {
-        let fixed = Fixed::new(ratio_permille, budget)?;
+        let mut fixed = Fixed::new(ratio_permille, budget)?;
+        fixed.creation = creation;
         let meta = store.append_zeroed(RecordKind::KeyedMeta, &fixed.encode(), META_LEN)?;
         let mut ring = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
         let heap = Self::lay_out(store, &mut ring, meta, fixed, tuning)?;

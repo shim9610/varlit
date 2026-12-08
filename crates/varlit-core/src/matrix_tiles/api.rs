@@ -69,6 +69,8 @@ pub(crate) struct TiledMatrix {
     names: Names,
     pub(crate) engine: Engine,
     pub(crate) meta: u64,
+    /// The creation identity in the metadata record, as read at open.
+    creation: [u8; 16],
     /// Whether reads check each cell's checksum: the read-validation
     /// policy's `data_crc`. A commit bitmap's checksum is always checked
     /// before its bits are trusted; tile headers are checked only by
@@ -411,6 +413,7 @@ impl TiledMatrix {
         }
         check_declared(spec, ReadLimitKey::MatrixMetadataBytes, geom.meta_len())?;
         let mut writer = TileWriter::create(store, geom.try_clone()?, ring, creation_id)?;
+        let creation = creation_id;
         writer.engine.set_growth_percent(spec.ring_growth_percent());
         // The block pair's extents are in the metadata record, so an open
         // needs no dims.
@@ -422,6 +425,7 @@ impl TiledMatrix {
             names,
             engine: Engine::Writer(Box::new(writer)),
             meta,
+            creation,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),
@@ -433,7 +437,7 @@ impl TiledMatrix {
         spec: FormatSpec,
         source: &dyn TileSource,
         meta: u64,
-    ) -> Result<(Geometry, Names)> {
+    ) -> Result<(Geometry, Names, [u8; 16])> {
         let mut fixed = [0u8; crate::width::small(super::geometry::META_FIXED_LEN)];
         source.read_at(meta, &mut fixed)?;
         let pair = Geometry::decode_dims(&fixed);
@@ -459,7 +463,10 @@ impl TiledMatrix {
         geom.decode_meta(&fixed)?;
         // Each block's extents and region, written once at create.
         super::view::read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
-        Ok((geom, names))
+        let creation = fixed[super::geometry::META_CREATION_AT..][..16]
+            .try_into()
+            .expect("sixteen");
+        Ok((geom, names, creation))
     }
 
     pub(crate) fn open_writer(
@@ -467,7 +474,7 @@ impl TiledMatrix {
         store: &mut dyn TileStore,
         meta: u64,
     ) -> Result<Self> {
-        let (geom, names) = Self::opened_shape(spec, store, meta)?;
+        let (geom, names, creation) = Self::opened_shape(spec, store, meta)?;
         let mut writer = TileWriter::open(store, geom.try_clone()?, meta)?;
         writer.engine.set_growth_percent(spec.ring_growth_percent());
         let scratch = MatrixScratch::for_geometry(&geom)?;
@@ -477,6 +484,7 @@ impl TiledMatrix {
             names,
             engine: Engine::Writer(Box::new(writer)),
             meta,
+            creation,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),
@@ -488,7 +496,7 @@ impl TiledMatrix {
         source: &dyn TileSource,
         meta: u64,
     ) -> Result<Self> {
-        let (geom, names) = Self::opened_shape(spec, source, meta)?;
+        let (geom, names, creation) = Self::opened_shape(spec, source, meta)?;
         let reader = TileReader::open(source, geom.try_clone()?, meta)?;
         let scratch = MatrixScratch::for_geometry(&geom)?;
         let payloads = MatrixScratch::payload_batch(&geom)?;
@@ -497,6 +505,7 @@ impl TiledMatrix {
             names,
             engine: Engine::Reader(ReaderLock::new(reader)),
             meta,
+            creation,
             verify_cells: spec.read_validation().data_crc,
             scratch: ReaderLock::new(scratch),
             payloads: ReaderLock::new(payloads),
@@ -509,17 +518,22 @@ impl TiledMatrix {
     }
 
     /// Runs `body` with `len` bytes to stage encoded cells in: this handle's
-    /// batch buffer, or one made for the call when that is in use (a read
-    /// re-entered from a codec) or was sized for less.
+    /// batch buffer, allocated when the matrix was opened for the largest
+    /// batch any of its blocks stages. A typed read started while another
+    /// one on the same handle is decoding (a read re-entered from a codec)
+    /// finds the buffer in use and is refused; nothing is allocated for it.
     pub(crate) fn with_payloads<R>(
         &self,
         len: usize,
         body: impl FnOnce(&mut [u8]) -> Result<R>,
     ) -> Result<R> {
-        if let Some(mut kept) = self.payloads.try_lock() {
-            return body(sized(&mut kept, len as u64)?);
-        }
-        body(&mut zeroed(len as u64)?)
+        let mut kept = self
+            .payloads
+            .try_lock()
+            .ok_or(Error::InvalidCanonicalEncoding(
+                "matrix read re-entered on the same handle",
+            ))?;
+        body(kept.get_mut(..len).ok_or(Error::InvalidMatrixLayout)?)
     }
 
     /// The published generation this handle shows.
@@ -593,6 +607,16 @@ impl TiledMatrix {
 
     pub(crate) fn publish(&mut self, store: &mut dyn TileStore) -> Result<u64> {
         self.writer()?.engine.publish(store)
+    }
+
+    /// Whether the file still holds the matrix this handle opened: `false`
+    /// once it was emptied and created again in place.
+    pub(crate) fn same_creation(&self, source: &dyn TileSource) -> Result<bool> {
+        super::store::same_creation(
+            source,
+            self.meta + super::geometry::META_CREATION_AT as u64,
+            &self.creation,
+        )
     }
 
     /// Moves a reader to the newest publication. `true` when it changed.

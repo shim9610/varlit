@@ -879,3 +879,35 @@ fn the_generated_reader_lends_its_inner_handle() -> varlit::Result<()> {
     );
     Ok(())
 }
+
+/// A keyed file created again at the same path is the same file object,
+/// emptied and rewritten: a reader opened before is told by `is_current`
+/// and `follow`, and never reads the new file through the pages it cached.
+#[test]
+fn a_reader_is_told_its_keyed_file_was_created_again_in_place() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("recreated.varlit");
+    {
+        let mut file = VarlitFile::create(spec(), &path)?;
+        for id in 0..200 {
+            file.put_keyed(&account(id, 64, id))?;
+        }
+        file.sync()?;
+    }
+    let mut reader = VarlitFile::open_readonly(spec(), &path)?;
+    assert_eq!(get_account(&reader, 5), Some(account(5, 64, 5)));
+    assert!(reader.is_current()?);
+    reader.follow()?;
+
+    let mut file = VarlitFile::create(spec(), &path)?;
+    for id in 0..200 {
+        file.put_keyed(&account(id, 64, id + 1000))?;
+    }
+    file.sync()?;
+    assert!(!reader.is_current()?);
+    assert!(matches!(reader.follow(), Err(varlit::Error::FileRecreated)));
+    let reader = reader.reopen_readonly()?;
+    assert!(reader.is_current()?);
+    assert_eq!(get_account(&reader, 5), Some(account(5, 64, 1005)));
+    Ok(())
+}

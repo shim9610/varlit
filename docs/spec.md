@@ -248,11 +248,18 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 | 24..32 | extent of block dimension 1 at create, `u64` |
 | 32..40 | ring record payload offset `u64` |
 | 40..48 | ring record payload length `u64` |
-| 48..64 | 16-byte creation nonce |
+| 48..64 | 16-byte creation nonce, unique per create (not secret) |
 | 64..68 | CRC32 of bytes 0..64 |
 | 68..72 | zero |
 | 72..80 | payload offset of the newest overflow region, `u64`; `0` for none |
 
+- A reader keeps the creation nonce it read at open and compares it on
+  `follow()` and `is_current()`: a different nonce, or a file too short to
+  hold one, means the file was emptied and created again in place, and the
+  reader answers `FileRecreated` (`false` from `is_current()`). Keyed storage
+  with its own ring does the same with bytes 8..24 of its metadata record.
+- A metadata record whose magic and CRC32 hold but whose version is another
+  one is answered with `StorageVersionMismatch`, not as damage.
 - Bytes 72..80 are outside the CRC32: like the chunk offsets, they change
   through the ring.
 - Bytes 80..368 are the fresh-tile area (see Tiles Written Before Their
@@ -696,9 +703,9 @@ ring, the matrix's, and both engines publish through it as one generation.
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VKMT"` |
-  | 4..6 | version, 6 |
+  | 4..6 | version, 7 |
   | 6..8 | free-space ratio in thousandths of the record bytes, 10 to 50 |
-  | 8..24 | zero |
+  | 8..24 | 16-byte creation identity, unique per create (not secret); zero when the storage shares a matrix's ring, whose metadata carries the identity |
   | 24..40 | ring payload offset and length |
   | 40..48 | change budget: bytes one round may change, 1 MiB to 1 TiB |
   | 48..56 | zero |
