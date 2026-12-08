@@ -473,7 +473,9 @@ the first record. Frames are written circularly through the segments.
   bytes after them: bytes its generation wrote straight to the file, in space
   the file held at the last publication, instead of through the ring. It
   comes before the generation's commit frame, and a checkpoint copies nothing
-  from it. A wrap marker is a 40-byte frame with the wrap
+  from it. A generation records at most 256 checks, whose ranges do not
+  overlap; a writer with more direct writes than that pays the barrier
+  before its commit frame instead. A wrap marker is a 40-byte frame with the wrap
   flag and no entries; it sends the scan to the start of the next segment,
   or to ring offset 0 after the last. With fewer than 40 bytes left before
   the end of a segment, the scan goes on there without a marker.
@@ -500,9 +502,9 @@ the first record. Frames are written circularly through the segments.
   frame, a check whose range lies past the file's length, or an index frame
   whose length, count or descriptor is wrong. A writer's recovery then reads
   back the checks of the newest generation the ring header does not name as
-  published: if any range no longer matches its CRC32, that generation never
-  completed (its barrier did not return) and the recovery shows the one
-  before it.
+  published: if any range no longer matches its CRC32, or the generation
+  holds more than 256 checks, that generation never completed (its barrier
+  did not return) and the recovery shows the one before it.
   Entries of a generation count only once its commit frame is read; frames of
   a generation that never committed are ignored
   (`unpublished_and_torn_publications_never_reach_a_reopen`). A scan streams
@@ -603,8 +605,13 @@ the first record. Frames are written circularly through the segments.
 - A lookup of `[at, at + len)` descends to the leaf the largest key not
   above `at` routes to and walks leaves from there: units never overlap and
   are restaged whole, so no entry before that leaf reaches into the range.
-  A page whose magic, kind, count or CRC32 does not check out, a child or
-  next-leaf offset outside the file, or a walk longer than the range count is
+  A page whose magic, kind, count or CRC32 does not check out, a page in a
+  leaf chain that is not a leaf, a child or next-leaf offset outside the
+  file, or a leaf entry whose bytes end past the file's length or whose
+  target range has no `u64` end is `InvalidMatrixLayout`.
+- A leaf chain names each leaf once, and leaves are distinct pages of the
+  file: a walk loads at most as many leaves as the file has whole 4096-byte
+  pages, and one that would load more (a chain with a loop in it) is
   `InvalidMatrixLayout`.
 - Readers and the writer reach index pages through a cache of 256 pages
   allocated at open, keyed by page offset and generation.
@@ -740,6 +747,15 @@ ring, the matrix's, and both engines publish through it as one generation.
   older than it expire.
 - An overflow page: link (16) | `magic b"VKOV"` | bytes used `u16` | zero
   `u16` | next overflow page `u64` | checksum `u32` | up to 4060 bytes.
+- An overflow chain holds the bytes of a record (or separator) its cell does
+  not, in order. Every page but the last holds 4060 bytes, the last holds
+  the rest (1 to 4060) and names no next page: a chain of `n` bytes has
+  exactly `ceil(n / 4060)` pages. Readers hold a file to this. Reading
+  refuses a page short of 4060 bytes with wanted bytes after it, and a
+  range of more than 1 MiB that ends past the file's length; freeing a
+  record's chain refuses one that ends before, or goes on after, the pages
+  its bytes take. Each is `InvalidCanonicalEncoding`, so a chain with a
+  loop in it is followed for no more pages than its record has.
 - Every tree and overflow page carries the CRC32 of its bytes past the link
   (bytes 16 to 4096) computed with its checksum field zero: at byte 28 of a
   tree page, byte 32 of an overflow page. The writer stores it whenever it
@@ -775,6 +791,10 @@ ring, the matrix's, and both engines publish through it as one generation.
   | the separator, or its first 256 bytes and an overflow page`. The first
   entry's separator is empty. A child holds the keys from its separator
   (included) up to the next entry's (excluded), within the page's bounds.
+- A tree names each page once, and its height is at most 32. A scan enters
+  each leaf once, so at most as many leaves as the file has whole 4096-byte
+  pages; one that would enter more (interior pages that name themselves or
+  share a child) is `InvalidCanonicalEncoding`.
 - A leaf that cannot hold a cell splits: the upper half by bytes moves to a
   new page (a key past every key moves alone), and the shortest prefix of
   the right page's first key greater than the left page's last key goes to
