@@ -412,12 +412,31 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     }
     drop(w);
     m.set("write_s", wall);
+    // FB_STEP_LOG=<file>: every step's staging and publish time, in order.
+    if let Some(log) = std::env::var_os("FB_STEP_LOG") {
+        let mut text = String::new();
+        for (stage, publish) in stages.iter().zip(&pubs) {
+            text.push_str(&format!("{stage:.3} {publish:.3}\n"));
+        }
+        std::fs::write(log, text)?;
+    }
     m.set("steps_per_s", steps() as f64 / wall);
     pubs.sort_by(f64::total_cmp);
     m.set("publish_p50_ms", percentile(&pubs, 0.5));
     m.set("publish_p99_ms", percentile(&pubs, 0.99));
+    m.set("publish_sum_s", pubs.iter().sum::<f64>() / 1e3);
+    m.set("publish_max_ms", pubs.last().copied().unwrap_or(0.0));
     stages.sort_by(f64::total_cmp);
     m.set("stage_p50_ms", percentile(&stages, 0.5));
+    m.set("stage_p99_ms", percentile(&stages, 0.99));
+    m.set("stage_sum_s", stages.iter().sum::<f64>() / 1e3);
+    m.set("stage_max_ms", stages.last().copied().unwrap_or(0.0));
+    // How much of the staging time the slowest tenth of the steps took.
+    let slow = stages.len() - stages.len() / 10;
+    m.set(
+        "stage_slowest_tenth_s",
+        stages[slow..].iter().sum::<f64>() / 1e3,
+    );
     let (mut p50, mut p99, mut torn, mut obs, mut corrupt, mut retries) =
         (0f64, 0f64, 0u64, 0u64, 0u64, 0u64);
     let mut first_err = None::<String>;

@@ -798,6 +798,39 @@ pub(crate) fn scan<S: TileSource + ?Sized>(
     scratch: &mut [u8],
     visit: &mut dyn FnMut(&mut S, ScanEvent) -> Result<()>,
 ) -> Result<ScanEnd> {
+    scan_frames(source, ring, from, first_gen, max_gen, scratch, true, visit)
+}
+
+/// As [`scan`], reporting only each commit ([`ScanEvent::Committed`]): for
+/// a caller that wants where generations end and not what they hold. A
+/// generation's frames are checked as they are read and not read again.
+pub(crate) fn scan_commits<S: TileSource + ?Sized>(
+    source: &mut S,
+    ring: Ring,
+    from: u64,
+    first_gen: u64,
+    max_gen: u64,
+    scratch: &mut [u8],
+    visit: &mut dyn FnMut(&mut S, ScanEvent) -> Result<()>,
+) -> Result<ScanEnd> {
+    scan_frames(
+        source, ring, from, first_gen, max_gen, scratch, false, visit,
+    )
+}
+
+/// The scan behind [`scan`] and [`scan_commits`]: with `entries`, a
+/// committed generation's frames are read again to report what they hold.
+#[allow(clippy::too_many_arguments)]
+fn scan_frames<S: TileSource + ?Sized>(
+    source: &mut S,
+    ring: Ring,
+    from: u64,
+    first_gen: u64,
+    max_gen: u64,
+    scratch: &mut [u8],
+    entries: bool,
+    visit: &mut dyn FnMut(&mut S, ScanEvent) -> Result<()>,
+) -> Result<ScanEnd> {
     let frames = Frames {
         ring,
         available: source.len()?,
@@ -843,7 +876,9 @@ pub(crate) fn scan<S: TileSource + ?Sized>(
                 walked += len;
                 at = next;
                 if commit {
-                    if !replay(source, frames, gen_start, at, generation, scratch, visit)? {
+                    if entries
+                        && !replay(source, frames, gen_start, at, generation, scratch, visit)?
+                    {
                         break;
                     }
                     visit(source, ScanEvent::Committed(generation, at))?;

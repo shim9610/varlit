@@ -32,6 +32,13 @@ source with this release. Schema fingerprints are unchanged.
   256 KiB bound. For 1,024 cell writes over 64 tiles, tile header reads
   went from 631 to none, and a 65,536-cell run with 200 such steps made
   394,000 read calls instead of 526,000.
+- Fixed: a checkpoint read the published frames of the ring twice over
+  just to choose how many generations to put in place. It needs only where
+  each generation ends, so the frames are now read once there. Over 60
+  steps of the 1 GB simulation run, 64 KiB ring reads went from 31,386 to
+  20,049. Throughput did not change measurably (24.8 to 25.2 steps a second
+  before, 25.0 to 26.3 after): a checkpoint there takes about 85 ms, of
+  which about 50 ms is the device flush of the pages it wrote.
 - Fixed: on Apple Silicon a matrix with a growing dimension took far more
   disk than it wrote. APFS there allocates and zero-fills a gap of up to
   16 MiB when a file is extended past it, and each tile region is laid out

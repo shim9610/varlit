@@ -16,7 +16,7 @@ impl RingStore {
         let cursor = self.cursor;
         let mut chosen: Option<(u64, u64)> = None;
         let mut last: Option<(u64, u64)> = None;
-        wal::scan(
+        wal::scan_commits(
             store,
             ring,
             header.tail,
@@ -127,7 +127,7 @@ impl RingStore {
         let header = self.header;
         let ring = self.ring;
         let mut chosen: Option<(u64, u64)> = None;
-        wal::scan(
+        wal::scan_commits(
             store,
             ring,
             header.tail,
