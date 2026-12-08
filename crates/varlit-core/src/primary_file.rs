@@ -459,6 +459,10 @@ impl PrimaryFile {
     /// nothing but speed.
     #[allow(unsafe_code, reason = "a read-ahead hint to the kernel")]
     pub(crate) fn will_need(&self, offset: u64, len: u64) {
+        // To `posix_fadvise` a zero length means "to the end of the file".
+        if len == 0 {
+            return;
+        }
         #[cfg(any(
             target_os = "linux",
             target_os = "android",
@@ -481,9 +485,10 @@ impl PrimaryFile {
             };
             #[cfg(target_vendor = "apple")]
             let advise = |physical: u64, len: u64| {
-                if let (Ok(ra_offset), Ok(ra_count)) =
-                    (libc::off_t::try_from(physical), libc::c_int::try_from(len))
-                {
+                // `ra_count` is an `int`: a longer range is hinted as far as
+                // one call reaches.
+                let ra_count = libc::c_int::try_from(len).unwrap_or(libc::c_int::MAX);
+                if let Ok(ra_offset) = libc::off_t::try_from(physical) {
                     let advisory = libc::radvisory {
                         ra_offset,
                         ra_count,
@@ -497,12 +502,17 @@ impl PrimaryFile {
             match self.layout {
                 None => advise(offset, len),
                 Some(layout) => {
-                    let _ = layout.split(offset, len, |segment| {
-                        if let Segment::Data { physical, len, .. } = segment {
-                            advise(physical, len);
-                        }
-                        Ok(())
-                    });
+                    // One hint from the first byte's place to the last
+                    // byte's: the anchors between them are read along. The
+                    // work does not grow with the range, whatever length a
+                    // caller passes.
+                    let last = offset.checked_add(len - 1);
+                    if let (Some(from), Some(to)) = (
+                        layout.physical(offset),
+                        last.and_then(|last| layout.physical(last)),
+                    ) {
+                        advise(from, to.saturating_sub(from).saturating_add(1));
+                    }
                 }
             }
         }
@@ -893,6 +903,43 @@ impl Write for PrimaryFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The read-ahead hint is advice: any range, empty, past the end or
+    /// too long for the platform's call, leaves the file and its contents
+    /// as they were, with and without an anchored layout.
+    #[test]
+    fn a_read_ahead_hint_for_any_range_changes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        for layout in [None, Some(AnchorLayout::new(16, 256, 64).unwrap())] {
+            let path = directory
+                .path()
+                .join(format!("hinted-{}", layout.is_some()));
+            let mut file = File::options()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap();
+            let bytes: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+            std::io::Write::write_all(&mut file, &bytes).unwrap();
+            let primary = PrimaryFile::new(file, layout);
+            for (offset, len) in [
+                (0, 0),
+                (100, 0),
+                (0, 48),
+                (4000, 200),
+                (8192, 4096),
+                (1 << 40, 4096),
+                (0, u64::MAX),
+                (u64::MAX - 1, 16),
+                (u64::MAX, u64::MAX),
+            ] {
+                primary.will_need(offset, len);
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn logical_writes_flow_around_anchors_and_read_back_contiguously() {

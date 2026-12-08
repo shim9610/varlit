@@ -12,6 +12,7 @@ use super::lookup::Ctx;
 use super::node::{self, NODE_BYTES};
 use super::{NO_PAGE, corrupt};
 use crate::Result;
+use crate::matrix_tiles::store::TileSource;
 use core::cmp::Ordering;
 
 /// The deepest tree: an interior page holds at least a dozen entries.
@@ -261,15 +262,40 @@ fn overflow_fields(header: &[u8]) -> Result<(u64, u64)> {
     ))
 }
 
+/// Record bytes a chain is followed for without asking the file's length.
+const UNMEASURED_CHAIN: u64 = 1 << 20;
+
+/// Refuses a record length the file cannot hold. A length within
+/// [`UNMEASURED_CHAIN`] is not measured against the file: the walks it
+/// bounds are short either way.
+pub(crate) fn check_record_len(source: &dyn TileSource, len: u64) -> Result<()> {
+    if len > UNMEASURED_CHAIN && len > source.len()? {
+        return Err(corrupt("keyed record length"));
+    }
+    Ok(())
+}
+
+/// Pages the overflow chain of `bytes` record bytes has.
+pub(crate) const fn chain_pages(bytes: u64) -> u64 {
+    bytes.div_ceil(OVERFLOW_DATA)
+}
+
 /// Reads bytes `[from, from + buf.len())` of the overflow chain from
-/// `head`. Every page but the last is full. A page holding wanted bytes is
+/// `head`. Every page but the last is full, which is checked: with the
+/// range held to the file's length, a chain that loops ends in an error
+/// after as many pages as the range has. A page holding wanted bytes is
 /// read whole, so the view checks it as it does tree pages.
 pub(crate) fn read_overflow(ctx: &mut Ctx<'_>, head: u64, from: u64, buf: &mut [u8]) -> Result<()> {
+    let end = from
+        .checked_add(buf.len() as u64)
+        .ok_or(corrupt("keyed overflow chain"))?;
+    check_record_len(ctx.source, end)?;
     let mut page = head;
     let mut skipped = 0u64;
     let mut done = 0usize;
     let mut bytes = [0u8; NODE_BYTES];
-    // The chain is no longer than the record: bounded by `from + len`.
+    // Each turn passes one full page of the range: at most
+    // `chain_pages(end)` turns.
     while done < buf.len() {
         let at = from + done as u64;
         let (used, next) = if at < skipped + OVERFLOW_DATA {
@@ -292,6 +318,9 @@ pub(crate) fn read_overflow(ctx: &mut Ctx<'_>, head: u64, from: u64, buf: &mut [
         };
         skipped += used;
         if done < buf.len() {
+            if used != OVERFLOW_DATA {
+                return Err(corrupt("keyed overflow chain"));
+            }
             page = next;
         }
     }
@@ -626,9 +655,13 @@ pub(crate) fn scan(
     let path = &mut cursor.path;
     let height = path.height;
     let mut at = path.pages[0];
+    // A tree has each leaf once and no more leaves than the file has pages:
+    // pages that point at themselves or at each other end here.
+    let mut fuel = scan_fuel(ctx.source.len()?);
     ctx.read(at, page)?;
     leaf_check(page, path)?;
     loop {
+        take_leaf(&mut fuel).ok_or(corrupt("keyed tree page"))?;
         while path.index[0] < node::count(page) {
             let body = held_body(page, at, path.index[0], false)?;
             if !visit(ctx, page, at, &body)? {
@@ -666,6 +699,18 @@ pub(crate) fn scan(
     }
 }
 
+/// Leaves a scan of a file of `len` bytes may enter.
+pub(crate) const fn scan_fuel(len: u64) -> u64 {
+    len / NODE_BYTES as u64
+}
+
+/// Charges one leaf to a scan; `None` when the fuel is spent, which a scan
+/// reports as a damaged tree.
+pub(crate) fn take_leaf(fuel: &mut u64) -> Option<()> {
+    *fuel = fuel.checked_sub(1)?;
+    Some(())
+}
+
 fn leaf_check(page: &[u8], path: &Path) -> Result<()> {
     if node::kind(page)? != node::Kind::Leaf || path.index[0] > node::count(page) {
         return Err(corrupt("keyed tree page"));
@@ -694,4 +739,149 @@ pub(crate) fn read_held(
         overflow: body.key.overflow,
     };
     held.read(ctx, from, buf)
+}
+
+#[cfg(test)]
+mod hostile {
+    //! Pages no writer wrote, with checksums that hold: every walk over
+    //! them ends, in an error where the pages make no tree.
+
+    use super::*;
+    use crate::matrix_tiles::RecordKind;
+    use crate::matrix_tiles::store::TileStore;
+    use crate::matrix_tiles::store::memory::MemStore;
+
+    /// The file as it is, with no ring over it.
+    struct Plain;
+
+    impl super::super::lookup::View for Plain {
+        fn read(&mut self, source: &dyn TileSource, at: u64, buf: &mut [u8]) -> Result<()> {
+            source.read_at(at, buf)
+        }
+    }
+
+    const PAGE: u64 = NODE_BYTES as u64;
+
+    /// A store with `pages` zeroed pages, and the offset of the first.
+    fn pages(pages: u64) -> (MemStore, u64) {
+        let mut store = MemStore::new();
+        let base = store
+            .append_zeroed(RecordKind::KeyedMeta, &[], pages * PAGE)
+            .unwrap();
+        (store, base)
+    }
+
+    fn put_overflow(store: &mut MemStore, at: u64, used: u64, next: u64) {
+        let mut page = [0u8; NODE_BYTES];
+        page[16..20].copy_from_slice(OVERFLOW_MAGIC);
+        page[20..22].copy_from_slice(&u16::try_from(used).unwrap().to_le_bytes());
+        page[24..32].copy_from_slice(&next.to_le_bytes());
+        seal(&mut page);
+        store.write_at(at, &page).unwrap();
+    }
+
+    /// A tree page of `kind` whose `count` cells all name `child`.
+    fn put_node(store: &mut MemStore, at: u64, kind: node::Kind, count: usize, child: u64) {
+        let mut page = [0u8; NODE_BYTES];
+        let mut scratch = [0u8; NODE_BYTES];
+        node::init(&mut page, kind);
+        for index in 0..count {
+            let mut cell = [0u8; 11];
+            cell[..8].copy_from_slice(&child.to_le_bytes());
+            cell[9] = 1;
+            cell[10] = u8::try_from(index).unwrap();
+            assert!(node::insert(&mut page, index, &cell, &mut scratch).unwrap());
+        }
+        seal(&mut page);
+        store.write_at(at, &page).unwrap();
+    }
+
+    #[test]
+    fn an_overflow_chain_that_loops_ends_in_an_error() {
+        let (mut store, base) = pages(4);
+        put_overflow(&mut store, base, OVERFLOW_DATA, base);
+        let mut view = Plain;
+        let mut ctx = Ctx::new(&mut view, &store);
+        // A range the file holds is read, round the loop, and ends.
+        let mut short = vec![0u8; 3 * NODE_BYTES];
+        read_overflow(&mut ctx, base, 0, &mut short).unwrap();
+        // A range longer than the file is refused before a page is read.
+        let mut long = vec![0u8; 2 << 20];
+        assert!(read_overflow(&mut ctx, base, 0, &mut long).is_err());
+        assert!(read_overflow(&mut ctx, base, u64::MAX - 8, &mut short).is_err());
+        assert!(read_overflow(&mut ctx, base, 1 << 40, &mut short[..16]).is_err());
+    }
+
+    #[test]
+    fn a_short_page_inside_an_overflow_chain_is_refused() {
+        let (mut store, base) = pages(4);
+        put_overflow(&mut store, base, 100, base);
+        let mut view = Plain;
+        let mut ctx = Ctx::new(&mut view, &store);
+        let mut buf = vec![0u8; 100];
+        read_overflow(&mut ctx, base, 0, &mut buf).unwrap();
+        let mut more = vec![0u8; 101];
+        assert!(read_overflow(&mut ctx, base, 0, &mut more).is_err());
+        assert!(read_overflow(&mut ctx, base, 5000, &mut buf).is_err());
+    }
+
+    /// Interior pages that share one child make a "tree" with far more
+    /// leaves than the file has pages; each leaf is empty, so the visitor
+    /// is never asked whether to stop.
+    #[test]
+    fn a_scan_of_pages_that_share_children_ends_in_an_error() {
+        let (mut store, base) = pages(3);
+        let (root, inner, leaf) = (base, base + PAGE, base + 2 * PAGE);
+        // The same three pages as a tree of one leaf are scanned to the end.
+        put_node(&mut store, root, node::Kind::Interior, 1, inner);
+        put_node(&mut store, inner, node::Kind::Interior, 1, leaf);
+        put_node(&mut store, leaf, node::Kind::Leaf, 0, 0);
+        {
+            let mut view = Plain;
+            let mut ctx = Ctx::new(&mut view, &store);
+            let mut page = [0u8; NODE_BYTES];
+            let cursor = seek(&mut ctx, (root, 3), None, &mut page).unwrap();
+            scan(&mut ctx, cursor, &mut page, &mut |_, _, _, _| Ok(true)).unwrap();
+        }
+        put_node(&mut store, root, node::Kind::Interior, 100, inner);
+        put_node(&mut store, inner, node::Kind::Interior, 100, leaf);
+        put_node(&mut store, leaf, node::Kind::Leaf, 0, 0);
+        let mut view = Plain;
+        let mut ctx = Ctx::new(&mut view, &store);
+        let mut page = [0u8; NODE_BYTES];
+        let cursor = seek(&mut ctx, (root, 3), None, &mut page).unwrap();
+        let mut entered = 0u64;
+        let result = scan(&mut ctx, cursor, &mut page, &mut |_, _, _, _| {
+            entered += 1;
+            Ok(true)
+        });
+        assert!(result.is_err());
+        assert_eq!(entered, 0);
+    }
+
+    /// An interior page that is its own child at every level.
+    #[test]
+    fn a_scan_of_a_page_that_is_its_own_child_ends_in_an_error() {
+        let (mut store, base) = pages(2);
+        put_node(&mut store, base, node::Kind::Interior, 100, base);
+        let mut view = Plain;
+        let mut ctx = Ctx::new(&mut view, &store);
+        let mut page = [0u8; NODE_BYTES];
+        assert!(seek(&mut ctx, (base, MAX_HEIGHT as u64), None, &mut page).is_err());
+    }
+
+    #[test]
+    fn scan_fuel_is_the_pages_of_the_file() {
+        assert_eq!(scan_fuel(0), 0);
+        assert_eq!(scan_fuel(PAGE - 1), 0);
+        assert_eq!(scan_fuel(3 * PAGE + 5), 3);
+        let mut fuel = 2;
+        take_leaf(&mut fuel).unwrap();
+        take_leaf(&mut fuel).unwrap();
+        assert!(take_leaf(&mut fuel).is_none());
+        assert_eq!(chain_pages(0), 0);
+        assert_eq!(chain_pages(1), 1);
+        assert_eq!(chain_pages(OVERFLOW_DATA), 1);
+        assert_eq!(chain_pages(OVERFLOW_DATA + 1), 2);
+    }
 }

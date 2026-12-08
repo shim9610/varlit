@@ -3,7 +3,9 @@
 //! of a record its leaf cell keeps, and the page format's checks on bytes
 //! read from disk. I/O, the ring and checksums are outside these harnesses.
 use super::node::{self, read_varint, search_entries, separator_len, write_varint};
-use super::tree::{MAX_LOCAL, MIN_LOCAL, OVERFLOW_DATA, local_len};
+use super::tree::{
+    MAX_LOCAL, MIN_LOCAL, OVERFLOW_DATA, chain_pages, local_len, scan_fuel, take_leaf,
+};
 use core::cmp::Ordering;
 
 /// Over every sorted array of up to eight entries and every target, the
@@ -81,6 +83,42 @@ fn a_cell_keeps_what_fits_and_the_rest_fills_overflow_pages() {
         if local != MIN_LOCAL {
             assert_eq!(rest % OVERFLOW_DATA, 0);
         }
+    }
+}
+
+/// For any file length, a scan's fuel is no more leaves than the file has
+/// whole pages, and each leaf it enters takes exactly one unit: a scan of
+/// pages that name themselves or each other, which enters more leaves than
+/// the file holds, ends in an error.
+#[kani::proof]
+fn a_scan_enters_no_more_leaves_than_the_file_has_pages() {
+    let len: u64 = kani::any();
+    let fuel = scan_fuel(len);
+    assert_eq!(fuel, len >> 12);
+    assert!(fuel << 12 <= len);
+    let before: u64 = kani::any();
+    let mut left = before;
+    let taken = take_leaf(&mut left);
+    assert_eq!(taken.is_some(), before != 0);
+    if taken.is_some() {
+        assert_eq!(left, before - 1);
+    } else {
+        assert_eq!(left, 0);
+    }
+}
+
+/// For every count of bytes past a cell below 2^20, the chain a writer
+/// makes for them (every page full but the last) has exactly the pages
+/// freeing it counts: enough to hold the bytes, and one fewer would not.
+#[kani::proof]
+fn a_chain_is_freed_page_for_page() {
+    let bytes: u64 = kani::any();
+    kani::assume(bytes < 1 << 20);
+    let pages = chain_pages(bytes);
+    assert_eq!(pages == 0, bytes == 0);
+    assert!(pages * OVERFLOW_DATA >= bytes);
+    if pages > 0 {
+        assert!((pages - 1) * OVERFLOW_DATA < bytes);
     }
 }
 

@@ -508,6 +508,7 @@ impl VarlitFile {
                 let Some(found) = heap.find(&source, ring, T::ID, &scratch[KEY_ENVELOPE..])? else {
                     return Ok(false);
                 };
+                crate::keyed_heap::tree::check_record_len(&source, found.payload_len())?;
                 read_into(scratch, found.payload_len(), |buf| {
                     heap.read_payload(&source, ring, &found, buf)
                 })?;
@@ -672,6 +673,11 @@ impl VarlitFile {
                     limit: max_payload,
                 });
             }
+            // No buffer is sized by a length the file could not hold.
+            crate::keyed_heap::tree::check_record_len(
+                ctx.source,
+                body.key.len.saturating_add(body.value_len),
+            )?;
             let key_len = crate::width::index(body.key.len)?;
             let total = key_len + crate::width::index(body.value_len)?;
             scratch.truncate(to_end);

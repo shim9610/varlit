@@ -364,6 +364,9 @@ impl RingStore {
         generation: u64,
     ) -> Result<bool> {
         let mut hold = true;
+        // A generation records at most `MAX_CHECKS` checks: more than that
+        // was not written by a writer, and is not read.
+        let mut seen = 0usize;
         wal::scan(
             store,
             self.ring,
@@ -375,6 +378,11 @@ impl RingStore {
                 if let ScanEvent::Check(_, target, len, crc) = event
                     && hold
                 {
+                    seen += 1;
+                    if seen > MAX_CHECKS {
+                        hold = false;
+                        return Ok(());
+                    }
                     let mut hasher = crc32fast::Hasher::new();
                     let mut buf = [0u8; 4096];
                     let mut done = 0u64;

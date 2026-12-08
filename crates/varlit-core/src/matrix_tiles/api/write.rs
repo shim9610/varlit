@@ -114,7 +114,9 @@ impl TiledMatrix {
             .checked_mul(width)
             .and_then(|at| at.checked_add(start.ch))
             .ok_or(Error::InvalidMatrixLayout)?;
-        let last = first + cells - 1;
+        let last = first
+            .checked_add(cells - 1)
+            .ok_or(Error::InvalidMatrixLayout)?;
         self.geom.check_key(self.block_index(block_id)?, start)?;
         self.geom.check_key(
             self.block_index(block_id)?,

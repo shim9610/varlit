@@ -1163,3 +1163,55 @@ fn keyed_storage_on_another_ring_is_refused() {
         RingStore::open(&mut store, (heap.ring.ring.base, heap.ring.ring.len), head).unwrap();
     assert!(Heap::open_on(&mut store, &mut own, heap.meta, Tuning::DEFAULT).is_ok());
 }
+
+/// Every overflow page in the store whose checksum holds: `(offset, page)`.
+fn overflow_pages(store: &MemStore) -> Vec<(u64, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut at = 0u64;
+    while at + 4096 <= store.len() {
+        let mut page = vec![0u8; 4096];
+        store.read_at(at, &mut page).unwrap();
+        if &page[16..20] == super::tree::OVERFLOW_MAGIC && super::tree::check(&page).is_ok() {
+            found.push((at, page));
+        }
+        at += 8;
+    }
+    found
+}
+
+/// A record whose overflow chain was made to loop, or to end early, is
+/// refused when it is replaced or deleted: freeing its pages ends.
+#[test]
+fn freeing_an_overflow_chain_that_loops_or_ends_early_is_an_error() {
+    for looped in [true, false] {
+        let mut store = MemStore::new();
+        let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+        let data = super::tree::OVERFLOW_DATA as usize;
+        heap.put(&mut store, 1, b"long", &value(3 * data, 1))
+            .unwrap();
+        heap.publish(&mut store).unwrap();
+        for round in 0..4u64 {
+            heap.put(&mut store, 1, &round.to_be_bytes(), b"more")
+                .unwrap();
+            heap.publish(&mut store).unwrap();
+        }
+        let pages = overflow_pages(&store);
+        assert!(pages.len() >= 3, "{}", pages.len());
+        // The first page of the chain is the one no other page names.
+        let next = |page: &[u8]| u64::from_le_bytes(page[24..32].try_into().unwrap());
+        let (head, mut page) = pages
+            .iter()
+            .find(|(at, _)| pages.iter().all(|(_, other)| next(other) != *at))
+            .cloned()
+            .unwrap();
+        let link = if looped { head } else { super::NO_PAGE };
+        page[24..32].copy_from_slice(&link.to_le_bytes());
+        super::tree::seal(&mut page);
+        store.write_at(head, &page).unwrap();
+        let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
+        assert!(
+            heap.delete(&mut store, 1, b"long").is_err(),
+            "looped {looped}"
+        );
+    }
+}

@@ -568,7 +568,7 @@ impl KeyedHeap {
         let (path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
         if let Some(old) = old {
             if old.overflowed() {
-                self.free_chain(store, ring, old.key.overflow)?;
+                self.free_chain(store, ring, &old)?;
             }
             self.state.record_bytes -= old.key.len + old.value_len;
         } else {
@@ -610,7 +610,7 @@ impl KeyedHeap {
             return Ok(false);
         };
         if old.overflowed() {
-            self.free_chain(store, ring, old.key.overflow)?;
+            self.free_chain(store, ring, &old)?;
         }
         self.state.record_bytes -= old.key.len + old.value_len;
         self.state.keys -= 1;

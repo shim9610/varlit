@@ -502,3 +502,34 @@ fn a_run_must_hold_whole_cells_inside_the_keyspace() -> varlit::Result<()> {
     assert!(w.read_matrix_cell(key(35, 10), &mut one).is_err());
     Ok(())
 }
+
+/// A run starting at the top of the key range is refused: its end is
+/// computed from the caller's key and length and must not wrap.
+#[test]
+fn a_run_whose_end_overflows_is_refused_not_wrapped() -> varlit::Result<()> {
+    for growing in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let mut w = spec(IntegrityPolicy::None, growing).create_writer_with_dims(
+            dir.path().join("run"),
+            MatrixDimensions::from_pairs([("row", if growing { 7 } else { 4 }), ("col", 10)]),
+        )?;
+        for start in [
+            MatrixKey::new(u64::MAX / 10, 5),
+            MatrixKey::new(u64::MAX / 10, 9),
+            MatrixKey::new(0, u64::MAX),
+            MatrixKey::new(u64::MAX, u64::MAX),
+        ] {
+            assert!(
+                w.write_matrix_run_bytes::<Cell>(start, &[0u8; 8 * 16])
+                    .is_err(),
+                "write at {start:?}"
+            );
+            assert!(
+                w.read_matrix_run_bytes_into::<Cell>(start, &mut [0u8; 8 * 16])
+                    .is_err(),
+                "read at {start:?}"
+            );
+        }
+    }
+    Ok(())
+}

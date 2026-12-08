@@ -2532,7 +2532,9 @@
         "matrix_tiles::wal::ring_proofs::a_placed_frame_never_overwrites_a_kept_frame",
         "matrix_tiles::wal::ring_proofs::room_promised_by_a_checkpoint_is_room_placement_finds",
         "matrix_tiles::wal::ring_proofs::a_streamed_entry_lies_inside_the_frame_body",
-        "matrix_tiles::wal::ring_proofs::a_read_through_the_frame_buffer_copies_exactly_the_overlap"
+        "matrix_tiles::wal::ring_proofs::a_read_through_the_frame_buffer_copies_exactly_the_overlap",
+        "matrix_tiles::index::index_proofs::a_walk_loads_no_more_leaves_than_the_file_holds",
+        "matrix_tiles::index::index_proofs::a_believed_leaf_entry_lies_inside_the_file"
       ]
     },
     "matrix-tile-geometry": {
@@ -2631,17 +2633,17 @@
       "callers": {
         "default": [
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:b1243529fafacf55]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
             "target": "local_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:b1243529fafacf55]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:b1243529fafacf55]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
@@ -2693,17 +2695,17 @@
         ],
         "all": [
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:b1243529fafacf55]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
             "target": "local_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:b1243529fafacf55]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:b1243529fafacf55]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
@@ -2777,7 +2779,9 @@
         "keyed_heap::heap_proofs::repack_7",
         "keyed_heap::heap_proofs::insert_7",
         "keyed_heap::heap_proofs::repack_8",
-        "keyed_heap::heap_proofs::insert_8"
+        "keyed_heap::heap_proofs::insert_8",
+        "keyed_heap::heap_proofs::a_scan_enters_no_more_leaves_than_the_file_has_pages",
+        "keyed_heap::heap_proofs::a_chain_is_freed_page_for_page"
       ]
     },
     "published-end": {

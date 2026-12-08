@@ -11,7 +11,11 @@ pre-1.0 minor versions as separate compatibility ranges, so `"0.12.1"` does not
 select this release. Damaged metadata accepted by older readers may now return
 an error.
 
-Files: native files need no conversion. In a format with data checksums,
+Files: native files need no conversion: 0.13.0 reads and appends to files
+written by 0.12.1 (tested against files the published 0.12.1 wrote, in
+`crates/varlit/tests/compat_0_12_1.rs`). The reverse does not hold: 0.12.1
+refuses a native file written by 0.13.0 with `InvalidCanonicalEncoding`,
+because 0.13.0 sets a file-header flag 0.12.1 does not know. In a format with data checksums,
 0.13.0 writes a variable record longer than 64 KiB with per-chunk CRCs under a
 new record flag, which 0.12.x refuses. Matrix storage is now tiled and a
 matrix spec's schema hash includes its tile shape, so matrix files written by

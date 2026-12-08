@@ -94,16 +94,29 @@ impl KeyedHeap {
         }
     }
 
-    /// Frees every page of the overflow chain from `head`.
+    /// Frees every page of the overflow chain of the cell `body`: as many
+    /// pages as its bytes past the cell take, and a chain of any other
+    /// length (one that loops, or ends early) is refused.
     pub(super) fn free_chain(
         &mut self,
         store: &mut dyn TileStore,
         ring: &mut RingStore,
-        head: u64,
+        body: &tree::Body,
     ) -> Result<()> {
-        let mut page = head;
-        // The chain is as long as its record: bounded.
-        while page != NO_PAGE {
+        let bad = || corrupt("keyed overflow chain");
+        let bytes = body
+            .key
+            .len
+            .checked_add(body.value_len)
+            .and_then(|total| total.checked_sub(body.key.local))
+            .ok_or_else(bad)?;
+        let mut left = tree::chain_pages(bytes);
+        let mut page = body.key.overflow;
+        while left > 0 {
+            if page == NO_PAGE {
+                return Err(bad());
+            }
+            left -= 1;
             let mut header = [0u8; 16];
             self.read(store, ring, page + 16, &mut header)?;
             if &header[..4] != tree::OVERFLOW_MAGIC {
@@ -112,6 +125,9 @@ impl KeyedHeap {
             let next = u64::from_le_bytes(header[8..16].try_into().expect("eight"));
             self.free_page(store, ring, page, Use::Overflow)?;
             page = next;
+        }
+        if page != NO_PAGE {
+            return Err(bad());
         }
         Ok(())
     }
@@ -210,11 +226,12 @@ impl KeyedHeap {
         use_: Use,
     ) -> Result<()> {
         self.nodes.forget(page);
-        match use_ {
-            Use::Leaf => self.state.leaves -= 1,
-            Use::Interior => self.state.interiors -= 1,
-            Use::Overflow => self.state.overflow -= 1,
-        }
+        let count = match use_ {
+            Use::Leaf => &mut self.state.leaves,
+            Use::Interior => &mut self.state.interiors,
+            Use::Overflow => &mut self.state.overflow,
+        };
+        *count = count.checked_sub(1).ok_or(corrupt("keyed page counts"))?;
         let freeing = ring.published() + 1;
         let mut link = [0u8; 16];
         link[8..].copy_from_slice(&freeing.to_le_bytes());

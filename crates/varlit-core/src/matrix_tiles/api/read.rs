@@ -261,12 +261,22 @@ impl TiledMatrix {
             .checked_mul(width)
             .and_then(|at| at.checked_add(key.ch))
             .ok_or(Error::InvalidMatrixLayout)?;
-        let last = first + count - 1;
+        // The run's end is the caller's key plus the caller's length: checked
+        // like the start, so a key at the top of the range is refused and
+        // does not wrap.
+        let last = first
+            .checked_add(count - 1)
+            .ok_or(Error::InvalidMatrixLayout)?;
         self.geom.check_key(block, key)?;
         let last_key = if across {
             MatrixKey::new(last / width, last % width)
         } else {
-            MatrixKey::new(key.scan, key.ch + count - 1)
+            MatrixKey::new(
+                key.scan,
+                key.ch
+                    .checked_add(count - 1)
+                    .ok_or(Error::InvalidMatrixLayout)?,
+            )
         };
         self.geom.check_key(block, last_key)?;
         let mut scratch = self.scratch()?;

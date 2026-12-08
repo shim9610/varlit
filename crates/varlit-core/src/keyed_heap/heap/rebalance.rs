@@ -421,7 +421,7 @@ impl KeyedHeap {
         let slot = self.nodes.load(ring, store, path.pages[parent], &[])?;
         let old = self.interior_cell(slot, index)?;
         if old.overflowed() {
-            self.free_chain(store, ring, old.key.overflow)?;
+            self.free_chain(store, ring, &old)?;
         }
         let slot = self.nodes.load(ring, store, path.pages[parent], &[])?;
         if index == 0 && node::count(self.nodes.page(slot)) > 1 {
@@ -445,7 +445,7 @@ impl KeyedHeap {
                     self.set_separator(store, ring, path, level, path.index[level], &raw)?;
                 }
                 // The leftmost page of the tree: no lower bound.
-                None if next.overflowed() => self.free_chain(store, ring, next.key.overflow)?,
+                None if next.overflowed() => self.free_chain(store, ring, &next)?,
                 None => {}
             }
         } else {
@@ -498,7 +498,7 @@ impl KeyedHeap {
         let slot = self.nodes.load(ring, store, path.pages[level], &[])?;
         let old = self.interior_cell(slot, index)?;
         if old.overflowed() {
-            self.free_chain(store, ring, old.key.overflow)?;
+            self.free_chain(store, ring, &old)?;
         }
         let slot = self.nodes.load(ring, store, path.pages[level], &[])?;
         node::remove(self.nodes.page_mut(slot), index)?;

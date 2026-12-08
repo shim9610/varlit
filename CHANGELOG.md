@@ -25,6 +25,29 @@ source with this release. Schema fingerprints are unchanged.
   of 0.064 s. On macOS (Apple M4, 1 GB) cold point reads took 2.90 s instead
   of 3.56 s by median, with overlapping ranges, and warm point reads 0.044 s
   instead of 0.034 s (see [known limitations](docs/known-limitations.md)).
+- Fixed: walks that follow page links read from the file now end on any
+  file, including one whose pages were crafted with valid checksums. The
+  index of a matrix publication larger than the ring (a leaf chain that
+  loops, an entry outside the file), a keyed storage scan (interior pages
+  that name themselves or share children), a keyed record's overflow chain
+  when read or freed (a chain that loops or ends early, a record length the
+  file cannot hold) and the direct-write checks of ring recovery (more
+  checks than a publication records) are each bounded by the file's length
+  or the format's own limit, and return a corruption error past it. Kani
+  proves the bounds; tests run each walk on such pages.
+- Fixed: a matrix row or cell run whose last key would pass `u64::MAX` is
+  refused instead of wrapping to a low key.
+- Fixed: a zero-length read-ahead hint is no longer passed to
+  `posix_fadvise`, where a length of zero means the rest of the file, and a
+  hint longer than `F_RDADVISE` can express on macOS is clamped instead of
+  truncated. A hint over an anchored file is one call for the whole range
+  instead of one for every run between anchors, which did not end in useful
+  time for a very long range.
+- Tested: files written by the published 0.12.1 (plain records, transaction
+  markers and key chains, header tails, checkpoints, a footer) are checked
+  in as fixtures; this release reads every record of each and appends to
+  them. 0.12.1 refuses a native file this release created, with an error
+  naming the header flags.
 - Changed: a reader caches the published chunk offsets of a growing matrix
   block (64 per block, allocated when the handle opens) instead of reading
   the offset again for every cell. An offset is written once and never

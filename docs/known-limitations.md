@@ -66,6 +66,15 @@ from the page cache 27 % slower
 ([measurement](../tools/format-bench/results-mac/20261202-prefetch.md)). A
 macOS-specific read path is future work.
 
+The checksum of the matrix metadata record covers its fixed fields (layout
+version, extents, the ring's place, the creation nonce). A block's region entry
+(tiles per record, record stride, extents, chunk offsets) changes through the
+write-ahead ring and is outside that checksum. An entry that cannot describe a
+region is refused at open, and every tile header and cell slot it leads to has
+its own checksum, so damage to an entry shows as `InvalidMatrixLayout` or as a
+checksum error on the cells read through it, not as a metadata checksum error.
+An entry changed to point at other well-formed tiles is not detected.
+
 <a id="2-native-apis-bounded-memory-does-not-remove-scan-and-scratch-io"></a>
 <a id="21-native-open-can-still-scan-the-input"></a>
 <a id="22-a-keyed-writers-construction-cost-scales-with-block-types-times-index-size"></a>
@@ -178,6 +187,13 @@ marker, `open_readonly` that races a writer mid-record reports `CorruptTail`:
 the open scan treats an incomplete last record as damage and does not check
 whether a writer is still active. Open readers before heavy writing, retry the
 open, or use a commit-marker policy.
+Creating a file at a path that already holds one empties and rewrites the
+same file object. Readers opened on it before are not told: `is_current()`
+still answers `true`, because the object at the path is the one they hold, and
+what they have cached describes the old contents. The matrix metadata record
+carries a creation nonce, which a reader does not compare on `follow()`. Close
+or reopen readers before re-creating a file in place, or write the new file
+elsewhere and rename it over the old one, which `is_current()` does report.
 `flush()` alone does not publish a matrix generation; `sync()` or explicit
 Immediate does. See [durability](durability-model.md) for each storage policy.
 
