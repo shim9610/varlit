@@ -62,7 +62,9 @@ the commit bitmap) and the cell's slot; the reader hints the slot to the
 kernel first so the two are fetched together. On macOS the hint
 (`F_RDADVISE`) is a costly call: in the `oltp` benchmark (1 GB) it took
 18.6 % off cold point reads by median, with overlapping ranges, and made reads
-from the page cache 27 % slower. A macOS-specific read path is future work.
+from the page cache 27 % slower
+([measurement](../tools/format-bench/results-mac/20261202-prefetch.md)). A
+macOS-specific read path is future work.
 
 <a id="2-native-apis-bounded-memory-does-not-remove-scan-and-scratch-io"></a>
 <a id="21-native-open-can-still-scan-the-input"></a>

@@ -34,8 +34,7 @@ source with this release. Schema fingerprints are unchanged.
   whose bundled C library moves from zstd 1.5.7 to 1.6.0. Files and data
   checksums are unchanged: the compression, codec and core tests, and the
   0.13 pre-release fixture, pass on the new versions. A Varlit-only A/B on
-  Linux (7 scenarios, 1 GB, 3 runs per side, and 6 for `oltp`) flagged no
-  change.
+  Linux (7 scenarios, 1 GB, 3 runs per side) flagged no regression.
 - Documented: the segments a write-ahead ring grows by stay in the file. A
   format that updates in place grows by up to its `ring_growth` share of the
   file (default 12 %) in exchange for fewer checkpoints; in the `cells`

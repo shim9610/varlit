@@ -2,10 +2,13 @@
 
 Varlit, SQLite, HDF5 and Parquet on the eight scenarios of
 [`tools/format-bench`](README.md), each scaled to 10 GB of logical data, on
-the released 0.13.0 code (`e7e453c`). One run per engine and scenario
+the 0.13.0 library code (`e7e453c`). One run per engine and scenario
 (`python3 run.py --data-gb 10 --repeats 1`), tables from `report.py`
 unchanged. All 29 benchmark processes exited successfully, so every oracle
-check passed.
+check passed. The harness has its own lock file, which at `e7e453c` still
+resolved the dependencies from before the 0.13.0 update (`crc32fast` 1.5.5,
+`zerocopy` 0.8.63, `zstd` 0.14.3 with zstd 1.5.7); `04dc0ac` moved it to
+the released versions. The A/B below measures that change.
 
 The pass before it,
 [results-10gb-20261201-prefetch.md](results-10gb-20261201-prefetch.md), ran
@@ -144,13 +147,104 @@ Times are wall clock; MB is the file size on disk at the end.
 
 ## Varlit A/B: dependency update
 
-The released code differs from `86a9d2f` only in dependency versions
-(`crc32fast` 1.5.6, `zerocopy` 0.8.66, `zstd` 0.14.5 with zstd 1.6.0), in
-documents and in tests. Base is the harness built at `353aaba` (the library
-code of `86a9d2f`, old dependencies), head the harness built at `e7e453c`,
-both with `--no-default-features`. `ab.py` ran each side three times per
-scenario, alternating, at 1 GB, right after the pass. All 42 processes exited
-successfully.
+The 0.13.0 dependency update moves `crc32fast` to 1.5.6, `zerocopy` to
+0.8.66 and `zstd` to 0.14.5 (zstd 1.6.0). Base is the harness built at
+`e7e453c` (old versions in the harness lock file), head the harness built at
+`04dc0ac` (new versions); the library and harness source are the same. Both
+were built with `--no-default-features`, and the two binaries differ. `ab.py`
+ran each side three times per scenario, alternating, at 1 GB. All 42
+processes exited successfully.
+
+old-deps vs new-deps, 3 alternating runs per side, 1 GB per scenario. Median (min to max); change is head vs base. Flagged only when the ranges do not overlap and the medians differ by 5 % or more.
+
+### oltp: accounts with dense ids, durable transfers (SQLite's case)
+
+| metric | base | head | change | |
+|---|---|---|---|---|
+| 1000 txn s | 0.32 (0.26 to 0.34) | 0.32 (0.27 to 0.34) | +0.3% |  |
+| txn p99 ms | 0.74 (0.74 to 1.82) | 0.50 (0.46 to 0.61) | -32.4% | improvement |
+| 20k cold points s | 0.97 (0.88 to 23.04) | 0.79 (0.78 to 0.85) | -17.7% | improvement |
+| 20k warm points s | 0.077 (0.067 to 0.088) | 0.072 (0.072 to 0.085) | -5.3% |  |
+| 200 branch sums s | 0.063 (0.060 to 0.078) | 0.059 (0.058 to 0.085) | -5.5% |  |
+| load s | 2.7 (2.7 to 2.8) | 2.8 (2.7 to 2.9) | +2.4% |  |
+| MB | 1101 (1101 to 1101) | 1101 (1101 to 1101) | +0.0% |  |
+
+### oltp-sparse: the same accounts with sparse 64-bit keys
+
+| metric | base | head | change | |
+|---|---|---|---|---|
+| 1000 txn s | 0.81 (0.80 to 0.96) | 0.84 (0.77 to 1.01) | +3.3% |  |
+| txn p99 ms | 1.36 (1.27 to 2.23) | 2.32 (0.88 to 3.57) | +69.7% |  |
+| 20k cold points s | 0.96 (0.95 to 1.15) | 0.93 (0.76 to 1.01) | -3.1% |  |
+| 20k warm points s | 0.095 (0.090 to 0.097) | 0.093 (0.091 to 0.136) | -2.1% |  |
+| 200 branch sums s | 0.088 (0.082 to 0.092) | 0.087 (0.086 to 0.103) | -0.3% |  |
+| load s | 14.1 (13.9 to 15.1) | 14.9 (13.9 to 16.4) | +6.1% |  |
+| MB | 1391 (1391 to 1391) | 1391 (1391 to 1391) | +0.0% |  |
+
+### analytics: append-only 12-column table, cold queries (Parquet's case)
+
+| metric | base | head | change | |
+|---|---|---|---|---|
+| Q1 group-by s | 0.419 (0.363 to 0.482) | 0.374 (0.368 to 0.380) | -10.6% |  |
+| Q2 20 ranges s | 0.064 (0.063 to 0.080) | 0.070 (0.068 to 0.088) | +9.3% |  |
+| write s | 3.9 (3.8 to 4.1) | 3.9 (3.8 to 4.5) | +1.9% |  |
+| MB | 612 (612 to 612) | 612 (612 to 612) | +0.0% |  |
+
+### mixed: three typed streams flat out, four live followers (Varlit's case)
+
+| metric | base | head | change | |
+|---|---|---|---|---|
+| x real time | 5.59 (4.87 to 5.60) | 5.47 (3.72 to 5.52) | -2.2% |  |
+| publish p99 ms | 20.72 (20.21 to 22.37) | 21.17 (19.79 to 279.69) | +2.2% |  |
+| inconsistent views | 0 (0 to 0) | 0 (0 to 0) | +0.0% |  |
+| late reader catch-up s | 1.15 (1.15 to 1.33) | 1.22 (1.16 to 1.25) | +5.7% |  |
+| write s | 1.7 (1.7 to 2.0) | 1.8 (1.7 to 2.6) | +2.2% |  |
+| MB | 997 (997 to 997) | 997 (997 to 997) | +0.0% |  |
+
+### mixed-live: the same in real time, 10 ms freshness, every window durable
+
+| metric | base | head | change | |
+|---|---|---|---|---|
+| late windows % | 0.10 (0.10 to 0.73) | 0.49 (0.28 to 1.12) | +366.7% |  |
+| B-only follower late % | 0.10 (0.10 to 0.62) | 0.52 (0.21 to 1.14) | +400.0% |  |
+| seen before durable % | 0.00 (0.00 to 0.02) | 0.00 (0.00 to 0.02) | +0.0% |  |
+| inconsistent views | 0 (0 to 0) | 0 (0 to 0) | +0.0% |  |
+| publish p99 ms | 3.74 (3.33 to 4.37) | 4.12 (3.31 to 4.36) | +10.2% |  |
+| MB | 997 (997 to 997) | 997 (997 to 997) | +0.0% |  |
+
+### cells: fixed 1 KiB cells updated in place, 64 per atomic update, four followers
+
+| metric | base | head | change | |
+|---|---|---|---|---|
+| updates/s | 627 (615 to 634) | 627 (566 to 646) | +0.1% |  |
+| follower lag p99 ms | 2.49 (1.94 to 2.77) | 2.23 (2.13 to 2.33) | -10.4% |  |
+| growth MB | 35 (35 to 35) | 35 (35 to 35) | +0.0% |  |
+| initial load s | 2.3 (2.2 to 2.3) | 2.3 (2.2 to 2.4) | +1.8% |  |
+| MB | 997 (997 to 997) | 997 (997 to 997) | +0.0% |  |
+
+### sim: grid fields and variable particle lists, 1024 cells a step, two followers
+
+| metric | base | head | change | |
+|---|---|---|---|---|
+| steps/s | 19.2 (19.0 to 20.1) | 19.1 (17.0 to 19.2) | -0.6% |  |
+| publish p99 ms | 24.26 (17.63 to 27.32) | 28.15 (18.06 to 37.19) | +16.0% |  |
+| follower lag p99 ms | 27.11 (20.15 to 30.81) | 32.28 (24.00 to 40.10) | +19.1% |  |
+| growth MB | 308 (308 to 308) | 308 (308 to 308) | +0.0% |  |
+| initial load s | 7.1 (6.4 to 7.3) | 7.4 (6.8 to 7.9) | +4.2% |  |
+| MB | 1493 (1493 to 1493) | 1493 (1493 to 1493) | +0.0% |  |
+
+No row was flagged as a regression. The two `oltp` rows flagged as
+improvements have a base run far off the others (cold point reads 23.04 s
+against 0.88 and 0.97 s), and the A/A below flagged rows of the same size in
+the other direction with no change in code, so neither is attributed to the
+update.
+
+## A/A: the noise of a three-run A/B on this host
+
+Before the harness lock file was updated, an A/B of the harness built at
+`353aaba` against the one built at `e7e453c` was meant to measure the
+dependency update. The two binaries were byte-identical, so it compared one
+binary with itself, three runs per side, then six for `oltp`:
 
 pre-deps vs e7e453c, 3 alternating runs per side, 1 GB per scenario. Median (min to max); change is head vs base. Flagged only when the ranges do not overlap and the medians differ by 5 % or more.
 
@@ -230,9 +324,6 @@ pre-deps vs e7e453c, 3 alternating runs per side, 1 GB per scenario. Median (min
 | initial load s | 6.7 (6.7 to 6.9) | 6.8 (6.6 to 6.9) | +1.4% |  |
 | MB | 1493 (1493 to 1493) | 1493 (1493 to 1493) | +0.0% |  |
 
-Three `oltp` rows were flagged. A second A/B of `oltp` alone, six runs per
-side, flagged none:
-
 pre-deps vs e7e453c, 6 alternating runs per side, 1 GB per scenario. Median (min to max); change is head vs base. Flagged only when the ranges do not overlap and the medians differ by 5 % or more.
 
 ### oltp: accounts with dense ids, durable transfers (SQLite's case)
@@ -247,13 +338,10 @@ pre-deps vs e7e453c, 6 alternating runs per side, 1 GB per scenario. Median (min
 | load s | 2.8 (2.7 to 3.0) | 2.8 (2.7 to 2.9) | +1.2% |  |
 | MB | 1101 (1101 to 1101) | 1101 (1101 to 1101) | +0.0% |  |
 
-Cold point reads did not change (0.83 to 0.82 s), and the transfers took
-4.4 % longer by median with overlapping ranges. The transfer p99 was higher
-by median in both A/Bs (+28.8 % and +20.6 %), with overlapping ranges in the
-second; it is a 0.1 ms difference at 1 GB and is not established. The
-`crc32fast` change on x86_64 caches CPU feature detection and shortens the
-final reduction, which removes work. On every other scenario the update made
-no flagged change.
+With identical code, three runs per side flagged three `oltp` rows as
+regressions (transfer p99 +28.8 %, cold point reads +14.8 %), and six runs per
+side flagged none. A single flag from a three-run A/B on this host is not
+evidence of a change.
 
 ## Reproducing
 
@@ -263,7 +351,9 @@ tools/format-bench/target/release/varlit-format-bench evict-check RUN_DIR
 cd tools/format-bench
 python3 run.py --data-gb 10 --repeats 1 --out RUN_DIR
 python3 report.py RUN_DIR
-python3 ab.py --base BASE_BIN --head HEAD_BIN --base-label pre-deps   --head-label e7e453c --data-gb 1 --repeats 3   --only oltp,oltp-sparse,analytics,mixed,mixed-live,cells,sim --out AB_DIR
+python3 ab.py --base BASE_BIN --head HEAD_BIN --base-label old-deps \
+  --head-label new-deps --data-gb 1 --repeats 3 \
+  --only oltp,oltp-sparse,analytics,mixed,mixed-live,cells,sim --out AB_DIR
 ```
 
 The run needs about 22 GB of free disk; files are removed after each engine.

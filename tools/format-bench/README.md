@@ -297,8 +297,9 @@ latest results. The latest full runs, both on 0.13.0, are Linux (4 vCPU
 cloud VM, 10 GB per scenario): [results-10gb-0.13.0.md](results-10gb-0.13.0.md),
 and macOS (Apple M4, 1 GB per scenario):
 [results-mac/0.13.0.md](results-mac/0.13.0.md). The Linux report includes a
-Varlit-only A/B of the dependency update, the macOS report one against
-`d2b34df`. Earlier runs: macOS
+Varlit-only A/B of the dependency update. Earlier runs: macOS
+[20261202-prefetch](results-mac/20261202-prefetch.md) (`3171f70`, with an
+A/B against `d2b34df`),
 [20261201](results-mac/20261201.md) (`d2b34df`) and
 [20261127](results-mac/20261127.md); Linux 10 GB
 [20261201-prefetch](results-10gb-20261201-prefetch.md) (`86a9d2f`, with an
