@@ -280,6 +280,25 @@ Grid fields and variable particle lists, 1024 cells a step, two followers (Parqu
 | File size (MB) | macOS 1 GB | 1506 | 1349 | 1058 | - |
 | File size (MB) | Linux 10 GB | 12656 | 11760 | 10532 | - |
 
+Where a `sim` step's time goes, measured on Linux at 1 GB on 2026-12-08
+(cloud VM, 1,000 steps, about 42 s):
+
+- About 730 steps take 13 to 17 ms. About 270 steps, one in three or four,
+  take about 100 ms: the write-ahead ring (16 MiB) is full and a checkpoint
+  runs. Those steps are about 30 of the 42 seconds.
+- One checkpoint is about 85 ms: about 50 ms is the device flush of the
+  roughly 7,200 scattered pages it wrote, about 16 ms the writes
+  themselves, about 10 ms reading the ring back.
+- Ring size did not change throughput: 16, 32 and 64 MiB rings all ran at
+  22 to 24 steps a second (three runs each), so the default stays 16 MiB.
+- Incremental keyed checkpoints (copying only the oldest generations
+  needed) showed no confirmed gain: 26.7 to 27.3 steps a second before,
+  25.3 to 29.6 after; publish p99 57 to 69 ms before, 36 to 75 ms after
+  (four runs each).
+- The batch calls did not change throughput either: single puts, a batch
+  and a batch sorted by key all ran within each other's range. They are a
+  convenience (see the [API reference](api-reference.md)).
+
 ## Where Varlit is behind
 
 Every metric (file size aside) where another engine measured a better value

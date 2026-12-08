@@ -4,7 +4,7 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
-## 0.13.0 - 2026-12-01
+## 0.13.0 - 2026-12-08
 
 This release has breaking API and format changes; see the
 [upgrade notes](docs/api-changes.md#0130). Update the Cargo dependency
@@ -294,6 +294,9 @@ source with this release. Schema fingerprints are unchanged.
   `VarlitFile` and `VarlitWriter`, and the generated `put_<block>_many` and
   `remove_<block>_many`. A batch checks every item before changing
   anything, and sizes the next heap block for itself.
+  The batch calls, keyed and matrix, are a convenience: they apply their
+  items one at a time and are no faster than a loop of single calls (see
+  the measurements in the [API reference](docs/api-reference.md)).
 - Added: typed matrix batches: `put_matrix_run(start, &values)` writes and
   commits consecutive cells in storage order, and `put_matrix_cells(&keys,
   &values)` the cells of any keys (consecutive keys are staged as one run),
