@@ -363,7 +363,7 @@
   },
   "schema": 1,
   "sources": {
-    "Cargo.lock": "945bac625504c928",
+    "Cargo.lock": "7972b1f3f03c0c3d",
     "Cargo.toml": "6337e3197f482750",
     "crates/varlit-core/Cargo.toml": "2c35e323ee373869",
     "crates/varlit-core/src/adapter.rs": "70ed70f037a228c6",
