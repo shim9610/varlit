@@ -15,7 +15,7 @@ arrow-array = "60"
 arrow-schema = "60"
 rand = "0.9"
 crc32fast = "1"
-rand_chacha = "0.9"
+rand_chacha = "0.10"
 ndarray = { version = "0.17", optional = true }
 serde_json = "1"
 bytes = "1"
