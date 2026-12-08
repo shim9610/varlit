@@ -118,9 +118,13 @@ longer on macOS. The `cells` growth is write-ahead ring segments, bounded by
 
 Both runs are of the 0.13.0 library code (Linux `e7e453c`, macOS `6b57691`)
 with the harness lock file from before the dependency update (`crc32fast`
-1.5.5, `zerocopy` 0.8.63, `zstd` 0.14.3). A Varlit-only A/B on Linux of the
-update (`crc32fast` 1.5.6, `zerocopy` 0.8.66, `zstd` 0.14.5) flagged no
-regression; see the Linux report.
+1.5.5, `zerocopy` 0.8.63, `zstd` 0.14.3). Varlit-only A/Bs of the update
+(`crc32fast` 1.5.6, `zerocopy` 0.8.66, `zstd` 0.14.5) flagged no regression
+on Linux (3 runs per side; see the Linux report) and no row at all on macOS
+(5 runs per side,
+[results-mac/0.13.0-deps.md](../tools/format-bench/results-mac/0.13.0-deps.md)).
+On macOS the medians of `mixed` and `sim` move by tens of percent between
+runs of the same build, so their medians alone are not evidence of a change.
 
 ### grid
 
