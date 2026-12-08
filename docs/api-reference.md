@@ -19,6 +19,7 @@ checks (CRCs).
 | `ReadValidation::CRC_ONLY` | On | Off |
 | `ReadValidation::STRUCTURE_ONLY` | Off | On |
 | `ReadValidation::TRUSTED` | Off | Off |
+| `ReadValidation::new(data_crc, structure)` | `data_crc` | `structure` |
 
 For a runtime override that preserves the format's other resource settings:
 
@@ -161,12 +162,24 @@ Generated typed methods depend on block names:
 | `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
 | `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
 | `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
-| `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux(offset, len) -> Vec<u8>`, `thumbnail_aux_len()` |
+| `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux_into(offset, len, &mut out)`, `thumbnail_aux_len()` |
 
 A stream reader names its walk `<plural>_cursor()`. The plural accessors
 carry the shape they return in their name: `_page` fills a page you own,
 `_by_key` returns the newest record per key, `_cursor` walks one record at a
 time.
+
+The generated `AppReader` and `AppWriter` wrap a `VarlitReader` and a
+`VarlitWriter`. `inner()` borrows the wrapped handle and `into_inner()` returns
+it (the writer also has `inner_mut()`). `AppReader::from_inner(reader)` and
+`AppWriter::from_inner(writer)` wrap a handle opened elsewhere and return
+`Result`: a handle whose spec has another magic (`Error::InvalidMagic`) or
+another computed schema hash (`Error::SchemaHashMismatch`) than
+`AppFormat::spec()` is refused; read limits may differ. The generated layout
+and stream handles (`AppLayoutReader`, `AppLayoutWriter`, `AppStreamReader`,
+`AppStreamWriter`) check their `from_inner` handle the same way;
+`VarlitStreamReader::spec()` and `VarlitStreamWriter::spec()` return the spec a
+stream handle was opened with.
 
 The verbs that take a record away differ on purpose, because the storage
 does:
@@ -187,7 +200,7 @@ does:
 | API | Use |
 | --- | --- |
 | `FormatSpec::new(...)` | manual/derive-first spec construction |
-| `FormatSpec::builder()` | builder-style construction |
+| `FormatSpec::builder()` | builder-style construction; every `with_*` setting has a builder method of the setting's name (`keyed_storage`, `ring_bytes`, `ring_growth_percent`, `anchors`, `device_flush`, `read_limits`, ...) |
 | `with_extension(ext)` | recommended file extension metadata |
 | `with_commit_policy(policy)` | append-log commit policy |
 | `with_compression_policy(policy)` | global variable-block compression |
@@ -200,15 +213,15 @@ does:
 | `with_anchors(AnchorPolicy)` | whether created files carry anchors |
 | `with_header_slots(slots)` | reserve an [editable header region](#an-editable-region-in-the-header); changes the computed schema hash |
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
-| `with_chunk_compression(compression)` | compress each matrix block's slot regions inside a chunk record; inert unless called |
 | `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)) |
-| `with_matrix_ring_bytes(bytes)` | write-ahead ring size for new matrix files |
+| `with_ring_bytes(bytes)`, `ring_bytes()` | the one write-ahead ring size of new files: the matrix's, keyed storage's, or the ring they share (`ring_bytes: N;`). Unset: with matrix blocks, two rewrites of the declared cells within 256 KiB to 16 MiB (at least 2 MiB when keyed storage shares it); keyed storage alone, 2 MiB. Past `MAX_RING_BYTES` the create fails; under `MIN_RING_BYTES` it is rounded up. Not part of the schema hash |
+| `with_ring_growth_percent(percent)`, `ring_growth_percent()` | the share of the file (0 to 100, default 12) the ring may grow to (`ring_growth: P;`); `validate()` refuses a value above 100 |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |
 | `with_layout(layout)` | custom physical layout ([physical layout API](#physical-layout-api)) |
 | `with_resource_defaults(defaults)` | operational defaults (not wire-format ceilings) |
 | `with_matrix_spec(dims, commits, blocks)` | manual matrix registry |
 | `with_matrix_aux(aux)` | manual matrix aux registry |
-| `with_block_identities(identities)` | attach the per-block identity table (endian override, keyedness, generated codec fingerprint) hashed by `computed_schema_hash()`; generated `spec()` does this automatically |
+| `with_block_identities(identities)` | attach the per-block `BlockIdentity` table (block id, endian override, keyedness, generated codec fingerprint) hashed by `computed_schema_hash()`; generated `spec()` does this automatically. `block_identity(id)` returns one entry |
 | `with_schema_hash(hash)` | pin the schema hash to a literal; `0` disables the open-time comparison |
 | `validate()` | check static spec consistency, including duplicate/unregistered block identities |
 | `computed_schema_hash()` | deterministic schema fingerprint (algorithm version `FormatSpec::SCHEMA_HASH_ALGORITHM_VERSION`, currently 3) |
@@ -221,6 +234,34 @@ does:
 
 Use the generated `Format::spec()` path unless you need derive-first or manual
 registry construction.
+
+**Reading a spec.** `FormatSpec`'s fields are private (since 0.13.0),
+so its layout can change without a breaking change. Every setting is read
+through a getter named after it, and set through the `with_*` methods above
+(`with_version(version)` and `with_endian(endian)` set the two that had none):
+
+| Getter | Returns |
+| --- | --- |
+| `magic()`, `version()`, `endian()`, `schema_hash()`, `extension()` | the identity a file of the format carries |
+| `index_policy()`, `commit_policy()`, `integrity_policy()`, `liveness_policy()`, `recovery_policy()`, `manifest_policy()`, `compression_policy()` | the declared policies |
+| `blocks()`, `block_identities()`, `block_compression()`, `block_residency()` | the declared blocks and their per-block settings |
+| `matrix_dimensions()`, `matrix_commits()`, `matrix_blocks()`, `matrix_aux()`, `growing_matrix()` | the matrix registry |
+| `header_slots()`, `keyed_storage()`, `layout()`, `read_limits()`, `device_flush()` | the remaining settings |
+
+Three settings keep the method they already had instead of a getter of the
+field's name: `ring_bytes()` (the declared ring, `None` for the default),
+`ring_growth_percent()` (the *effective* share: the declared value, or
+`DEFAULT_RING_GROWTH_PERCENT`) and `effective_anchors()`.
+
+`IndexPolicy` is `#[non_exhaustive]` with private fields: build it from its
+constants (`ScanOnOpen`, `CheckpointOnFlush`, `BlockOffsetChain`,
+`KeyedOffsetChain`, `SegmentOnFlush`) or `IndexPolicy::new(..)` and the
+`with_*` setters, and read it with `scan_on_open()`, `checkpoint_on_flush()`,
+`block_offset_chain()`, `keyed_offset_chain()`, `segment_on_flush()`,
+`open_digest_on_flush()` and `header_tails()`. `KeyedStorage` likewise: build
+from `KeyedStorage::IN_PLACE` with `with_free_space_percent` and
+`with_change_budget`, read with `free_space_percent()` and `change_budget()`
+(the effective budget, 64 MiB when unset).
 
 The computed schema hash covers wire layout, not just field membership: fields
 are hashed in declaration order with their encoding ordinal and a field-count
@@ -262,7 +303,22 @@ the file.
 | `block_chain(block_id)` -> `BlockChain<'_>` | `prev_same_block_offset` | `index: [block_offset_chain]` |
 | `keyed_chain(from)` -> `KeyedChain<'_>` | `prev_same_key_offset` | `index: [keyed_offset_chain]` |
 
-Both yield `Result<RecordIndexEntry>`. `record_entry_at(record_offset)` frames
+Both yield `Result<RecordIndexEntry>`. An entry is read through getters — its
+fields are private and the type is `#[non_exhaustive]`, so only the file makes
+entries:
+
+| Getter | Returns |
+| --- | --- |
+| `block_id()`, `block_version()`, `sequence()` | which block the record holds, its encoding version, its append sequence |
+| `record_offset()`, `payload_offset()`, `payload_len()`, `footer_offset()` | where the record, its stored payload and its footer (if any) sit; `physical_end()` / `checked_physical_end()` is where it ends |
+| `prev_same_block_offset()`, `prev_same_key_offset()` | the block and keyed chain links |
+| `is_committed()`, `is_dead()`, `is_compressed()`, `is_chunked()` | state |
+
+`RecordIndexEntry::EMPTY` is the one entry a caller can make: a slot to fill a
+page buffer with (`vec![RecordIndexEntry::EMPTY; 256]`) before
+`index_entries(&mut page)`. It names no record.
+
+`record_entry_at(record_offset)` frames
 one record into its entry without a walk — it is what `read_block_at` builds and
 discards, and it is what a caller steering their own walk needs, since the entry
 is where the next offset lives.
@@ -272,8 +328,8 @@ let newest = file.key_tail_offsets::<Reading>()?[&sensor];
 let (mut scratch, mut reading) = (Vec::new(), Reading::empty());
 for step in file.keyed_chain(newest)? {
     let entry = step?;
-    if entry.block_id == Reading::ID {
-        file.read_block_at::<Reading>(entry.record_offset, &mut scratch, &mut reading)?;
+    if entry.block_id() == Reading::ID {
+        file.read_block_at::<Reading>(entry.record_offset(), &mut scratch, &mut reading)?;
         history.push(reading.clone());
     }
 }
@@ -284,7 +340,7 @@ behavioural difference and the reason they are separate types. A delete writes
 its tombstone under `TOMBSTONE_BLOCK_ID`, and that tombstone carries a live keyed
 predecessor and becomes the key's new tail, so a keyed walk that refused it would
 stop at the first deleted generation and look like an answer. Filter on
-`entry.block_id` yourself.
+`entry.block_id()` yourself.
 
 Merge ops are **not** on this chain. `push_op` appends under `OP_BLOCK_ID` with
 `prev_same_key_offset` set to `None` and does not move the key's tail, so
@@ -323,8 +379,12 @@ storage never read them. The `max_matrix_*` limits remain and are enforced at
 open.
 
 A tiled reader keeps no commit-bitmap cache. It reads a tile's commit bitmap
-with the cells it is reading and checks the bitmap's CRC32 on every read. What
-it does keep is a fixed-size table of resolved tile positions and, for its
+with the cells it is reading and checks the bitmap's CRC32 on every read. A
+single-cell read asks the kernel for the cell's slot (`posix_fadvise(WILLNEED)`
+on Linux and FreeBSD, `F_RDADVISE` on macOS) before it reads the tile header,
+so on a cold cache the two pages are fetched together. What a reader keeps is
+the offset of each chunk of a growing block once it has read it (64 per block,
+allocated at open; an offset never changes once published) and, for its
 snapshot, an overlay of the ranges published since the last checkpoint (see
 [durability](durability-model.md#what-readers-see)).
 
@@ -500,6 +560,7 @@ metadata entries and internal scratch may allocate separately. These `Vec` and
 | --- | --- |
 | `index_entries(&mut [RecordIndexEntry]) -> Page`, `index_entries_from(cursor, ..)` (paged, like [`blocks`](#reading-a-block-type-page-by-page)) | `index_entries_into(&mut Vec<RecordIndexEntry>)` |
 | `all_metadata()` | `all_metadata_into(&mut Vec<(String, Vec<u8>)>)` |
+| `metadata(key)` | `metadata_into(key, &mut Vec<u8>) -> bool` |
 | `with_directory(&dir)?.blocks::<T>()` | `block_entries_into::<T>(&mut Vec<RecordIndexEntry>)` |
 | — | `decode_blocks_into::<T>(&mut Vec<T>)` — decodes **every** matching record into a growable output, decoding into the elements it already holds; not a bounded-memory iterator |
 | `blocks_migrated::<F, T, M>()` | `blocks_migrated_into::<F, T, M>(&mut Vec<T>)` |
@@ -599,6 +660,9 @@ let file = VarlitFile::open_readonly_with_scratch(spec, path, &mut index)?;
 let points = file.with_directory(&index)?.blocks::<Point>()?;
 ```
 
+The directory read has `metadata(key)` and `metadata_into(key, &mut out)` too,
+answered from the metadata records in that directory.
+
 `open_readonly_without_directory(spec, path, &mut index)` opens a handle that
 keeps **no** directory — nothing that scales with the file — and hands you the
 one the scan produced. The `index` parameter is output, not scratch, and is not
@@ -634,7 +698,7 @@ is not a record boundary fails when the walk frames it.
 ```rust
 let mut buffer = Vec::new();
 let mut map = file.record_map(&mut buffer)?;          // no read yet
-let hit = map.find(|entry| entry.block_id == Note::ID)?;
+let hit = map.find(|entry| entry.block_id() == Note::ID)?;
 if let Some(entry) = hit {
     let mut note = Note::empty();
     file.decode_block_into(&entry, &mut payload, &mut note)?;
@@ -864,7 +928,7 @@ Common `VarlitReader` APIs:
 | `blocks::<T>(&mut payload, &mut out) -> Page`, `blocks_from` | one page of typed records by block type ([paged reads](#reading-a-block-type-page-by-page)); `with_directory(&dir)?.blocks::<T>()` for a `BlockVec` |
 | `keyed_blocks::<T>()` | latest put by key after tombstones are applied |
 | `materialized_keyed_blocks::<T>()` | applies puts, ops, tombstones |
-| `metadata(key)` | latest metadata value |
+| `metadata(key)`, `metadata_into(key, &mut out)` | latest metadata value; `metadata_into` copies it into `out` and returns `false` when there is none |
 | `schema_manifest()` | latest embedded manifest if present |
 | `scan()` | physical record event iterator |
 
@@ -1069,19 +1133,16 @@ generated blocks already provide the exact value.
 See [Scalable Stream I/O](scalable-io.md) for declarations, durability
 ordering and checked extent types.
 
-`scan()` yields entries whose physical payload can be read through
-the generated format functions: `AppFormat::read_payload(&entry, path)`,
-`AppFormat::read_payload_limited(&entry, path, physical_limit)` for a
-stored-byte ceiling, and
-`AppFormat::read_logical_payload_limited(&entry, path, physical_limit, logical_limit)`
-(or `read_logical_payload_with_resource_limits`) to bound both the stored
-allocation and decoded logical allocation.
-All path-taking payload helpers are deliberately low-level and
-non-snapshot: they reopen whatever object the pathname currently names. Their
-default forms resolve finite standard/spec limits; `*_limited` lets tooling
-supply stricter or deliberately raised ceilings after validating provenance. Generated
-readers and typed collections do not use them; they retain the originally
-opened object and captured logical EOF.
+`scan()` yields entries whose payload is read through an open handle:
+`reader.read_payload_into(&entry, &mut buf)` for the stored bytes and
+`reader.read_logical_payload_into(&entry, &mut buf)` for the decompressed
+logical bytes. Both read the object the handle opened, within its captured
+logical EOF, and check the handle's `record_payload` and `logical_payload`
+read limits before allocating; open with `open_readonly_with_limits` or
+`open_reader_with_limits` to set stricter ceilings. The path-taking generated
+functions `AppFormat::read_payload`, `read_payload_limited`,
+`read_logical_payload`, `read_logical_payload_limited` and
+`read_logical_payload_with_resource_limits` were removed in 0.13.0.
 `checked_physical_end()` is the overflow-reporting extent API; `physical_end()`
 remains a saturating compatibility helper.
 
@@ -1112,6 +1173,16 @@ indeterminate, everything else = pre-publication).
 
 `varlit::Error` is `#[non_exhaustive]`. Downstream exhaustive matches must keep a
 wildcard arm so new diagnostics can be added without another enum-shape break.
+The same holds for `Endian`, the layout enums (`LayoutPreset`, `SegmentRepeat`,
+`LayoutPartKind`, `LayoutBytesSource`, `LayoutFieldType`, `LayoutFieldSource`,
+`LayoutAnchor`, `LayoutValue`) and the adapter enums `TaggedValue` and
+`ChunkLayout`. Output and descriptor structs such as `Page`, `RecordPage`,
+`MatrixPage`, `BlockEvent`, `ImmediateEvent`, `MatrixCommitEvent`, `Anchor`,
+`Diagnostic` and `LayoutSegmentInfo` are `#[non_exhaustive]` too: read their
+fields, and build the ones a caller supplies with `new(..)`
+(`BlockResidencyDescriptor::new`, `BlockCompressionDescriptor::new`,
+`ReadValidation::new`, `LayoutTailInfo::new`, `LayoutSegmentInfo::new`,
+`MatrixCommitEvent::new`, `BlockIdentity::new`).
 
 ## Keyed Storage
 
@@ -1128,6 +1199,8 @@ varlit_format! {
         schema_hash: computed;
         integrity: crc32;
         keyed_storage: in_place(free_space = 3%); // 1% to 5%; `in_place` alone is 5%
+        // optional: in_place(free_space = 3%, change_budget = 16_777_216)
+        // optional: ring_bytes: 4_194_304; ring_growth: 25;
         blocks {
             variable Profile(id = 1, key = [user]) { user: String, bio: String, }
             fixed Visit(id = 2) { at: u64, }
@@ -1142,17 +1215,36 @@ writer.push_visit(&Visit { at: 1 })?;          // unkeyed blocks still append
 writer.sync()?;                                // publishes one generation
 
 let reader = Profiles::open_reader(&path)?;
-let mut scratch = Vec::new();
 let mut out = Profile::empty();
-if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
+if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
 ```
 
 - **Generated methods.** For each keyed block of such a format the writer has
-  `put_<block>`, `remove_<block>`, `get_<block>` and `range_<block>`, the
-  reader `get_<block>` and `range_<block>`. No `push_`, `delete_` or
-  `replace_` methods are generated for those blocks. The untyped equivalents
-  are `VarlitFile::put_keyed`, `remove_keyed`, `get_keyed` and `range_keyed`
-  (also on `VarlitWriter` and `VarlitReader`).
+  `put_<block>`, `put_<block>_many`, `remove_<block>`,
+  `remove_<block>_many`, `get_<block>` and `range_<block>`, the reader
+  `get_<block>` and `range_<block>`. No `push_`, `delete_` or `replace_`
+  methods are generated for those blocks. The untyped equivalents are
+  `VarlitFile::put_keyed`, `put_keyed_many`, `remove_keyed`,
+  `remove_keyed_many`, `get_keyed` and `range_keyed` (also on
+  `VarlitWriter` and `VarlitReader`).
+- **Batches.** The batch calls are a convenience, not a faster path: they
+  apply their items one at a time and bring no performance gain over a
+  loop of single calls. `put_keyed_many(&[T])` and
+  `remove_keyed_many(&[T::Key])` encode and check every item against the format's limits before changing
+  anything, so an item that cannot be stored leaves the file as it was; a
+  key given twice keeps its later value. The batch's size sets the next
+  heap block, so a large batch takes one block instead of several. The
+  batch is applied in the order given, through the handle's buffers; it
+  allocates nothing. A batch makes the same reads and writes as one
+  `put_keyed` per item (422,060 and 422,051 read calls for the same 270,000
+  puts, measured 2026-12-08): what it adds is the check of every item
+  first. The order matters more than the call: the writer keeps 64 tree
+  pages, and keys handed over in ascending order walk the tree once
+  instead of evicting those pages, 253,000 read calls instead of 395,000
+  for the same puts. In the 1 GB `sim` benchmark neither the batch call nor
+  sorting changed steps per second beyond the run-to-run spread
+  (single puts 19.9 to 22.8, batch 18.2 to 20.2, sorted batch 21.2 to 23.2,
+  three runs each).
 - **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
   into a buffer the handle reserved at open, then decodes into `out`; it
   allocates nothing. The buffer is sized by the declared
@@ -1180,15 +1272,18 @@ if reader.get_profile(&"bob".to_string(), &mut scratch, &mut out)? { /* ... */ }
 - **Space.** Records live in a B-tree of 4 KiB pages, one tree per keyed
   block type: a record keeps its key fields once (in the key) and its other
   fields as the value, whole in its leaf up to 1 KiB, else its first bytes
-  there and the rest in overflow pages. Pages are kept at least half full
+  there and the rest in overflow pages. A full leaf moves cells to a
+  neighbour with room before it splits; pages are kept at least half full
   and a leaf under a quarter full merges with a neighbour when both fit one
 page; freed pages are reused once no reader can still show them. Beyond the
   records a file holds the tree's free space, the ring
-  (`KeyedStorage::ring_bytes`, 2 MiB by default) and at most 1 MiB of pages
-  not yet used; none of these grows with the number of updates. After
+  (`FormatSpec::with_ring_bytes`, 2 MiB by default) and pages not yet used:
+  at most the larger of 1 MiB and an eighth of its pages, or what the last
+  batch asked for, up to 16 MiB. These are appended as holes and take disk
+  space only once written; none of these grows with the number of updates. After
   deletes, freed pages wait for new keys; the file does not shrink.
-- **Change budget.** `KeyedStorage::with_change_budget(bytes)` (1 MiB to
-  1 TiB, 64 MiB by default) bounds what one round of changes allocates. Past
+- **Change budget.** `KeyedStorage::with_change_budget(bytes)`, or
+  `change_budget = B` in `in_place(..)` (1 MiB to 1 TiB, 64 MiB by default) bounds what one round of changes allocates. Past
   it the writer publishes the round by itself: changes before a `sync` may
   become visible, and survive a crash, in rounds of at most the budget.
 - **Refusals.** In a keyed-storage format, appending a keyed block to the log
@@ -1201,9 +1296,10 @@ page; freed pages are reused once no reader can still show them. Beyond the
   An equal-size `replace_fixed` of an ordinary block works. A format cannot
   declare both keyed storage and `keyed_offset_chain`, or keyed storage and
   matrix blocks.
-- **Stats.** `VarlitFile::keyed_storage_stats()` returns `KeyedStorageStats`:
-  the generation shown, keys, live bytes, heap bytes, free region bytes,
-  leaf pages and index pages.
+- **Stats.** `keyed_storage_stats()` on `VarlitFile`, `VarlitReader`,
+  `VarlitWriter` and the generated reader and writer of a keyed-storage format
+  returns `KeyedStorageStats`: the generation shown, keys, live bytes, heap
+  bytes, free region bytes, leaf pages and index pages.
 
 ## Collections
 
@@ -1256,8 +1352,8 @@ cached or written. Call order therefore cannot decide which wire type a process
 accepts.
 
 Endian is compared *after resolution*, not as an opaque tag. Every typed path
-resolves a block's byte order as `T::ENDIAN.unwrap_or(spec.endian)`, so the check
-compares `registered.unwrap_or(spec.endian)` with `T::ENDIAN.unwrap_or(spec.endian)`.
+resolves a block's byte order as `T::ENDIAN.unwrap_or(spec.endian())`, so the check
+compares `registered.unwrap_or(spec.endian())` with `T::ENDIAN.unwrap_or(spec.endian())`.
 A declared override that contradicts the format's own declaration is rejected —
 that is the silent byte swap this exists to catch — while two declarations that
 resolve to the same byte order are accepted, because they genuinely produce
@@ -1267,7 +1363,9 @@ Every typed block contract is validated directly against the spec's immutable
 `&'static` identity table. There is no first-use registration or process-global
 cache. Generated formats supply the table automatically. Manual formats attach
 it with `.with_block_identities(&[MyBlock::IDENTITY, OtherBlock::IDENTITY])`;
-import `VarlitBlock` to use these associated constants. Missing entries return
+import `VarlitBlock` to use these associated constants. Each is a
+`BlockIdentity`, built with `BlockIdentity::new(id, endian, keyed, fingerprint)`
+and read with `id()`, `endian()`, `is_keyed()` and `fingerprint()`. Missing entries return
 `Error::InvalidFormatSpec` before the codec runs. Raw record access does not
 require a typed identity. A manual implementation mirroring a generated block
 must reuse its schema fingerprint.
@@ -1288,8 +1386,8 @@ implementations must state `IS_KEYED` explicitly (no chain-unsafe default).
 Matrix API exists on `VarlitFile`, `VarlitReader`, `VarlitWriter`, and generated
 typed wrappers.
 
-**Matrix reads take `&self`.** `read_matrix_cell`, `matrix_cell_payload`,
-`read_matrix_aux`, `matrix_aux_len` and `matrix_cell_status` borrow their handle
+**Matrix reads take `&self`.** `read_matrix_cell`, `matrix_cell_payload_into`,
+`read_matrix_aux_into`, `matrix_aux_len` and `matrix_cell_status` borrow their handle
 by shared reference. Writes and `follow()` still require `&mut self`.
 `copy_matrix_cell_bytes_from` also borrows its source handle by shared reference.
 A shared borrow does not make the handle safe to share between threads.
@@ -1311,9 +1409,9 @@ figures do not describe the current ownership model.
 Matrix files written with the removed `VMAT` layout are refused. `matrix_generation()` returns the number of the published generation
 the handle shows; `follow()` returns record bytes, so a matrix-only
 publication returns zero from it. A tiled matrix keeps its write-ahead ring in
-the primary file, so `matrix_generation_path()` returns the primary path; there
-is no companion file. `FormatSpec::with_matrix_ring_bytes(bytes)` sets the ring
-size of new matrix files. `compact_matrix()` was removed in 0.13.0: overwrites
+the primary file; there is no companion file, and `path()` names the file that
+holds the matrix. `FormatSpec::with_ring_bytes(bytes)` sets the ring
+size of new files; keyed storage in the same format shares it. `compact_matrix()` was removed in 0.13.0: overwrites
 do not grow the file, so there is nothing to reclaim. See [durability](durability-model.md#matrix-storage-and-publication).
 
 | API | Meaning |
@@ -1322,6 +1420,8 @@ do not grow the file, so there is nothing to reclaim. See [durability](durabilit
 | `write_matrix_cell::<T>(key, &value)` | encode and write a slot, clearing commit first |
 | `commit_matrix_cell::<T>(key)` | mark a written cell visible |
 | `write_matrix_run_bytes::<T>(start, payloads)` | write and commit consecutive cells in storage order from encoded payloads (slot stride each); staged a tile row at a time, each tile's bitmap once |
+| `put_matrix_run::<T>(start, &values)` | write and commit consecutive cells in storage order from typed values: `write_matrix_run_bytes` with the encoding done for the caller. The run's keys and every value's encoding are checked before any cell is staged; values pass through the handle's buffer a bounded batch at a time. Generated as `put_<block>_run(start, &values)` |
+| `put_matrix_cells::<T>(&keys, &values)` | a convenience, not a faster path: write and commit the cells `keys`, in order, as `put_matrix_cell` on each pair. Keys that follow one another in storage order are staged as one run. Scattered keys cost what `put_matrix_cell` on each costs: the call checks the whole batch first, it does not reduce I/O. A repeated key keeps its last value. Checked before anything is staged |
 | `read_matrix_cell::<T>(key, &mut out)` | decode committed cell into `out` or return `MatrixNotCommitted` |
 | `read_matrix_run_into::<T>(start, out)` | read consecutive cells into a caller-owned typed slice |
 | `read_matrix_run_bytes_into::<T>(start, out)` | read verified encoded cells into a byte slice, length divisible by slot stride |
@@ -1331,9 +1431,9 @@ do not grow the file, so there is nothing to reclaim. See [durability](durabilit
 | `matrix_cell_status::<T>(key)` | committed/not committed status |
 | `clear_matrix_cell::<T>(key)` | clear one cell commit bit |
 | `clear_matrix_category(category)` | clear a whole commit category |
-| `matrix_cell_payload::<T>(key)` | checked raw payload bytes for a committed cell |
+| `matrix_cell_payload_into::<T>(key, &mut out)` | checked raw payload bytes of a committed cell into `out` (cleared; ends `SLOT_STRIDE` bytes) |
 | `write_matrix_aux(name, offset, bytes)` | write aux bytes (reserved in the matrix metadata, not commit-controlled, published through the ring) |
-| `read_matrix_aux(name, offset, len)` | read aux bytes |
+| `read_matrix_aux_into(name, offset, len, &mut out)` | read aux bytes into `out` (cleared; ends `len` bytes) |
 | `read_matrix_region_into::<T>(region, out)` / `read_matrix_region_from::<T>(cursor, out)` | read a rectangle row-major into `out`; returns how many cells were filled and a cursor to continue from |
 | `read_matrix_cells_into::<T>(keys, out)` | read the cells `keys` names, in any order and with repeats, into `out` in key order |
 | `matrix_resume_signal(category)` | `Clean` when none or all cells of the category are committed, `Partial` otherwise |
@@ -1466,9 +1566,11 @@ pointers, slices, tuples, trait objects, `impl Trait`, function pointers — and
 defers everything else to `SLOT_STRIDE`. It is a diagnostic aid, not the
 authority.
 
-Lower-level matrix calls use `MatrixKey { scan, ch }`. Generated format-first
-wrappers expose block-specific key structs such as `CellKey { scan, ch }` and
-convert them into the runtime key internally.
+Lower-level matrix calls take a `MatrixKey`, built with `MatrixKey::new(row, col)`
+and read back with `row()` and `col()`: the cell's position along the first and
+second declared dimension, the same axes a `MatrixRegion` calls rows and
+columns. Generated format-first wrappers expose block-specific key structs such
+as `CellKey { scan, ch }` and convert them into the runtime key internally.
 
 Matrix cell read, write, and mmap access enforce the same typed registration
 gate as the append-log APIs before any structural checks: a manual matrix
@@ -1521,10 +1623,10 @@ metadata and raw regions.
 | `FormatLayoutWriter::write_data_segment_streamed(...)` | generated segment writer that streams metadata/raw bytes into the file |
 | `FormatLayoutReader::data_segments()` | generated typed segment info collection |
 | `FormatLayoutReader::file_header()` | generated typed file-header info when a `file_header` is declared |
-| `FormatLayoutReader::read_data_segment_metadata(index)` | generated metadata reader for the declared segment |
-| `FormatLayoutReader::read_data_segment_metadata_range(index, offset, len)` | generated bounded metadata subrange reader |
-| `FormatLayoutReader::read_data_segment_raw(index)` | generated raw-region reader for the declared segment |
-| `FormatLayoutReader::read_data_segment_raw_range(index, offset, len)` | generated bounded raw-region subrange reader |
+| `FormatLayoutReader::read_data_segment_metadata_into(index, &mut out)` | generated metadata reader for the declared segment |
+| `FormatLayoutReader::read_data_segment_metadata_range_into(index, offset, len, &mut out)` | generated bounded metadata subrange reader |
+| `FormatLayoutReader::read_data_segment_raw_into(index, &mut out)` | generated raw-region reader for the declared segment |
+| `FormatLayoutReader::read_data_segment_raw_range_into(index, offset, len, &mut out)` | generated bounded raw-region subrange reader |
 | `LayoutWriter::write_segment(SegmentWrite)` | write lead-in, metadata, raw bytes, footer, then backpatch offsets |
 | `LayoutWriter::write_segment_streamed(SegmentWriteStream)` | stream metadata and raw bytes while still counting/backpatching offsets |
 | `SegmentWrite::fields` | caller values for lead-in fields |
@@ -1540,10 +1642,10 @@ metadata and raw regions.
 | `LayoutReader::segments_into(&mut Vec<..>)` | the same into a buffer you own |
 | `LayoutSegmentInfo::field(name)` | read validated lead-in values such as ToC mask or version |
 | `LayoutSegmentInfo::footer_field(name)` | read validated footer values |
-| `LayoutReader::read_metadata(index)` | read opaque metadata bytes for a segment |
-| `LayoutReader::read_metadata_range(index, offset, len)` | read a checked metadata byte range without loading the whole region |
-| `LayoutReader::read_raw(index)` | read contiguous raw-region bytes for a segment |
-| `LayoutReader::read_raw_range(index, offset, len)` | read a checked raw byte range without loading the whole region |
+| `LayoutReader::read_metadata_into(index, &mut out)` | read opaque metadata bytes for a segment into `out` (cleared, then exactly the bytes) |
+| `LayoutReader::read_metadata_range_into(index, offset, len, &mut out)` | read a checked metadata byte range without loading the whole region |
+| `LayoutReader::read_raw_into(index, &mut out)` | read contiguous raw-region bytes for a segment |
+| `LayoutReader::read_raw_range_into(index, offset, len, &mut out)` | read a checked raw byte range without loading the whole region |
 | `LayoutScanReport` | tolerant scan result with complete segments and optional `LayoutTailInfo` |
 | `Format::open_layout_reader_with_limits(path, limits)` | open the typed physical reader with runtime tightening |
 | `Format::open_layout_reader_trusted_unbounded(path)` | explicit trusted physical-reader boundary |
@@ -1626,12 +1728,13 @@ let header = reader.file_header();
 assert_eq!(header.header_version()?, 1);
 let first = reader.data_segment(0)?.unwrap();
 assert_eq!(first.toc_mask()?, 0x1108);
-let raw_slice = reader.read_data_segment_raw_range(0, 8, 8)?;
+let mut raw_slice = Vec::new();
+reader.read_data_segment_raw_range_into(0, 8, 8, &mut raw_slice)?;
 ```
 
 The generated wrapper still exposes the low-level `write_segment`,
-`write_segment_streamed`, `read_metadata`, `read_metadata_range`, `read_raw`,
-`read_raw_range`, and `segments` methods for adapters that need to bridge
+`write_segment_streamed`, `read_metadata_into`, `read_metadata_range_into`,
+`read_raw_into`, `read_raw_range_into`, and `segments` methods for adapters that need to bridge
 dynamic metadata. Multiple segment descriptors are dispatched by their leading
 literal lead-in prefix. A byte tag such as `bytes tag = b"DATA"` is the common
 discriminator; immediately following literal numeric fields extend the dispatch
@@ -1953,9 +2056,10 @@ minor-version policy as the rest of the library.
 | `MatrixDimensionsRequired` | matrix file creation needs runtime dimensions |
 | `MatrixNotCommitted` | slot bytes exist but commit bit is clear |
 | `SnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
+| `FileRecreated` | `follow()` on a reader whose file was emptied and created again at the same path (the same file object): its matrix or keyed storage is another one than the reader opened. `is_current()` answers `false` for it. Open a new reader (`reopen`) |
+| `StorageVersionMismatch { storage, expected, actual }` | the file's matrix or keyed storage metadata is intact but was laid out by another library version than this build reads |
 | `MatrixChecksumMismatch { offset, expected, actual }` | a cell's slot bytes do not match their stored CRC32 |
 | `MatrixCellNotWritten` | `commit_matrix_cell` on a cell whose slot was never written |
-| `MatrixSidecarMismatch(reason)` | matrix sidecar rejected: wrong native identity, matrix metadata offset (reported as `"matrix layout generation"`), creation nonce, or sidecar version; regenerate the sidecar |
 | `InvalidMatrixLayout` | matrix metadata, ring header or a tile commit bitmap failed its check, or the geometry does not fit this spec. A damaged commit bitmap is cleared with `clear_matrix_category`; see [recovery](recovery-model.md) |
 | `MatrixSizeMismatch` | encoded matrix payload does not match slot stride |
 | `FormatVersionMismatch { expected, actual }` | container/layout version is not the one this build writes; the artifact is stale and regenerable. A matrix file written with the removed `VMAT` layout is instead refused with `SchemaHashMismatch` when the format declares a schema hash |
@@ -1988,7 +2092,7 @@ the counts of findings and recommended actions as the info diagnostic
 `file.matrix.recovery_report`. If verification itself fails, the report ends
 with the error `file.matrix.verification_failed`.
 
-A tiled matrix allocates what it writes and does not use sparse files or range
-removal, so `diagnose_file` reports no storage warnings for a matrix file.
+A tiled matrix never removes a range that holds data (the only blocks it gives
+back are those of a region's unwritten hole, on Apple systems), so `diagnose_file` reports no storage warnings for a matrix file.
 `matrix_storage_diagnostics()`, `MatrixStorageDiagnostics` and the zero-range
 and sparse-zeroing accessors on `MatrixRecoveryReport` were removed in 0.13.0.

@@ -51,3 +51,6 @@ __pycache__/
 
 # Seed corpora from longer fuzz runs are inputs, not run output.
 !/fuzz/seed-corpus/*.tar.zst
+
+# Build output anywhere in the tree (trybuild writes crates/varlit/target).
+target/

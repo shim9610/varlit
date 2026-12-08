@@ -5,9 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use varlit::{
-    BlockDescriptor, BlockKind, Decoder, Encoder, Endian, FormatSpec, IndexPolicy, IntegrityPolicy,
-    ManifestPolicy, ReadLimits, RecoveryPolicy, Result, VarlitBlock, VarlitDecode, VarlitEncode,
-    VarlitKeyedBlock, VarlitStreamWriter, WireType,
+    BlockDescriptor, BlockIdentity, BlockKind, Decoder, Encoder, Endian, FormatSpec, IndexPolicy,
+    IntegrityPolicy, ManifestPolicy, ReadLimits, RecoveryPolicy, Result, VarlitBlock, VarlitDecode,
+    VarlitEncode, VarlitKeyedBlock, VarlitStreamWriter, WireType,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,15 +67,15 @@ static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
     &[],
 )];
 
-static IDENTITIES: &[(u32, Option<Endian>, bool, u64)] = &[(
+static IDENTITIES: &[BlockIdentity] = &[BlockIdentity::new(
     Item::ID,
     Item::ENDIAN,
     Item::IS_KEYED,
     Item::SCHEMA_FINGERPRINT,
 )];
 
-/// Stream state sidecars index no keys, so the stream probe uses a spec whose
-/// index policy the streaming writer supports for this block.
+/// The stream probe uses a spec whose index policy the streaming writer
+/// supports for this block.
 fn stream_spec() -> FormatSpec {
     FormatSpec::new(
         b"VIDS",
@@ -168,23 +168,4 @@ fn every_create_stamps_a_distinct_nonce_inside_the_primary() -> Result<()> {
         "two creates produced the same creation nonce"
     );
     Ok(())
-}
-
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
-}
-
-/// Runs a caller-owned-output read that reports presence; `None` when absent.
-#[allow(dead_code)]
-fn filled<T: varlit::VarlitEmpty>(
-    read: impl FnOnce(&mut T) -> varlit::Result<bool>,
-) -> varlit::Result<Option<T>> {
-    let mut out = T::empty();
-    Ok(read(&mut out)?.then_some(out))
 }

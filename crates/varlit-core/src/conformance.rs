@@ -213,7 +213,7 @@ pub fn check_file<P: AsRef<Path>>(
     path: P,
     validators: &[RecordValidator],
 ) -> Result<FileCheckReport> {
-    const BASE: usize = 9;
+    const BASE: usize = 8;
     let capacity =
         spec.blocks
             .len()
@@ -236,7 +236,6 @@ pub fn check_file<P: AsRef<Path>>(
         "schema.pinned",
         "file.writer_marker_absent",
         "file.manifest",
-        "sidecar.coherence",
         "file.published_extent",
     ] {
         checks.push(FileCheck::pending(code, None));
@@ -254,8 +253,6 @@ pub fn check_file<P: AsRef<Path>>(
             "This inspection does not establish fsync success or future crash durability.",
         ],
     };
-    report.checks[7].status = FileCheckStatus::NotApplicable;
-    report.checks[7].message = "no disk-index companion is declared by this checker registry";
     if let Err(e) = spec.validate() {
         report.checks[0].fail(e);
         return Ok(report);
@@ -344,7 +341,7 @@ pub fn check_file<P: AsRef<Path>>(
     let physical_len = match file.snapshot().try_clone_file().and_then(|f| Ok(f.len()?)) {
         Ok(len) => len,
         Err(e) => {
-            report.checks[8].fail(e);
+            report.checks[7].fail(e);
             return Ok(report);
         }
     };
@@ -391,7 +388,7 @@ pub fn check_file<P: AsRef<Path>>(
                 match entry.checked_physical_end() {
                     Ok(end) => inspected_end = inspected_end.max(end),
                     Err(e) => {
-                        report.checks[8].fail(e);
+                        report.checks[7].fail(e);
                         return Ok(report);
                     }
                 }
@@ -417,7 +414,7 @@ pub fn check_file<P: AsRef<Path>>(
                     match entry.checked_physical_end() {
                         Ok(end) => inspected_end = inspected_end.max(end),
                         Err(e) => {
-                            report.checks[8].fail(e);
+                            report.checks[7].fail(e);
                             return Ok(report);
                         }
                     }
@@ -431,10 +428,10 @@ pub fn check_file<P: AsRef<Path>>(
         }
     }
     if !spec.has_matrix_blocks() && inspected_end == physical_len {
-        report.checks[8].pass();
+        report.checks[7].pass();
     } else {
-        report.checks[8].offset = Some(inspected_end);
-        report.checks[8].message =
+        report.checks[7].offset = Some(inspected_end);
+        report.checks[7].message =
             "physical bytes beyond the inspected publication or matrix region remain unverified";
     }
     for (i, block) in spec.blocks.iter().enumerate() {

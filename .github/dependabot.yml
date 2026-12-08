@@ -4,8 +4,10 @@ updates:
     directories:
       - '/'
       - '/fuzz'
+      - '/tools/format-bench'
       - '/tools/public-api-fixture'
       - '/tools/rename-fixture'
+      - '/tools/storage-bench'
       - '/tools/verification'
     schedule:
       interval: weekly
@@ -19,3 +21,8 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 2
+    groups:
+      # init, analyze and the other codeql-action steps must run the same
+      # version; bumped one at a time, the analysis fails.
+      codeql-action:
+        patterns: ['github/codeql-action*']

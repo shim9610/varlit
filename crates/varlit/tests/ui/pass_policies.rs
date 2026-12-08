@@ -32,7 +32,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: big;
@@ -73,7 +72,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -84,19 +82,19 @@ varlit_format! {
 
 fn main() {
     let spec = PolicyFormat::spec();
-    assert_eq!(spec.version, 2);
-    assert_eq!(spec.endian, Endian::Big);
-    assert_eq!(spec.schema_hash, 42);
-    assert_eq!(spec.extension, Some("vrv"));
-    assert_eq!(spec.integrity_policy, IntegrityPolicy::Crc32);
+    assert_eq!(spec.version(), 2);
+    assert_eq!(spec.endian(), Endian::Big);
+    assert_eq!(spec.schema_hash(), 42);
+    assert_eq!(spec.extension(), Some("vrv"));
+    assert_eq!(spec.integrity_policy(), IntegrityPolicy::Crc32);
     assert_eq!(
-        HeaderCrcPolicyFormat::spec().integrity_policy,
+        HeaderCrcPolicyFormat::spec().integrity_policy(),
         IntegrityPolicy::Crc32WithHeader
     );
-    assert_eq!(spec.index_policy, IndexPolicy::CheckpointOnFlush);
-    assert_eq!(spec.recovery_policy, RecoveryPolicy::TruncateTail);
-    assert_eq!(spec.manifest_policy, ManifestPolicy::Embedded);
-    match spec.compression_policy {
+    assert_eq!(spec.index_policy(), IndexPolicy::CheckpointOnFlush);
+    assert_eq!(spec.recovery_policy(), RecoveryPolicy::TruncateTail);
+    assert_eq!(spec.manifest_policy(), ManifestPolicy::Embedded);
+    match spec.compression_policy() {
         CompressionPolicy::VariableBlocks(compression) => {
             assert_eq!(compression.algorithm, CompressionAlgorithm::Zstd);
             assert_eq!(compression.level, CompressionLevel::Default);

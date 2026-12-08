@@ -105,7 +105,32 @@ keyed storage.
 ```rust
 keyed_storage: in_place;                    // 5 % free space per page
 keyed_storage: in_place(free_space = 2%);   // 1 to 5 %
+keyed_storage: in_place(free_space = 2%, change_budget = 16_777_216);
+ring_bytes: 33_554_432;                     // optional: a 32 MiB write-ahead ring
+ring_growth: 25;                            // optional: the ring may grow to 25 % of the file
 ```
+
+`ring_bytes` sizes the write-ahead ring new files get: keyed storage's own
+ring, or in a format with matrix blocks the matrix's ring that keyed storage
+shares. Without it keyed storage alone gets 2 MiB and a matrix twice its slot
+bytes, at most 16 MiB. A larger ring checkpoints less often and lets readers
+keep a snapshot across more publications; it takes its bytes in the file, and
+every handle keeps an index of its ranges of about a fifth of its size. The
+value must lie in `FormatSpec::MIN_RING_BYTES..=FormatSpec::MAX_RING_BYTES`
+(64 MiB), checked when the crate compiles; the size is recorded in the file, so
+it can change between builds without affecting files already written. Its
+manual form is `FormatSpec::with_ring_bytes`, one setting whatever uses the
+ring. `ring_growth` (0 to 100, default 12) is how large a share of the file
+the ring may grow to (`FormatSpec::with_ring_growth_percent`; above 100 is
+refused). The ring grows by appending segments when publications outrun
+checkpoints, and a segment stays in the file once added: a file updated in
+place grows by up to that share in exchange for fewer checkpoints. In the
+`cells` benchmark (1 GB of 1 KiB cells updated 64 at a time) the default grew
+the file by 35 MB and made 42 % more updates per second than `ring_growth: 0`,
+which keeps the ring at its first segment and the file at its size. `change_budget = B` in `in_place(..)` bounds what one round of
+changes allocates (1 MiB to 1 TiB, default 64 MiB). Both ring options are
+refused in a format with neither keyed storage nor matrix blocks; none of the
+three is part of the schema hash.
 
 With this declaration a format stores its keyed blocks in a B-tree inside the
 file, updated in place, instead of appending every update to the log. The file
@@ -114,9 +139,11 @@ reads only the pages on the path. Generated methods are `put_<block>`,
 `remove_<block>`, `get_<block>(&key, &mut scratch, &mut out)` and
 `range_<block>(..)`; the manual form is
 `FormatSpec::with_keyed_storage(KeyedStorage::IN_PLACE)` with
-`with_free_space_percent`, `with_ring_bytes` and `with_change_budget`.
+`with_free_space_percent` and `with_change_budget`, and the ring through
+`FormatSpec::with_ring_bytes`.
 
-It cannot be combined with `keyed_offset_chain` or with matrix blocks. In such
+It cannot be combined with `keyed_offset_chain`; with matrix blocks it shares
+their write-ahead ring and publishes with them. In such
 a format, `push_*` / `delete_*` of a keyed block fail with
 `KeyedStorageRequiresPut`; stream handles, keyed merge and compaction,
 `defragment`, `replace_block` and `replace_rewrite` refuse the format. See
@@ -148,7 +175,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
         }
         schema_hash: computed;
 
@@ -201,7 +227,7 @@ or Immediate publishes the staged changes as a new generation; `flush()` and
 drop do not. Readers advance through `follow(&mut self)` and queries take
 `&self`. Use one reader per thread. A reader that falls further behind than
 the ring holds gets `SnapshotExpired` and must `follow()`; the ring size
-is set with `FormatSpec::with_matrix_ring_bytes`. Everything is in the primary
+is set with `FormatSpec::with_ring_bytes` (`ring_bytes` in `varlit_format!`). Everything is in the primary
 file; there is no companion file. The byte layout is in the
 [matrix wire contract](spec.md#tiled-matrix-wire-contract), and the
 durability rules in the [durability model](durability-model.md).
@@ -352,9 +378,9 @@ use varlit::{
     CompressionLevel, VariableCompression,
 };
 
-static BLOCK_COMPRESSION: &[BlockCompressionDescriptor] = &[BlockCompressionDescriptor {
-    block_id: LargeBlob::ID,
-    compression: VariableCompression::new(
+static BLOCK_COMPRESSION: &[BlockCompressionDescriptor] = &[BlockCompressionDescriptor::new(
+    LargeBlob::ID,
+    VariableCompression::new(
         CompressionAlgorithm::Zstd,
         CompressionLevel::Fast,
         CompressionHeaderMode::RecordExplicit,
@@ -362,7 +388,7 @@ static BLOCK_COMPRESSION: &[BlockCompressionDescriptor] = &[BlockCompressionDesc
         true,             // only_if_smaller
         64 * 1024 * 1024, // max_uncompressed_len
     ),
-}];
+)];
 
 let spec = AppFormat::spec().with_block_compression(BLOCK_COMPRESSION);
 ```
@@ -382,8 +408,8 @@ Compression modes:
   `spec.with_computed_schema_hash()` and pin that hash, because the static
   format spec is the compression contract.
 
-Physical APIs such as `scan()`, the generated `AppFormat::read_payload(&entry, path)`,
-and mmap payload windows expose stored compressed bytes. Typed reads through
+Physical APIs such as `scan()`, `read_payload_into(&entry, &mut buf)` on an open
+handle, and mmap payload windows expose stored compressed bytes. Typed reads through
 `blocks::<T>(&mut payload, &mut out)` / `blocks_from`, migration reads, and
 merge/materialization return decompressed logical values.
 
@@ -403,13 +429,13 @@ buffer and explicit decoder-window policy. That requires an already available `C
 and does not override the enclosing record's limits. Callback output remains
 provisional until success; see [range streaming](chunk-streaming.md).
 
-For physical records, use
-`AppFormat::read_payload_limited(&entry, path, physical_limit)` to cap stored
-bytes, or
-`AppFormat::read_logical_payload_limited(&entry, path, physical_limit, logical_limit)` to cap
-both the stored compressed allocation and post-decompression logical allocation
-before either allocation. These are caller policy controls; Varlit does not guess
-a global domain ceiling.
+For physical records, open the handle with
+`open_readonly_with_limits` (or `open_reader_with_limits`) and read through
+`read_payload_into(&entry, &mut buf)`, which caps stored bytes at
+`record_payload`, or `read_logical_payload_into(&entry, &mut buf)`, which also
+caps the post-decompression logical allocation at `logical_payload`, before
+either allocation. These are caller policy controls; Varlit does not guess a
+global domain ceiling.
 
 ## Integrity Policy
 
@@ -585,7 +611,7 @@ runtime policy lives:
 
 ```rust
 const SPEC: FormatSpec = MyFormat::SPEC
-    .with_index_policy(MyFormat::SPEC.index_policy.with_segment_on_flush(true));
+    .with_index_policy(MyFormat::SPEC.index_policy().with_segment_on_flush(true));
 ```
 
 It requires `block_offset_chain` (which it turns on for you — the chain is that
@@ -625,14 +651,14 @@ those three, written at each commit point:
 
 ```rust
 const SPEC: FormatSpec = MyFormat::SPEC
-    .with_index_policy(MyFormat::SPEC.index_policy.with_open_digest_on_flush(true));
+    .with_index_policy(MyFormat::SPEC.index_policy().with_open_digest_on_flush(true));
 ```
 
 ```rust
 let file = VarlitFile::open_readonly_lazy(SPEC, path)?;   // frames one record
 let mut buffer = Vec::new();
 let mut map = file.record_map(&mut buffer)?;             // reads nothing yet
-let hit = map.find(|entry| entry.block_id == Note::ID)?; // walks until it finds
+let hit = map.find(|entry| entry.block_id() == Note::ID)?; // walks until it finds
 ```
 
 A segment carries an index entry per record it covers, so what it costs on disk
@@ -1000,8 +1026,9 @@ generated wrapper for dynamic adapters. Reopen the same file with
 `open_layout_writer` when you need to validate the existing segment stream and
 append more segments. `open_layout_reader` validates literal tags, offset
 fields, header/footer bounds, exposes typed getters on generated
-`...LayoutInfo`, and still returns opaque `read_metadata`, `read_metadata_range`,
-`read_raw`, and `read_raw_range` methods. Use `inspect_layout_file_report` when
+`...LayoutInfo`, and still offers opaque `read_metadata_into`,
+`read_metadata_range_into`, `read_raw_into`, and `read_raw_range_into` methods,
+which fill a buffer you own. Use `inspect_layout_file_report` when
 an adapter needs to separate a valid complete prefix from a truncated or invalid
 tail before deciding whether the file should be rejected or reported as an
 incomplete external-format file.

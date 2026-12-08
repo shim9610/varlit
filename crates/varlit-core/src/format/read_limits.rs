@@ -22,7 +22,6 @@ impl ReadLimits {
         max_matrix_crc_bytes: ReadLimit::Finite(u64::MAX),
         max_matrix_metadata_bytes: ReadLimit::Finite(256 * 1024 * 1024),
         max_matrix_slot_region_len: ReadLimit::Finite(u64::MAX),
-        max_sidecar_len: ReadLimit::Finite(256 * 1024 * 1024),
         max_mmap_len: ReadLimit::Finite(8 * 1024 * 1024 * 1024),
         max_file_header_extension_len: ReadLimit::Finite(
             crate::native_layout::DEFAULT_MAX_FILE_HEADER_EXTENSION_LEN,
@@ -65,7 +64,6 @@ impl ReadLimits {
             max_matrix_crc_bytes: value,
             max_matrix_metadata_bytes: value,
             max_matrix_slot_region_len: value,
-            max_sidecar_len: value,
             max_mmap_len: value,
             max_file_header_extension_len: value,
             max_keyed_tail_bytes: value,
@@ -170,7 +168,6 @@ impl ReadLimits {
         (with_max_matrix_crc_bytes, max_matrix_crc_bytes),
         (with_max_matrix_metadata_bytes, max_matrix_metadata_bytes),
         (with_max_matrix_slot_region_len, max_matrix_slot_region_len),
-        (with_max_sidecar_len, max_sidecar_len),
         (with_max_mmap_len, max_mmap_len),
         (with_max_keyed_tail_bytes, max_keyed_tail_bytes),
         (with_max_file_header_extension_len, max_file_header_extension_len),
@@ -215,7 +212,6 @@ impl ReadLimits {
             max_matrix_slot_region_len: self
                 .max_matrix_slot_region_len
                 .tighten(runtime.max_matrix_slot_region_len),
-            max_sidecar_len: self.max_sidecar_len.tighten(runtime.max_sidecar_len),
             max_mmap_len: self.max_mmap_len.tighten(runtime.max_mmap_len),
             max_file_header_extension_len: self
                 .max_file_header_extension_len
@@ -268,7 +264,6 @@ impl ReadLimits {
             max_matrix_slot_region_len: self
                 .max_matrix_slot_region_len
                 .overlay(runtime.max_matrix_slot_region_len),
-            max_sidecar_len: self.max_sidecar_len.overlay(runtime.max_sidecar_len),
             max_mmap_len: self.max_mmap_len.overlay(runtime.max_mmap_len),
             max_file_header_extension_len: self
                 .max_file_header_extension_len

@@ -132,8 +132,8 @@ fn record_entry_at_returns_what_read_block_at_discards() {
     let offset = newest_offset(&file, SENSORS[0]);
 
     let entry = file.record_entry_at(offset).expect("frame the record");
-    assert_eq!(entry.record_offset, offset);
-    assert_eq!(entry.block_id, Reading::ID);
+    assert_eq!(entry.record_offset(), offset);
+    assert_eq!(entry.block_id(), Reading::ID);
 
     // It agrees with the resident index for the same record, so it is the same
     // entry by a route the caller steers rather than a second decoding of it.
@@ -141,13 +141,13 @@ fn record_entry_at_returns_what_read_block_at_discards() {
     file.index_entries_into(&mut all).expect("index");
     let from_index = all
         .iter()
-        .find(|candidate| candidate.record_offset == offset)
+        .find(|candidate| candidate.record_offset() == offset)
         .expect("the index holds it too");
     assert_eq!(&entry, from_index);
 
     // And the predecessor is there, which is the whole point.
     assert!(
-        entry.prev_same_key_offset.is_some(),
+        entry.prev_same_key_offset().is_some(),
         "the newest of {HOPS} generations must have a predecessor",
     );
 }
@@ -164,7 +164,7 @@ fn a_hand_written_walk_reaches_every_generation() {
     while let Some(at) = offset {
         let entry = file.record_entry_at(at).expect("frame");
         seen.push(reading_value_at(&file, at));
-        offset = entry.prev_same_key_offset;
+        offset = entry.prev_same_key_offset();
     }
 
     seen.reverse();
@@ -188,8 +188,8 @@ fn keyed_chain_walks_the_same_54_hops() {
         .expect("chain")
     {
         let entry = step.expect("step");
-        assert_eq!(entry.block_id, Reading::ID);
-        seen.push(reading_value_at(&file, entry.record_offset));
+        assert_eq!(entry.block_id(), Reading::ID);
+        seen.push(reading_value_at(&file, entry.record_offset()));
     }
 
     seen.reverse();
@@ -202,7 +202,7 @@ fn keyed_chain_walks_the_same_54_hops() {
         .expect("chain")
         .map(|step| {
             let entry = step.expect("step");
-            reading_value_at(&file, entry.record_offset)
+            reading_value_at(&file, entry.record_offset())
         })
         .collect();
     assert_eq!(other.len() as u64, HOPS);
@@ -237,7 +237,7 @@ fn the_walk_crosses_a_tombstone() {
         .expect("chain")
     {
         let entry = step.expect("step");
-        if entry.block_id == Reading::ID {
+        if entry.block_id() == Reading::ID {
             readings += 1;
         } else {
             foreign_ids += 1;
@@ -269,7 +269,7 @@ fn the_walk_costs_the_hops_and_not_the_file() {
         .expect("chain")
         .map(|step| {
             let entry = step.expect("step");
-            reading_value_at(&file, entry.record_offset)
+            reading_value_at(&file, entry.record_offset())
         })
         .collect();
 
@@ -327,7 +327,7 @@ fn a_chain_that_does_not_decrease_is_refused() {
         while let Some(previous) = file
             .record_entry_at(at)
             .expect("frame")
-            .prev_same_key_offset
+            .prev_same_key_offset()
         {
             at = previous;
         }
@@ -365,19 +365,21 @@ fn an_op_record_is_not_on_the_chain() {
     file.index_entries_into(&mut all).expect("index");
     let op_entries: Vec<_> = all
         .iter()
-        .filter(|entry| entry.block_id == varlit::__private::OP_BLOCK_ID)
+        .filter(|entry| entry.block_id() == varlit::__private::OP_BLOCK_ID)
         .collect();
     assert_eq!(op_entries.len(), 1, "exactly one op record was written");
     let op = op_entries[0];
 
     assert_eq!(
-        op.prev_same_key_offset, None,
+        op.prev_same_key_offset(),
+        None,
         "an op record records no keyed predecessor",
     );
 
     let newest = newest_offset(&file, SENSORS[0]);
     assert_ne!(
-        newest, op.record_offset,
+        newest,
+        op.record_offset(),
         "and it does not become the key's tail",
     );
 
@@ -388,7 +390,7 @@ fn an_op_record_is_not_on_the_chain() {
     assert!(
         walked
             .iter()
-            .all(|entry| entry.record_offset != op.record_offset),
+            .all(|entry| entry.record_offset() != op.record_offset()),
         "the op record is not reachable from the walk",
     );
     assert_eq!(

@@ -27,6 +27,9 @@ pub(crate) struct PageCache {
     pages: Box<[u8]>,
     ways: Box<[Way]>,
     clock: u64,
+    /// Whether a page read from the file has its checksum checked before
+    /// it is kept.
+    pub(crate) verify: bool,
 }
 
 impl PageCache {
@@ -51,6 +54,7 @@ impl PageCache {
             pages: pages.into_boxed_slice(),
             ways: ways.into_boxed_slice(),
             clock: 0,
+            verify: true,
         })
     }
 
@@ -105,6 +109,9 @@ impl View for Cached<'_> {
         }
         self.missed = true;
         self.inner.read(source, at, buf)?;
+        if self.cache.verify {
+            super::tree::check(buf)?;
+        }
         self.cache.put(at, buf);
         Ok(())
     }

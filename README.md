@@ -1,6 +1,6 @@
 # Varlit
 
-Version: **0.13.0-alpha.2** (pre-release) · Rust **1.95+** · MIT OR Apache-2.0
+Version: **0.13.0** · Rust **1.95+** · MIT OR Apache-2.0
 
 Varlit defines typed binary block formats in Rust. Declare the block layouts and
 policies, append application-sized blocks, and let independent readers follow
@@ -10,13 +10,12 @@ optional compression or memory mapping.
 
 ```toml
 [dependencies]
-varlit = { version = "0.13.0-alpha.2", features = ["integrity"] }
+varlit = { version = "0.13.0", features = ["integrity"] }
 ```
 
-0.13.0 is not published yet. `0.13.0-alpha.2` is a pre-release on the main
-branch: depend on it from git (`varlit = { git = "https://github.com/shim9610/varlit", features = ["integrity"] }`),
-and expect the API and the file layouts new in 0.13 to change before the
-release. The last published version is 0.12.1.
+0.13.0 changes the API and the matrix and stream file layouts: upgrading
+from 0.12.1 is covered by the
+[migration guide](https://github.com/shim9610/varlit/blob/main/docs/migration-guide.md#upgrading-from-0121-to-0130).
 
 Start with the [quickstart](https://github.com/shim9610/varlit/blob/main/docs/quickstart.md), which writes grouped samples
 through the stream API. See [API changes](https://github.com/shim9610/varlit/blob/main/docs/api-changes.md) when upgrading.
@@ -135,8 +134,8 @@ fn main() -> varlit::Result<()> {
 ### Overwrite cells of a matrix
 
 Matrix blocks address fixed-size cells by their dimensions. Cells are
-overwritten in place through a write-ahead ring inside the file (16 MiB by
-default); a reader keeps the generation it opened until it calls `follow()`.
+overwritten in place through a write-ahead ring inside the file (at most
+16 MiB by default, or `ring_bytes: N;`); a reader keeps the generation it opened until it calls `follow()`.
 
 ```rust
 use varlit::{MatrixDimensions, MatrixKey, VarlitEmpty, varlit_format};
@@ -264,10 +263,10 @@ runners vary, so treat those numbers as comparisons, not absolute figures.
 [`tools/storage-bench`](https://github.com/shim9610/varlit/blob/main/tools/storage-bench/README.md) keeps the older storage
 workload definitions.
 
-CI covers native Linux, Windows and Intel macOS, 32-bit x86 Linux, s390x
+CI covers native Linux, Windows and macOS (Intel and Apple Silicon), 32-bit x86 Linux, s390x
 big-endian Linux under QEMU, feature interactions, external API consumers,
 package archives, CodeQL, Kani, Verus, Loom, coverage and deliberate-defect
-controls. The Sanitizers workflow separately runs Miri (including 32-bit and
+controls. The Sanitizers workflow, part of the required gate, runs Miri (including 32-bit and
 big-endian targets), ASan/leak checks and a 90-second fuzz smoke run per target,
 starting from the saved corpus and the committed seed corpus. Scheduled
 workflows grow the fuzz corpus and run longer qualification profiles. Scopes and

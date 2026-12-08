@@ -9,6 +9,7 @@ use super::geometry::{
 };
 use super::ring_store::RingStore;
 use super::store::{TileSource, TileStore};
+use super::unit_cache::UnitCache;
 use super::view::{next_present_tile, read_regions};
 use crate::{Error, Result};
 
@@ -20,6 +21,8 @@ pub(crate) struct TileWriter {
     pub(crate) session: u64,
     /// The metadata record's fresh-tile area, as last written.
     fresh: FreshArea,
+    /// Tile headers and commit bitmaps as last read or staged.
+    pub(crate) units: UnitCache,
 }
 
 /// Who first wrote a tile, as the writer sees it.
@@ -77,12 +80,14 @@ impl TileWriter {
         // not: writes into it go through the ring from the start.
         engine.close_fresh(store)?;
         store.sync()?;
+        let units = UnitCache::new(&geom)?;
         Ok(Self {
             geom,
             meta,
             engine,
             session: fresh::new_session(),
             fresh: FreshArea::default(),
+            units,
         })
     }
 
@@ -96,12 +101,14 @@ impl TileWriter {
         let engine = RingStore::open(store, ring, meta + META_OVERFLOW_HEAD_AT)?;
         let mut area = [0u8; crate::width::small(FRESH_AREA_LEN)];
         store.read_at(meta + META_FRESH_AT, &mut area)?;
+        let units = UnitCache::new(&geom)?;
         let mut writer = Self {
             geom,
             meta,
             engine,
             session: fresh::new_session(),
             fresh: FreshArea::decode(&area)?,
+            units,
         };
         // A session crashed while writing tiles in place for a generation it
         // never published: this session publishes that generation now, so
@@ -155,6 +162,7 @@ impl TileWriter {
     /// Clears every tile a crashed session left (one the area's entries rule
     /// out), so the entries can go: run when the list is full.
     fn clear_regenerated(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        self.units.clear();
         let zeros = [0u8; 4096];
         for block in 0..self.geom.blocks.len() {
             let mut from = 0;
@@ -195,6 +203,7 @@ impl TileWriter {
     #[cfg(test)]
     pub(crate) fn discard(&mut self) {
         self.engine.discard();
+        self.units.clear();
     }
 
     /// The payload offset of `block`'s tile `coord`. In a growing matrix, a
@@ -279,21 +288,6 @@ impl TileWriter {
             &mut |at, buf| self.engine.read(store, at, buf),
             &mut |header| self.state(header) != TileState::New,
         )
-    }
-
-    /// Calls `visit` with every present tile of `block`.
-    pub(crate) fn for_each_tile_ref(
-        &self,
-        store: &dyn TileSource,
-        block: usize,
-        visit: &mut dyn FnMut(u64) -> Result<()>,
-    ) -> Result<()> {
-        let mut from = 0;
-        while let Some((at, tile)) = self.next_tile(store, block, from)? {
-            visit(tile)?;
-            from = at + 1;
-        }
-        Ok(())
     }
 }
 

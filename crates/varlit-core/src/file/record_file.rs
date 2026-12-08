@@ -390,6 +390,11 @@ impl RecordFile {
             self.file
                 .write_all_at(footer_at, footer_bytes, &mut anchors)?;
         }
+        if let AppendPayload::Hole { len } = payload {
+            // After the bytes past the hole are in the file: extending the
+            // file over the hole is what makes APFS fill it.
+            self.file.release_hole(header_end, len);
+        }
         let written = end;
         Ok(WrittenThrough::after_write(written))
     }
@@ -441,6 +446,11 @@ impl RecordFile {
 
     /// Fills `buf` from logical `offset`, past any snapshot this handle holds:
     /// matrix storage is read where it is, its ring says what is published.
+    /// [`PrimaryFile::will_need`] for a logical range.
+    pub(super) fn will_need(&self, offset: u64, len: u64) {
+        self.file.will_need(offset, len);
+    }
+
     pub(super) fn read_logical_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         let mut done = 0;
         while done < buf.len() {

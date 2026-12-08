@@ -2,6 +2,10 @@
 
 // Included by `api.rs`, whose module it shares.
 
+/// The damaged tiles one [`TiledMatrix::verify`] report names: a file
+/// damaged in more places does not grow the report with them.
+pub(crate) const MAX_VERIFY_FINDINGS: usize = 256;
+
 impl TiledMatrix {
     fn single_at(&self, name: &str) -> Result<u64> {
         self.names
@@ -156,8 +160,10 @@ impl TiledMatrix {
         Ok(())
     }
 
-    /// Checks every tile's header and commit bitmap. A damaged one is a
-    /// `Recoverable` finding recommending its category be cleared.
+    /// Checks every tile's header and commit bitmap, one tile at a time. A
+    /// damaged one is a `Recoverable` finding recommending its category be
+    /// cleared. The report names at most [`MAX_VERIFY_FINDINGS`] damaged
+    /// tiles; every damaged category is still recommended for clearing.
     pub(crate) fn verify(&self, source: &dyn TileSource) -> Result<crate::MatrixRecoveryReport> {
         let mut report = crate::MatrixRecoveryReport {
             findings: Vec::new(),
@@ -166,20 +172,10 @@ impl TiledMatrix {
         let mut scratch = self.scratch()?;
         for (block, (_, category)) in self.names.blocks.iter().enumerate() {
             let geom = self.geom.blocks[block];
-            let mut tiles = Vec::new();
-            match &self.engine {
-                Engine::Writer(writer) => writer.for_each_tile_ref(source, block, &mut |tile| {
-                    push_fallible(&mut tiles, tile, "matrix tile list")
-                })?,
-                Engine::Reader(reader) => reader
-                    .lock()
-                    .map_err(|_| Error::InvalidMatrixLayout)?
-                    .for_each_tile(source, block, &mut |tile| {
-                        push_fallible(&mut tiles, tile, "matrix tile list")
-                    })?,
-            }
             let mut damaged = false;
-            for tile in tiles {
+            let mut from = 0;
+            while let Some((at, tile)) = self.next_tile(source, block, from)? {
+                from = at + 1;
                 let mut header = [0u8; crate::width::small(super::geometry::TILE_HEADER_LEN)];
                 self.read(source, tile, &mut header)?;
                 let row = u64::from_le_bytes(header[16..24].try_into().expect("eight"));
@@ -192,6 +188,9 @@ impl TiledMatrix {
                         .is_ok();
                 if !ok {
                     damaged = true;
+                    if report.findings.len() >= MAX_VERIFY_FINDINGS {
+                        continue;
+                    }
                     report
                         .findings
                         .try_reserve(1)

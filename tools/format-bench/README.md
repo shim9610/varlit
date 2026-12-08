@@ -4,8 +4,9 @@ Standalone diagnostic crate (outside the workspace). Each engine contributes
 the situation it was designed for: chunked n-d arrays (HDF5, `grid`),
 transactional point updates (SQLite, `oltp`), column analytics (Parquet,
 `analytics`), high-rate heterogeneous streams followed by several readers
-(Varlit, `mixed`) and in-place updates of a bounded cell grid with followers
-(the Varlit matrix, `cells`). A scenario is defined by its data and the application's
+(Varlit, `mixed`), in-place updates of a bounded cell grid with followers
+(the Varlit matrix, `cells`) and a simulation whose cells change size as it
+checkpoints (`sim`). A scenario is defined by its data and the application's
 requirements; each engine is configured with the layout, sync policy and read
 path listed below for that scenario. Results are verified against an in-memory
 oracle; a mismatch makes that benchmark process fail.
@@ -19,7 +20,7 @@ tools/format-bench/target/release/varlit-format-bench bench <scenario> <format> 
 
 The crate is its own workspace, so the binary lands under
 `tools/format-bench/target/`. `run.py` runs every scenario of its plan: `grid`,
-`oltp`, `oltp-sparse`, `analytics`, `mixed`, `mixed-live` and `cells`. Select
+`oltp`, `oltp-sparse`, `analytics`, `mixed`, `mixed-live`, `cells` and `sim`. Select
 with `--only <labels>` and `--formats <engines>`, and size the data with
 `--data-gb` (default 10). `sweep_mixed.py` and `sweep_cells.py` run parameter
 sweeps of `mixed` and `cells`. Build with `--no-default-features` to leave out
@@ -86,6 +87,44 @@ by row.
   and no optional structure checks. SQLite, HDF5 and Parquet (as configured
   here) do not checksum data, so this is the like-for-like read row. Writes are
   identical with or without it.
+
+## Settings
+
+Everything a run varies is an environment variable, read by the benchmark
+process and inherited by its follower processes. `run.py` and the sweep
+scripts set them; set them by hand for a single `bench` run.
+
+| variable | scenarios | default | meaning |
+|---|---|---|---|
+| `FB_SMALL` | all | unset | any value: the small smoke shapes (`grid` aside, which uses `FB_GRID`); takes precedence over `FB_DATA_GB` |
+| `FB_DATA_GB` | all but `grid` | each scenario's own size | logical data size in GB (10^9 bytes) the scenario is scaled to |
+| `FB_GRID` | `grid` | full 17.2 GB shape | `small`: the 268 MB smoke shape |
+| `FB_DEVICE_FLUSH` | all | `full` | `full` or `os`: one durability level for every engine (also `--device-flush`) |
+| `FB_TRUSTED` | all | unset | set by the `<format>+trusted` engine name: Varlit readers skip data CRCs |
+| `FB_DIST` | `oltp`, `oltp-sparse` | `uniform` | `zipf`: transfers pick accounts with a Zipf distribution (s about 1) |
+| `FB_TXN_TRACE` | `oltp`, `oltp-sparse` | unset | prints the transactions slower than 5 ms |
+| `FB_CAND` | all | the engine's first | the candidate layout to run (see below) |
+| `FB_FRESH_MS` | `mixed` | 10 | freshness bound, a multiple of 10 ms |
+| `FB_LOSS_MS` | `mixed`, `cells` | 0 | loss bound: 0 makes every publication durable; `mixed` needs a multiple of `FB_FRESH_MS` |
+| `FB_PACE` | `mixed` | unset | emit windows in real time (latency run) instead of flat out |
+| `FB_WINDOWS` | `mixed` | from the data size | 10 ms windows to emit |
+| `FB_ALL_READERS` | `mixed` | 1 | followers that read every record type (one B-only follower is always added) |
+| `FB_VERIFY` | `mixed` | on | `0`: followers checksum decoded fields instead of comparing them |
+| `FB_TWO_BARRIER` | `mixed` | unset | varlit-native uses the two-barrier durable commit instead of the single-barrier one |
+| `FB_PROFILE` | `mixed` | unset | varlit-native writers print a time breakdown |
+| `FB_BATCHES` | `cells` | 2000 | atomic updates to run |
+| `FB_READERS` | `cells`, `sim` | 4 (`cells`), 2 (`sim`) | follower processes |
+| `FB_STEPS` | `sim` | 1000 | steps to run |
+| `FB_OBJECTS` | `sim` | unset | `seq` or `scatter`: objects also appear and disappear (see `sim`) |
+| `FB_KEYED_STATS` | `sim` | unset | the Varlit writer prints its keyed storage counters (pages, splits, shifts, checkpoints) |
+| `FB_PHASE_MARK` | all | unset | stats a nonexistent `/fb-phase-mark` at each phase boundary, so a syscall trace can be split by phase |
+
+Each engine's layouts to try are its *candidates*
+(`varlit-format-bench candidates <scenario> <engine>` lists them); a
+`bench` run takes the one named by `FB_CAND` (the first when unset), and
+the sweep scripts try each. Varlit candidates that end in `-ring<N>m` give the write-ahead
+ring N MiB (16 MiB otherwise), and `-grow<N>` lets it grow to N percent of
+the file (12 % otherwise; `grow0` keeps one segment).
 
 ## Scenarios and layouts
 
@@ -209,206 +248,68 @@ wrong version or a corrupt cell is **torn**. Loss bound (`FB_LOSS_MS`) as in
 
 | format | update | visible | durable |
 |---|---|---|---|
-| varlit-matrix | `matrix Cell { v: [u8; 1024] }`, 1024 x 256 keyspace, write the cell in place | `sync()` (the only publication; always durable) | same `sync()` |
+| varlit-matrix | `matrix Cell { v: [u8; 1024] }`, 1024 x 256 keyspace; a changed cell is staged in the write-ahead ring and copied to its place by a later checkpoint. Candidates `matrix`, `matrix-ring32m`, `matrix-ring64m` (ring size) | `sync()` (the only publication; always durable) | same `sync()` |
 | varlit-native | append `CellRec { id: u32, data: Vec<u8> }` per changed cell; followers keep an id -> record index updated by walking `block_chain` from the tail | `commit()` (transaction marker) | `commit_durable()` (single barrier) |
 | sqlite | `INSERT OR REPLACE` of a BLOB row per cell in one transaction; readers wrap each poll in a read transaction | WAL `COMMIT`, `synchronous=NORMAL` | `synchronous=FULL`; checkpoint at durable commits past ~4 MB of WAL |
 | hdf5 | (cells, 1024) u8 dataset chunked 16 x 1024, `write_slice` per cell, SWMR | `H5Fflush` | flush + fsync |
 | parquet | no in-place update: **FAIL** | | |
 
+### sim: a simulation checkpointed as it runs, with live followers
+
+A grid of cells, each with a fixed 64-byte field and a particle list of 0 to
+80 particles of 12 bytes (40 on average) whose length changes whenever the
+cell changes: about 560 bytes a cell, 2,097,152 cells unless `--data-gb` sizes
+it (`FB_SMALL=1`: 65,536). The whole grid is written first (timed
+separately), then 1000 steps (`FB_STEPS`). A step changes 1024 random cells,
+field and particle list, and then cell 0 with the step number and a
+timestamp; every step is one atomic, durable publication. Two follower
+processes (`FB_READERS`) poll; when cell 0 shows a new step S they read the
+1024 cells of S (each at S) and 64 random cells (each at a step no newer than
+S). An observation is **torn** when a cell's field and particle list come
+from different steps or a cell is at the wrong step, and a read whose bytes
+match no whole version is **corrupt**. A read the engine asks to repeat after
+a refresh (a snapshot the writer's checkpoints moved past) is counted as a
+**retry**, not an error. A follower also reports the first torn
+observation it saw (`first_torn`), to tell which cell and which part was
+wrong.
+
+With `FB_OBJECTS=seq` or `scatter`, objects also appear and disappear while
+the grid changes, as particles or agents do: a quarter as many as cells
+exist after the load; each step creates 512, updates 256 live ones and
+removes those whose life ends (a third of all objects die 1 to 200 steps
+after they appear), so their number keeps growing. An object is a record of
+16 to 512 bytes under a 63-bit key: its number (`seq`, new keys at the end)
+or a hash of it (`scatter`, new keys anywhere). Followers also check that
+the step's new objects are there, its removed ones are gone, and 32 random
+objects exist exactly while they live.
+
+| format | update | visible and durable |
+|---|---|---|
+| varlit | `ring16m`/`ring32m`/`ring64m`: one format, `matrix Field { v: [u8; 64] }` and keyed storage `variable Particles(key = [cell]) { data: Vec<u8> }`, sharing the matrix's ring (format `SIMGRID1`); `batch...` hands a step's fields to `put_matrix_cells` and its particle lists to `put_keyed_many` at once. `keyed...`: keyed storage alone, field and particle list in one record per cell (format `SIMROWS1`); `keyed-batch...` hands a step's records to `put_keyed_many` at once; `-grow<N>` sets the ring's growth share | `sync()`: one generation |
+| sqlite | `INSERT OR REPLACE` of a row (field BLOB, particles BLOB) per cell in one transaction, WAL, readers in a read transaction per poll. Candidates `p4096`, `p16384` (page size) and `p4096-split` (fields and particles in two tables) | `COMMIT` at `synchronous=FULL` |
+| hdf5 | (cells, 64) u8 dataset and a variable-length u8 dataset, `write_slice` per cell, SWMR | `H5Fflush` + fsync |
+| parquet | no in-place update: **FAIL** | |
+
 ## Results
 
 [docs/benchmarks.md](../../docs/benchmarks.md) summarizes the purpose, method and
-latest results. The latest runs, both with sidecar-free streams, are macOS
-(Apple M4, 1 GB per scenario):
-[results-mac/20261127.md](results-mac/20261127.md), and Linux (4 vCPU cloud
-VM, 10 GB per scenario):
-[results-10gb-20261127.md](results-10gb-20261127.md). The previous Linux
-10 GB pass is [results-10gb-20261118.md](results-10gb-20261118.md).
-The tables below are older runs on other hosts and smaller data. They, and
-the 2026-11-18 pass, were measured while stream files still had the former
-`.vks` state sidecar; the varlit (stream) rows reflect it.
-
-2026-11-11, Linux 7.0, 24 cores, NVMe ext4, rustc 1.98.1, release build, branch
-`perf/bulk-primitive-codec` (Varlit 0.13.0 plus the bulk codec, single-barrier
-commit and caller-buffer API). Disk-gated (disk probe 0.50 to 0.51 s). All
-runs verified every record.
-
-Single scenarios: medians of 3 gated repeats.
-
-### Summary
-
-| scenario | best | Varlit position |
-|---|---|---|
-| grid (HDF5) | Varlit and HDF5 level (all reads 2.18 vs 2.23 s); HDF5 writes fastest (16.9 s) | fastest on time series (70 vs 103 ms); only the first axis can grow (HDF5 can extend any axis); no mmap path at this size |
-| oltp (SQLite), dense ids | Varlit's matrix for transactions (0.39 vs SQLite 0.70 s / 1000 txn, p99 0.79 vs 13.6 ms) and point reads; SQLite for branch aggregates (28.9 vs 49.3 ms) | aggregates 1.7x SQLite's; the file is 82 MB vs 56 (the 16 MiB ring is part of it) |
-| oltp-sparse (SQLite), sparse keys | SQLite for transactions (0.73 s) and aggregates; Varlit's keyed storage for point reads (68 vs 77 ms) and p99 (7.1 vs 14.6 ms) | transactions 1.4x SQLite's |
-| analytics (Parquet) | Varlit for Q1 group-by (47.6 ms); SQLite with its index for Q2 ranges (24.6 ms) | slowest on Q2 (38.5 ms vs Parquet 30.0); SQLite pays 4.7 s writes and 2.4x size |
-| mixed (Varlit) | varlit-native for throughput in every cell, the only format with 0 % late windows at both freshness bounds | stream Varlit cannot use a loss bound and degrades with four followers |
-| cells (Varlit matrix) | varlit-native (1522 / 6440 batches/s), then SQLite; no torn reads for either | the matrix is the slowest updater (483 batches/s at any loss bound) and grows 1.7 GB for 133 MB of updates; HDF5 readers saw torn and corrupt cells |
-
-Late % is the share of windows a follower saw after the freshness bound in
-real-time emission; 0 % means every window met it. Varlit loses clearly on
-analytics range reads and, with sparse keys, on oltp throughput. The oltp
-rows come from the later run below (another host).
-
-### grid: 6-D f32 array larger than memory, growing time axis (HDF5-favored)
-
-17.2 GB under a 4 GiB memory cap (page cache included); one pass from a cold
-cache, medians of 3 gated repeats. Bold = best per row.
-
-| selection | varlit | varlit+trusted | sqlite | hdf5 | parquet |
-|---|---|---|---|---|---|
-| write s | 18.8 | 17.6 | 37.4 | **16.9** | 30.1 |
-| GB | 17.18 | 17.18 | 19.63 | 17.18 | 17.29 |
-| peak RSS MB | 326 | 326 | **265** | 328 | 1418 |
-| all reads ms | 2175.1 | **2152.2** | 3757.5 | 2233.9 | 3430.2 |
-| 8 lines along time ms | 69.9 | **63.6** | 143.8 | 103.0 | 146.0 |
-| 8 lines along ens ms | 4.6 | **4.1** | 8.4 | 5.2 | 7.7 |
-| 8 lines along var ms | 4.3 | **4.0** | 8.8 | 4.3 | 7.6 |
-| 8 lines along level ms | 3.9 | **3.8** | 8.6 | 4.2 | 7.9 |
-| 8 lines along lat ms | **7.8** | 7.9 | 17.7 | 8.2 | 15.6 |
-| 8 lines along lon ms | 6.1 | **6.1** | 7.7 | 6.3 | 7.2 |
-| 4 planes time x ens ms | 133.6 | **123.8** | 274.8 | 141.2 | 257.7 |
-| 4 planes time x var ms | 127.5 | **126.2** | 273.2 | 128.8 | 256.6 |
-| 4 planes time x level ms | **125.1** | 126.2 | 261.8 | 130.4 | 242.9 |
-| 4 planes time x lat ms | 245.5 | **245.4** | 544.1 | 258.4 | 505.1 |
-| 4 planes time x lon ms | 193.9 | **187.5** | 251.3 | 203.4 | 238.6 |
-| 4 planes ens x var ms | 7.5 | **7.4** | 16.6 | 8.4 | 15.9 |
-| 4 planes ens x level ms | 8.0 | **7.6** | 16.2 | 8.4 | 15.2 |
-| 4 planes ens x lat ms | 15.5 | **15.2** | 32.8 | 15.7 | 31.5 |
-| 4 planes ens x lon ms | **11.2** | 11.4 | 15.2 | 12.2 | 13.0 |
-| 4 planes var x level ms | **7.4** | 7.6 | 16.0 | 8.0 | 15.1 |
-| 4 planes var x lat ms | 15.8 | **15.2** | 32.3 | 15.9 | 29.1 |
-| 4 planes var x lon ms | 11.1 | 11.3 | 15.0 | **10.8** | 13.4 |
-| 4 planes level x lat ms | 15.9 | 16.5 | 34.9 | **15.8** | 28.4 |
-| 4 planes level x lon ms | 11.6 | **11.5** | 16.0 | 12.1 | 15.0 |
-| 4 planes lat x lon ms | **8.1** | 8.2 | 9.7 | 8.6 | 10.4 |
-| 16 cubes [8,4,2,4,64,64] ms | 1110.1 | 1104.1 | 1702.8 | **1092.2** | 1513.1 |
-| 4 ensemble means ms | 34.8 | **33.2** | 38.0 | 37.4 | 43.9 |
-
-- Varlit and HDF5 are level overall (2.18 vs 2.23 s); Varlit is faster on
-  time series (70 vs 103 ms) and ensemble means, HDF5 on writes (16.9 vs
-  18.8 s) and cubes (1092 vs 1110 ms). SQLite and Parquet take 1.5-1.7x as long.
-- Each engine reads one 32 KiB chunk (or one run of adjacent chunks) per
-  positional read. Before VMAT v6 and the coalesced generation read, Varlit
-  split every cell into three reads; the fixed-extent layout measured 3.44 s
-  then, 2.65 s with v6, and the growing layout (time steps after the first are
-  append-log chunk records, read directly) 2.18 s.
-- Whole-file `mmap_matrix()` cannot serve this size: it materializes the
-  matrix's copy-on-write pages and is refused by the mmap-length limit
-  (`LimitExceeded`, 8 GiB). `mmap_matrix_cell` does not cover growing chunks
-  (`MatrixKeyOutOfBounds`), so no mmap row is listed.
-
-### oltp: 1M accounts, dense ids, durable transactions (SQLite-favored)
-
-Medians of 3 repeats (`FB_SMALL=1 run.py --only oltp`), measured after the
-layout cleanup on a different host than the tables above (a cloud
-container; run the gated harness on your own disk for comparable numbers).
-
-| format | load s | 1000 txn s | txn p50 ms | txn p99 ms | 20k points ms | 200 branch aggregates ms | MB |
-|---|---|---|---|---|---|---|---|
-| varlit | 0.25 | 0.39 | 0.37 | 0.79 | 46.9 | 49.3 | 82 |
-| varlit+trusted | 0.23 | 0.39 | 0.36 | 0.72 | 44.9 | 45.6 | 82 |
-| sqlite | 0.94 | 0.70 | 0.39 | 13.63 | 61.9 | 28.9 | 56 |
-| hdf5 | 0.19 | 1.38 | 1.36 | 2.35 | 1004.8 | 18.1 | 52 |
-| parquet | 0.30 | 0.87 | 0.83 | 1.47 | 1125.2 | 102.9 | 65 |
-
-### oltp-sparse: the same with sparse keys
-
-Same host and method (`FB_SMALL=1 run.py --only oltp-sparse`).
-
-| format | load s | 1000 txn s | txn p50 ms | txn p99 ms | 20k points ms | 200 branch aggregates ms | MB |
-|---|---|---|---|---|---|---|---|
-| varlit | 0.80 | 1.05 | 0.57 | 7.10 | 68.1 | 65.0 | 73 |
-| varlit+trusted | 0.72 | 1.04 | 0.56 | 7.20 | 62.8 | 61.4 | 73 |
-| sqlite | 1.06 | 0.73 | 0.42 | 14.56 | 76.9 | 36.7 | 64 |
-| hdf5 | 0.24 | 5.22 | 4.73 | 7.96 | 4183.7 | 17.6 | 60 |
-
-
-### analytics: 4M rows x 12 columns (Parquet-favored)
-
-| format | write s | Q1 group-by ms | Q2 20 ranges ms | MB |
-|---|---|---|---|---|
-| varlit | 0.56 | 47.6 | 38.5 | 173 |
-| varlit+trusted | 0.56 | 47.5 | 38.0 | 173 |
-| sqlite | 4.72 | 234.3 | 24.6 | 421 |
-| hdf5 | 0.37 | 53.1 | 30.8 | 175 |
-| parquet | 0.60 | 54.5 | 30.0 | 172 |
-
-### mixed: heterogeneous typed streams (`sweep_mixed.py`, medians of 2 gated repeats)
-
-Columns are freshness / loss bound. Throughput = multiple of real time the
-writer sustains with producers flat out (1.0x = 101 MB/s of input), while every
-follower verifies every record. Lag = window completion to verification by
-the slowest all-types follower, in real-time emission; late % = windows seen
-after the freshness bound. Reader MB/CPU-s from the 10 ms / 1 s throughput run.
-Inconsistent = observations in which the types did not end at the same window,
-summed over all runs of that row.
-
-One all-types follower (plus a B-only follower):
-
-| format | 10 ms / 0 | 10 ms / 1 s | 100 ms / 0 | 100 ms / 1 s | lag p50/p99 ms, 10 ms / 0 | late %, 10 ms / 0 · 100 ms / 0 | reader MB/CPU-s | inconsistent |
-|---|---|---|---|---|---|---|---|---|
-| varlit | 5.9x | 6.0x | 13.3x | 13.3x | 2.0 / 4.4 | 0.0 · 4.5 | 1752 | 0 |
-| varlit-native | 8.3x | 16.9x | 14.1x | 16.7x | 1.2 / 2.1 | 0.0 · 0.0 | 2496 | 0 |
-| sqlite | 3.6x | 5.2x | 4.7x | 5.3x | 2.7 / 4.8 | 0.0 · 9.0 | 1251 | 0 |
-| hdf5 | 7.4x | 14.8x | 12.2x | 14.7x | 1.8 / 3.0 | 0.0 · 6.3 | 1461 | 1 |
-| parquet | 1.4x | 1.8x | 3.2x | 2.9x | 8.3 / 13.8 | 6.7 · 53.7 | 537 | 0 |
-
-Four all-types followers (plus a B-only follower):
-
-| format | 10 ms / 0 | 10 ms / 1 s | 100 ms / 0 | 100 ms / 1 s | lag p50/p99 ms, 10 ms / 0 | late %, 10 ms / 0 · 100 ms / 0 | reader MB/CPU-s | inconsistent |
-|---|---|---|---|---|---|---|---|---|
-| varlit | 3.7x | 5.9x | 12.2x | 9.5x | 2.2 / 6.1 | 0.0 · 5.9 | 1667 | 0 |
-| varlit-native | 8.3x | 15.6x | 13.6x | 13.4x | 1.2 / 2.4 | 0.0 · 0.0 | 2335 | 0 |
-| sqlite | 3.6x | 5.2x | 4.7x | 4.4x | 2.8 / 4.8 | 0.0 · 8.8 | 1446 | 0 |
-| hdf5 | 6.6x | 13.1x | 10.8x | 10.6x | 1.9 / 3.5 | 0.0 · 6.8 | 1287 | 6 |
-| parquet | 1.4x | 1.6x | 2.1x | 2.4x | 9.4 / 14.3 | 16.0 · 60.2 | 404 | 0 |
-
-- varlit-native is the fastest writer in every cell and the only format with
-  no late windows. Relaxing the loss bound to 1 s doubles it (8.3x -> 16.9x),
-  because `commit()` publishes without a barrier.
-- varlit (stream) cannot separate visibility from durability: it pays a
-  `sync()` per freshness interval whatever the loss bound, and its throughput
-  drops with four followers at 10 ms (5.9x -> 3.7x).
-- HDF5 SWMR flushes are not atomic across datasets: followers occasionally
-  saw types ending at different windows (up to 3 per run group), which the
-  per-window t0 marker does not prevent.
-- Parquet must close a file per type per publication; it misses the 10 ms
-  bound in real time and is far behind at every setting.
-
-### cells: in-place cell updates with four followers (`sweep_cells.py`, medians of 3 gated repeats)
-
-2026-11-12, same host, disk-gated (disk probe 0.49 to 0.50 s, after
-`fstrim`). 2000 batches of 64 + 1 cells. Lag = cell 0 publication to a
-follower seeing it (worst follower). Torn and corrupt are summed over the
-three repeats. Growth = file growth during the 2000 batches (logical updates:
-2000 x 65 KiB = 133 MB).
-
-| format | batches/s, loss 0 | batches/s, loss 1 s | publish p50/p99 ms, loss 0 | lag p50/p99 ms, loss 0 | lag p50/p99 ms, loss 1 s | torn (obs) | corrupt | growth |
-|---|---|---|---|---|---|---|---|---|
-| varlit-matrix | 483 | 481 | 1.56 / 3.46 | 1.25 / 2.03 | 1.25 / 2.08 | 0 | 0 | 1716 MB |
-| varlit-native | 1522 | 6440 | 0.51 / 0.72 | 0.27 / 0.39 | 3.29 / 6.44 | 0 | 0 | 147 MB |
-| sqlite | 1059 | 2509 | 0.64 / 12.15 | 0.73 / 1.21 | 0.22 / 0.40 | 0 | 0 | WAL truncated at checkpoint |
-| hdf5 | 614 | 1672 | 1.07 / 6.42 | 0.11 / 0.64 | 0.29 / 0.63 | 27 (of 7991) · 407 (of 4241) | 4 | 0 (in place) |
-| parquet | FAIL | FAIL | | | | | | |
-
-- The matrix does not win its own scenario. It is the slowest updater, and
-  relaxing the loss bound changes nothing, because `sync()` is its only
-  publication and always durable.
-- Each publication adds about 860 KB to the file for 65 KiB of changed cells:
-  copy-on-write rewrites the whole 4 KiB page of every changed 1 KiB cell, plus
-  page-directory pages. The file grew by the same amount every batch (1.7 GB
-  after 2000 batches); this run did not call `compact_matrix()`.
-- varlit-native appends only the changed cells (~74 KB per batch) and is the
-  fastest at both loss bounds. Its followers pay for an id -> record index
-  (lag p99 6.4 ms at a 1 s loss bound, when the writer runs far ahead).
-- SQLite is atomic and compact; its p99 publish time comes from checkpoints.
-- HDF5 SWMR has no multi-write atomicity: followers saw batches partly applied
-  (torn) and, with a 0 loss bound, cells whose 1 KiB payload was itself
-  half-written (corrupt, 4 cells). Before corrupt reads were counted, two
-  sweep runs aborted on them.
-- Parquet files cannot be updated in place.
+latest results. The latest full runs, both on 0.13.0, are Linux (4 vCPU
+cloud VM, 10 GB per scenario): [results-10gb-0.13.0.md](results-10gb-0.13.0.md),
+and macOS (Apple M4, 1 GB per scenario):
+[results-mac/0.13.0.md](results-mac/0.13.0.md). The Linux report includes a
+Varlit-only A/B of the dependency update; the macOS one is
+[results-mac/0.13.0-deps.md](results-mac/0.13.0-deps.md). Earlier runs: macOS
+[20261202-prefetch](results-mac/20261202-prefetch.md) (`3171f70`, with an
+A/B against `d2b34df`),
+[20261201](results-mac/20261201.md) (`d2b34df`) and
+[20261127](results-mac/20261127.md); Linux 10 GB
+[20261201-prefetch](results-10gb-20261201-prefetch.md) (`86a9d2f`, with an
+A/B against `d2b34df`), [20261201](results-10gb-20261201.md) (`d2b34df`),
+[20261127](results-10gb-20261127.md) and
+[20261118](results-10gb-20261118.md); Linux desktop
+[results-linux/20261129.md](results-linux/20261129.md). Older tables,
+measured with the copy-on-write matrix and the stream `.vks` sidecar that the
+current code no longer has, are in this file's git history.
 
 ## Contracts are not identical
 

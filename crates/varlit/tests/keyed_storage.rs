@@ -29,7 +29,9 @@ varlit_format! { struct Format {
 } }
 
 fn spec() -> FormatSpec {
-    Format::spec().with_keyed_storage(KeyedStorage::IN_PLACE.with_ring_bytes(1 << 20))
+    Format::spec()
+        .with_keyed_storage(KeyedStorage::IN_PLACE)
+        .with_ring_bytes(1 << 20)
 }
 
 fn account(id: u64, len: usize, fill: u64) -> Account {
@@ -153,10 +155,11 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
     }
     let stats = file.keyed_storage_stats()?;
     let len = std::fs::metadata(&path)?.len();
-    // One more heap region (a 1 MiB record) may still be taken while the
-    // holes and free regions settle; nothing past that.
+    // One more heap block (a 1 MiB record, with the room that aligns its
+    // pages and its framing) may still be taken while the tree settles;
+    // nothing past that.
     assert!(
-        len <= settled + (1 << 20) + 4096,
+        len <= settled + (1 << 20) + 8192,
         "the file grew from {settled} to {len} bytes between rounds 20 and {rounds}: {stats:?}"
     );
     // Forty more rounds of about `live` bytes each wrote 40 times the live
@@ -227,7 +230,7 @@ fn the_declaration_generates_put_get_and_remove() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("profiles.varlit");
     assert_eq!(
-        Profiles::spec().keyed_storage,
+        Profiles::spec().keyed_storage(),
         Some(KeyedStorage::IN_PLACE.with_free_space_percent(3))
     );
     let mut writer = Profiles::create_writer(&path)?;
@@ -245,10 +248,20 @@ fn the_declaration_generates_put_get_and_remove() -> varlit::Result<()> {
     assert!(writer.get_profile(&"ada".to_string(), &mut out)?);
     assert_eq!(out.bio, "second, longer than the first");
     assert!(writer.remove_profile(&"ada".to_string())?);
-    writer.put_profile(&Profile {
-        user: "bob".into(),
-        bio: "b".into(),
-    })?;
+    writer.put_profile_many(&[
+        Profile {
+            user: "bob".into(),
+            bio: "b".into(),
+        },
+        Profile {
+            user: "cy".into(),
+            bio: "c".into(),
+        },
+    ])?;
+    assert_eq!(
+        writer.remove_profile_many(&["cy".to_string(), "dee".to_string()])?,
+        1
+    );
     writer.sync()?;
     drop(writer);
     let reader = Profiles::open_reader(&path)?;
@@ -443,7 +456,8 @@ varlit_format! { struct MaintenanceFormat {
 
 fn maintenance_spec(record_footer: bool) -> FormatSpec {
     let spec = MaintenanceFormat::spec()
-        .with_keyed_storage(KeyedStorage::IN_PLACE.with_ring_bytes(1 << 20));
+        .with_keyed_storage(KeyedStorage::IN_PLACE)
+        .with_ring_bytes(1 << 20);
     if record_footer {
         spec.with_commit_policy(CommitPolicy::RecordFooter)
             .with_liveness_policy(LivenessPolicy::FooterFlags)
@@ -559,4 +573,341 @@ fn copying_rewrites_refuse_a_keyed_storage_format() -> varlit::Result<()> {
         file.sync()?;
     }
     all_accounts_intact(spec, &path)
+}
+
+#[test]
+fn a_batch_stores_what_the_same_puts_one_by_one_store() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let one = dir.path().join("one.varlit");
+    let many = dir.path().join("many.varlit");
+    let mut state = 7u64;
+    let rounds: Vec<Vec<Account>> = (0..6)
+        .map(|round| {
+            (0..400)
+                .map(|_| {
+                    let id = random(&mut state) % 600;
+                    // Values from a few bytes to several overflow pages.
+                    let len = (random(&mut state) % 9000) as usize;
+                    account(id, len, round * 1000 + id)
+                })
+                .collect()
+        })
+        .collect();
+    let removals: Vec<u64> = (0..600).step_by(7).collect();
+    let mut by_one = VarlitFile::create(spec(), &one)?;
+    let mut by_many = VarlitFile::create(spec(), &many)?;
+    let mut removed_one = 0;
+    for (n, round) in rounds.iter().enumerate() {
+        for value in round {
+            by_one.put_keyed(value)?;
+        }
+        by_many.put_keyed_many(round)?;
+        if n == 3 {
+            for id in &removals {
+                removed_one += u64::from(by_one.remove_keyed::<Account>(id)?);
+            }
+            assert_eq!(
+                by_many.remove_keyed_many::<Account>(&removals)?,
+                removed_one
+            );
+        }
+        by_one.sync()?;
+        by_many.sync()?;
+    }
+    drop(by_one);
+    drop(by_many);
+    let by_one = VarlitFile::open_readonly(spec(), &one)?;
+    let by_many = VarlitFile::open_readonly(spec(), &many)?;
+    for id in 0..600 {
+        assert_eq!(
+            get_account(&by_many, id),
+            get_account(&by_one, id),
+            "key {id}"
+        );
+    }
+    // A key given twice in one batch keeps its later value.
+    let mut file = VarlitFile::open(spec(), &many)?;
+    file.put_keyed_many(&[account(1, 10, 1), account(1, 20, 2)])?;
+    assert_eq!(get_account(&file, 1), Some(account(1, 20, 2)));
+    Ok(())
+}
+
+#[test]
+fn a_batch_with_a_block_over_the_limits_stores_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("limited.varlit");
+    let spec =
+        spec().with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
+    let mut file = VarlitFile::create(spec, &path)?;
+    file.put_keyed(&account(1, 10, 1))?;
+    let batch = [account(1, 30, 2), account(2, 30, 2), account(3, 3 << 20, 3)];
+    assert!(matches!(
+        file.put_keyed_many(&batch),
+        Err(varlit::Error::LimitExceeded { .. })
+    ));
+    assert_eq!(get_account(&file, 1), Some(account(1, 10, 1)));
+    assert_eq!(get_account(&file, 2), None);
+    Ok(())
+}
+
+/// A copy of the file at `path` with the byte at `at` changed by `flip`,
+/// written to `to`.
+fn damaged_copy(bytes: &[u8], at: usize, flip: u8, to: &std::path::Path) -> std::io::Result<()> {
+    let mut bytes = bytes.to_vec();
+    bytes[at] ^= flip;
+    std::fs::write(to, bytes)
+}
+
+/// Every key's read from the file at `path`: errors, and keys read back
+/// with a value other than `expected`'s.
+fn read_back(
+    spec: FormatSpec,
+    path: &std::path::Path,
+    keys: u64,
+    expected: &dyn Fn(u64) -> Account,
+) -> (u64, u64) {
+    let Ok(file) = VarlitFile::open_readonly(spec, path) else {
+        return (keys, 0);
+    };
+    let (mut errors, mut wrong) = (0, 0);
+    let mut out = Account {
+        id: 0,
+        bytes: Vec::new(),
+    };
+    for id in 0..keys {
+        match file.get_keyed::<Account>(&id, &mut out) {
+            Ok(true) if out == expected(id) => {}
+            Ok(_) => wrong += 1,
+            Err(_) => errors += 1,
+        }
+    }
+    (errors, wrong)
+}
+
+/// A file declared with `integrity: crc32` and written through the public
+/// API, then one bit of a page in place flipped: a reader that checks data
+/// reports the page as damaged and never returns another value, for a
+/// leaf, an interior page or an overflow page; a reader of the same file
+/// trusted (`ReadValidation::TRUSTED`) reads it without an error, the
+/// flipped value byte included.
+#[test]
+fn a_damaged_page_is_an_error_unless_the_file_is_trusted() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pages.varlit");
+    let keys = 400u64;
+    let expected = |id: u64| account(id, if id.is_multiple_of(2) { 3000 } else { 60 }, id);
+    {
+        let mut file = VarlitFile::create(spec(), &path)?;
+        for id in 0..keys {
+            file.put_keyed(&expected(id))?;
+            if id % 50 == 49 {
+                file.sync()?;
+            }
+        }
+        file.sync()?;
+        // Rewrites of other keys, past every key checked, with the same
+        // short values: no tree shape changes, and they fill the ring (grown
+        // to its most) until checkpoints put the checked keys' pages, the
+        // root included, in place.
+        for _ in 0..400 {
+            for id in 10_000..10_200 {
+                file.put_keyed(&account(id, 60, 0))?;
+            }
+            file.sync()?;
+        }
+    }
+    let bytes = std::fs::read(&path)?;
+    let trusted = spec()
+        .with_resource_limits(ReadLimits::STANDARD.with_read_validation(ReadValidation::TRUSTED));
+    let damaged = dir.path().join("damaged.varlit");
+    for (magic, offsets) in [
+        (b"VKLF", &[20usize, 28, 40, 4095][..]),
+        (b"VKIN", &[20, 28, 40, 4095][..]),
+        (b"VKOV", &[20, 32, 40, 2048, 4095][..]),
+    ] {
+        // Pages whose newest copy is in place (not still in the ring): a
+        // checked reader reports the flip.
+        let mut reported = 0;
+        for page in (0..bytes.len() - 4096).step_by(4096) {
+            if &bytes[page + 16..page + 20] != magic {
+                continue;
+            }
+            for &offset in offsets {
+                damaged_copy(&bytes, page + offset, 1, &damaged)?;
+                let (errors, wrong) = read_back(spec(), &damaged, keys, &expected);
+                assert_eq!(
+                    wrong, 0,
+                    "{magic:?} page {page} byte {offset}: a wrong value"
+                );
+                if errors > 0 {
+                    reported += 1;
+                }
+            }
+            if reported > 0 {
+                break;
+            }
+        }
+        assert!(
+            reported > 0,
+            "no {magic:?} page in place reported its damage"
+        );
+    }
+    // A flipped data byte of an overflow page in place: an error when
+    // checked, the flipped value with no error when trusted.
+    let mut trusted_reads = 0;
+    for page in (0..bytes.len() - 4096).step_by(4096) {
+        if &bytes[page + 16..page + 20] != b"VKOV" {
+            continue;
+        }
+        damaged_copy(&bytes, page + 2048, 1, &damaged)?;
+        let (errors, _) = read_back(spec(), &damaged, keys, &expected);
+        if errors == 0 {
+            continue;
+        }
+        assert_eq!(read_back(trusted, &damaged, keys, &expected), (0, 1));
+        trusted_reads += 1;
+        break;
+    }
+    assert_eq!(trusted_reads, 1, "no overflow page in place to damage");
+    Ok(())
+}
+
+#[test]
+fn every_handle_reports_keyed_storage_stats() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("stats.varlit");
+    let mut writer = Profiles::create_writer(&path)?;
+    for user in ["ada", "grace", "edsger"] {
+        writer.put_profile(&Profile {
+            user: user.into(),
+            bio: "bio".into(),
+        })?;
+    }
+    writer.sync()?;
+    // The generated writer, the `VarlitWriter` it wraps and the file all
+    // report the same statistics.
+    let generated = writer.keyed_storage_stats()?;
+    assert_eq!(generated.keys, 3);
+    assert_eq!(writer.inner().keyed_storage_stats()?, generated);
+    assert_eq!(writer.inner().file().keyed_storage_stats()?, generated);
+    drop(writer);
+
+    let reader = Profiles::open_reader(&path)?;
+    let generated = reader.keyed_storage_stats()?;
+    assert_eq!(generated.keys, 3);
+    assert_eq!(reader.inner().keyed_storage_stats()?, generated);
+    assert_eq!(reader.inner().file().keyed_storage_stats()?, generated);
+    let plain = VarlitReader::open(Profiles::spec(), &path)?;
+    assert_eq!(plain.keyed_storage_stats()?.keys, 3);
+
+    // A format without keyed storage has none to report, through any handle.
+    let unkeyed = dir.path().join("unkeyed.varlit");
+    let mut writer = VarlitWriter::create(Format::spec(), &unkeyed)?;
+    assert!(matches!(
+        writer.keyed_storage_stats(),
+        Err(Error::InvalidFormatSpec(_))
+    ));
+    writer.sync()?;
+    drop(writer);
+    assert!(matches!(
+        VarlitReader::open(Format::spec(), &unkeyed)?.keyed_storage_stats(),
+        Err(Error::InvalidFormatSpec(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn generated_from_inner_accepts_its_own_spec_and_refuses_another() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("profiles.varlit");
+    let mut writer = Profiles::create_writer(&path)?;
+    writer.put_profile(&Profile {
+        user: "ada".into(),
+        bio: "first".into(),
+    })?;
+    writer.sync()?;
+    drop(writer);
+
+    // The handle's spec may carry other read limits: limits are not schema.
+    let limited = Profiles::spec().with_read_limits(ReadLimits::STANDARD);
+    let reader = ProfilesReader::from_inner(limited.open_reader(&path)?)?;
+    let mut out = Profile::empty();
+    assert!(reader.get_profile(&"ada".to_string(), &mut out)?);
+    let writer = ProfilesWriter::from_inner(Profiles::spec().open_writer(&path)?)?;
+    assert_eq!(writer.keyed_storage_stats()?.keys, 1);
+    drop(writer);
+    drop(reader);
+
+    // Another magic is refused before anything is decoded.
+    let other = dir.path().join("cells.varlit");
+    Cells::create_writer(&other)?.sync()?;
+    assert!(matches!(
+        ProfilesReader::from_inner(Cells::spec().open_reader(&other)?),
+        Err(Error::InvalidMagic)
+    ));
+    assert!(matches!(
+        ProfilesWriter::from_inner(Cells::spec().open_writer(&other)?),
+        Err(Error::InvalidMagic)
+    ));
+
+    // The same magic with another schema is refused by its computed hash.
+    let renamed = Profiles::spec().with_version(2);
+    let renamed_path = dir.path().join("renamed.varlit");
+    VarlitWriter::create(renamed, &renamed_path)?.sync()?;
+    assert!(matches!(
+        ProfilesReader::from_inner(renamed.open_reader(&renamed_path)?),
+        Err(Error::SchemaHashMismatch { .. })
+    ));
+    assert!(matches!(
+        ProfilesWriter::from_inner(renamed.open_writer(&renamed_path)?),
+        Err(Error::SchemaHashMismatch { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn the_generated_reader_lends_its_inner_handle() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("inner.varlit");
+    Profiles::create_writer(&path)?.sync()?;
+    let reader = Profiles::open_reader(&path)?;
+    let inner: &VarlitReader = reader.inner();
+    assert_eq!(inner.path(), reader.path());
+    assert_eq!(
+        inner.spec().computed_schema_hash(),
+        Profiles::spec().computed_schema_hash()
+    );
+    Ok(())
+}
+
+/// A keyed file created again at the same path is the same file object,
+/// emptied and rewritten: a reader opened before is told by `is_current`
+/// and `follow`, and never reads the new file through the pages it cached.
+#[test]
+fn a_reader_is_told_its_keyed_file_was_created_again_in_place() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("recreated.varlit");
+    {
+        let mut file = VarlitFile::create(spec(), &path)?;
+        for id in 0..200 {
+            file.put_keyed(&account(id, 64, id))?;
+        }
+        file.sync()?;
+    }
+    let mut reader = VarlitFile::open_readonly(spec(), &path)?;
+    assert_eq!(get_account(&reader, 5), Some(account(5, 64, 5)));
+    assert!(reader.is_current()?);
+    reader.follow()?;
+
+    let mut file = VarlitFile::create(spec(), &path)?;
+    for id in 0..200 {
+        file.put_keyed(&account(id, 64, id + 1000))?;
+    }
+    file.sync()?;
+    assert!(!reader.is_current()?);
+    assert!(matches!(reader.follow(), Err(varlit::Error::FileRecreated)));
+    let reader = reader.reopen_readonly()?;
+    assert!(reader.is_current()?);
+    assert_eq!(get_account(&reader, 5), Some(account(5, 64, 1005)));
+    Ok(())
 }

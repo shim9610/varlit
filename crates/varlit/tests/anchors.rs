@@ -78,7 +78,7 @@ fn check_all(file: &VarlitFile, records: u64) -> varlit::Result<()> {
     let (mut tick, mut data) = (Tick::empty(), Blob::empty());
     let (mut ticks, mut blobs) = (0u64, 0u64);
     while let Some(entry) = map.advance()? {
-        if entry.block_id == Tick::ID {
+        if entry.block_id() == Tick::ID {
             file.decode_block_into(&entry, &mut scratch, &mut tick)?;
             assert_eq!(
                 tick,
@@ -88,7 +88,7 @@ fn check_all(file: &VarlitFile, records: u64) -> varlit::Result<()> {
                 }
             );
             ticks += 1;
-        } else if entry.block_id == Blob::ID {
+        } else if entry.block_id() == Blob::ID {
             file.decode_block_into(&entry, &mut scratch, &mut data)?;
             assert_eq!(data, blob(blobs));
             blobs += 1;
@@ -145,11 +145,11 @@ fn a_sequence_is_reached_from_an_anchor_without_scanning_the_prefix() -> varlit:
         let found = loop {
             let entry = map.advance()?.expect("the target sequence exists");
             framed += 1;
-            if entry.sequence >= target {
+            if entry.sequence() >= target {
                 break entry;
             }
         };
-        assert!(found.sequence >= target && found.sequence <= target + 1);
+        assert!(found.sequence() >= target && found.sequence() <= target + 1);
         // At most one spacing's worth of records lies between the start
         // the anchors give and the target.
         assert!(framed < 400, "framed {framed} records to reach {target}");
@@ -332,7 +332,7 @@ fn an_open_resumes_at_the_newest_summarized_anchor() -> varlit::Result<()> {
     check_all(&file, 3_100)?;
     let mut sequences: Vec<u64> = crate::pages::all_entries!(file)
         .iter()
-        .map(|entry| entry.sequence)
+        .map(|entry| entry.sequence())
         .collect();
     let count = sequences.len();
     sequences.sort_unstable();
@@ -398,7 +398,7 @@ fn a_rewritten_generation_still_opens_at_its_newest_anchor() -> varlit::Result<(
     check_all(&file, 3_050)?;
     let mut sequences: Vec<u64> = crate::pages::all_entries!(file)
         .iter()
-        .map(|entry| entry.sequence)
+        .map(|entry| entry.sequence())
         .collect();
     let count = sequences.len();
     sequences.sort_unstable();
@@ -449,7 +449,7 @@ fn an_in_place_replacement_keeps_the_summaries_after_it_current() -> varlit::Res
     let file = VarlitFile::open_readonly_scan(spec(), &path)?;
     let mut sequences: Vec<u64> = crate::pages::all_entries!(file)
         .iter()
-        .map(|entry| entry.sequence)
+        .map(|entry| entry.sequence())
         .collect();
     let count = sequences.len();
     sequences.sort_unstable();
@@ -504,7 +504,7 @@ fn all_blocks_count(file: &VarlitFile) -> varlit::Result<usize> {
 #[test]
 fn a_default_spec_open_reads_about_one_spacing() -> varlit::Result<()> {
     let spec = AnchoredFormat::spec();
-    assert_eq!(spec.anchors, AnchorPolicy::DEFAULT);
+    assert_eq!(spec.effective_anchors(), AnchorPolicy::DEFAULT);
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("default-spacing.varlit");
     const PAIRS: u64 = 8_000;
@@ -541,7 +541,7 @@ fn a_default_spec_open_reads_about_one_spacing() -> varlit::Result<()> {
     for target in (0..PAIRS * 2).step_by(397) {
         let before = VarlitFile::records_framed();
         let mut map = file.record_map_from(&mut buffer, file.seek_sequence(target)?)?;
-        while map.advance()?.expect("the sequence exists").sequence < target {}
+        while map.advance()?.expect("the sequence exists").sequence() < target {}
         worst = worst.max(VarlitFile::records_framed() - before);
     }
     eprintln!("default spacing: open framed {reader} / {writer}, worst lookup framed {worst}");
@@ -594,9 +594,9 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
         let (mut scratch, mut tick, mut data) = (Vec::new(), Tick::empty(), Blob::empty());
         let (mut ticks, mut blobs) = (0u64, 0u64);
         for entry in &truth {
-            assert_eq!(&file.record_entry_at(entry.record_offset)?, entry);
-            if entry.block_id == Tick::ID {
-                file.read_block_at(entry.record_offset, &mut scratch, &mut tick)?;
+            assert_eq!(&file.record_entry_at(entry.record_offset())?, entry);
+            if entry.block_id() == Tick::ID {
+                file.read_block_at(entry.record_offset(), &mut scratch, &mut tick)?;
                 assert_eq!(
                     tick,
                     Tick {
@@ -605,8 +605,8 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
                     }
                 );
                 ticks += 1;
-            } else if entry.block_id == Blob::ID {
-                file.read_block_at(entry.record_offset, &mut scratch, &mut data)?;
+            } else if entry.block_id() == Blob::ID {
+                file.read_block_at(entry.record_offset(), &mut scratch, &mut data)?;
                 assert_eq!(data, blob(blobs));
                 blobs += 1;
             }
@@ -618,11 +618,11 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
         let (mut worst, mut total) = (0u64, 0u64);
         for expected in &truth {
             let before = VarlitFile::records_framed();
-            let from = file.seek_sequence(expected.sequence)?;
+            let from = file.seek_sequence(expected.sequence())?;
             let mut map = file.record_map_from(&mut buffer, from)?;
             let found = loop {
                 let entry = map.advance()?.expect("the sequence exists");
-                if entry.sequence >= expected.sequence {
+                if entry.sequence() >= expected.sequence() {
                     break entry;
                 }
             };
@@ -644,7 +644,7 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
         while let Some(anchor) = file.anchor(k)? {
             let at = truth
                 .iter()
-                .position(|entry| entry.record_offset == anchor.record_start)
+                .position(|entry| entry.record_offset() == anchor.record_start)
                 .expect("an anchor names a record start");
             let mut map = file.record_map_from(&mut buffer, anchor.record_start)?;
             for expected in &truth[at..] {
@@ -762,7 +762,7 @@ fn block_entries_without_a_record_list_match_a_paged_walk() -> varlit::Result<()
     let path = directory.path().join("chain.varlit");
     write(&path, 3_000)?;
     let file = spec().open_readonly(&path)?;
-    let mut page = vec![varlit::RecordIndexEntry::default(); 512];
+    let mut page = vec![varlit::RecordIndexEntry::EMPTY; 512];
     for id in [20u32, 21] {
         let mut walked = Vec::new();
         let mut at = file.index_entries(&mut page)?;
@@ -770,7 +770,7 @@ fn block_entries_without_a_record_list_match_a_paged_walk() -> varlit::Result<()
             walked.extend(
                 page[..at.filled]
                     .iter()
-                    .filter(|e| e.block_id == id)
+                    .filter(|e| e.block_id() == id)
                     .cloned(),
             );
             let Some(next) = at.next else { break };
@@ -884,7 +884,8 @@ fn an_open_steps_back_past_an_uncommitted_tail() -> varlit::Result<()> {
 #[cfg(feature = "__test-fault-injection")]
 #[test]
 fn anchors_a_lazy_writer_writes_carry_summaries() -> varlit::Result<()> {
-    let digest_spec = spec().with_index_policy(spec().index_policy.with_open_digest_on_flush(true));
+    let digest_spec =
+        spec().with_index_policy(spec().index_policy().with_open_digest_on_flush(true));
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("lazy-writer.varlit");
     {
@@ -920,7 +921,7 @@ fn anchors_a_lazy_writer_writes_carry_summaries() -> varlit::Result<()> {
     let (mut walked, mut ticks) = (0usize, 0u64);
     while let Some(entry) = map.advance()? {
         walked += 1;
-        ticks += u64::from(entry.block_id == Tick::ID);
+        ticks += u64::from(entry.block_id() == Tick::ID);
     }
     assert_eq!(ticks, 6_000);
     assert_eq!(file.record_count()?, walked);

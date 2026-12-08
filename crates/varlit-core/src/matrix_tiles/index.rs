@@ -203,6 +203,36 @@ fn page_offset(raw: u64, available: u64) -> Result<u64> {
     Ok(raw)
 }
 
+/// The leaf pages a walk of one index may load: no more than the file
+/// holds. A chain of leaves that needs more has a loop in it.
+fn walk_fuel(available: u64) -> u64 {
+    available / PAGE
+}
+
+/// Charges one leaf page to a walk. A leaf chain is read from the file, so
+/// its length is bounded here and not by anything a page says.
+fn take_leaf(fuel: &mut u64) -> Option<()> {
+    *fuel = fuel.checked_sub(1)?;
+    Some(())
+}
+
+/// Whether a leaf entry for `len` bytes staged at `at` and meant for `key`
+/// can be believed in a file of `available` bytes: the staged bytes lie
+/// inside the file and the target range has an end.
+fn entry_fits(key: u64, at: u64, len: u64, available: u64) -> bool {
+    at.checked_add(len).is_some_and(|end| end <= available) && key.checked_add(len).is_some()
+}
+
+/// A leaf entry read from the file, believed only as far as its staged
+/// bytes lie inside the file and its target range has an end.
+fn checked_leaf_entry(page: &[u8], i: usize, available: u64) -> Result<(u64, u64, u32)> {
+    let (key, bytes_at, bytes_len) = leaf_entry(page, i);
+    if !entry_fits(key, bytes_at, u64::from(bytes_len), available) {
+        return Err(Error::InvalidMatrixLayout);
+    }
+    Ok((key, bytes_at, bytes_len))
+}
+
 impl PageCache {
     /// A cache of `pages` pages, its memory taken now.
     pub(crate) fn with_pages(pages: usize) -> Result<Self> {
@@ -586,18 +616,23 @@ pub(crate) fn for_each_overlapping(
         return Err(Error::InvalidMatrixLayout);
     }
     let mut i = floor(count(node), at, |i| leaf_entry(node, i).0).unwrap_or(0);
-    // Leaves are visited at most once each: the chain cannot loop longer
-    // than the index has ranges.
-    for _ in 0..=root.count {
+    // The chain is as the file gives it: each leaf costs fuel, so a chain
+    // that loops, or runs on through empty leaves, ends in an error.
+    let mut fuel = walk_fuel(available);
+    loop {
+        take_leaf(&mut fuel).ok_or(Error::InvalidMatrixLayout)?;
         let slot = cache.load(io.reborrow(), page, generation)?;
         let node = cache.page(slot);
+        if kind(node) != LEAF {
+            return Err(Error::InvalidMatrixLayout);
+        }
         let n = count(node);
         while i < n {
-            let (key, bytes_at, bytes_len) = leaf_entry(node, i);
+            let (key, bytes_at, bytes_len) = checked_leaf_entry(node, i, available)?;
             if key >= end {
                 return Ok(());
             }
-            if key.saturating_add(u64::from(bytes_len)) > at {
+            if key + u64::from(bytes_len) > at {
                 visit(key, bytes_at, bytes_len)?;
             }
             i += 1;
@@ -609,7 +644,6 @@ pub(crate) fn for_each_overlapping(
         page = page_offset(next, available)?;
         i = 0;
     }
-    Err(Error::InvalidMatrixLayout)
 }
 
 /// Calls `visit(io, target, at, len)` for every entry of the index, in key
@@ -632,7 +666,9 @@ pub(crate) fn for_each(
         page = page_offset(inner_entry(node, 0).1, available)?;
     }
     let mut seen = 0u64;
+    let mut fuel = walk_fuel(available);
     loop {
+        take_leaf(&mut fuel).ok_or(Error::InvalidMatrixLayout)?;
         let slot = cache.load(io.reborrow(), page, generation)?;
         let node = cache.page(slot);
         if kind(node) != LEAF {
@@ -641,7 +677,7 @@ pub(crate) fn for_each(
         let n = count(node);
         let next = next_leaf(node);
         for i in 0..n {
-            let (key, bytes_at, bytes_len) = leaf_entry(cache.page(slot), i);
+            let (key, bytes_at, bytes_len) = checked_leaf_entry(cache.page(slot), i, available)?;
             visit(&mut io, key, bytes_at, bytes_len)?;
         }
         seen += n as u64;
@@ -654,6 +690,10 @@ pub(crate) fn for_each(
         page = page_offset(next, available)?;
     }
 }
+
+#[cfg(kani)]
+#[path = "../verification/matrix_index.rs"]
+mod index_proofs;
 
 #[cfg(test)]
 mod tests {
@@ -741,5 +781,153 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// A page region in a store, and a sealed leaf written into it.
+    fn region(pages: u64) -> (MemStore, u64) {
+        let store = MemStore::new();
+        let mut writer = store.clone();
+        let base = writer
+            .append_zeroed(crate::matrix_tiles::RecordKind::Overflow, &[], pages * PAGE)
+            .unwrap();
+        (store, base)
+    }
+
+    fn put_leaf(store: &MemStore, at: u64, entries: &[(u64, u64, u32)], next: u64) {
+        let mut page = [0u8; PAGE_LEN];
+        init(&mut page, LEAF);
+        for (i, entry) in entries.iter().enumerate() {
+            put_leaf_entry(&mut page, i, *entry);
+        }
+        set_count(&mut page, entries.len());
+        put_u64(&mut page, 8, next);
+        seal(&mut page);
+        store.clone().write_at(at, &page).unwrap();
+    }
+
+    fn walk(store: &MemStore, root: IndexRoot) -> (Result<()>, Result<()>) {
+        let mut cache = PageCache::with_pages(8).unwrap();
+        let all = for_each(&mut cache, Io::Read(store), 1, root, &mut |_, _, _, _| {
+            Ok(())
+        });
+        let mut cache = PageCache::with_pages(8).unwrap();
+        let overlapping = for_each_overlapping(
+            &mut cache,
+            Io::Read(store),
+            1,
+            root,
+            0,
+            u64::MAX,
+            &mut |_, _, _| Ok(()),
+        );
+        (all, overlapping)
+    }
+
+    fn refused(result: (Result<()>, Result<()>)) {
+        assert!(
+            matches!(result.0, Err(Error::InvalidMatrixLayout)),
+            "{:?}",
+            result.0
+        );
+        assert!(
+            matches!(result.1, Err(Error::InvalidMatrixLayout)),
+            "{:?}",
+            result.1
+        );
+    }
+
+    /// Pages with a valid checksum whose chain never ends: the walk is
+    /// bounded by the file, not by what the pages and the root say.
+    #[test]
+    fn a_leaf_chain_that_loops_ends_in_an_error() {
+        // An empty leaf that names itself, under every claimed count.
+        for count in [0, 1, u64::MAX] {
+            let (store, base) = region(4);
+            put_leaf(&store, base, &[], base);
+            refused(walk(
+                &store,
+                IndexRoot {
+                    root: base,
+                    height: 0,
+                    count,
+                },
+            ));
+        }
+        // Two leaves with entries that name each other, and a root that
+        // claims more ranges than any walk could count.
+        let (store, base) = region(4);
+        put_leaf(&store, base, &[(0, base, 8)], base + PAGE);
+        put_leaf(&store, base + PAGE, &[(64, base, 8)], base);
+        refused(walk(
+            &store,
+            IndexRoot {
+                root: base,
+                height: 0,
+                count: u64::MAX,
+            },
+        ));
+    }
+
+    /// A chain of empty leaves that does end is walked to its end.
+    #[test]
+    fn a_chain_of_empty_leaves_that_ends_is_walked() {
+        let (store, base) = region(4);
+        put_leaf(&store, base, &[], base + PAGE);
+        put_leaf(&store, base + PAGE, &[], 0);
+        let (all, overlapping) = walk(
+            &store,
+            IndexRoot {
+                root: base,
+                height: 0,
+                count: 0,
+            },
+        );
+        all.unwrap();
+        overlapping.unwrap();
+    }
+
+    /// An entry whose staged bytes lie outside the file, or whose target
+    /// range has no end, is not handed to the visitor.
+    #[test]
+    fn an_entry_outside_the_file_is_refused() {
+        let (store, base) = region(4);
+        let len = Io::Read(&store).len().unwrap();
+        for entry in [
+            (0, len - 4, 8),
+            (0, u64::MAX - 2, 8),
+            (u64::MAX - 2, base, 8),
+        ] {
+            put_leaf(&store, base, &[entry], 0);
+            let mut visited = 0;
+            let mut cache = PageCache::with_pages(8).unwrap();
+            let root = IndexRoot {
+                root: base,
+                height: 0,
+                count: 1,
+            };
+            let all = for_each(&mut cache, Io::Read(&store), 1, root, &mut |_, _, _, _| {
+                visited += 1;
+                Ok(())
+            });
+            assert!(matches!(all, Err(Error::InvalidMatrixLayout)), "{entry:?}");
+            let mut cache = PageCache::with_pages(8).unwrap();
+            let overlapping = for_each_overlapping(
+                &mut cache,
+                Io::Read(&store),
+                1,
+                root,
+                0,
+                u64::MAX,
+                &mut |_, _, _| {
+                    visited += 1;
+                    Ok(())
+                },
+            );
+            assert!(
+                matches!(overlapping, Err(Error::InvalidMatrixLayout)),
+                "{entry:?}"
+            );
+            assert_eq!(visited, 0, "{entry:?}");
+        }
     }
 }

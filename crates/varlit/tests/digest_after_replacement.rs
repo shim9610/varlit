@@ -59,7 +59,7 @@ varlit_format! {
 fn spec() -> varlit::FormatSpec {
     Digested::spec().with_index_policy(
         Digested::spec()
-            .index_policy
+            .index_policy()
             .with_open_digest_on_flush(true),
     )
 }
@@ -183,8 +183,11 @@ fn an_in_place_replacement_is_refused_on_a_digest_format() -> varlit::Result<()>
 /// `checkpoint_on_flush` format — so `replace_fixed` keeps working there.
 #[test]
 fn a_checkpoint_format_keeps_the_in_place_route() -> varlit::Result<()> {
-    let checkpointed = Digested::spec()
-        .with_index_policy(Digested::spec().index_policy.with_checkpoint_on_flush(true));
+    let checkpointed = Digested::spec().with_index_policy(
+        Digested::spec()
+            .index_policy()
+            .with_checkpoint_on_flush(true),
+    );
     let path = temp_path("checkpoint");
     {
         let mut file = checkpointed.create(&path)?;

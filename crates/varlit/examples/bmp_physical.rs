@@ -30,7 +30,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -118,9 +117,11 @@ fn read_bmp(path: &Path) -> varlit::Result<()> {
     assert_eq!(image.compression()?, 0);
     assert_eq!(image.pixel_data_offset()?, 54);
     assert_eq!(image.file_size()?, 54 + image.image_size()?);
-    assert_eq!(reader.read_bitmap_image_metadata(0)?, b"");
+    let mut raw = Vec::new();
+    reader.read_bitmap_image_metadata_into(0, &mut raw)?;
+    assert_eq!(raw, b"");
 
-    let raw = reader.read_bitmap_image_raw(0)?;
+    reader.read_bitmap_image_raw_into(0, &mut raw)?;
     assert_eq!(raw.len() as u32, image.image_size()?);
     let stride = bmp_row_stride(WIDTH);
     let row_len = u64::from(WIDTH * 3);

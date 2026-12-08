@@ -41,13 +41,13 @@ fn generate_native(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     // A valid container with damaged payload CRC reaches the on-demand read
     // paths immediately. Random bytes almost always stop at the file header.
     let reader = FuzzNativeFormat::open_reader(&path)?.into_inner();
-    let mut entries = vec![varlit::RecordIndexEntry::default(); 64];
+    let mut entries = vec![varlit::RecordIndexEntry::EMPTY; 64];
     let page = reader.index_entries(&mut entries)?;
     let payload_offset = entries[..page.filled]
         .iter()
-        .find(|entry| entry.block_id == 1)
+        .find(|entry| entry.block_id() == 1)
         .expect("the native seed contains FuzzPoint")
-        .payload_offset;
+        .payload_offset();
     let mut damaged = fs::read(&path)?;
     damaged[payload_offset as usize] ^= 0x40;
     fs::write(output.join("invalid-payload-crc.varlit"), damaged)?;
@@ -72,7 +72,7 @@ fn generate_codec(corpus: &Path) -> varlit::Result<()> {
         65536,
         varlit::CompressionLevel::Fast,
     )?;
-    fs::write(output.join("zstd-chunks"), prefixed(12, chunks.encoded()))?;
+    fs::write(output.join("zstd-chunks"), prefixed(15, chunks.encoded()))?;
     let mut inflated = vec![0; 48];
     inflated[..8].copy_from_slice(b"VCHK\x01\x00\x01\x00");
     inflated[8..16].copy_from_slice(&4194304u64.to_le_bytes());
@@ -81,7 +81,7 @@ fn generate_codec(corpus: &Path) -> varlit::Result<()> {
     inflated[32..36].copy_from_slice(&4194304u32.to_le_bytes());
     inflated[36..40].copy_from_slice(&13u32.to_le_bytes());
     inflated.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0xa0, 0, 0, 0x40, 0, 9, 0, 0, 7]);
-    fs::write(output.join("inflated-zstd-size"), prefixed(12, &inflated))?;
+    fs::write(output.join("inflated-zstd-size"), prefixed(15, &inflated))?;
     fs::write(output.join("point"), prefixed(0, &point))?;
     fs::write(output.join("record"), prefixed(1, &record))?;
     fs::write(
@@ -97,7 +97,13 @@ fn generate_layout(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     let path = scratch.join("layout.bin");
     let fields = [LayoutFieldValue::new("kind", LayoutValue::U32(7))];
     let mut writer = FuzzLayoutFormat::create_layout_writer(&path)?;
-    writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"metadata", b"raw-payload"))?;
+    writer.write_segment(SegmentWrite::new(
+        "Data",
+        &fields,
+        &[],
+        b"metadata",
+        b"raw-payload",
+    ))?;
     writer.flush()?;
     writer.sync()?;
     drop(writer);
@@ -109,7 +115,6 @@ fn generate_matrix(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     let output = corpus.join("matrix_arbitrary");
     fs::create_dir_all(&output)?;
     let matrix = scratch.join("matrix.varlit");
-    let sidecar = scratch.join("matrix.sidecar");
     let mut writer = FuzzMatrixFormat::create_writer_with_dims(
         &matrix,
         FuzzMatrixFormatDims { row: 2, column: 2 },
@@ -120,18 +125,12 @@ fn generate_matrix(corpus: &Path, scratch: &Path) -> varlit::Result<()> {
     writer.write_scratch_aux(0, b"seed")?;
     writer.flush()?;
     writer.sync()?;
-    let mut writer = writer.into_inner();
-    writer.write_matrix_sidecar("fuzz", &sidecar, 1, b"sidecar-seed")?;
-    writer.flush()?;
-    writer.sync()?;
     drop(writer);
 
     let matrix_bytes = fs::read(matrix)?;
-    let sidecar_bytes = fs::read(sidecar)?;
-    let mut envelope = Vec::with_capacity(4 + matrix_bytes.len() + sidecar_bytes.len());
+    let mut envelope = Vec::with_capacity(4 + matrix_bytes.len());
     envelope.extend_from_slice(&(matrix_bytes.len() as u32).to_le_bytes());
     envelope.extend_from_slice(&matrix_bytes);
-    envelope.extend_from_slice(&sidecar_bytes);
     fs::write(output.join("valid-matrix-envelope"), envelope)?;
     Ok(())
 }
@@ -202,6 +201,37 @@ fn generate_damage(corpus: &Path) -> varlit::Result<()> {
     )?;
     fs::write(keyed.join("flips"), [1u8, 0x00, 0x40, 3, 0x00, 0xc0, 5])?;
     fs::write(keyed.join("cut"), [2u8, 0x00, 0xa0])?;
+    // An overflow page's link to the next (at byte 24) pointed at the page
+    // itself and at another page, and an overwrite with the page checksums
+    // put right afterwards.
+    fs::write(
+        keyed.join("links"),
+        [3u8, 0, 6, 0, 0, 1, 6, 2, 0, 2, 2, 2, 1, 3, 8, 3, 2],
+    )?;
+    fs::write(
+        keyed.join("resealed-overwrite"),
+        [0x80u8, 0x00, 0x80, 0xff, 0x00, 0x13, 0x37],
+    )?;
+
+    let matrix = corpus.join("matrix_damage");
+    fs::create_dir_all(&matrix)?;
+    fs::write(matrix.join("undamaged"), [0u8])?;
+    fs::write(
+        matrix.join("overwrite"),
+        [0u8, 0x00, 0x80, 0xff, 0x00, 0x13, 0x37],
+    )?;
+    fs::write(matrix.join("flips"), [1u8, 0x00, 0x40, 3, 0x00, 0xc0, 5])?;
+    fs::write(matrix.join("cut"), [2u8, 0x00, 0xa0])?;
+    // An index page's link to the next leaf (at byte 8) pointed at the page
+    // itself and at another page, and a first entry moved a little.
+    fs::write(
+        matrix.join("links"),
+        [3u8, 0, 2, 0, 0, 1, 2, 2, 0, 0, 6, 0, 1, 1, 8, 1, 2],
+    )?;
+    fs::write(
+        matrix.join("resealed-flips"),
+        [0x81u8, 0x00, 0x40, 3, 0x00, 0xc0, 5],
+    )?;
 
     let published = corpus.join("published_end_damage");
     fs::create_dir_all(&published)?;

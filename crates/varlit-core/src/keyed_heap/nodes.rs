@@ -3,9 +3,9 @@
 //! before), through which every tree page is read and changed.
 //!
 //! A changed page is staged whole through the ring when it is written back
-//! (when its buffer is needed for another page, or at publication), and
-//! only when its bytes changed since they were read: a reader lays one
-//! range over a page, whatever changed in it.
+//! (when its buffer is needed for another page, or at publication): a
+//! reader lays one range over a page, whatever changed in it. A page is
+//! marked changed only through the calls that change it.
 
 use super::lookup::View;
 use super::node::NODE_BYTES;
@@ -20,29 +20,32 @@ const _: () = assert!(SLOTS <= u8::MAX as usize + 1);
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Tag {
-    /// The page's offset; `0` for an empty buffer.
-    at: u64,
     dirty: bool,
-    used: u64,
-    /// The checksum of the page as the file and the ring show it; `None`
-    /// for a new page, which is always written.
-    shown: Option<u32>,
+    /// Used since the clock hand last passed: the buffer gets a second
+    /// chance before it is taken for another page.
+    used: bool,
 }
 
 pub(crate) struct Nodes {
     bytes: Box<[u8]>,
     scratch: Box<[u8]>,
     tags: [Tag; SLOTS],
+    /// The offset of the page each buffer holds; `0` for an empty one. Kept
+    /// apart from the tags so a search reads one short array.
+    ats: [u64; SLOTS],
     /// The buffer a page was last found in, by a hash of its offset: a
     /// guess `slot_of` checks before searching every buffer.
     hint: [u8; HINTS],
-    clock: u64,
+    /// The buffer the clock looks at next for one to take.
+    hand: usize,
     /// Page bytes written back since [`Self::take_written`] last ran.
     written: u64,
+    /// Whether a page read from the file has its checksum checked.
+    verify: bool,
 }
 
 impl Nodes {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new(verify: bool) -> Result<Self> {
         let buffer = |len: usize| -> Result<Box<[u8]>> {
             let mut bytes = Vec::new();
             bytes
@@ -58,9 +61,11 @@ impl Nodes {
             bytes: buffer(SLOTS * NODE_BYTES)?,
             scratch: buffer(NODE_BYTES)?,
             tags: [Tag::default(); SLOTS],
+            ats: [0; SLOTS],
             hint: [0; HINTS],
-            clock: 0,
+            hand: 0,
             written: 0,
+            verify,
         })
     }
 
@@ -78,18 +83,18 @@ impl Nodes {
         }
         let hint = Self::hint_of(at);
         let guess = usize::from(self.hint[hint]);
-        if self.tags[guess].at == at {
+        if self.ats[guess] == at {
             return Some(guess);
         }
-        let slot = self.tags.iter().position(|tag| tag.at == at)?;
+        let slot = self.ats.iter().position(|&held| held == at)?;
         self.hint[hint] = u8::try_from(slot).unwrap_or(0);
         Some(slot)
     }
 
     fn slot_containing(&self, offset: u64) -> Option<usize> {
-        self.tags
+        self.ats
             .iter()
-            .position(|tag| tag.at != 0 && tag.at <= offset && offset - tag.at < NODE_BYTES as u64)
+            .position(|&at| at != 0 && at <= offset && offset - at < NODE_BYTES as u64)
     }
 
     /// Reads as the writer sees the file: buffered pages over `ring`.
@@ -101,7 +106,7 @@ impl Nodes {
         buf: &mut [u8],
     ) -> Result<()> {
         if let Some(slot) = self.slot_containing(at) {
-            let start = crate::width::index(at - self.tags[slot].at)?;
+            let start = crate::width::index(at - self.ats[slot])?;
             let bytes = self.bytes[Self::range(slot)]
                 .get(start..start + buf.len())
                 .ok_or(Error::InvalidCanonicalEncoding(
@@ -110,12 +115,16 @@ impl Nodes {
             buf.copy_from_slice(bytes);
             return Ok(());
         }
-        ring.read(store, at, buf)
+        ring.read(store, at, buf)?;
+        if self.verify && buf.len() == NODE_BYTES {
+            super::tree::check(buf)?;
+        }
+        Ok(())
     }
 
     /// A buffer for the page at `at`, not one of `keep`: the one holding
-    /// it, else an empty one or the least recently used (written back
-    /// first).
+    /// it, else, by a clock over the buffers, an empty one or one not used
+    /// since the hand last passed (written back first).
     fn take(
         &mut self,
         ring: &mut RingStore,
@@ -123,22 +132,32 @@ impl Nodes {
         at: u64,
         keep: &[usize],
     ) -> Result<(usize, bool)> {
-        self.clock += 1;
         if let Some(slot) = self.slot_of(at) {
-            self.tags[slot].used = self.clock;
+            self.tags[slot].used = true;
             return Ok((slot, true));
         }
-        let slot = (0..SLOTS)
-            .filter(|slot| !keep.contains(slot))
-            .min_by_key(|&slot| (self.tags[slot].at != 0, self.tags[slot].used))
-            .ok_or(Error::InvalidCanonicalEncoding("keyed tree page buffers"))?;
+        // Two turns clear every mark, so a third finds a buffer unless
+        // `keep` names them all.
+        let mut found = None;
+        for _ in 0..3 * SLOTS {
+            let slot = self.hand;
+            self.hand = (self.hand + 1) % SLOTS;
+            if keep.contains(&slot) {
+                continue;
+            }
+            if self.ats[slot] == 0 || !self.tags[slot].used {
+                found = Some(slot);
+                break;
+            }
+            self.tags[slot].used = false;
+        }
+        let slot = found.ok_or(Error::InvalidCanonicalEncoding("keyed tree page buffers"))?;
         self.write_back(ring, store, slot)?;
         self.hint[Self::hint_of(at)] = u8::try_from(slot).unwrap_or(0);
+        self.ats[slot] = at;
         self.tags[slot] = Tag {
-            at,
             dirty: false,
-            used: self.clock,
-            shown: None,
+            used: true,
         };
         Ok((slot, false))
     }
@@ -154,11 +173,18 @@ impl Nodes {
     ) -> Result<usize> {
         let (slot, held) = self.take(ring, store, at, keep)?;
         if !held {
-            if let Err(error) = ring.read(&*store, at, &mut self.bytes[Self::range(slot)]) {
+            let page = &mut self.bytes[Self::range(slot)];
+            let read = ring
+                .read(&*store, at, page)
+                .and_then(|()| match self.verify {
+                    true => super::tree::check(page),
+                    false => Ok(()),
+                });
+            if let Err(error) = read {
                 self.tags[slot] = Tag::default();
+                self.ats[slot] = 0;
                 return Err(error);
             }
-            self.tags[slot].shown = Some(crc32fast::hash(&self.bytes[Self::range(slot)]));
         }
         Ok(slot)
     }
@@ -174,7 +200,6 @@ impl Nodes {
         let (slot, _) = self.take(ring, store, at, keep)?;
         self.bytes[Self::range(slot)].fill(0);
         self.tags[slot].dirty = true;
-        self.tags[slot].shown = None;
         Ok(slot)
     }
 
@@ -188,7 +213,7 @@ impl Nodes {
     }
 
     pub(crate) fn at(&self, slot: usize) -> u64 {
-        self.tags[slot].at
+        self.ats[slot]
     }
 
     /// A buffer to change, and the scratch page.
@@ -222,29 +247,26 @@ impl Nodes {
     pub(crate) fn forget(&mut self, at: u64) {
         if let Some(slot) = self.slot_of(at) {
             self.tags[slot] = Tag::default();
+            self.ats[slot] = 0;
         }
     }
 
-    /// Stages a changed buffer whole, when its bytes differ from what the
-    /// file and the ring show.
+    /// Stages a changed buffer whole.
     fn write_back(
         &mut self,
         ring: &mut RingStore,
         store: &mut dyn TileStore,
         slot: usize,
     ) -> Result<()> {
-        let tag = self.tags[slot];
-        if tag.at == 0 || !tag.dirty {
+        let at = self.ats[slot];
+        if at == 0 || !self.tags[slot].dirty {
             return Ok(());
         }
-        let page = &self.bytes[Self::range(slot)];
-        let now = crc32fast::hash(page);
-        if tag.shown != Some(now) {
-            ring.stage(store, tag.at, page)?;
-            self.written += NODE_BYTES as u64;
-        }
+        let page = &mut self.bytes[Self::range(slot)];
+        super::tree::seal(page);
+        ring.stage(store, at, page)?;
+        self.written += NODE_BYTES as u64;
         self.tags[slot].dirty = false;
-        self.tags[slot].shown = Some(now);
         Ok(())
     }
 

@@ -34,6 +34,7 @@ PLAN = [
     ("mixed-live", "mixed", {"FB_ALL_READERS": "4", "FB_PACE": "1", "FB_FRESH_MS": "10",
                              "FB_LOSS_MS": "0"}, ["varlit", "sqlite", "hdf5", "parquet"]),
     ("cells", "cells", {}, ["varlit", "sqlite", "hdf5"]),
+    ("sim", "sim", {}, ["varlit", "sqlite", "hdf5"]),
 ]
 
 # Scenarios that must not fit in memory (page cache counts toward the cap).

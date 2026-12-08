@@ -142,7 +142,7 @@ fn a_growing_matrix_writes_far_past_its_extent() -> varlit::Result<()> {
 fn a_reader_that_falls_behind_the_ring_is_told_to_follow() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("expire");
-    let small = spec().with_matrix_ring_bytes(80 * 1024);
+    let small = spec().with_ring_bytes(80 * 1024);
     let mut writer = small.create_writer_with_dims(&path, dims(8, 8))?;
     put(&mut writer, MatrixKey::new(0, 0), 1)?;
     writer.sync()?;
@@ -227,7 +227,7 @@ fn damage_in_place_is_reported_and_a_category_clear_recovers() -> varlit::Result
         // The smallest ring, cycled through another tile until the first
         // tile's frames are checkpointed and overwritten: its bytes are then
         // only in place.
-        let small = spec().with_matrix_ring_bytes(69_632);
+        let small = spec().with_ring_bytes(69_632);
         let mut writer = small.create_writer_with_dims(&path, dims(128, 8))?;
         put(&mut writer, MatrixKey::new(0, 0), marker)?;
         put(&mut writer, MatrixKey::new(0, 1), 7)?;
@@ -296,20 +296,6 @@ fn damage_in_place_is_reported_and_a_category_clear_recovers() -> varlit::Result
     Ok(())
 }
 
-/// Compression cannot coexist with cells rewritten in place.
-#[test]
-fn chunk_compression_is_refused() {
-    let compressed = spec()
-        .with_growing_matrix_dimension("row", 4)
-        .with_chunk_compression(varlit::VariableCompression::zstd(
-            varlit::CompressionHeaderMode::RecordExplicit,
-        ));
-    assert!(matches!(
-        compressed.validate(),
-        Err(Error::InvalidFormatSpec(_))
-    ));
-}
-
 /// A cell read is charged against `MaterializedBytes` before anything is
 /// allocated for it.
 #[test]
@@ -321,7 +307,7 @@ fn a_cell_read_is_refused_by_the_materialization_limit() -> varlit::Result<()> {
         put(&mut writer, MatrixKey::new(0, 0), 9)?;
         writer.sync()?;
     }
-    let tight = spec().read_limits.with_max_materialized_bytes(4);
+    let tight = spec().read_limits().with_max_materialized_bytes(4);
     let reader = spec().open_reader_with_limits(&path, tight)?;
     assert!(matches!(
         value(&reader, MatrixKey::new(0, 0)),
@@ -559,7 +545,7 @@ fn a_key_batch_reads_in_key_order_with_repeats() -> varlit::Result<()> {
         MatrixKey::new(39, 59),
         MatrixKey::new(7, 7),
     ]);
-    let expected: Vec<u64> = keys.iter().map(|k| k.scan * 1000 + k.ch).collect();
+    let expected: Vec<u64> = keys.iter().map(|k| k.row() * 1000 + k.col()).collect();
     let reader = spec().open_reader(&path)?;
     let mut out = vec![Cell::empty(); keys.len()];
     reader.read_matrix_cells_into::<Cell>(&keys, &mut out)?;
@@ -956,7 +942,7 @@ const CRASH_COLS: u64 = 32;
 /// A ring small enough that the child checkpoints every few publications,
 /// so kills land in checkpoints as well as in publications.
 fn crash_spec() -> FormatSpec {
-    spec().with_matrix_ring_bytes(4096 + 64 * 1024)
+    spec().with_ring_bytes(4096 + 64 * 1024)
 }
 
 /// A killed writer leaves its lock file behind; the next one breaks it once
@@ -995,9 +981,10 @@ fn one_round(reader: &impl CellRead, context: &str) -> varlit::Result<u64> {
     Ok(round)
 }
 
-/// The writer the parent test kills. On its own (no environment variable)
-/// it does nothing; `a_killed_writer_leaves_whole_publications` runs it.
+/// The writer the parent test kills; `a_killed_writer_leaves_whole_publications`
+/// runs it with `--ignored`.
 #[test]
+#[ignore = "subprocess entry point; run by a_killed_writer_leaves_whole_publications"]
 fn crash_child_publishes_rounds_until_killed() -> varlit::Result<()> {
     let Some(path) = std::env::var_os(CRASH_CHILD) else {
         return Ok(());
@@ -1045,6 +1032,7 @@ fn a_killed_writer_leaves_whole_publications() -> varlit::Result<()> {
             .args([
                 "--exact",
                 "crash_child_publishes_rounds_until_killed",
+                "--ignored",
                 "--test-threads=1",
             ])
             .env(CRASH_CHILD, &path)

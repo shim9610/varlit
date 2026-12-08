@@ -194,7 +194,8 @@ sequence of operations; the writer checks them in tests and the space policy
 is verified as a state machine.
 
 **Change budget `B`.** A format declares how many bytes one round may
-allocate (`KeyedStorage::change_budget`, 64 MiB by default, recorded in the
+allocate (`KeyedStorage::change_budget`, or `change_budget = B` in
+`keyed_storage: in_place(..)`, 64 MiB by default, recorded in the
 metadata). Puts accumulate in a round; when the next allocation would pass
 `B`, the writer publishes the round and checkpoints it, so the space the
 round freed is reused by the next one. A `sync` that changes more than `B`
@@ -303,9 +304,13 @@ than the record. Keyed storage is now laid out the way SQLite lays out a
 table, inside varlit blocks.
 
 - **Pages.** 4 KiB, carved from blocks the writer appends as it needs them
-  (16 pages, then twice the last, up to 1 MiB). Freed pages go on a free
-  list and are taken again once the ring's mark reaches the generation that
-  freed them.
+  (16 pages, then twice the last, up to the larger of 1 MiB and an eighth
+  of the pages there are; a batch may ask for up to 16 MiB). Blocks are
+  appended as holes, so pages not used yet take no disk space. Freed pages go on a free
+  list and are taken again by the next change that needs one: through the
+  ring until a checkpoint passes the generation that freed them, which
+  expires older readers before it writes anything in place, and straight
+  to the file after.
 - **The first branch is the block type.** The metadata holds one root per
   keyed block type (up to 64), so a key is stored without its type: a
   lookup goes to its type's tree, whose keys are the declared key fields
@@ -323,16 +328,21 @@ table, inside varlit blocks.
 - **Changes go through the ring**: a changed page is staged whole, so a
   publication is atomic. Overflow pages no generation uses yet are written
   in place.
-- **The ring is small** (2 MiB by default, a fixed part of the file): a
+- **The ring is small** (2 MiB by default, a fixed part of the file, sized
+  with the format's one ring setting, `FormatSpec::with_ring_bytes` or
+  `ring_bytes` in `varlit_format!`, shared with matrix blocks when the
+  format has both): a
   round ends before its publication would outgrow half the ring and stream
   into an index appended to the file, so bulk loads publish more often
   instead of growing the file.
 - **Checkpoints are whole.** When publications take half the ring the
   writer puts all of them in place in one pass: the ring is read once,
   straight from the frames to their places, and a page rewritten by several
-  publications is copied once. Readers keep 512 pages of their generation
+  publications is copied once. The checkpoint settles on the barriers of
+  the publications after it instead of two of its own. Readers keep 512 pages of their generation
   in memory, so a lookup on hot pages reads nothing.
-- **Space.** Pages are kept at least half full (splits halve a page;
+- **Space.** Pages are kept at least half full (an overflowing leaf
+  shares its cells with a neighbour before it splits; splits halve a page;
   merges join neighbours that fit one page), and freed pages are reused
   before the file grows. The strict free-space ratio of the earlier designs
   is given up: it cost about `1/ratio` bytes of repacking per byte freed.
@@ -396,8 +406,11 @@ is the interior pages, about 0.1 % of the data, and none of it is per key.
 (the 64 page buffers the writer already has hold the segments being edited;
 a dirty segment is staged when evicted or at publication). A new page from
 the pool is written in place when no generation from the mark on uses it.
-A leaf that overflows is split by bytes (at the end for appends in key
-order) and its separator inserted in the parent; a parent that overflows
+A leaf that overflows first moves cells into the neighbour under the same
+parent with more room, as SQLite's `balance_nonroot` spreads cells over
+siblings, until the two are about even, and only the separator between them
+changes. When neither neighbour has room it is split by bytes (at the end
+for appends in key order) and its separator inserted in the parent; a parent that overflows
 splits the same way; a root split adds a level.
 
 **The space bound.** Free bytes inside leaves are counted in the state.

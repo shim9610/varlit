@@ -417,25 +417,6 @@ fn column_snapshots_follow_deletes_and_budget_refusals() -> varlit::Result<()> {
     Ok(())
 }
 
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
-}
-
-/// Runs a caller-owned-output read that reports presence; `None` when absent.
-#[allow(dead_code)]
-fn filled<T: varlit::VarlitEmpty>(
-    read: impl FnOnce(&mut T) -> varlit::Result<bool>,
-) -> varlit::Result<Option<T>> {
-    let mut out = T::empty();
-    Ok(read(&mut out)?.then_some(out))
-}
-
 /// A run written in one call reads back like cells written and committed one
 /// by one: from a start inside a row, across rows, tile rows and tiles
 /// (8-byte cells: 64 x 128 default tiles over a 200-wide keyspace), over
@@ -500,6 +481,96 @@ fn a_written_run_matches_cells_written_one_by_one() -> varlit::Result<()> {
     Ok(())
 }
 
+/// Typed batches store what cells put one by one store: a run from a start
+/// inside a row across rows and tiles, and scattered keys in which some
+/// follow one another, some stand alone and one repeats, on a fixed and a
+/// growing keyspace.
+#[test]
+fn typed_batches_match_cells_put_one_by_one() -> varlit::Result<()> {
+    for growing in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let width = 200u64;
+        let dims =
+            MatrixDimensions::from_pairs([("row", if growing { 7 } else { 300 }), ("col", width)]);
+        let spec = spec(IntegrityPolicy::None, growing);
+        let mut batched = spec.create_writer_with_dims(dir.path().join("batch"), dims.clone())?;
+        let mut single = spec.create_writer_with_dims(dir.path().join("cell"), dims)?;
+
+        let (first, count) = (37u64, 30_000u64);
+        let run: Vec<Cell> = (first..first + count)
+            .map(|i| Cell { value: i * 3 })
+            .collect();
+        batched.put_matrix_run(key(first, width), &run)?;
+        batched.put_matrix_run::<Cell>(key(first, width), &[])?;
+        for (i, cell) in (first..).zip(&run) {
+            single.put_matrix_cell(key(i, width), cell)?;
+        }
+
+        // Scattered: a stretch of consecutive keys, lone keys, a key given
+        // twice (the later value stays) and keys over the run above.
+        let mut at: Vec<u64> = (40_000..40_300).collect();
+        at.extend([50_001, 7, 50_003, 45, 45, 59_999]);
+        at.extend(41_000..41_020);
+        let keys: Vec<MatrixKey> = at.iter().map(|i| key(*i, width)).collect();
+        let values: Vec<Cell> = (0..at.len() as u64)
+            .map(|n| Cell {
+                value: 1_000_000 + n,
+            })
+            .collect();
+        batched.put_matrix_cells(&keys, &values)?;
+        for (k, v) in keys.iter().zip(&values) {
+            single.put_matrix_cell(*k, v)?;
+        }
+        batched.sync()?;
+        single.sync()?;
+        drop(batched);
+        drop(single);
+        let a = spec.open_reader(dir.path().join("batch"))?;
+        let b = spec.open_reader(dir.path().join("cell"))?;
+        for i in 0..60_100u64 {
+            let (mut x, mut y) = (Cell { value: 0 }, Cell { value: 0 });
+            let rx = a.read_matrix_cell(key(i, width), &mut x).map(|()| x.value);
+            let ry = b.read_matrix_cell(key(i, width), &mut y).map(|()| y.value);
+            assert_eq!(rx.ok(), ry.ok(), "cell {i}");
+        }
+    }
+    Ok(())
+}
+
+/// A typed batch with a key outside the keyspace, or with keys and values of
+/// different counts, changes nothing and leaves the writer usable.
+#[test]
+fn a_typed_batch_is_checked_before_anything_is_staged() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = spec(IntegrityPolicy::None, false).create_writer_with_dims(
+        dir.path().join("batch"),
+        MatrixDimensions::from_pairs([("row", 4), ("col", 10)]),
+    )?;
+    let cells: Vec<Cell> = (0..6).map(|_| Cell { value: 9 }).collect();
+    assert!(w.put_matrix_run(key(35, 10), &cells).is_err());
+    assert!(
+        w.put_matrix_run(MatrixKey::new(u64::MAX, 9), &cells)
+            .is_err()
+    );
+    let keys = [key(1, 10), key(2, 10), key(40, 10)];
+    assert!(w.put_matrix_cells(&keys, &cells[..3]).is_err());
+    assert!(matches!(
+        w.put_matrix_cells(&keys[..2], &cells[..3]),
+        Err(Error::MatrixSizeMismatch { .. })
+    ));
+    let mut one = Cell { value: 0 };
+    for i in [1u64, 2, 35, 39] {
+        assert!(
+            w.read_matrix_cell(key(i, 10), &mut one).is_err(),
+            "cell {i}"
+        );
+    }
+    w.put_matrix_cells(&keys[..2], &cells[..2])?;
+    w.read_matrix_cell(key(2, 10), &mut one)?;
+    assert_eq!(one.value, 9);
+    Ok(())
+}
+
 /// A run that does not hold whole cells, or that runs past the keyspace, is
 /// refused before anything is written.
 #[test]
@@ -519,5 +590,36 @@ fn a_run_must_hold_whole_cells_inside_the_keyspace() -> varlit::Result<()> {
     );
     let mut one = Cell { value: 0 };
     assert!(w.read_matrix_cell(key(35, 10), &mut one).is_err());
+    Ok(())
+}
+
+/// A run starting at the top of the key range is refused: its end is
+/// computed from the caller's key and length and must not wrap.
+#[test]
+fn a_run_whose_end_overflows_is_refused_not_wrapped() -> varlit::Result<()> {
+    for growing in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let mut w = spec(IntegrityPolicy::None, growing).create_writer_with_dims(
+            dir.path().join("run"),
+            MatrixDimensions::from_pairs([("row", if growing { 7 } else { 4 }), ("col", 10)]),
+        )?;
+        for start in [
+            MatrixKey::new(u64::MAX / 10, 5),
+            MatrixKey::new(u64::MAX / 10, 9),
+            MatrixKey::new(0, u64::MAX),
+            MatrixKey::new(u64::MAX, u64::MAX),
+        ] {
+            assert!(
+                w.write_matrix_run_bytes::<Cell>(start, &[0u8; 8 * 16])
+                    .is_err(),
+                "write at {start:?}"
+            );
+            assert!(
+                w.read_matrix_run_bytes_into::<Cell>(start, &mut [0u8; 8 * 16])
+                    .is_err(),
+                "read at {start:?}"
+            );
+        }
+    }
     Ok(())
 }

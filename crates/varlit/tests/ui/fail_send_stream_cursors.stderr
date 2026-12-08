@@ -12,7 +12,7 @@ error[E0277]: `Rc<()>` cannot be sent between threads safely
 note: required because it appears within the type `PhantomData<Rc<()>>`
   --> $RUST/core/src/marker.rs
 note: required because it appears within the type `StreamEvents`
-  --> $WORKSPACE/crates/varlit-core/src/stream.rs
+  --> $WORKSPACE/crates/varlit-core/src/stream/reader.rs
    |
    | pub struct StreamEvents {
    |            ^^^^^^^^^^^^
@@ -44,7 +44,7 @@ error[E0277]: `Rc<()>` cannot be sent between threads safely
 note: required because it appears within the type `PhantomData<(Sample, Rc<()>)>`
   --> $RUST/core/src/marker.rs
 note: required because it appears within the type `StreamingBlocks<Sample>`
-  --> $WORKSPACE/crates/varlit-core/src/stream.rs
+  --> $WORKSPACE/crates/varlit-core/src/stream/blocks.rs
    |
    | pub struct StreamingBlocks<T> {
    |            ^^^^^^^^^^^^^^^

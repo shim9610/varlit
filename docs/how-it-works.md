@@ -76,8 +76,10 @@ flowchart TD
 | Keyed storage | `keyed_storage: in_place` | puts and removes records by key | one published generation | [Keyed Storage](#keyed-storage) |
 | Custom layout | `preset: none` | the declared segments | the validated segments | [Custom Physical Layouts](#custom-physical-layouts) |
 
-A format cannot declare both keyed storage and matrix blocks, and the stream
-handles refuse a format that declares keyed storage.
+A format may declare keyed storage and matrix blocks together: they then
+share the matrix's ring and every `sync` publishes both as one generation
+(see [Keyed Storage](#keyed-storage)). The stream handles refuse a format that
+declares keyed storage.
 
 ## File Header
 
@@ -215,7 +217,7 @@ a paged `points(&mut payload, &mut out)` that fills a caller slice and returns
 a cursor for the next page. Decoding grows only the caller's buffers, so a
 reused value stops allocating once it has seen its largest record.
 
-Physical APIs such as `scan()`, the generated `AppFormat::read_payload(&entry, path)`, and mmap
+Physical APIs such as `scan()`, `read_payload_into(&entry, &mut buf)` on an open handle, and mmap
 payload windows expose stored bytes. Typed APIs expose logical decoded values.
 
 ### How Open Builds The Directory
@@ -512,7 +514,9 @@ flowchart TD
 
 - **Pages.** Leaf (`VKLF`) and interior (`VKIN`) pages hold sorted cells;
   records over 1 KiB continue in overflow pages (`VKOV`). Pages are carved from
-  blocks appended as needed (16 pages first, doubling to 1 MiB). Each keyed
+  blocks appended as needed, as holes (16 pages first, then twice the last, up
+  to the larger of 1 MiB and an eighth of the file's pages, or what a batch
+  asks for, up to 16 MiB). Each keyed
   block type has its own tree, found through a slot in the metadata record.
 - **Publication.** Changed pages are staged whole through the same ring,
   publication index and overflow regions as matrix storage. `sync()`
@@ -521,10 +525,15 @@ flowchart TD
 - **Reading.** `get_user(&key, &mut out)` reads only the pages on
   the path; `range_user(..)` walks leaves in key order. A reader keeps up to
   512 pages of its generation in memory. The writer raises the ring's mark
-  at the end of every round so it can reuse freed pages; a reader whose
+  at the end of every round and at each checkpoint; a reader whose
   snapshot is older gets `SnapshotExpired` and calls `follow()`.
-- **Space.** Freed pages are reused once no reader can still see them. The file
+- **Space.** Freed pages are reused by the next change, through the ring
+  until a checkpoint, so no reader still sees their new bytes. The file
   is never shrunk; rebuild it to reclaim space.
+- **With a matrix.** In a format that also declares matrix blocks, keyed
+  storage publishes through the matrix's ring and only `sync` publishes:
+  rounds do not end on their own, so a step that changes the matrix and keyed
+  records together is seen whole or not at all, by readers and after a crash.
 
 The byte layout is in the
 [keyed storage wire contract](spec.md#keyed-storage-wire-contract).
@@ -550,9 +559,8 @@ Modes:
 - `format_contract`: the static schema is the compression contract.
 
 `ChunkedBytes` is a value-level helper for caller-managed blobs. It is not
-part of matrix storage. Matrix tiles are rewritten in place and cannot be
-compressed; a format declaring chunk compression is refused with
-`InvalidFormatSpec`.
+part of matrix storage. Matrix tiles are rewritten in place, so matrix
+storage has no compression option.
 
 ## Integrity And Recovery
 

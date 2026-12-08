@@ -1,5 +1,4 @@
-// Matrix cell and aux access on a native file, and the matrix sidecar
-// operations built on it. Included into `file.rs` with `include!`, so it shares
+// Matrix cell and aux access on a native file. Included into `file.rs` with `include!`, so it shares
 // that module's scope.
 
 impl VarlitFile {
@@ -80,6 +79,160 @@ impl VarlitFile {
         result
     }
 
+    /// Appends `value`'s `T::SLOT_STRIDE` encoded bytes to `encoded`.
+    fn encode_matrix_slot_after<T: VarlitMatrixBlock>(
+        &self,
+        value: &T,
+        encoded: &mut Vec<u8>,
+    ) -> Result<()> {
+        let before = encoded.len();
+        let mut encoder = crate::codec::Encoder::new_limited_appending(
+            T::ENDIAN.unwrap_or(self.spec.endian),
+            T::SLOT_STRIDE.saturating_add(1),
+            "matrix slot payload",
+            std::mem::take(encoded),
+        );
+        let result = value.encode_varlit(&mut encoder);
+        let (output, finished) = encoder.into_buffer_and_result();
+        *encoded = output;
+        let actual = (encoded.len() - before) as u64;
+        match result.and(finished) {
+            Ok(()) if actual == T::SLOT_STRIDE => Ok(()),
+            Ok(()) => Err(Error::MatrixSizeMismatch {
+                expected: T::SLOT_STRIDE,
+                actual,
+            }),
+            Err(Error::LimitExceeded { actual, .. }) => Err(Error::MatrixSizeMismatch {
+                expected: T::SLOT_STRIDE,
+                actual,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Writes and commits a run of cells: `values` are consecutive cells in
+    /// storage order from `start`, crossing rows. The same result as
+    /// [`Self::put_matrix_cell`] on each cell, visible to readers at the
+    /// next publication, at the cost [`Self::write_matrix_run_bytes`] has:
+    /// a run is staged a tile row at a time and each tile's commit bitmap
+    /// once, so loading many cells costs per tile, not per cell.
+    ///
+    /// The run's keys and every value's encoding are checked before any
+    /// cell is staged, so a value that does not encode to the slot size or
+    /// a run that leaves the matrix changes nothing. Values then pass
+    /// through the handle's record buffer a bounded batch at a time;
+    /// nothing is allocated for the run. A failure while staging (an I/O
+    /// error) may leave the cells before it staged, as a sequence of
+    /// [`Self::put_matrix_cell`] calls would.
+    pub fn put_matrix_run<T: VarlitMatrixBlock>(
+        &mut self,
+        start: MatrixKey,
+        values: &[T],
+    ) -> Result<()> {
+        crate::matrix::ensure_matrix_block::<T>(self.spec)?;
+        self.check_write()?;
+        if values.is_empty() {
+            return Ok(());
+        }
+        let stride = crate::width::index(T::SLOT_STRIDE)?;
+        let batch = crate::matrix_tiles::api::batch_cells(stride.max(1), values.len());
+        let mut encoded = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            self.matrix_mutation(|tiles, _| {
+                tiles
+                    .run_key(T::ID, start, values.len() as u64 - 1)
+                    .map(drop)
+            })?;
+            for value in values {
+                self.encode_matrix_slot(value, &mut encoded)?;
+            }
+            let mut done = 0usize;
+            for chunk in values.chunks(batch) {
+                encoded.clear();
+                for value in chunk {
+                    self.encode_matrix_slot_after(value, &mut encoded)?;
+                }
+                self.matrix_mutation(|tiles, store| {
+                    let at = tiles.run_key(T::ID, start, done as u64)?;
+                    tiles.write_run(store, T::ID, at, &encoded)
+                })?;
+                done += chunk.len();
+            }
+            Ok(())
+        })();
+        self.record_buffer = encoded;
+        result
+    }
+
+    /// Writes and commits the cells `keys`, in order: the same result as
+    /// [`Self::put_matrix_cell`] on each `(keys[i], values[i])`, visible to
+    /// readers at the next publication. Keys that follow one another in
+    /// storage order are staged as one run ([`Self::put_matrix_run`]), so a
+    /// batch sorted by key costs per tile where it is dense; a key apart
+    /// from its neighbours costs what one `put_matrix_cell` does. A key may
+    /// repeat: the last value given for it is the one stored.
+    ///
+    /// Every key and every value's encoding is checked before any cell is
+    /// staged. Values pass through the handle's record buffer a bounded
+    /// batch at a time; nothing is allocated for the batch. A failure while
+    /// staging (an I/O error) may leave the cells before it staged.
+    pub fn put_matrix_cells<T: VarlitMatrixBlock>(
+        &mut self,
+        keys: &[MatrixKey],
+        values: &[T],
+    ) -> Result<()> {
+        crate::matrix::ensure_matrix_block::<T>(self.spec)?;
+        self.check_write()?;
+        if keys.len() != values.len() {
+            return Err(Error::MatrixSizeMismatch {
+                expected: keys.len() as u64,
+                actual: values.len() as u64,
+            });
+        }
+        let stride = crate::width::index(T::SLOT_STRIDE)?;
+        let batch = crate::matrix_tiles::api::batch_cells(stride.max(1), values.len());
+        let mut encoded = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            self.matrix_mutation(|tiles, _| {
+                keys.iter()
+                    .try_for_each(|key| tiles.run_key(T::ID, *key, 0).map(drop))
+            })?;
+            for value in values {
+                self.encode_matrix_slot(value, &mut encoded)?;
+            }
+            let mut done = 0usize;
+            while done < keys.len() {
+                // The keys from `done` that follow one another, up to a
+                // batch.
+                let mut count = 1usize;
+                encoded.clear();
+                self.encode_matrix_slot_after(&values[done], &mut encoded)?;
+                while count < batch && done + count < keys.len() {
+                    let follows = self.matrix_mutation(|tiles, _| {
+                        Ok(tiles.run_key(T::ID, keys[done + count - 1], 1).ok()
+                            == Some(keys[done + count]))
+                    })?;
+                    if !follows {
+                        break;
+                    }
+                    self.encode_matrix_slot_after(&values[done + count], &mut encoded)?;
+                    count += 1;
+                }
+                self.matrix_mutation(|tiles, store| {
+                    if count == 1 {
+                        tiles.put_cell(store, T::ID, keys[done], &encoded)
+                    } else {
+                        tiles.write_run(store, T::ID, keys[done], &encoded)
+                    }
+                })?;
+                done += count;
+            }
+            Ok(())
+        })();
+        self.record_buffer = encoded;
+        result
+    }
+
     pub fn write_matrix_cell_payload<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,
@@ -102,7 +255,10 @@ impl VarlitFile {
         To: VarlitMatrixBlock,
     {
         ensure_matrix_byte_copy_compatible::<From, To>()?;
-        let payload = source.matrix_cell_payload::<From>(key)?;
+        // Staged in the source handle's scratch, not a buffer made for
+        // this call.
+        let mut payload = ScratchLoan::new(&source.record_cache);
+        source.matrix_cell_payload_into::<From>(key, &mut payload)?;
         self.write_matrix_cell_payload::<To>(key, &payload)?;
         self.commit_matrix_cell::<To>(key)
     }
@@ -199,7 +355,12 @@ impl VarlitFile {
 
     /// The committed payload of `key` (exactly `T::SLOT_STRIDE` bytes),
     /// charged against `MaterializedBytes`.
-    fn matrix_payload_into<T: VarlitMatrixBlock>(
+    /// Reads one committed cell's encoded payload, `T::SLOT_STRIDE` bytes,
+    /// into `out`, which ends exactly that long whatever it held before. A
+    /// buffer that already has the capacity is reused; otherwise it grows
+    /// through a fallible reservation ([`Error::AllocationFailed`]). The
+    /// cell is checked against the `MaterializedBytes` read limit first.
+    pub fn matrix_cell_payload_into<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
         out: &mut Vec<u8>,
@@ -233,7 +394,7 @@ impl VarlitFile {
         // for this call.
         let mut payload = lend_scratch(&self.record_cache);
         let decoded = (|| {
-            self.matrix_payload_into::<T>(key, &mut payload)?;
+            self.matrix_cell_payload_into::<T>(key, &mut payload)?;
             let materialized_limit = self
                 .spec
                 .read_limits
@@ -255,32 +416,45 @@ impl VarlitFile {
         decoded
     }
 
-    pub fn matrix_cell_payload<T: VarlitMatrixBlock>(&self, key: MatrixKey) -> Result<Vec<u8>> {
-        let mut payload = Vec::new();
-        self.matrix_payload_into::<T>(key, &mut payload)?;
-        Ok(payload)
-    }
-
     pub fn matrix_aux_len(&self, name: &str) -> Result<u64> {
         self.tiles_read()?.0.aux_len(name)
     }
 
-    pub fn read_matrix_aux(&self, name: &str, offset: u64, len: u64) -> Result<Vec<u8>> {
+    /// Reads `len` bytes of the aux region `name` from `offset` into `out`,
+    /// which is cleared first and ends exactly `len` bytes long. `len` is
+    /// checked against the `MaterializedBytes` read limit and the region is
+    /// range-checked before `out` grows; growth goes through a fallible
+    /// reservation ([`Error::AllocationFailed`]), and a buffer that already
+    /// has the capacity is reused.
+    pub fn read_matrix_aux_into(
+        &self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
         self.spec
             .read_limits
             .check(ReadLimitKey::MaterializedBytes, len)?;
         let (tiles, source) = self.tiles_read()?;
         // Range-checked before anything is allocated for it.
         tiles.aux_len(name)?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(crate::width::index(len)?)
+        let wanted = crate::width::index(len)?;
+        out.clear();
+        out.try_reserve_exact(wanted)
             .map_err(|_| Error::AllocationFailed {
                 resource: "matrix aux read",
                 requested: len,
             })?;
-        out.resize(crate::width::index(len)?, 0);
-        tiles.read_aux(&source, name, offset, &mut out)?;
-        Ok(out)
+        out.resize(wanted, 0);
+        tiles.read_aux(&source, name, offset, out)
+    }
+
+    /// The handle's scratch buffer, lent for a scope and returned when the
+    /// loan drops: for in-crate callers that need bytes staged without a
+    /// buffer of their own.
+    pub(crate) fn lend_record_scratch(&self) -> ScratchLoan<'_> {
+        ScratchLoan::new(&self.record_cache)
     }
 
     pub fn write_matrix_aux(&mut self, name: &str, offset: u64, payload: &[u8]) -> Result<()> {
@@ -344,9 +518,7 @@ impl VarlitFile {
             MatrixRecoveryAction::RebuildCommitMap { .. } => Err(Error::InvalidFormatSpec(
                 "typed rebuild requires rebuild_matrix_commit_from_crc",
             )),
-            MatrixRecoveryAction::Resume
-            | MatrixRecoveryAction::Restart
-            | MatrixRecoveryAction::DiscardSidecar => Ok(()),
+            MatrixRecoveryAction::Resume | MatrixRecoveryAction::Restart => Ok(()),
         }
     }
 
@@ -388,147 +560,6 @@ impl VarlitFile {
     pub fn matrix_resume_signal(&self, category: &str) -> Result<MatrixResumeSignal> {
         let (tiles, source) = self.tiles_read()?;
         tiles.resume_signal(&source, category)
-    }
-
-    fn matrix_sidecar_signal(
-        &self,
-        category: &str,
-        sidecar_exists: bool,
-    ) -> Result<MatrixResumeSignal> {
-        let (tiles, source) = self.tiles_read()?;
-        let (committed, total) = tiles.progress(&source, category)?;
-        let clean = committed == 0 || committed == total;
-        Ok(match (clean, sidecar_exists) {
-            (true, true) => MatrixResumeSignal::DiscardRecommended,
-            (true, false) => MatrixResumeSignal::Clean,
-            (false, true) => MatrixResumeSignal::ResumeAvailable { committed, total },
-            (false, false) => MatrixResumeSignal::RestartRecommended,
-        })
-    }
-
-    pub fn matrix_sidecar_resume_signal<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<MatrixResumeSignal> {
-        self.matrix_sidecar_signal(category, sidecar_path.as_ref().exists())
-    }
-
-    pub fn matrix_verified_sidecar_resume_signal<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<MatrixResumeSignal> {
-        self.matrix_verified_sidecar_resume_signal_inner(category, sidecar_path.as_ref(), None)
-    }
-
-    pub fn matrix_verified_sidecar_resume_signal_with_generation<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-        expected_generation: u64,
-    ) -> Result<MatrixResumeSignal> {
-        self.matrix_verified_sidecar_resume_signal_inner(
-            category,
-            sidecar_path.as_ref(),
-            Some(expected_generation),
-        )
-    }
-
-    fn matrix_verified_sidecar_resume_signal_inner(
-        &self,
-        category: &str,
-        path: &Path,
-        expected_generation: Option<u64>,
-    ) -> Result<MatrixResumeSignal> {
-        if !path.exists() {
-            return self.matrix_sidecar_signal(category, false);
-        }
-        let identity = self.matrix_native_identity()?;
-        match read_matrix_sidecar_file(self.spec, category, path, expected_generation, identity) {
-            Ok(_) => self.matrix_sidecar_signal(category, true),
-            Err(Error::IntegrityFeatureDisabled) => Err(Error::IntegrityFeatureDisabled),
-            Err(error @ Error::LimitExceeded { .. })
-            | Err(error @ Error::MissingResourceLimit { .. })
-            | Err(error @ Error::TrustedUnboundedRequiresExplicitApi { .. })
-            | Err(error @ Error::ResourceArithmeticOverflow { .. })
-            | Err(error @ Error::LengthOverflow { .. })
-            | Err(error @ Error::AllocationFailed { .. }) => Err(error),
-            Err(_) => Ok(MatrixResumeSignal::DiscardRecommended),
-        }
-    }
-
-    /// Publishes a matrix resume sidecar bound to this native file.
-    ///
-    /// Ordering contract: the native matrix data this sidecar summarizes must
-    /// already be durable (native -> sidecar). Publication itself is a
-    /// same-directory temp write + fsync + atomic replace + parent sync, so a
-    /// crash mid-publish leaves the previous sidecar intact.
-    pub fn write_matrix_sidecar<P: AsRef<Path>>(
-        &mut self,
-        category: &str,
-        sidecar_path: P,
-        generation: u64,
-        payload: &[u8],
-    ) -> Result<MatrixSidecarManifest> {
-        self.check_write()?;
-        // The category must exist.
-        self.tiles_read()?
-            .0
-            .progress(&self.tiles_read()?.1, category)?;
-        let identity = self.matrix_native_identity()?;
-        write_matrix_sidecar_file(
-            self.spec,
-            category,
-            sidecar_path,
-            generation,
-            payload,
-            identity,
-        )
-    }
-
-    pub fn read_matrix_sidecar<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-    ) -> Result<(MatrixSidecarManifest, Vec<u8>)> {
-        self.tiles_read()?
-            .0
-            .progress(&self.tiles_read()?.1, category)?;
-        let identity = self.matrix_native_identity()?;
-        read_matrix_sidecar_file(self.spec, category, sidecar_path, None, identity)
-    }
-
-    pub fn read_matrix_sidecar_with_generation<P: AsRef<Path>>(
-        &self,
-        category: &str,
-        sidecar_path: P,
-        expected_generation: u64,
-    ) -> Result<(MatrixSidecarManifest, Vec<u8>)> {
-        self.tiles_read()?
-            .0
-            .progress(&self.tiles_read()?.1, category)?;
-        let identity = self.matrix_native_identity()?;
-        read_matrix_sidecar_file(
-            self.spec,
-            category,
-            sidecar_path,
-            Some(expected_generation),
-            identity,
-        )
-    }
-
-    /// The native-file identity a matrix sidecar is bound to: the OS object
-    /// and schema hash, the matrix's metadata record, its creation nonce.
-    fn matrix_native_identity(&self) -> Result<MatrixNativeIdentity> {
-        let creation_nonce = self.matrix_nonce()?;
-        let file = self.snapshot.try_clone_file()?;
-        let fingerprint = native_object_fingerprint(self.spec, file.raw())?;
-        Ok(MatrixNativeIdentity {
-            fingerprint,
-            layout_generation: self.matrix_meta_offset()?,
-            creation_nonce,
-        })
     }
 
     /// Verifies every tile's header and commit bitmap now. A damaged one is a

@@ -406,6 +406,7 @@ pub trait TaggedValueCodec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum TaggedValue {
     Bool(bool),
     I64(i64),
@@ -416,6 +417,7 @@ pub enum TaggedValue {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChunkLayout {
     Contiguous,
     Interleaved { stride: u64 },
@@ -893,6 +895,7 @@ impl AdapterCheckReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AdapterTailStatus {
     pub tail: LayoutTailInfo,
     pub expected_end: Option<u64>,

@@ -1,14 +1,142 @@
 use std::collections::BTreeMap;
 
-use super::heap::{KeyedHeap, Tuning};
+use super::heap::{KeyedHeap as Heap, Tuning};
 use super::{MAX_BUDGET, MIN_BUDGET, PAGE_BYTES, State};
+use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::memory::MemStore;
+use crate::matrix_tiles::store::{TileSource, TileStore};
+use crate::matrix_tiles::view::RingReader;
+
+/// The heap with the ring it owns, called as a keyed-only file calls it.
+struct KeyedHeap {
+    heap: Heap,
+    ring: RingStore,
+}
+
+impl core::ops::Deref for KeyedHeap {
+    type Target = Heap;
+    fn deref(&self) -> &Heap {
+        &self.heap
+    }
+}
+
+impl KeyedHeap {
+    fn create(
+        store: &mut dyn TileStore,
+        ring: u64,
+        ratio: u16,
+        budget: u64,
+        tuning: Tuning,
+    ) -> crate::Result<Self> {
+        let (heap, ring) = Heap::create(store, ring, ratio, budget, [7; 16], tuning)?;
+        Ok(Self { heap, ring })
+    }
+    fn open(store: &mut dyn TileStore, meta: u64, tuning: Tuning) -> crate::Result<Self> {
+        let (heap, ring) = Heap::open(store, meta, tuning)?;
+        Ok(Self { heap, ring })
+    }
+    fn put(
+        &mut self,
+        store: &mut dyn TileStore,
+        block: u32,
+        key: &[u8],
+        value: &[u8],
+    ) -> crate::Result<()> {
+        self.heap.put(store, &mut self.ring, block, key, value)
+    }
+    fn delete(&mut self, store: &mut dyn TileStore, block: u32, key: &[u8]) -> crate::Result<bool> {
+        self.heap.delete(store, &mut self.ring, block, key)
+    }
+    fn publish(&mut self, store: &mut dyn TileStore) -> crate::Result<u64> {
+        self.heap.publish(store, &mut self.ring)
+    }
+    fn find(
+        &self,
+        store: &dyn TileSource,
+        block: u32,
+        key: &[u8],
+    ) -> crate::Result<Option<super::heap::Found>> {
+        self.heap.find(store, &self.ring, block, key)
+    }
+    fn read_payload(
+        &self,
+        store: &dyn TileSource,
+        found: &super::heap::Found,
+        out: &mut [u8],
+    ) -> crate::Result<()> {
+        self.heap.read_payload(store, &self.ring, found, out)
+    }
+    fn seek(
+        &self,
+        store: &dyn TileSource,
+        block: u32,
+        from: Option<(&[u8], bool)>,
+    ) -> crate::Result<Option<super::tree::Cursor>> {
+        self.heap.seek(store, &self.ring, block, from)
+    }
+    fn scan(
+        &self,
+        store: &dyn TileSource,
+        cursor: super::tree::Cursor,
+        visit: &mut super::tree::Visit<'_>,
+    ) -> crate::Result<()> {
+        self.heap.scan(store, &self.ring, cursor, visit)
+    }
+    fn check_consistency(&self, store: &dyn TileSource) -> Result<(), String> {
+        self.heap.check_consistency(store, &self.ring)
+    }
+}
+
+/// A keyed reader with its own ring reader.
+struct KeyedReader {
+    keyed: super::reader::KeyedReader,
+    ring: RingReader,
+}
+
+impl KeyedReader {
+    fn open(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
+        let (keyed, ring) = super::reader::KeyedReader::open(store, meta)?;
+        Ok(Self { keyed, ring })
+    }
+    fn trusted(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
+        let mut reader = Self::open(store, meta)?;
+        reader.keyed.set_verify(false);
+        Ok(reader)
+    }
+    fn follow(&mut self, store: &dyn TileSource) -> crate::Result<bool> {
+        self.keyed.follow(store, &mut self.ring)
+    }
+    fn get(
+        &mut self,
+        store: &dyn TileSource,
+        block: u32,
+        buf: &mut Vec<u8>,
+        key_at: usize,
+        max: u64,
+        encode: &mut dyn FnMut(&mut Vec<u8>) -> crate::Result<()>,
+    ) -> crate::Result<bool> {
+        self.keyed.get(
+            store,
+            &mut self.ring,
+            super::reader::Lookup {
+                block_id: block,
+                key_at,
+                max_payload: max,
+            },
+            buf,
+            encode,
+        )
+    }
+}
 
 const RING: u64 = 1 << 20;
 const BUDGET: u64 = super::DEFAULT_BUDGET;
 /// Small tree pages: deep trees from a few thousand keys. Two of the
 /// largest cells still fit a page.
-const SMALL_PAGES: Tuning = Tuning { node_bytes: 2400 };
+const SMALL_PAGES: Tuning = Tuning {
+    node_bytes: 2400,
+    verify: true,
+};
 
 type Model = BTreeMap<(u32, Vec<u8>), Vec<u8>>;
 
@@ -319,11 +447,122 @@ fn a_crash_after_any_write_keeps_a_publication_whole() {
     }
 }
 
-fn read(
-    reader: &mut super::reader::KeyedReader,
-    store: &MemStore,
-    key: &[u8],
-) -> crate::Result<Option<Vec<u8>>> {
+/// Reopens every crash `keeps` picks of the writes since the last barrier
+/// and checks that each shows one of `models` whole.
+fn check_crashes(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
+    let pending = store.writes_since_sync();
+    let mut keeps: Vec<Box<dyn Fn(usize) -> bool>> = vec![
+        Box::new(|_| false),
+        Box::new(|_| true),
+        Box::new(|i| i % 2 == 0),
+        Box::new(|i| i % 2 == 1),
+        Box::new(move |i| i + 1 == pending),
+    ];
+    // Every write but one, and every write alone.
+    for skip in 0..pending.min(24) {
+        keeps.push(Box::new(move |i| i != skip));
+        keeps.push(Box::new(move |i| i == skip));
+    }
+    for (n, keep) in keeps.iter().enumerate() {
+        let mut crashed = store.crashed_keeping(&**keep);
+        let reopened = KeyedHeap::open(&mut crashed, meta, SMALL_PAGES).unwrap();
+        let shows = |model: &Model| {
+            reopened.state().keys == model.len() as u64
+                && model.iter().all(|((block, key), value)| {
+                    get(&reopened, &crashed, *block, key).as_deref() == Some(&value[..])
+                })
+        };
+        assert!(
+            models.iter().any(|model| shows(model)),
+            "{when}, crash {n}: no whole publication"
+        );
+        consistent(&reopened, &crashed, &format!("{when}, crash {n}"));
+    }
+}
+
+/// Stages generation `generation` of a history: puts and deletes of about a
+/// third of the ring, under a round.
+fn stage_generation(
+    heap: &mut KeyedHeap,
+    store: &mut MemStore,
+    model: &mut Model,
+    seed: &mut u64,
+    generation: u64,
+) {
+    let before = heap.ring.published();
+    let ops = 40 + random(seed) as usize % 70;
+    for _ in 0..ops {
+        let key = random(seed) % 400;
+        if random(seed).is_multiple_of(5) {
+            heap.delete(store, 1, &key.to_le_bytes()).unwrap();
+            model.remove(&(1, key.to_le_bytes().to_vec()));
+        } else {
+            let bytes = value(100 + (random(seed) % 3000) as usize, generation);
+            heap.put(store, 1, &key.to_le_bytes(), &bytes).unwrap();
+            model.insert((1, key.to_le_bytes().to_vec()), bytes);
+        }
+    }
+    assert_eq!(heap.ring.published(), before, "a round was published");
+}
+
+/// Checkpoints settle on the barriers of the publications after them. A
+/// crash keeps any subset of the writes since the last barrier, as a device
+/// may make them durable in any order: whichever it keeps, while a
+/// checkpoint settles or not, before, inside or after a publication, the
+/// file shows a publication whole, the last one or, inside one, the next.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication() {
+    const GENERATIONS: u64 = 24;
+    // `fail` crashes inside that generation's publication, at its first
+    // barrier, and ends the history there.
+    // A ring of one segment checkpoints and settles; one that may grow to
+    // four takes segments first, and crashes land while it grows too.
+    let history = |fail: Option<u64>, segments: usize| {
+        let mut store = MemStore::new();
+        let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
+        heap.ring.set_max_segments(segments);
+        let meta = heap.meta;
+        let (mut model, mut last, mut seed) = (Model::new(), Model::new(), 7u64);
+        for generation in 0..GENERATIONS {
+            stage_generation(&mut heap, &mut store, &mut model, &mut seed, generation);
+            if fail == Some(generation) {
+                store.fail_sync_in(1);
+                assert!(heap.publish(&mut store).is_err());
+                let when = format!("inside publication {generation}");
+                check_crashes(&store, meta, &[&last, &model], &when);
+                return;
+            }
+            if fail.is_none() {
+                let when = format!("generation {generation} staged");
+                check_crashes(&store, meta, &[&last], &when);
+            }
+            heap.publish(&mut store).unwrap();
+            if fail.is_none() {
+                let when = format!("generation {generation} published");
+                check_crashes(&store, meta, &[&model], &when);
+            }
+            last = model.clone();
+        }
+        if segments == 1 {
+            assert!(
+                heap.ring.stats.checkpoints >= 4,
+                "too few checkpoints to settle: {:?}",
+                heap.ring.stats
+            );
+        } else {
+            assert!(heap.ring.stats.segments > 0, "{:?}", heap.ring.stats);
+        }
+    };
+    for segments in [1, 4] {
+        history(None, segments);
+        for generation in 0..GENERATIONS {
+            history(Some(generation), segments);
+        }
+    }
+}
+
+fn read(reader: &mut KeyedReader, store: &MemStore, key: &[u8]) -> crate::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     let found = reader.get(store, 1, &mut out, 0, u64::MAX, &mut |buf| {
         buf.clear();
@@ -339,7 +578,7 @@ fn a_reader_keeps_its_generation_until_it_follows() {
     let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
     heap.put(&mut store, 1, b"k", b"one").unwrap();
     heap.publish(&mut store).unwrap();
-    let mut reader = super::reader::KeyedReader::open(&store, heap.meta).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
     heap.put(&mut store, 1, b"k", b"two, longer").unwrap();
     heap.put(&mut store, 1, b"new", b"x").unwrap();
     assert_eq!(
@@ -376,7 +615,7 @@ fn a_reader_never_sees_pages_taken_again() {
             .unwrap();
     }
     heap.publish(&mut store).unwrap();
-    let mut reader = super::reader::KeyedReader::open(&store, heap.meta).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
     for round in 1..6u64 {
         for key in 0..500u64 {
             heap.put(
@@ -404,6 +643,226 @@ fn a_reader_never_sees_pages_taken_again() {
         read(&mut reader, &store, &7u64.to_le_bytes()).unwrap(),
         Some(value(5000, 7 + 5000))
     );
+}
+
+/// A page freed by one publication is taken again by the next, before
+/// any checkpoint: its new bytes go through the ring, so a reader holding
+/// an older generation still reads that generation's values, without
+/// expiring, and the storage does not grow with the rewrites.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn freed_pages_are_taken_again_at_once_under_an_older_reader() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    for key in 0..8u64 {
+        heap.put(&mut store, 1, &key.to_le_bytes(), &value(9000, key))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
+    let pages = heap.heap.state().pages;
+    for round in 1..4u64 {
+        for key in 0..8u64 {
+            heap.put(
+                &mut store,
+                1,
+                &key.to_le_bytes(),
+                &value(9000, key + 1000 * round),
+            )
+            .unwrap();
+        }
+        heap.publish(&mut store).unwrap();
+        assert_eq!(heap.ring.stats.checkpoints, 0, "round {round}");
+        for key in 0..8u64 {
+            assert_eq!(
+                read(&mut reader, &store, &key.to_le_bytes()).unwrap(),
+                Some(value(9000, key)),
+                "round {round}, key {key}"
+            );
+        }
+    }
+    assert!(heap.heap.stats.pages_reused > 0, "{:?}", heap.heap.stats);
+    // Each rewrite frees what the one before took: two generations' pages.
+    assert!(
+        heap.heap.state().pages <= 2 * pages + 4,
+        "{pages} -> {}",
+        heap.heap.state().pages
+    );
+    reader.follow(&store).unwrap();
+    assert_eq!(
+        read(&mut reader, &store, &3u64.to_le_bytes()).unwrap(),
+        Some(value(9000, 3 + 3000))
+    );
+}
+
+/// Keys loaded in order fill their leaves; rewriting them with values of
+/// other sizes then moves cells between neighbours instead of splitting
+/// every leaf that overflows, so the leaves stay mostly full (a split
+/// alone leaves two half pages).
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn rewrites_of_other_sizes_keep_leaves_full() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let keys = 20_000u64;
+    let mut state = 9u64;
+    for key in 0..keys {
+        let len = 100 + (random(&mut state) % 400) as usize;
+        heap.put(&mut store, 1, &key.to_be_bytes(), &value(len, key))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    for round in 0..5u64 {
+        for _ in 0..keys {
+            let key = random(&mut state) % keys;
+            let len = 100 + (random(&mut state) % 400) as usize;
+            heap.put(&mut store, 1, &key.to_be_bytes(), &value(len, round))
+                .unwrap();
+        }
+        heap.publish(&mut store).unwrap();
+    }
+    consistent(&heap, &store, "after rewrites");
+    let state = heap.heap.state();
+    let fill = state.record_bytes as f64 / (state.leaves * PAGE_BYTES) as f64;
+    assert!(heap.heap.stats.shifts > 0, "{:?}", heap.heap.stats);
+    // Splitting alone leaves them about half full here (0.49); moving
+    // cells to neighbours first, about two thirds (0.69).
+    assert!(fill > 0.65, "leaves {fill:.2} full: {:?}", heap.heap.stats);
+}
+
+/// The live pages of each kind in a heap built without frees: every page
+/// on a page boundary of a heap block whose magic names a page kind.
+fn pages_by_kind(store: &MemStore) -> BTreeMap<&'static [u8; 4], Vec<u64>> {
+    let shared = store.0.borrow();
+    let mut pages: BTreeMap<&'static [u8; 4], Vec<u64>> = BTreeMap::new();
+    for &(kind, at, len) in &shared.appends {
+        if kind != crate::matrix_tiles::RecordKind::Heap {
+            continue;
+        }
+        let mut page = at.next_multiple_of(PAGE_BYTES);
+        while page + PAGE_BYTES <= at + len {
+            let start = page as usize;
+            let magic = &shared.bytes[start + 16..start + 20];
+            for kind in [
+                super::node::LEAF_MAGIC,
+                super::node::INTERIOR_MAGIC,
+                super::tree::OVERFLOW_MAGIC,
+            ] {
+                if magic == kind {
+                    pages.entry(kind).or_default().push(page);
+                }
+            }
+            page += PAGE_BYTES;
+        }
+    }
+    pages
+}
+
+/// A copy of `store` with bit `bit` of the byte at `at` flipped.
+fn flipped(store: &MemStore, at: u64, bit: u8) -> MemStore {
+    let copy = store.truncated(store.len());
+    copy.0.borrow_mut().bytes[at as usize] ^= 1 << bit;
+    copy
+}
+
+/// A key and what reading it gave.
+type KeyRead = (Vec<u8>, crate::Result<Option<Vec<u8>>>);
+
+/// Every key's read through `reader`: its value, or the error.
+fn read_all(reader: &mut KeyedReader, store: &MemStore, model: &Model) -> Vec<KeyRead> {
+    model
+        .keys()
+        .map(|(_, key)| (key.clone(), read(reader, store, key)))
+        .collect()
+}
+
+/// A flipped bit in any part of a leaf, an interior page or an overflow
+/// page in place: a checking reader and the writer report the page
+/// damaged and never return a wrong value; a trusting reader reads on, so
+/// a flipped value byte comes back flipped, with no error.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn a_flipped_bit_in_a_page_in_place_is_reported_unless_trusted() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let mut model = Model::new();
+    for key in 0..600u64 {
+        // Mostly records held in their leaf; every seventh continues in
+        // one or more overflow pages.
+        let len = if key % 7 == 0 {
+            3000 + key as usize * 10
+        } else {
+            40 + key as usize % 300
+        };
+        let bytes = value(len, key);
+        heap.put(&mut store, 1, &key.to_be_bytes(), &bytes).unwrap();
+        model.insert((1, key.to_be_bytes().to_vec()), bytes);
+    }
+    heap.publish(&mut store).unwrap();
+    heap.ring.checkpoint_all(&mut store).unwrap();
+    let meta = heap.meta;
+    let pages = pages_by_kind(&store);
+    let kinds = [
+        (super::node::LEAF_MAGIC, super::tree::TREE_CRC_AT),
+        (super::node::INTERIOR_MAGIC, super::tree::TREE_CRC_AT),
+        (super::tree::OVERFLOW_MAGIC, super::tree::OVERFLOW_CRC_AT),
+    ];
+    for (magic, crc_at) in kinds {
+        let page = pages[magic][0];
+        // The magic, the counts or the next page, the checksum itself, the
+        // first entries or data, the middle and the last byte.
+        for offset in [16, 20, crc_at, 40, 2048, 4095] {
+            for bit in [0, 7] {
+                let at = page + offset as u64;
+                let damaged = flipped(&store, at, bit);
+                let what = format!(
+                    "{} page {page}, byte {offset}, bit {bit}",
+                    String::from_utf8_lossy(magic)
+                );
+                let mut reader = KeyedReader::open(&damaged, meta).unwrap();
+                let reads = read_all(&mut reader, &damaged, &model);
+                let mut errors = 0;
+                for (key, read) in &reads {
+                    match read {
+                        Ok(found) => assert_eq!(
+                            found.as_ref(),
+                            model.get(&(1, key.clone())),
+                            "{what}: a checking reader returned a wrong value"
+                        ),
+                        Err(crate::Error::InvalidCanonicalEncoding(_)) => errors += 1,
+                        Err(error) => panic!("{what}: {error:?}"),
+                    }
+                }
+                assert!(errors > 0, "{what}: no read reported the damage");
+                // The writer reads the same pages.
+                let writer = KeyedHeap::open(&mut damaged.clone(), meta, Tuning::DEFAULT);
+                let failed = match writer {
+                    Err(_) => true,
+                    Ok(writer) => model.keys().any(|(_, key)| {
+                        let read = writer.find(&damaged, 1, key).and_then(|found| {
+                            let found = found.expect("every key is there");
+                            let mut out = vec![0u8; found.payload_len() as usize];
+                            writer.read_payload(&damaged, &found, &mut out)
+                        });
+                        read.is_err()
+                    }),
+                };
+                assert!(failed, "{what}: the writer read every key");
+            }
+        }
+    }
+    // A trusting reader reads an overflow page's flipped value byte as it
+    // is, with no error.
+    let page = pages[super::tree::OVERFLOW_MAGIC][0];
+    let damaged = flipped(&store, page + 2048, 0);
+    let mut reader = KeyedReader::trusted(&damaged, meta).unwrap();
+    let reads = read_all(&mut reader, &damaged, &model);
+    assert!(reads.iter().all(|(_, read)| read.is_ok()), "{reads:?}");
+    let wrong = reads
+        .iter()
+        .filter(|(key, read)| read.as_ref().unwrap().as_ref() != model.get(&(1, key.clone())))
+        .count();
+    assert_eq!(wrong, 1, "a trusting reader read the flipped byte back");
 }
 
 /// Random puts, deletes, publications and reopens: the storage is
@@ -602,9 +1061,11 @@ fn scans_visit_records_in_key_order_from_any_start() {
     let mut heap = create(&mut store, MAX_BUDGET, SMALL_PAGES);
     let mut model = Model::new();
     let mut state = 5u64;
-    for step in 0..8000u64 {
+    // Leaves that share their cells with neighbours stay fuller, so the
+    // tree needs more keys to be three levels deep.
+    for step in 0..16000u64 {
         let block = 1 + (random(&mut state) % 3) as u32;
-        let mut key = (random(&mut state) % 5000).to_be_bytes().to_vec();
+        let mut key = (random(&mut state) % 10000).to_be_bytes().to_vec();
         if step % 97 == 0 {
             key.extend(std::iter::repeat_n(b'k', 3000));
         }
@@ -683,4 +1144,103 @@ fn rounds_are_charged_the_pages_they_write() {
         get(&heap, &store, 1, &77_777u64.to_be_bytes()),
         Some(value(44, 77_777))
     );
+}
+
+/// Keyed storage opened on a ring its metadata does not name (in a file
+/// with a matrix, another ring than the matrix's) is refused, not read.
+#[test]
+fn keyed_storage_on_another_ring_is_refused() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    heap.put(&mut store, 1, b"k", b"v").unwrap();
+    heap.publish(&mut store).unwrap();
+    let head = store
+        .append_zeroed(crate::matrix_tiles::RecordKind::Meta, &[], 8)
+        .unwrap();
+    let mut other = RingStore::create(&mut store, RING, head).unwrap();
+    assert!(Heap::open_on(&mut store, &mut other, heap.meta, Tuning::DEFAULT).is_err());
+    let mut own =
+        RingStore::open(&mut store, (heap.ring.ring.base, heap.ring.ring.len), head).unwrap();
+    assert!(Heap::open_on(&mut store, &mut own, heap.meta, Tuning::DEFAULT).is_ok());
+}
+
+/// Every overflow page in the store whose checksum holds: `(offset, page)`.
+fn overflow_pages(store: &MemStore) -> Vec<(u64, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut at = 0u64;
+    while at + 4096 <= store.len() {
+        let mut page = vec![0u8; 4096];
+        store.read_at(at, &mut page).unwrap();
+        if &page[16..20] == super::tree::OVERFLOW_MAGIC && super::tree::check(&page).is_ok() {
+            found.push((at, page));
+        }
+        at += 8;
+    }
+    found
+}
+
+/// A record whose overflow chain was made to loop, or to end early, is
+/// refused when it is replaced or deleted: freeing its pages ends.
+#[test]
+fn freeing_an_overflow_chain_that_loops_or_ends_early_is_an_error() {
+    for looped in [true, false] {
+        let mut store = MemStore::new();
+        let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+        let data = super::tree::OVERFLOW_DATA as usize;
+        heap.put(&mut store, 1, b"long", &value(3 * data, 1))
+            .unwrap();
+        heap.publish(&mut store).unwrap();
+        for round in 0..4u64 {
+            heap.put(&mut store, 1, &round.to_be_bytes(), b"more")
+                .unwrap();
+            heap.publish(&mut store).unwrap();
+        }
+        let pages = overflow_pages(&store);
+        assert!(pages.len() >= 3, "{}", pages.len());
+        // The first page of the chain is the one no other page names.
+        let next = |page: &[u8]| u64::from_le_bytes(page[24..32].try_into().unwrap());
+        let (head, mut page) = pages
+            .iter()
+            .find(|(at, _)| pages.iter().all(|(_, other)| next(other) != *at))
+            .cloned()
+            .unwrap();
+        let link = if looped { head } else { super::NO_PAGE };
+        page[24..32].copy_from_slice(&link.to_le_bytes());
+        super::tree::seal(&mut page);
+        store.write_at(head, &page).unwrap();
+        let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
+        assert!(
+            heap.delete(&mut store, 1, b"long").is_err(),
+            "looped {looped}"
+        );
+    }
+}
+
+/// The fixed metadata carries the creation identity under its checksum, and
+/// an intact record of another layout version is named as that, not as
+/// damage.
+#[test]
+fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
+    let mut fixed = super::Fixed::new(50, MIN_BUDGET).unwrap();
+    fixed.ring = (4096, crate::matrix_tiles::wal::MIN_RING);
+    fixed.creation = [9; 16];
+    let mut bytes = fixed.encode();
+    assert_eq!(super::Fixed::decode(&bytes).unwrap(), fixed);
+    // A record written before the identity existed has zeros there.
+    fixed.creation = [0; 16];
+    assert_eq!(super::Fixed::decode(&fixed.encode()).unwrap(), fixed);
+
+    let other = super::META_VERSION + 1;
+    bytes[4..6].copy_from_slice(&other.to_le_bytes());
+    assert!(matches!(
+        super::Fixed::decode(&bytes),
+        Err(crate::Error::InvalidCanonicalEncoding(_))
+    ));
+    let crc = crc32fast::hash(&bytes[..56]);
+    bytes[56..60].copy_from_slice(&crc.to_le_bytes());
+    assert!(matches!(
+        super::Fixed::decode(&bytes),
+        Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", actual, .. })
+            if actual == other
+    ));
 }

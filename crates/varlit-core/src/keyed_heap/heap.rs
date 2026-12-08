@@ -33,9 +33,9 @@ use super::node;
 use super::nodes::{HeapView, Nodes};
 use super::tree::{self, Body, KeyLoc, KeySrc, Path};
 use super::{
-    FIRST_BLOCK_PAGES, Fixed, MAX_BUDGET, MAX_TYPES, META_FIXED_LEN, META_LEN,
-    META_OVERFLOW_HEAD_AT, META_ROOTS_AT, META_STATE_AT, MIN_BUDGET, NEW_BLOCK_PAGES, NO_PAGE,
-    PAGE_BYTES, RESERVED_BLOCK, Roots, State, TypeRoot, corrupt,
+    Fixed, MAX_TYPES, META_FIXED_LEN, META_LEN, META_OVERFLOW_HEAD_AT, META_ROOTS_AT,
+    META_STATE_AT, NO_PAGE, PAGE_BYTES, RESERVED_BLOCK, Roots, State, TypeRoot, corrupt,
+    next_block_pages,
 };
 use crate::matrix_tiles::RecordKind;
 use crate::matrix_tiles::ring_store::RingStore;
@@ -52,6 +52,9 @@ const SEP_MAX: usize = 1 + 10 + crate::width::small(tree::SEP_LOCAL) + 8;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HeapStats {
     pub splits: u64,
+    /// Full leaves that made room by moving cells to a neighbour instead
+    /// of splitting.
+    pub shifts: u64,
     pub merges: u64,
     /// Pages carved from blocks, taken from the free list, and blocks
     /// appended.
@@ -71,11 +74,15 @@ pub(crate) struct HeapStats {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Tuning {
     pub node_bytes: usize,
+    /// Whether pages read from the file have their checksum checked (off
+    /// for a trusted file: `ReadValidation::data_crc`).
+    pub verify: bool,
 }
 
 impl Tuning {
     pub(crate) const DEFAULT: Self = Self {
         node_bytes: node::CAPACITY,
+        verify: true,
     };
 }
 
@@ -90,7 +97,9 @@ enum Use {
 pub(crate) struct KeyedHeap {
     pub(crate) meta: u64,
     fixed: Fixed,
-    pub(crate) ring: RingStore,
+    /// Whether the ring is another engine's (the matrix's): then only the
+    /// file's `sync` publishes, never a round.
+    shared: bool,
     state: State,
     /// The state as the last publication staged it.
     staged: State,
@@ -104,94 +113,139 @@ pub(crate) struct KeyedHeap {
     /// Bytes the open round wrote, against the change budget: what it wrote
     /// back, not what each change might touch.
     round_bytes: u64,
-    /// Pages freed by the open generation, and by published generations the
-    /// mark has not reached: not to be taken yet.
-    freed_open: u64,
-    freed_waiting: u64,
+    /// Pages a batch asked the next block to hold at least (see
+    /// [`Self::reserve_pages`]); zero when none.
+    wanted: u64,
     pub(crate) stats: HeapStats,
 }
 
 impl KeyedHeap {
     /// Lays out empty keyed storage: the metadata record and a ring of
     /// `ring_len` bytes, published. A block type gets its tree when it
-    /// stores its first key.
+    /// stores its first key. `creation` tells this storage from any other
+    /// created in the same file object. Returns the storage and its ring.
     pub(crate) fn create(
         store: &mut dyn TileStore,
         ring_len: u64,
         ratio_permille: u16,
         budget: u64,
+        creation: [u8; 16],
+        tuning: Tuning,
+    ) -> Result<(Self, RingStore)> {
+        let mut fixed = Fixed::new(ratio_permille, budget)?;
+        fixed.creation = creation;
+        let meta = store.append_zeroed(RecordKind::KeyedMeta, &fixed.encode(), META_LEN)?;
+        let mut ring = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
+        let heap = Self::lay_out(store, &mut ring, meta, fixed, tuning)?;
+        Ok((heap, ring))
+    }
+
+    /// Lays out empty keyed storage on `ring`, a ring another engine of the
+    /// file (the matrix) owns: the metadata record names that ring and keeps
+    /// no overflow list of its own (the ring's owner keeps it). Published.
+    pub(crate) fn create_on(
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        ratio_permille: u16,
+        budget: u64,
         tuning: Tuning,
     ) -> Result<Self> {
-        if !(10..=50).contains(&ratio_permille) {
-            return Err(Error::InvalidFormatSpec(
-                "keyed storage free-space ratio must be 1 to 5 %",
-            ));
-        }
-        if !(MIN_BUDGET..=MAX_BUDGET).contains(&budget) {
-            return Err(Error::InvalidFormatSpec(
-                "keyed storage change budget must be 1 MiB to 1 TiB",
-            ));
-        }
-        let mut fixed = Fixed {
-            ratio_permille,
-            ring: (0, 0),
-            budget,
-        };
+        let fixed = Fixed::new(ratio_permille, budget)?;
         let meta = store.append_zeroed(RecordKind::KeyedMeta, &fixed.encode(), META_LEN)?;
-        let ring = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
-        fixed.ring = (ring.ring.base, ring.ring.len);
-        store.write_at(meta, &fixed.encode())?;
-        let mut heap = Self::with_parts(meta, fixed, ring, State::default(), tuning)?;
-        heap.staged_roots = Roots::default();
-        heap.ring
-            .stage(store, meta + META_STATE_AT, &heap.state.encode())?;
-        heap.publish(store)?;
+        let mut heap = Self::lay_out(store, ring, meta, fixed, tuning)?;
+        heap.shared = true;
         Ok(heap)
     }
 
-    /// Opens keyed storage whose metadata payload is at `meta`.
-    pub(crate) fn open(store: &mut dyn TileStore, meta: u64, tuning: Tuning) -> Result<Self> {
+    fn lay_out(
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        meta: u64,
+        mut fixed: Fixed,
+        tuning: Tuning,
+    ) -> Result<Self> {
+        fixed.ring = (ring.ring.base, ring.ring.len);
+        store.write_at(meta, &fixed.encode())?;
+        let mut heap = Self::with_parts(meta, fixed, State::default(), tuning)?;
+        heap.staged_roots = Roots::default();
+        ring.stage(store, meta + META_STATE_AT, &heap.state.encode())?;
+        heap.publish(store, ring)?;
+        Ok(heap)
+    }
+
+    /// Opens keyed storage whose metadata payload is at `meta`, and its ring.
+    pub(crate) fn open(
+        store: &mut dyn TileStore,
+        meta: u64,
+        tuning: Tuning,
+    ) -> Result<(Self, RingStore)> {
+        let fixed = Self::read_fixed(store, meta)?;
+        let mut ring = RingStore::open(store, fixed.ring, meta + META_OVERFLOW_HEAD_AT)?;
+        let heap = Self::open_parts(store, &mut ring, meta, fixed, tuning)?;
+        Ok((heap, ring))
+    }
+
+    /// Opens keyed storage whose metadata payload is at `meta` on `ring`,
+    /// the ring another engine of the file owns; its metadata must name that
+    /// ring.
+    pub(crate) fn open_on(
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        meta: u64,
+        tuning: Tuning,
+    ) -> Result<Self> {
+        let fixed = Self::read_fixed(store, meta)?;
+        if fixed.ring != (ring.ring.base, ring.ring.len) {
+            return Err(corrupt("keyed storage names another ring than the matrix"));
+        }
+        let mut heap = Self::open_parts(store, ring, meta, fixed, tuning)?;
+        heap.shared = true;
+        Ok(heap)
+    }
+
+    fn read_fixed(store: &dyn TileSource, meta: u64) -> Result<Fixed> {
         let mut bytes = [0u8; crate::width::small(META_FIXED_LEN)];
         store.read_at(meta, &mut bytes)?;
-        let fixed = Fixed::decode(&bytes)?;
-        let ring = RingStore::open(store, fixed.ring, meta + META_OVERFLOW_HEAD_AT)?;
+        Fixed::decode(&bytes)
+    }
+
+    fn open_parts(
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        meta: u64,
+        fixed: Fixed,
+        tuning: Tuning,
+    ) -> Result<Self> {
         let mut raw = [0u8; State::FIELDS * 8];
         ring.read(store, meta + META_STATE_AT, &mut raw)?;
         let state = State::decode(&raw)?;
         let mut raw = [0u8; crate::width::small(super::META_ROOTS_LEN)];
         ring.read(store, meta + META_ROOTS_AT, &mut raw)?;
         let roots = Roots::decode(&raw)?;
-        let mut heap = Self::with_parts(meta, fixed, ring, state, tuning)?;
+        let mut heap = Self::with_parts(meta, fixed, state, tuning)?;
         heap.staged = state;
         heap.roots = roots;
         heap.staged_roots = roots;
         // What generations before the last publication freed may be taken
         // once no reader keeps one.
-        heap.raise(store)?;
+        heap.raise(store, ring)?;
         Ok(heap)
     }
 
-    fn with_parts(
-        meta: u64,
-        fixed: Fixed,
-        ring: RingStore,
-        state: State,
-        tuning: Tuning,
-    ) -> Result<Self> {
+    fn with_parts(meta: u64, fixed: Fixed, state: State, tuning: Tuning) -> Result<Self> {
         Ok(Self {
             meta,
             fixed,
-            ring,
+            shared: false,
             state,
             staged: State::default(),
             roots: Roots::default(),
             staged_roots: Roots::default(),
             slot: 0,
-            nodes: Nodes::new()?,
+            nodes: Nodes::new(tuning.verify)?,
             tuning,
             round_bytes: 0,
-            freed_open: 0,
-            freed_waiting: 0,
+            wanted: 0,
             stats: HeapStats::default(),
         })
     }
@@ -200,9 +254,10 @@ impl KeyedHeap {
         &self.state
     }
 
-    /// Whether anything changed since the last publication.
-    pub(crate) fn is_dirty(&self) -> bool {
-        self.ring.is_dirty()
+    /// Whether anything changed since the last publication, here or (for
+    /// a shared ring) by the ring's other engine.
+    pub(crate) fn is_dirty(&self, ring: &RingStore) -> bool {
+        ring.is_dirty()
             || self.nodes.is_dirty()
             || self.state != self.staged
             || self.roots != self.staged_roots
@@ -222,7 +277,13 @@ impl KeyedHeap {
 
     /// Makes `block_id`'s tree the one changes go to; a type storing its
     /// first key gets the next slot and an empty leaf as its root.
-    fn enter(&mut self, store: &mut dyn TileStore, block_id: u32, create: bool) -> Result<bool> {
+    fn enter(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        block_id: u32,
+        create: bool,
+    ) -> Result<bool> {
         if let Some(slot) = self.roots.find(block_id) {
             self.slot = slot;
             return Ok(true);
@@ -238,7 +299,7 @@ impl KeyedHeap {
                 limit: MAX_TYPES as u64,
             });
         }
-        let (page, _) = self.new_node(store, node::Kind::Leaf, &[])?;
+        let (page, _) = self.new_node(store, ring, node::Kind::Leaf, &[])?;
         self.roots.slots[slot] = TypeRoot {
             block_id,
             height: 1,
@@ -256,98 +317,122 @@ impl KeyedHeap {
             .map(|slot| self.roots.slots[slot].root().1)
     }
 
-    pub(crate) fn publish(&mut self, store: &mut dyn TileStore) -> Result<u64> {
-        self.nodes.flush(&mut self.ring, store)?;
+    /// Publishes the open changes on `ring`: stages them, publishes the
+    /// ring, and checkpoints it when publications fill half of it.
+    pub(crate) fn publish(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+    ) -> Result<u64> {
+        self.stage_publication(store, ring)?;
+        let generation = ring.publish(store)?;
+        self.after_publication(store, ring)?;
+        Ok(generation)
+    }
+
+    /// Stages what a publication of the open changes needs: tree pages
+    /// still buffered, the state and the roots. On a shared ring the ring's
+    /// owner then publishes it, and calls [`Self::after_publication`].
+    pub(crate) fn stage_publication(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+    ) -> Result<()> {
+        self.nodes.flush(ring, store)?;
         if self.state != self.staged {
-            self.ring
-                .stage(store, self.meta + META_STATE_AT, &self.state.encode())?;
+            ring.stage(store, self.meta + META_STATE_AT, &self.state.encode())?;
             self.staged = self.state;
         }
         if self.roots != self.staged_roots {
-            self.ring
-                .stage(store, self.meta + META_ROOTS_AT, &self.roots.encode())?;
+            ring.stage(store, self.meta + META_ROOTS_AT, &self.roots.encode())?;
             self.staged_roots = self.roots;
         }
-        let generation = self.ring.publish(store)?;
+        Ok(())
+    }
+
+    /// Accounts a publication of the ring that included this storage's
+    /// staged changes.
+    pub(crate) fn after_publication(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+    ) -> Result<()> {
         self.round_bytes = 0;
         self.nodes.take_written();
-        self.freed_waiting += core::mem::take(&mut self.freed_open);
-        // Once publications fill half the ring, put all of them in place in
-        // one pass, before a frame finds no room and checkpoints a few of
-        // them: one read of the ring and two barriers per half ring, and a
-        // page changed by several publications copied once.
-        if self.ring.published_ring_bytes() * 2 >= self.ring.ring_area() {
-            self.ring.checkpoint(store, u64::MAX)?;
+        // Once publications fill half of what the ring may grow to, put all
+        // of them in place in one pass, before a frame finds no room and
+        // checkpoints a few of them: one read of the ring per half ring, and
+        // a page changed by several publications copied once. The checkpoint settles on the
+        // next publications' barriers instead of two of its own.
+        if ring.published_ring_bytes() >= ring.checkpoint_after() {
+            ring.checkpoint_lazily(store, 0)?;
             self.stats.checkpoints += 1;
-            self.raise(store)?;
+            self.raise(store, ring)?;
         }
-        Ok(generation)
+        Ok(())
     }
 
     /// Raises the ring's mark to the last publication: pages it freed may
     /// be taken.
-    fn raise(&mut self, store: &mut dyn TileStore) -> Result<()> {
-        if self.ring.mark() < self.ring.published() {
-            self.ring.raise_mark(store)?;
+    fn raise(&mut self, store: &mut dyn TileStore, ring: &mut RingStore) -> Result<()> {
+        if ring.mark() < ring.published() {
+            ring.raise_mark(store)?;
             self.stats.marks += 1;
         }
-        self.freed_waiting = 0;
         Ok(())
     }
 
-    /// Bytes of freed pages that may wait for the mark: the free-space
-    /// ratio of the record bytes, at least 1 MiB, at most half the change
-    /// budget.
-    fn patience(&self) -> u64 {
-        (self.state.record_bytes / 1000 * u64::from(self.fixed.ratio_permille))
-            .max(1 << 20)
-            .min(self.fixed.budget / 2)
-    }
-
     /// Publishes the open round and raises the mark to it.
-    fn end_round(&mut self, store: &mut dyn TileStore) -> Result<()> {
-        if self.is_dirty() {
-            self.publish(store)?;
+    fn end_round(&mut self, store: &mut dyn TileStore, ring: &mut RingStore) -> Result<()> {
+        if self.is_dirty(ring) {
+            self.publish(store, ring)?;
             self.stats.rounds += 1;
         }
-        self.raise(store)
+        self.raise(store, ring)
     }
 
     /// Ring room a round keeps for what it has not staged yet: the page
     /// buffers, written back at publication. A round that would need more
     /// ends first, so publications stay in the ring instead of streaming
     /// into indexes appended to the file (which would grow it).
-    fn ring_reserve(&self) -> u64 {
+    fn ring_reserve(ring: &RingStore) -> u64 {
         let buffers = (super::nodes::SLOTS as u64 + 2) * (PAGE_BYTES + 64);
-        buffers.min(self.ring.ring_area() / 4)
+        buffers.min(ring.ring_area() / 4)
     }
 
     /// Ends the round when it has written the budget's worth (tree pages
     /// written back, overflow pages, free-list links) or filled the ring but
-    /// the reserve, and raises the mark when freed pages have waited past
-    /// the patience.
-    fn after_change(&mut self, store: &mut dyn TileStore) -> Result<()> {
+    /// the reserve. On a shared ring no round ends here: a publication
+    /// would publish the other engine's open changes too, so changes are
+    /// published by `sync` alone and a large one streams past the ring.
+    fn after_change(&mut self, store: &mut dyn TileStore, ring: &mut RingStore) -> Result<()> {
         self.round_bytes += self.nodes.take_written();
-        if self.round_bytes >= self.fixed.budget || self.ring.ring_room() < self.ring_reserve() {
-            return self.end_round(store);
-        }
-        if self.freed_waiting * PAGE_BYTES > self.patience() {
-            self.raise(store)?;
+        if !self.shared
+            && (self.round_bytes >= self.fixed.budget
+                || ring.ring_room() < Self::ring_reserve(ring))
+        {
+            return self.end_round(store, ring);
         }
         Ok(())
     }
 
     // ---- lookups ----
 
-    fn view(&self) -> HeapView<'_> {
+    fn view<'a>(&'a self, ring: &'a RingStore) -> HeapView<'a> {
         HeapView {
-            ring: &self.ring,
+            ring,
             nodes: &self.nodes,
         }
     }
 
-    fn read(&self, store: &dyn TileSource, at: u64, buf: &mut [u8]) -> Result<()> {
-        self.nodes.read(&self.ring, store, at, buf)
+    fn read(
+        &self,
+        store: &dyn TileSource,
+        ring: &RingStore,
+        at: u64,
+        buf: &mut [u8],
+    ) -> Result<()> {
+        self.nodes.read(ring, store, at, buf)
     }
 
     fn ctx<'a>(&'a self, view: &'a mut dyn View, store: &'a dyn TileSource) -> Ctx<'a> {
@@ -358,6 +443,7 @@ impl KeyedHeap {
     pub(crate) fn find(
         &self,
         store: &dyn TileSource,
+        ring: &RingStore,
         block_id: u32,
         key: &[u8],
     ) -> Result<Option<Found>> {
@@ -365,7 +451,7 @@ impl KeyedHeap {
             return Ok(None);
         };
         let mut page = [0u8; PAGE];
-        let mut view = self.view();
+        let mut view = self.view(ring);
         let mut ctx = self.ctx(&mut view, store);
         let key = KeySrc::Parts(key);
         let (_, body) = tree::find(&mut ctx, self.roots.slots[slot].root(), &key, &mut page)?;
@@ -378,6 +464,7 @@ impl KeyedHeap {
     pub(crate) fn seek(
         &self,
         store: &dyn TileSource,
+        ring: &RingStore,
         block_id: u32,
         from: Option<(&[u8], bool)>,
     ) -> Result<Option<tree::Cursor>> {
@@ -385,7 +472,7 @@ impl KeyedHeap {
             return Ok(None);
         };
         let mut page = [0u8; PAGE];
-        let mut view = self.view();
+        let mut view = self.view(ring);
         let mut ctx = self.ctx(&mut view, store);
         tree::seek(&mut ctx, self.roots.slots[slot].root(), from, &mut page).map(Some)
     }
@@ -394,11 +481,12 @@ impl KeyedHeap {
     pub(crate) fn scan(
         &self,
         store: &dyn TileSource,
+        ring: &RingStore,
         cursor: tree::Cursor,
         visit: &mut tree::Visit<'_>,
     ) -> Result<()> {
         let mut page = [0u8; PAGE];
-        let mut view = self.view();
+        let mut view = self.view(ring);
         let mut ctx = self.ctx(&mut view, store);
         tree::scan(&mut ctx, cursor, &mut page, visit)
     }
@@ -407,6 +495,7 @@ impl KeyedHeap {
     pub(crate) fn read_payload(
         &self,
         store: &dyn TileSource,
+        ring: &RingStore,
         found: &Found,
         out: &mut [u8],
     ) -> Result<()> {
@@ -417,7 +506,7 @@ impl KeyedHeap {
                 provided: out.len(),
             });
         }
-        let mut view = self.view();
+        let mut view = self.view(ring);
         let mut ctx = self.ctx(&mut view, store);
         tree::read_value(&mut ctx, &found.body, out)
     }
@@ -427,14 +516,15 @@ impl KeyedHeap {
     fn find_path(
         &mut self,
         store: &mut dyn TileStore,
+        ring: &mut RingStore,
         key: &KeySrc<'_>,
     ) -> Result<(Path, Option<Body>)> {
         let (mut at, height) = self.root();
         let height = crate::width::index(height)?;
         let mut path = Path::new(height);
         for level in (0..height).rev() {
-            let slot = self.nodes.load(&mut self.ring, store, at, &[])?;
-            let mut view = self.view();
+            let slot = self.nodes.load(ring, store, at, &[])?;
+            let mut view = self.view(ring);
             let mut ctx = self.ctx(&mut view, &*store);
             let found = tree::step(&mut ctx, self.nodes.page(slot), at, key, level, &mut path)?;
             if level == 0 {
@@ -447,11 +537,26 @@ impl KeyedHeap {
 
     // ---- puts and deletes ----
 
+    /// Asks that the next block appended hold at least the pages a batch
+    /// of `puts` records of `bytes` key and value bytes in all may carve
+    /// beyond what the current block has left: its overflow pages and the
+    /// leaves its new cells may split into. Only the size of a block that
+    /// is needed anyway changes; nothing is appended here.
+    pub(crate) fn reserve_for(&mut self, puts: u64, bytes: u64) {
+        let overflow = bytes.div_ceil(tree::OVERFLOW_DATA);
+        let cells = puts.saturating_mul(tree::MAX_LOCAL.min(bytes / puts.max(1)) + 32);
+        let leaves = cells.saturating_mul(2).div_ceil(PAGE_BYTES);
+        let need = overflow.saturating_add(leaves);
+        let left = self.state.block_pages - self.state.block_used;
+        self.wanted = need.saturating_sub(left);
+    }
+
     /// Stores `payload` as the record of `key` of `block_id`, replacing the
     /// one there is.
     pub(crate) fn put(
         &mut self,
         store: &mut dyn TileStore,
+        ring: &mut RingStore,
         block_id: u32,
         key: &[u8],
         payload: &[u8],
@@ -459,14 +564,14 @@ impl KeyedHeap {
         if block_id == RESERVED_BLOCK {
             return Err(corrupt("reserved keyed block id"));
         }
-        self.enter(store, block_id, true)?;
+        self.enter(store, ring, block_id, true)?;
         let key_len = key.len() as u64;
         let value_len = payload.len() as u64;
         let total = key_len + value_len;
-        let (path, old) = self.find_path(store, &KeySrc::Parts(key))?;
+        let (path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
         if let Some(old) = old {
             if old.overflowed() {
-                self.free_chain(store, old.key.overflow)?;
+                self.free_chain(store, ring, &old)?;
             }
             self.state.record_bytes -= old.key.len + old.value_len;
         } else {
@@ -480,47 +585,48 @@ impl KeyedHeap {
         at += node::write_varint(&mut cell[at..], key_len);
         at += node::write_varint(&mut cell[at..], value_len);
         let local_bytes = crate::width::index(local)?;
-        self.rec_read(&*store, &record, 0, &mut cell[at..at + local_bytes])?;
+        self.rec_read(&*store, ring, &record, 0, &mut cell[at..at + local_bytes])?;
         at += local_bytes;
         if local < total {
             cell[0] = tree::FLAG_OVERFLOW;
-            let head = self.write_chain(store, &record, local, total)?;
+            let head = self.write_chain(store, ring, &record, local, total)?;
             cell[at..at + 8].copy_from_slice(&head.to_le_bytes());
             at += 8;
         }
-        self.leaf_set(store, &path, &cell[..at], old.is_some())?;
-        self.after_change(store)
+        self.leaf_set(store, ring, &path, &cell[..at], old.is_some())?;
+        self.after_change(store, ring)
     }
 
     /// Removes `key` of `block_id`; `false` when there is none.
     pub(crate) fn delete(
         &mut self,
         store: &mut dyn TileStore,
+        ring: &mut RingStore,
         block_id: u32,
         key: &[u8],
     ) -> Result<bool> {
-        if !self.enter(store, block_id, false)? {
+        if !self.enter(store, ring, block_id, false)? {
             return Ok(false);
         }
-        let (path, old) = self.find_path(store, &KeySrc::Parts(key))?;
+        let (path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
         let Some(old) = old else {
             return Ok(false);
         };
         if old.overflowed() {
-            self.free_chain(store, old.key.overflow)?;
+            self.free_chain(store, ring, &old)?;
         }
         self.state.record_bytes -= old.key.len + old.value_len;
         self.state.keys -= 1;
-        let slot = self.nodes.load(&mut self.ring, store, path.pages[0], &[])?;
+        let slot = self.nodes.load(ring, store, path.pages[0], &[])?;
         node::remove(self.nodes.page_mut(slot), path.index[0])?;
         if path.height > 1 {
             if node::count(self.nodes.page(slot)) == 0 {
-                self.remove_child(store, &path, 0)?;
+                self.remove_child(store, ring, &path, 0)?;
             } else if used(self.nodes.page(slot)) < self.tuning.node_bytes / 4 {
-                self.merge_leaf(store, &path)?;
+                self.merge_leaf(store, ring, &path)?;
             }
         }
-        self.after_change(store)?;
+        self.after_change(store, ring)?;
         Ok(true)
     }
 }

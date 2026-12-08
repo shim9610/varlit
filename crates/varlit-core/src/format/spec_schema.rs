@@ -96,18 +96,18 @@ impl FormatSpec {
     /// **encoding ordinal** (fixed/matrix payload bytes follow field
     /// declaration order, so two blocks with the same field id/name/type set
     /// in different declaration order must hash differently), and — when
-    /// [`FormatSpec::block_identities`] is populated — the block's endian
+    /// [`FormatSpec::block_identities()`] is populated — the block's endian
     /// override, keyedness, and generated codec fingerprint.
     ///
     /// Version 3  inherits transitive custom-codec identity: the
-    /// generated fingerprints in [`FormatSpec::block_identities`] resolve each
+    /// generated fingerprints in [`FormatSpec::block_identities()`] resolve each
     /// field through [`crate::VarlitEncode::SCHEMA_ID`], so a nested codec that
     /// changes its emitted bytes changes this hash even when every declared
     /// type name stays the same.
     ///
     /// The computed value is stored in newly created files. Whether it is
     /// *compared* at open is a separate opt-in; see
-    /// [`FormatSpec::schema_hash`].
+    /// [`FormatSpec::schema_hash()`].
     pub fn computed_schema_hash(&self) -> u64 {
         let mut hash = Fnv1a64::new();
         hash.write_bytes(b"varve-schema-v3");
@@ -175,10 +175,6 @@ impl FormatSpec {
             hash.write_bytes(b"keyed-storage-v1");
             hash.write_bytes(&keyed.free_space_permille.to_le_bytes());
         }
-        if let Some(compression) = self.chunk_compression {
-            hash.write_bytes(b"chunk-compression-v1");
-            hash.write_u8(compression_algorithm_hash_byte(compression.algorithm));
-        }
         // Folded only when declared, like the growing dimension above: the
         // region is bytes in the header, so it moves `append_log_start` and
         // every record offset with it. A build that ignored the declaration
@@ -210,14 +206,14 @@ impl FormatSpec {
             // codec fingerprint, with an explicit absence marker so a spec
             // without identities can never collide with one that has them.
             match self.block_identity(block.id) {
-                Some((_, endian, keyed, fingerprint)) => {
+                Some(identity) => {
                     hash.write_u8(1);
-                    hash.write_u8(match endian {
+                    hash.write_u8(match identity.endian() {
                         Some(endian) => endian.to_byte(),
                         None => 0,
                     });
-                    hash.write_u8(u8::from(keyed));
-                    hash.write_bytes(&fingerprint.to_le_bytes());
+                    hash.write_u8(u8::from(identity.is_keyed()));
+                    hash.write_bytes(&identity.fingerprint().to_le_bytes());
                 }
                 None => hash.write_u8(0),
             }
@@ -239,14 +235,13 @@ impl FormatSpec {
         hash.finish()
     }
 
-    /// Returns the `(block_id, endian override, keyedness, fingerprint)`
-    /// identity declared for `id`, if any; see
-    /// [`FormatSpec::block_identities`].
-    pub fn block_identity(&self, id: u32) -> Option<(u32, Option<Endian>, bool, u64)> {
+    /// Returns the identity declared for block `id`, if any; see
+    /// [`FormatSpec::block_identities()`].
+    pub fn block_identity(&self, id: u32) -> Option<BlockIdentity> {
         self.block_identities
             .iter()
             .copied()
-            .find(|identity| identity.0 == id)
+            .find(|identity| identity.id() == id)
     }
 
     pub(crate) const fn read_validation(self) -> ReadValidation {

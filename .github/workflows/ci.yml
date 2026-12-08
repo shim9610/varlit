@@ -29,7 +29,7 @@ env:
   # This is deliberately NOT a claim that a CI run is reproducible. Two inputs
   # are rolling by design and are not pinned here:
   #
-  #   * the runner images `ubuntu-latest`, `windows-latest` and `macos-15-intel`, which GitHub
+  #   * the runner images `ubuntu-latest`, `windows-latest`, `macos-15` and `macos-15-intel`, which GitHub
   #     rebuilds continuously (system libraries, linkers, preinstalled tools);
   #   * the `stable` toolchain requested by every job except `msrv`, which
   #     advances every six weeks.
@@ -83,6 +83,13 @@ jobs:
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
     uses: ./.github/workflows/proof-build.yml
 
+  # Fuzz smoke, AddressSanitizer and Miri. Called from here so that
+  # `ci / required` waits for them and fails when one of them does.
+  sanitizers:
+    needs: changes
+    if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
+    uses: ./.github/workflows/sanitizers.yml
+
   storage-contracts:
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
@@ -135,14 +142,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           config-file: .github/codeql/config.yml
           tools: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.2/codeql-bundle-linux64.tar.gz
       - id: codeql-analysis
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
       - name: Require clean security results, not only successful analysis upload
@@ -310,14 +317,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Acquire the scarce hosted macOS pool once. All three native checks still
-  # run and each failure fails this required job; no infrastructure error is
-  # converted into success. This reduces acquisitions, not provider outages.
+  # Acquire the scarce hosted macOS pool once per architecture. All three
+  # native checks still run and each failure fails this required job; no
+  # infrastructure error is converted into success. This reduces acquisitions,
+  # not provider outages. `macos-15` is Apple Silicon (ARM64), `macos-15-intel`
+  # is x86-64; both run the same steps.
   macos-native:
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
-    name: native tests and bounded I/O (macos-15-intel)
-    runs-on: macos-15-intel
+    name: native tests and bounded I/O (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
     timeout-minutes: 60
     env:
       VARLIT_SKIP_UI_SNAPSHOTS: 1
@@ -328,7 +341,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: macos-native
+          key: macos-native-${{ matrix.os }}
       - name: Default native tests
         run: cargo run --locked -p varlit-test-runner -- test --locked --workspace
       - name: All-feature native tests
@@ -341,7 +354,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: platform-io-macos-15-intel
+          name: platform-io-${{ matrix.os }}
           path: target/platform-io/
           if-no-files-found: error
           retention-days: 14
@@ -602,13 +615,21 @@ jobs:
         with:
           toolchain: stable
       - name: cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
       - name: cargo-audit
         run: |
           cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
           cargo audit
+          # The benchmark tools are separate workspaces with their own lock
+          # files, which the workspace's audit does not read.
+          cargo audit --file tools/format-bench/Cargo.lock
+          cargo audit --file tools/storage-bench/Cargo.lock
+      - name: Benchmark tool lock files match their manifests
+        run: |
+          cargo metadata --locked --format-version 1 --manifest-path tools/format-bench/Cargo.toml > /dev/null
+          cargo metadata --locked --format-version 1 --manifest-path tools/storage-bench/Cargo.toml > /dev/null
       - name: Vendored package advisories and detection control
         run: |
           python3 scripts/check_vendored_advisories.py --self-test
@@ -644,7 +665,7 @@ jobs:
           grep -q 'proptest = "\*"' crates/varlit/Cargo.toml
       - id: registry-wildcard
         continue-on-error: true
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check bans
       - name: A registry wildcard must be denied
@@ -659,7 +680,7 @@ jobs:
           grep -q '^varlit-core = { path = "\.\./varlit-core" }$' crates/varlit/Cargo.toml
       - id: path-wildcard
         continue-on-error: true
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check bans
       - name: A non-dev path wildcard in a published crate must be denied
@@ -713,7 +734,7 @@ jobs:
       # policy allows NCSA for `libfuzzer-sys`, which the publishable
       # workspace's policy deliberately does not.
       - name: cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
           manifest-path: fuzz/Cargo.toml
@@ -863,12 +884,15 @@ jobs:
     # time: QEMU's user mode crashes itself, about once in fifty runs, when
     # several threads unwind at once (`decoder_contracts`; never serially and
     # never natively). Debug info is left out to keep the cross build within
-    # the runner's disk.
+    # the runner's disk. Emulation magnifies the runner's speed: the same
+    # commit's tests took 41 to 46 minutes on some runners and about twice as
+    # long, test binary by test binary, on others, so the limit leaves room
+    # for the slower ones.
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
     name: test (all-features, s390x big-endian, QEMU)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       RUST_TEST_THREADS: 1
@@ -973,6 +997,7 @@ jobs:
       - changes
       - verification
       - proof-build
+      - sanitizers
       - codeql
       - fmt
       - feature-config

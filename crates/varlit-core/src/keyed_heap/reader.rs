@@ -12,9 +12,13 @@ use crate::matrix_tiles::store::TileSource;
 use crate::matrix_tiles::view::RingReader;
 use crate::{Error, Result};
 
+/// The ring reader it reads through is passed to every call: its own, or,
+/// in a file whose matrix shares the ring, the matrix reader's, so both show
+/// one generation.
 pub(crate) struct KeyedReader {
     meta: u64,
-    reader: RingReader,
+    /// The creation identity in the metadata record, as read at open.
+    creation: [u8; 16],
     state: State,
     roots: Roots,
     /// Tree pages of this snapshot, kept in memory taken at open.
@@ -23,38 +27,69 @@ pub(crate) struct KeyedReader {
 
 impl KeyedReader {
     /// Opens the newest published generation of the keyed storage whose
-    /// metadata payload is at `meta`.
-    pub(crate) fn open(source: &dyn TileSource, meta: u64) -> Result<Self> {
-        let mut bytes = [0u8; crate::width::small(META_FIXED_LEN)];
-        source.read_at(meta, &mut bytes)?;
-        let fixed = Fixed::decode(&bytes)?;
-        let mut reader = Self {
+    /// metadata payload is at `meta`, and a ring reader of its ring.
+    pub(crate) fn open(source: &dyn TileSource, meta: u64) -> Result<(Self, RingReader)> {
+        let fixed = Self::fixed(source, meta)?;
+        let mut ring = RingReader::open(source, fixed.ring)?;
+        let reader = Self::open_on(source, &mut ring, meta)?;
+        Ok((reader, ring))
+    }
+
+    /// Opens the keyed storage at `meta` at the generation `reader`, a
+    /// reader of the ring it names, shows.
+    pub(crate) fn open_on(
+        source: &dyn TileSource,
+        reader: &mut RingReader,
+        meta: u64,
+    ) -> Result<Self> {
+        let fixed = Self::fixed(source, meta)?;
+        if fixed.ring != (reader.ring.base, reader.ring.len) {
+            return Err(Error::InvalidCanonicalEncoding(
+                "keyed storage names another ring than the matrix",
+            ));
+        }
+        let mut keyed = Self {
             meta,
-            reader: RingReader::open(source, fixed.ring)?,
+            creation: fixed.creation,
             state: State::default(),
             roots: Roots::default(),
             cache: PageCache::new()?,
         };
-        reader.load_state(source)?;
-        Ok(reader)
+        keyed.load_state(source, reader)?;
+        Ok(keyed)
     }
 
-    fn load_state(&mut self, source: &dyn TileSource) -> Result<()> {
+    /// Whether the file still holds the keyed storage this reader opened:
+    /// `false` once it was emptied and created again in place.
+    pub(crate) fn same_creation(&self, source: &dyn TileSource) -> Result<bool> {
+        crate::matrix_tiles::store::same_creation(
+            source,
+            self.meta + super::META_CREATION_AT,
+            &self.creation,
+        )
+    }
+
+    fn fixed(source: &dyn TileSource, meta: u64) -> Result<Fixed> {
+        let mut bytes = [0u8; crate::width::small(META_FIXED_LEN)];
+        source.read_at(meta, &mut bytes)?;
+        Fixed::decode(&bytes)
+    }
+
+    fn load_state(&mut self, source: &dyn TileSource, reader: &mut RingReader) -> Result<()> {
         let mut raw = [0u8; State::FIELDS * 8];
-        self.reader
-            .read(source, self.meta + META_STATE_AT, &mut raw)?;
+        reader.read(source, self.meta + META_STATE_AT, &mut raw)?;
         let state = State::decode(&raw)?;
         let mut raw = [0u8; crate::width::small(META_ROOTS_LEN)];
-        self.reader
-            .read(source, self.meta + META_ROOTS_AT, &mut raw)?;
+        reader.read(source, self.meta + META_ROOTS_AT, &mut raw)?;
         self.roots = Roots::decode(&raw)?;
         self.state = state;
         Ok(())
     }
 
-    /// The generation this reader shows.
-    pub(crate) const fn snapshot(&self) -> u64 {
-        self.reader.snapshot()
+    /// Whether pages read from the file have their checksum checked (off
+    /// for a trusted file).
+    pub(crate) fn set_verify(&mut self, verify: bool) {
+        self.cache.verify = verify;
     }
 
     pub(crate) const fn state(&self) -> &State {
@@ -62,13 +97,23 @@ impl KeyedReader {
     }
 
     /// Adopts the newest published generation. Returns whether it changed.
-    pub(crate) fn follow(&mut self, source: &dyn TileSource) -> Result<bool> {
-        if !self.reader.follow(source)? {
+    pub(crate) fn follow(
+        &mut self,
+        source: &dyn TileSource,
+        reader: &mut RingReader,
+    ) -> Result<bool> {
+        if !reader.follow(source)? {
             return Ok(false);
         }
-        self.cache.clear();
-        self.load_state(source)?;
+        self.adopt(source, reader)?;
         Ok(true)
+    }
+
+    /// Takes the generation `reader` moved to (by the matrix, on a shared
+    /// ring): this snapshot's pages are dropped and its state read again.
+    pub(crate) fn adopt(&mut self, source: &dyn TileSource, reader: &mut RingReader) -> Result<()> {
+        self.cache.clear();
+        self.load_state(source, reader)
     }
 
     /// Positions a scan of `block_id`'s records (see
@@ -78,6 +123,7 @@ impl KeyedReader {
     pub(crate) fn seek(
         &mut self,
         source: &dyn TileSource,
+        reader: &mut RingReader,
         block_id: u32,
         from: Option<(&[u8], bool)>,
     ) -> Result<Option<tree::Cursor>> {
@@ -86,7 +132,7 @@ impl KeyedReader {
         };
         let mut page = [0u8; NODE_BYTES];
         let mut view = Cached {
-            inner: &mut self.reader,
+            inner: reader,
             cache: &mut self.cache,
             missed: false,
         };
@@ -98,12 +144,13 @@ impl KeyedReader {
     pub(crate) fn scan(
         &mut self,
         source: &dyn TileSource,
+        reader: &mut RingReader,
         cursor: tree::Cursor,
         visit: &mut tree::Visit<'_>,
     ) -> Result<()> {
         let mut page = [0u8; NODE_BYTES];
         let mut view = Cached {
-            inner: &mut self.reader,
+            inner: reader,
             cache: &mut self.cache,
             missed: false,
         };
@@ -121,15 +168,14 @@ impl KeyedReader {
     pub(crate) fn get(
         &mut self,
         source: &dyn TileSource,
-        block_id: u32,
+        reader: &mut RingReader,
+        lookup: Lookup,
         buf: &mut Vec<u8>,
-        key_at: usize,
-        max_payload: u64,
         encode: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
     ) -> Result<bool> {
         for _ in 0..8 {
             let mut unsettled = Unsettled {
-                reader: &mut self.reader,
+                reader,
                 oldest: u64::MAX,
             };
             let mut view = Cached {
@@ -137,18 +183,7 @@ impl KeyedReader {
                 cache: &mut self.cache,
                 missed: false,
             };
-            let result = attempt(
-                &mut view,
-                source,
-                &self.roots,
-                Lookup {
-                    block_id,
-                    key_at,
-                    max_payload,
-                },
-                buf,
-                encode,
-            );
+            let result = attempt(&mut view, source, &self.roots, lookup, buf, encode);
             let missed = view.missed;
             let oldest = unsettled.oldest;
             // Nothing came from the file: every page was this snapshot's,
@@ -158,7 +193,7 @@ impl KeyedReader {
             }
             // Settle even after an error: a damaged-looking record read
             // while the ring moved is read again, not reported.
-            match self.reader.settle(source, oldest) {
+            match reader.settle(source, oldest) {
                 Ok(true) => return result,
                 Ok(false) => {}
                 Err(error) => {
@@ -171,7 +206,7 @@ impl KeyedReader {
             self.cache.clear();
         }
         Err(Error::SnapshotExpired {
-            snapshot: self.reader.snapshot(),
+            snapshot: reader.snapshot(),
             checkpointed: 0,
         })
     }
@@ -180,10 +215,10 @@ impl KeyedReader {
 /// What a lookup asks for: the block type, where the key starts in the
 /// buffer `encode` fills, and the largest payload it may return.
 #[derive(Clone, Copy)]
-struct Lookup {
-    block_id: u32,
-    key_at: usize,
-    max_payload: u64,
+pub(crate) struct Lookup {
+    pub(crate) block_id: u32,
+    pub(crate) key_at: usize,
+    pub(crate) max_payload: u64,
 }
 
 /// One unvalidated lookup of [`KeyedReader::get`].

@@ -223,16 +223,16 @@ fn mapped_windows_trust_captured_framing_but_keep_extent_checks() -> Result<()> 
         r.block_entries_into::<Item>(&mut entries)?;
         let entry = &entries[0];
         // Change only the native header after capturing complete metadata.
-        flip(&path, entry.record_offset)?;
+        flip(&path, entry.record_offset())?;
         // SAFETY: mutation finished before constructing the mapping; there are
         // no further changes until every returned view is dropped.
         let window = unsafe { r.mmap_payload_window(entry) };
         assert_eq!(window.is_err(), p.structure);
         if let Ok(window) = window {
-            assert_eq!(window.as_bytes().len() as u64, entry.payload_len);
+            assert_eq!(window.as_bytes().len() as u64, entry.payload_len());
         }
-        let mut forged = entry.clone();
-        forged.payload_offset = u64::MAX;
+        // Fields are private, so an empty slot stands in for a forged entry.
+        let forged = varlit::RecordIndexEntry::EMPTY;
         // SAFETY: backing object stays immutable; invalid extents must refuse.
         assert!(unsafe { r.mmap_payload_window(&forged) }.is_err());
     }

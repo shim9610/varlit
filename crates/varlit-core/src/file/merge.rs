@@ -328,17 +328,6 @@ fn remove_rewrite_temp_lock_marker(temp_path: &Path) {
     let _ = remove_file(lock_path(temp_path));
 }
 
-/// Deletes a publication temp file after a pre-publication failure, but
-/// preserves it after [`Error::ReplacePublicationIndeterminate`]: in that
-/// state the temp may be the only surviving copy of the new generation and is
-/// required for out-of-band reconciliation.
-fn preserve_temp_on_indeterminate(temp_path: &Path, error: Error) -> Error {
-    if !matches!(error, Error::ReplacePublicationIndeterminate { .. }) {
-        let _ = remove_file(temp_path);
-    }
-    error
-}
-
 /// Refuses a key the merge state has not seen once the caller's `K-ever`
 /// ceiling is reached , so a cardinality the caller cannot afford
 /// fails typed at the boundary instead of in the allocator.

@@ -110,7 +110,7 @@ fn successful_native_files_keep_values_across_reopen_and_read_policies() -> varl
                 let mut spec = Format::spec()
                     .with_integrity_policy(integrity)
                     .with_commit_policy(commit);
-                spec.endian = endian;
+                spec = spec.with_endian(endian);
                 let spec = spec.with_computed_schema_hash();
                 {
                     let mut writer = VarlitFile::create(spec, &path)?;
@@ -160,16 +160,6 @@ fn successful_native_files_keep_values_across_reopen_and_read_policies() -> varl
         }
     }
     Ok(())
-}
-
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
 }
 
 /// Runs a caller-owned-output read that reports presence; `None` when absent.

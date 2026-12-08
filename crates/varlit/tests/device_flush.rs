@@ -31,8 +31,8 @@ varlit_format! {
 
 #[test]
 fn the_dsl_declares_it_and_the_default_flushes_the_drive_cache() {
-    assert_eq!(OsFlush::spec().device_flush, DeviceFlush::Os);
-    assert_eq!(DefaultFlush::spec().device_flush, DeviceFlush::Full);
+    assert_eq!(OsFlush::spec().device_flush(), DeviceFlush::Os);
+    assert_eq!(DefaultFlush::spec().device_flush(), DeviceFlush::Full);
 }
 
 #[test]

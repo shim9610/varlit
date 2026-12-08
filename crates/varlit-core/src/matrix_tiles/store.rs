@@ -9,6 +9,10 @@ pub(crate) trait TileSource {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()>;
     /// The logical length of the file: how far appended records reach.
     fn len(&self) -> Result<u64>;
+    /// A hint that `offset..offset + len` is read next, so the kernel can
+    /// start fetching it while another read is waited on. Changes nothing
+    /// but speed; the default ignores it.
+    fn will_need(&self, _offset: u64, _len: u64) {}
 }
 
 impl<T: TileSource + ?Sized> TileSource for &T {
@@ -17,6 +21,9 @@ impl<T: TileSource + ?Sized> TileSource for &T {
     }
     fn len(&self) -> Result<u64> {
         (**self).len()
+    }
+    fn will_need(&self, offset: u64, len: u64) {
+        (**self).will_need(offset, len);
     }
 }
 
@@ -40,6 +47,22 @@ pub(crate) trait TileStore: TileSource {
     /// Makes every write and append so far durable: the one barrier a
     /// publication pays.
     fn sync(&mut self) -> Result<()>;
+}
+
+/// Whether the 16 bytes at `at` are still `creation`, the identity a handle
+/// read when it opened. They are written once when the storage is created,
+/// so they differ, or are missing, only when the file was emptied and
+/// created again in place.
+pub(crate) fn same_creation(source: &dyn TileSource, at: u64, creation: &[u8; 16]) -> Result<bool> {
+    let end = at
+        .checked_add(16)
+        .ok_or(crate::Error::InvalidMatrixLayout)?;
+    if source.len()? < end {
+        return Ok(false);
+    }
+    let mut now = [0u8; 16];
+    source.read_at(at, &mut now)?;
+    Ok(now == *creation)
 }
 
 #[cfg(test)]
@@ -93,6 +116,27 @@ pub(crate) mod memory {
                     bytes.resize(end, 0);
                 }
                 bytes[*at as usize..end].copy_from_slice(&data[..take]);
+            }
+            let store = Self::default();
+            store.0.borrow_mut().durable = bytes.clone();
+            store.0.borrow_mut().bytes = bytes;
+            store
+        }
+        /// The file after a crash that keeps, of the writes since the last
+        /// sync, exactly those `keep` picks by their order: a device may
+        /// make them durable in any order, or not at all.
+        pub(crate) fn crashed_keeping(&self, keep: &dyn Fn(usize) -> bool) -> Self {
+            let shared = self.0.borrow();
+            let mut bytes = shared.durable.clone();
+            for (index, (at, data)) in shared.since_sync.iter().enumerate() {
+                if !keep(index) {
+                    continue;
+                }
+                let end = *at as usize + data.len();
+                if bytes.len() < end {
+                    bytes.resize(end, 0);
+                }
+                bytes[*at as usize..end].copy_from_slice(data);
             }
             let store = Self::default();
             store.0.borrow_mut().durable = bytes.clone();

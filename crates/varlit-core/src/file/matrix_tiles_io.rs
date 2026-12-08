@@ -34,6 +34,9 @@ impl TileSource for FileTiles<'_> {
     fn len(&self) -> Result<u64> {
         Ok(self.file.file.len()?)
     }
+    fn will_need(&self, offset: u64, len: u64) {
+        self.file.file.will_need(offset, len);
+    }
 }
 
 impl TileStore for FileTiles<'_> {
@@ -102,6 +105,9 @@ impl TileSource for FileTilesRead<'_> {
     fn len(&self) -> Result<u64> {
         Ok(self.0.len()?)
     }
+    fn will_need(&self, offset: u64, len: u64) {
+        self.0.will_need(offset, len);
+    }
 }
 
 impl VarlitFile {
@@ -143,11 +149,15 @@ impl VarlitFile {
     /// Opens this handle's matrix now: a writer for a writable handle, a
     /// reader whose snapshot is the generation published at this moment.
     pub(super) fn open_tiles_now(&mut self) -> Result<()> {
+        self.check_keyed_storage_created()?;
         if !self.spec.has_matrix_blocks() {
             return Ok(());
         }
         if self.mode == OpenMode::ReadWrite {
-            self.ensure_tiles_writer()
+            self.ensure_tiles_writer()?;
+            // Keyed storage on the matrix's ring is opened with it: a
+            // writer's keyed reads go through the ring it shares.
+            self.ensure_keyed_writer_on_matrix()
         } else {
             self.tiles_read().map(drop)
         }
@@ -198,11 +208,6 @@ impl VarlitFile {
         }
         let _ = self.tiles.set(tiles);
         Ok(())
-    }
-
-    /// The creation nonce of this file's matrix.
-    pub(super) fn matrix_nonce(&self) -> Result<[u8; MATRIX_CREATION_NONCE_LEN]> {
-        Ok(self.tiles_read()?.0.creation_id)
     }
 
     /// Whether this writer holds matrix changes not yet published.

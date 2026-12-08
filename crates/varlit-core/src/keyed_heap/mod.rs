@@ -37,7 +37,7 @@ pub(crate) mod tree;
 use crate::{Error, Result};
 
 pub(crate) const META_MAGIC: &[u8; 4] = b"VKMT";
-pub(crate) const META_VERSION: u16 = 6;
+pub(crate) const META_VERSION: u16 = 7;
 /// The fixed, checksummed part of the metadata record.
 pub(crate) const META_FIXED_LEN: u64 = 64;
 /// Where the ring keeps its overflow list head: the first mutable field.
@@ -56,13 +56,35 @@ const ROOT_BYTES: usize = 16;
 
 /// Every page of keyed storage: tree, overflow and free pages.
 pub(crate) const PAGE_BYTES: u64 = node::NODE_BYTES as u64;
-/// The first block, the largest a writer appends (1 MiB: the most a file
-/// carries in pages not used yet), and the largest a file may hold, in
-/// pages.
+/// The first block, in pages. Each later block doubles the one before,
+/// up to the larger of [`NEW_BLOCK_PAGES`] (1 MiB) and an eighth of the
+/// pages the file already holds, so the pages a file carries unused stay
+/// a bounded share of it; a batch may ask for more, up to
+/// [`MAX_BLOCK_PAGES`], the largest block a file may hold. Blocks are
+/// appended as holes, so pages not used yet take no disk space.
 pub(crate) const FIRST_BLOCK_PAGES: u64 = 16;
 pub(crate) const NEW_BLOCK_PAGES: u64 = 256;
 pub(crate) const MAX_BLOCK_PAGES: u64 = 4096;
+
+/// The pages of the next block: twice the last, within the share above,
+/// and at least `wanted` (what a batch asked for), never more than
+/// [`MAX_BLOCK_PAGES`].
+pub(crate) fn next_block_pages(last: u64, pages: u64, wanted: u64) -> u64 {
+    if last == 0 {
+        return FIRST_BLOCK_PAGES.max(wanted).min(MAX_BLOCK_PAGES);
+    }
+    let share = NEW_BLOCK_PAGES.max(pages / 8);
+    last.saturating_mul(2)
+        .min(share)
+        .max(wanted)
+        .clamp(FIRST_BLOCK_PAGES, MAX_BLOCK_PAGES)
+}
 /// The change budget's bounds and default.
+/// The write-ahead ring of a new file's keyed storage when the format
+/// declares none. The ring is a fixed part of the file; the writer ends a
+/// round before a publication outgrows it, so a small ring costs more
+/// publications during bulk loads, not file space.
+pub(crate) const DEFAULT_RING_BYTES: u64 = 2 << 20;
 pub(crate) const MIN_BUDGET: u64 = 1 << 20;
 pub(crate) const MAX_BUDGET: u64 = 1 << 40;
 pub(crate) const DEFAULT_BUDGET: u64 = 64 << 20;
@@ -83,14 +105,42 @@ pub(crate) struct Fixed {
     pub ring: (u64, u64),
     /// Bytes one round may allocate before the writer publishes it.
     pub budget: u64,
+    /// What tells this keyed storage from any other created in the same
+    /// file object: written once at create, all zero when the storage
+    /// shares a matrix's ring (the matrix's metadata carries the identity).
+    pub creation: [u8; 16],
 }
 
+/// Where in the metadata record the creation identity is.
+pub(crate) const META_CREATION_AT: u64 = 8;
+
 impl Fixed {
+    /// A fixed part for a new keyed storage, its ring not yet known.
+    pub(crate) fn new(ratio_permille: u16, budget: u64) -> crate::Result<Self> {
+        if !(10..=50).contains(&ratio_permille) {
+            return Err(crate::Error::InvalidFormatSpec(
+                "keyed storage free-space ratio must be 1 to 5 %",
+            ));
+        }
+        if !(MIN_BUDGET..=MAX_BUDGET).contains(&budget) {
+            return Err(crate::Error::InvalidFormatSpec(
+                "keyed storage change budget must be 1 MiB to 1 TiB",
+            ));
+        }
+        Ok(Self {
+            ratio_permille,
+            ring: (0, 0),
+            budget,
+            creation: [0; 16],
+        })
+    }
+
     pub(crate) fn encode(&self) -> [u8; crate::width::small(META_FIXED_LEN)] {
         let mut out = [0u8; crate::width::small(META_FIXED_LEN)];
         out[0..4].copy_from_slice(META_MAGIC);
         out[4..6].copy_from_slice(&META_VERSION.to_le_bytes());
         out[6..8].copy_from_slice(&self.ratio_permille.to_le_bytes());
+        out[8..24].copy_from_slice(&self.creation);
         out[24..32].copy_from_slice(&self.ring.0.to_le_bytes());
         out[32..40].copy_from_slice(&self.ring.1.to_le_bytes());
         out[40..48].copy_from_slice(&self.budget.to_le_bytes());
@@ -102,18 +152,24 @@ impl Fixed {
     pub(crate) fn decode(bytes: &[u8; crate::width::small(META_FIXED_LEN)]) -> Result<Self> {
         let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight"));
         if &bytes[0..4] != META_MAGIC
-            || u16::from_le_bytes([bytes[4], bytes[5]]) != META_VERSION
             || crc32fast::hash(&bytes[..56])
                 != u32::from_le_bytes(bytes[56..60].try_into().expect("four"))
         {
             return Err(corrupt("keyed storage metadata"));
         }
+        // An intact record of another layout version is not damage.
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        if version != META_VERSION {
+            return Err(crate::Error::StorageVersionMismatch {
+                storage: "keyed storage",
+                expected: META_VERSION,
+                actual: version,
+            });
+        }
         let ratio_permille = u16::from_le_bytes([bytes[6], bytes[7]]);
         let ring = (word(24), word(32));
         let budget = word(40);
         if !(10..=50).contains(&ratio_permille)
-            || word(8) != 0
-            || word(16) != 0
             || !(MIN_BUDGET..=MAX_BUDGET).contains(&budget)
             || !(crate::matrix_tiles::wal::MIN_RING..=crate::matrix_tiles::wal::MAX_RING_BYTES)
                 .contains(&ring.1)
@@ -124,6 +180,7 @@ impl Fixed {
             ratio_permille,
             ring,
             budget,
+            creation: bytes[8..24].try_into().expect("sixteen"),
         })
     }
 }
@@ -309,4 +366,23 @@ impl Roots {
 
 pub(crate) const fn corrupt(what: &'static str) -> Error {
     Error::InvalidCanonicalEncoding(what)
+}
+
+#[cfg(test)]
+mod block_growth {
+    use super::*;
+
+    #[test]
+    fn blocks_double_within_a_share_of_the_file_and_grow_for_a_batch() {
+        assert_eq!(next_block_pages(0, 0, 0), FIRST_BLOCK_PAGES);
+        assert_eq!(next_block_pages(16, 16, 0), 32);
+        // A small file carries at most 1 MiB of pages it does not use.
+        assert_eq!(next_block_pages(256, 600, 0), NEW_BLOCK_PAGES);
+        // A large one an eighth of what it holds, up to the largest block.
+        assert_eq!(next_block_pages(256, 8 * 1000, 0), 512);
+        assert_eq!(next_block_pages(4096, 1 << 30, 0), MAX_BLOCK_PAGES);
+        // A batch asks for what it needs, still within the largest block.
+        assert_eq!(next_block_pages(16, 16, 3000), 3000);
+        assert_eq!(next_block_pages(0, 0, 1 << 20), MAX_BLOCK_PAGES);
+    }
 }

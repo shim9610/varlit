@@ -13,9 +13,10 @@ qualification of later commits:
 
 `ci / required` includes native tests, feature interactions, executable API
 contracts, storage/resource contracts, package/docs checks, CodeQL, dependency
-checks and the reusable `verification.yml` jobs. Sanitizers is a separate
-workflow, not a dependency of that aggregate. Check both workflows on the exact
-candidate commit. See [contributor checks](../CONTRIBUTING.md#local-checks).
+checks and the reusable `verification.yml` and `sanitizers.yml` jobs (fuzz
+smoke, AddressSanitizer with leak checks, ThreadSanitizer over the threaded
+tests, Miri). The run recorded above
+predates that: its Sanitizers jobs ran as a separate workflow. See [contributor checks](../CONTRIBUTING.md#local-checks).
 
 ## Native tests, API contracts and failure recovery
 
@@ -28,8 +29,9 @@ test at a time (QEMU's user mode occasionally crashes when several threads
 unwind at once). Both are part of `ci / required`; this is emulation, not
 big-endian hardware. See
 [known limitations](known-limitations.md#verification-scope) for what that
-does and does not establish. macOS currently uses one `macos-15-intel` runner with
-separate required steps for those checks; this is not ARM64 coverage. Linux also
+does and does not establish. macOS uses a `macos-15-intel` (x86-64) and a
+`macos-15` (Apple Silicon, ARM64) runner, each with separate required steps for
+those checks. Linux also
 runs discovered single features and pairwise feature interactions. Pairwise and
 all-feature runs do not enumerate every possible higher-order feature subset.
 
@@ -115,10 +117,11 @@ code inside library source files is still counted. Doctests, ignored tests and
 compile-fail snapshots are outside this instrumented measurement. Ordinary CI
 checks doctests and compile-fail snapshots separately.
 
-The recorded `851836e` run covers 49,464 / 56,065 lines (88.23%) and
-78,186 / 90,888 regions (86.02%). The report does not measure branch coverage
-or enforce a coverage-percentage floor. The job requires successful tests and
-report generation; it does not certify every source path.
+The recorded `771055b` run covers 48,202 / 53,922 lines (89.39%) and
+75,777 / 86,785 regions (87.32%). The job fails when line coverage falls below
+88%, a floor set just under the measured figure so that a change cannot remove
+tested paths or add untested ones unnoticed. The report does not measure branch
+coverage, and the floor does not certify every source path.
 
 ```sh
 cargo install cargo-llvm-cov --locked --version 0.9.1

@@ -102,7 +102,6 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 ///             logical_payload: 268_435_456;
 ///             materialized_bytes: 1_073_741_824;
 ///             segments: 4_000_000;
-///             sidecar: 268_435_456;
 ///             mmap: 8_589_934_592;
 /// }
 ///         endian: little;
@@ -117,7 +116,7 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 ///
 /// # fn main() {
 /// let spec = AppFormat::spec();
-/// assert_eq!(spec.magic, *b"APPF");
+/// assert_eq!(spec.magic(), *b"APPF");
 /// # }
 /// ```
 ///
@@ -523,6 +522,93 @@ mod tests {
         }
     }
 
+    /// One ring setting: `ring_bytes` reaches the spec once, through
+    /// `FormatSpec::with_ring_bytes`, whatever uses the ring; `ring_growth`
+    /// and keyed storage's `change_budget` reach their setters.
+    #[test]
+    fn ring_options_emit_their_setters() {
+        let rendered = expand_format_source(quote! {
+            pub format Shared {
+                magic: b"SHAR";
+                version: 1;
+                keyed_storage: in_place(change_budget = 8_388_608, free_space = 2%);
+                ring_bytes: 4_194_304;
+                ring_growth: 25;
+                dims { cell: u32, one: u32, }
+                commit: cell_bitmap { keyspace = [cell, one]; categories = [field]; };
+                blocks {
+                    matrix Field(id = 1, dims = [cell, one], category = field, tile = [64, 1]) { v: u64, }
+                    variable Entry(id = 2, key = [key]) { key: u64, }
+                }
+            }
+        });
+        assert_eq!(rendered.matches(". with_ring_bytes (4_194_304)").count(), 1);
+        assert!(rendered.contains(". with_ring_growth_percent (25)"));
+        assert!(rendered.contains(". with_change_budget (8_388_608)"));
+        assert!(rendered.contains(". with_free_space_percent (2u16)"));
+        assert!(!rendered.contains("matrix_ring_bytes"));
+    }
+
+    /// Ring options without a ring, and options out of range, are refused
+    /// when the format is parsed.
+    #[test]
+    fn ring_options_are_refused_where_they_make_no_sense() {
+        let refused = |tokens: TokenStream2, message: &str| {
+            let error = match syn::parse2::<FormatInput>(tokens) {
+                Ok(_) => panic!("expected {message:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(message), "{error}");
+        };
+        refused(
+            quote! {
+                pub format NoRing {
+                    magic: b"NORI";
+                    version: 1;
+                    ring_growth: 20;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "ring_growth bounds the write-ahead ring of matrix blocks or keyed_storage",
+        );
+        refused(
+            quote! {
+                pub format Over {
+                    magic: b"OVER";
+                    version: 1;
+                    keyed_storage: in_place;
+                    ring_growth: 101;
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "ring_growth is a percent of the file, 0 to 100",
+        );
+        for budget in [quote!(1_048_575), quote!(1_099_511_627_777)] {
+            refused(
+                quote! {
+                    pub format Budget {
+                        magic: b"BUDG";
+                        version: 1;
+                        keyed_storage: in_place(change_budget = #budget);
+                        blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                    }
+                },
+                "change_budget must be 1 MiB to 1 TiB",
+            );
+        }
+        refused(
+            quote! {
+                pub format Twice {
+                    magic: b"TWIC";
+                    version: 1;
+                    keyed_storage: in_place(change_budget = 1_048_576, change_budget = 2_097_152);
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "duplicate change_budget",
+        );
+    }
+
     /// absolute facade paths are rewritten to the renamed dependency.
     #[test]
     fn rebrand_rewrites_absolute_facade_paths() {
@@ -643,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn keyed_blocks_generate_only_stream_api() {
+    fn keyed_blocks_generate_a_stream_reader() {
         let block = parse_inline_test_block(quote! {
             variable Item(id = 1, key = [id]) { id: u64 }
         })
@@ -657,7 +743,6 @@ mod tests {
         let tokens = format!("{constructors} {api}");
 
         assert!(tokens.contains("TestStreamReader"));
-        assert!(!tokens.contains("TestIndexedReader"));
     }
 
     #[test]

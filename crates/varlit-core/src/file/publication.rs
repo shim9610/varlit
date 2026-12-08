@@ -1,32 +1,6 @@
 //! Publishing a replacement file: temp files, object identity and pins, atomic rename and directory sync.
 use super::*;
 
-/// Folds the native matrix file's OS-object identity and schema hash into a
-/// 32-byte fingerprint.
-///
-/// Matrix companions use this fingerprint encoding. Uses the CRC helper so it
-/// honors the same `integrity` gate the rest of the companion envelope
-/// requires.
-pub(super) fn native_object_fingerprint(spec: FormatSpec, file: &File) -> Result<[u8; 32]> {
-    let object_identity = opened_file_identity(file)?;
-    let schema_hash = if spec.schema_hash == 0 {
-        spec.computed_schema_hash()
-    } else {
-        spec.schema_hash
-    };
-    let mut fingerprint = [0u8; 32];
-    for lane in 0..8u32 {
-        let mut buffer = Vec::with_capacity(4 + 8 + object_identity.len());
-        buffer.extend_from_slice(&lane.to_le_bytes());
-        buffer.extend_from_slice(&schema_hash.to_le_bytes());
-        buffer.extend_from_slice(&object_identity);
-        let value = crc32_bytes(&buffer)?;
-        fingerprint[(lane as usize) * 4..(lane as usize + 1) * 4]
-            .copy_from_slice(&value.to_le_bytes());
-    }
-    Ok(fingerprint)
-}
-
 #[cfg(unix)]
 pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
     use std::os::unix::fs::MetadataExt;

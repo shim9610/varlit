@@ -203,11 +203,15 @@ impl TiledMatrix {
                 geom.bitmap_at() + geom.bitmap_unit_len(),
             )?;
             let piece = sized(&mut scratch.slots, geom.slot_len())?;
+            let at = tile + geom.slot_at(slot);
+            // The slot is usually on another page than the tile header:
+            // asked for first, a cold slot is fetched while the bitmap unit
+            // is waited on, and a cached one costs a lookup.
+            access.will_need(at, geom.slot_len());
             access.read_unit(geom, tile, bitmap)?;
             if !bit(bitmap, slot) {
                 return Err(Error::MatrixNotCommitted);
             }
-            let at = tile + geom.slot_at(slot);
             access.read(at, piece)?;
             self.check_slot(piece, geom, at)?;
             out.copy_from_slice(&piece[..crate::width::index(geom.stride)?]);
@@ -257,12 +261,22 @@ impl TiledMatrix {
             .checked_mul(width)
             .and_then(|at| at.checked_add(key.ch))
             .ok_or(Error::InvalidMatrixLayout)?;
-        let last = first + count - 1;
+        // The run's end is the caller's key plus the caller's length: checked
+        // like the start, so a key at the top of the range is refused and
+        // does not wrap.
+        let last = first
+            .checked_add(count - 1)
+            .ok_or(Error::InvalidMatrixLayout)?;
         self.geom.check_key(block, key)?;
         let last_key = if across {
             MatrixKey::new(last / width, last % width)
         } else {
-            MatrixKey::new(key.scan, key.ch + count - 1)
+            MatrixKey::new(
+                key.scan,
+                key.ch
+                    .checked_add(count - 1)
+                    .ok_or(Error::InvalidMatrixLayout)?,
+            )
         };
         self.geom.check_key(block, last_key)?;
         let mut scratch = self.scratch()?;
@@ -384,13 +398,15 @@ impl TiledMatrix {
                     let oldest = access.oldest;
                     // Settle even after an error: a damaged-looking cell read
                     // while the ring moved is read again, not reported.
-                    if reader.reader.settle(source, oldest)? {
+                    let settled = reader.reader.settle(source, oldest);
+                    reader.finish_pass(matches!(settled, Ok(true)));
+                    if settled? {
                         return result;
                     }
                 }
                 Err(Error::SnapshotExpired {
                     snapshot: reader.reader.snapshot(),
-                    checkpointed: 0,
+                    checkpointed: reader.reader.checkpointed(),
                 })
             }
         }

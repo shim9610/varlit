@@ -1064,3 +1064,24 @@ fn a_shrunk_pathname_leaves_a_held_generation_whole() -> varlit::Result<()> {
     drop(viewer);
     Ok(())
 }
+
+/// The published end block's version word is written once. A block of
+/// another version is not one whose slots bound this build's readers, and
+/// opening without the bound would show records past it: the open is refused.
+#[test]
+fn a_published_end_block_of_another_version_is_refused() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("versioned.varlit");
+    let mut writer = spec().create(&path)?;
+    writer.push(&Reading { value: 1 })?;
+    writer.flush()?;
+    drop(writer);
+    let mut bytes = std::fs::read(&path)?;
+    // The version word opens the block's payload, eight bytes before its slots.
+    let version_at = published_end::slots_at(&bytes).expect("the block") - 8;
+    assert_eq!(bytes[version_at..version_at + 2], 1u16.to_le_bytes());
+    bytes[version_at..version_at + 2].copy_from_slice(&2u16.to_le_bytes());
+    std::fs::write(&path, &bytes)?;
+    assert!(spec().open_reader(&path).is_err());
+    Ok(())
+}

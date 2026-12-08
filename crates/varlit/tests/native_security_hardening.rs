@@ -6,8 +6,6 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(feature = "integrity")]
-use varlit::ReadLimits;
 use varlit::{
     Error, RecoveryPolicy, VarlitBlock, VarlitEmpty, VarlitFile, VarlitMerge, varlit_format,
 };
@@ -64,7 +62,6 @@ varlit_format! {
             matrix_crc: 4_194_304;
             matrix_metadata: 1_048_576;
             matrix_slot_region: 8_388_608;
-            sidecar: 1_048_576;
             mmap: 8_388_608;
         }
         endian: little;
@@ -81,47 +78,6 @@ varlit_format! {
         limits: trusted_unbounded;
         endian: little;
         blocks: [NativeValue];
-    }
-}
-
-#[cfg(feature = "integrity")]
-varlit_format! {
-    pub format SidecarSecurityFormat {
-        magic: b"NSID";
-        version: 1;
-        limits {
-            file_len: 8_388_608;
-            records: 1024;
-            index_bytes: 1_048_576;
-            scan_bytes: 8_388_608;
-            record_payload: 1_048_576;
-            logical_payload: 1_048_576;
-            materialized_bytes: 1_048_576;
-            segments: 1024;
-            matrix_dimension: 1024;
-            matrix_cells: 1_048_576;
-            matrix_bitmap: 1_048_576;
-            matrix_crc: 4_194_304;
-            matrix_metadata: 1_048_576;
-            matrix_slot_region: 8_388_608;
-            sidecar: 1_048_576;
-            mmap: 8_388_608;
-        }
-        endian: little;
-        schema_hash: computed;
-        dims {
-            row: u32,
-            column: u32,
-        }
-        commit: cell_bitmap {
-            keyspace = [row, column];
-            categories = [analysis];
-        };
-        blocks {
-            matrix SidecarCell(id = 904, dims = [row, column], category = analysis) {
-                value: u32,
-            }
-        }
     }
 }
 
@@ -226,7 +182,7 @@ fn duplicate_native_sequences_are_rejected() -> varlit::Result<()> {
         file.push(&NativeValue { value: 1 })?;
         file.push(&NativeValue { value: 2 })?;
         file.flush()?;
-        crate::pages::all_entries!(file)[1].record_offset
+        crate::pages::all_entries!(file)[1].record_offset()
     };
 
     let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
@@ -254,7 +210,7 @@ fn record_limit_failure_is_fatal_to_recovery_and_preserves_file() -> varlit::Res
         let mut file = NativeSecurityFormat::create(&path)?;
         file.push(&NativeValue { value: 1 })?;
         file.flush()?;
-        crate::pages::all_entries!(file)[0].record_offset
+        crate::pages::all_entries!(file)[0].record_offset()
     };
 
     let before = std::fs::metadata(&path)?.len();
@@ -362,39 +318,6 @@ fn trusted_handle_spec_is_sanitized_before_it_can_escape() -> varlit::Result<()>
     ));
 
     drop(reader);
-    cleanup(&path);
-    Ok(())
-}
-
-#[cfg(feature = "integrity")]
-#[test]
-fn sidecar_metadata_limit_is_checked_before_body_materialization() -> varlit::Result<()> {
-    use varlit::MatrixDimensions;
-
-    let path = temp_path("sidecar_limit");
-    let sidecar = path.with_extension("sidecar");
-    cleanup(&path);
-    let _ = remove_file(&sidecar);
-    {
-        let dims = MatrixDimensions::from_pairs([("row", 1), ("column", 1)]);
-        let mut file = SidecarSecurityFormat::spec().create_with_dims(&path, dims)?;
-        file.write_matrix_sidecar("analysis", &sidecar, 1, &[7; 128])?;
-        file.flush()?;
-    }
-
-    let sidecar_len = std::fs::metadata(&sidecar)?.len();
-    let runtime = ReadLimits::finite_all(u64::MAX).with_max_sidecar_len(sidecar_len - 1);
-    let reader = SidecarSecurityFormat::spec().open_reader_with_limits(&path, runtime)?;
-    assert!(matches!(
-        reader.read_matrix_sidecar("analysis", &sidecar),
-        Err(Error::LimitExceeded {
-            resource: "sidecar length",
-            ..
-        })
-    ));
-
-    drop(reader);
-    remove_file(&sidecar)?;
     cleanup(&path);
     Ok(())
 }

@@ -131,35 +131,3 @@ fn combined_field_preserves_non_key_field_order_and_ids() -> varlit::Result<()> 
     );
     Ok(())
 }
-
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
-}
-
-/// Runs a caller-owned-output read that reports presence; `None` when absent.
-#[allow(dead_code)]
-fn filled<T: varlit::VarlitEmpty>(
-    read: impl FnOnce(&mut T) -> varlit::Result<bool>,
-) -> varlit::Result<Option<T>> {
-    let mut out = T::empty();
-    Ok(read(&mut out)?.then_some(out))
-}
-
-/// Drains a streaming walk into an owned `Vec`, reusing one decode target.
-#[allow(dead_code)]
-fn collect_stream<T: varlit::VarlitBlock + varlit::VarlitEmpty + Clone>(
-    mut stream: varlit::StreamingBlocks<T>,
-) -> varlit::Result<Vec<T>> {
-    let mut out = T::empty();
-    let mut all = Vec::new();
-    while stream.next_into(&mut out)? {
-        all.push(out.clone());
-    }
-    Ok(all)
-}

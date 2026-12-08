@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use varlit::{
     AdapterInputFile, BinaryCursor, Endian, Error, LayoutFieldValue, LayoutReader, LayoutValue,
-    ReadLimits, SegmentWrite, SegmentWriteStream, varlit_format,
+    LayoutWriter, ReadLimits, SegmentWrite, SegmentWriteStream, varlit_format,
 };
 
 varlit_format! {
@@ -29,7 +29,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -104,8 +103,50 @@ fn returned_stream_error_rolls_back_and_writer_is_reusable() -> varlit::Result<(
 
     let reader = LayoutHardeningFormat::open_layout_reader(&path)?;
     assert_eq!(reader.segment_count(), 1);
-    assert_eq!(reader.read_metadata(0)?, b"metadata");
-    assert_eq!(reader.read_raw(0)?, b"raw");
+    assert_eq!(
+        read_bytes(|o| reader.read_metadata_into(0, o))?,
+        b"metadata"
+    );
+    assert_eq!(read_bytes(|o| reader.read_raw_into(0, o))?, b"raw");
+    drop(reader);
+    cleanup(&path);
+    Ok(())
+}
+
+/// A streaming callback may flush the writer it is handed; the flush passes
+/// through to the file and the segment is written whole.
+#[test]
+fn streamed_callbacks_may_flush_their_writer() -> varlit::Result<()> {
+    let path = temp_path("stream_flush", "hard");
+    cleanup(&path);
+    let fields = data_fields(7);
+    let mut writer = LayoutHardeningFormat::create_layout_writer(&path)?;
+    writer.write_segment_streamed(SegmentWriteStream::new(
+        "Data",
+        &fields,
+        &[],
+        |out: &mut dyn Write| {
+            out.write_all(b"meta")?;
+            out.flush()?;
+            out.write_all(b"data")?;
+            Ok(())
+        },
+        |out: &mut dyn Write| {
+            out.flush()?;
+            out.write_all(b"raw")?;
+            out.flush()?;
+            Ok(())
+        },
+    ))?;
+    writer.flush()?;
+    drop(writer);
+
+    let reader = LayoutHardeningFormat::open_layout_reader(&path)?;
+    assert_eq!(
+        read_bytes(|o| reader.read_metadata_into(0, o))?,
+        b"metadata"
+    );
+    assert_eq!(read_bytes(|o| reader.read_raw_into(0, o))?, b"raw");
     drop(reader);
     cleanup(&path);
     Ok(())
@@ -201,11 +242,17 @@ fn layout_reader_payloads_stay_bound_to_the_open_object() -> varlit::Result<()> 
     fs::remove_file(&path)?;
     fs::rename(&replacement, &path)?;
 
-    assert_eq!(old_reader.read_metadata(0)?, b"old metadata");
-    assert_eq!(old_reader.read_raw(0)?, b"old raw");
+    assert_eq!(
+        read_bytes(|o| old_reader.read_metadata_into(0, o))?,
+        b"old metadata"
+    );
+    assert_eq!(read_bytes(|o| old_reader.read_raw_into(0, o))?, b"old raw");
     let new_reader = LayoutHardeningFormat::open_layout_reader(&path)?;
-    assert_eq!(new_reader.read_metadata(0)?, b"new metadata");
-    assert_eq!(new_reader.read_raw(0)?, b"new raw");
+    assert_eq!(
+        read_bytes(|o| new_reader.read_metadata_into(0, o))?,
+        b"new metadata"
+    );
+    assert_eq!(read_bytes(|o| new_reader.read_raw_into(0, o))?, b"new raw");
 
     drop(old_reader);
     drop(new_reader);
@@ -241,17 +288,26 @@ fn layout_open_and_region_reads_enforce_runtime_limits() -> varlit::Result<()> {
     );
     let small =
         spec.open_layout_reader_with_limits(&path, ReadLimits::missing().with_max_index_bytes(0))?;
-    assert_eq!(small.read_raw(0)?, b"raw");
+    assert_eq!(read_bytes(|o| small.read_raw_into(0, o))?, b"raw");
     assert_limit(small.segments_into(&mut Vec::new()), "index bytes");
 
     let reader = spec.open_layout_reader_with_limits(
         &path,
         ReadLimits::missing().with_max_record_payload_len(4),
     )?;
-    assert_limit(reader.read_metadata(0), "record payload length");
-    assert_eq!(reader.read_metadata_range(0, 1, 4)?, b"etad");
-    assert_limit(reader.read_metadata_range(0, 0, 5), "record payload length");
-    assert_eq!(reader.read_raw(0)?, b"raw");
+    assert_limit(
+        read_bytes(|o| reader.read_metadata_into(0, o)),
+        "record payload length",
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_metadata_range_into(0, 1, 4, o))?,
+        b"etad"
+    );
+    assert_limit(
+        read_bytes(|o| reader.read_metadata_range_into(0, 0, 5, o)),
+        "record payload length",
+    );
+    assert_eq!(read_bytes(|o| reader.read_raw_into(0, o))?, b"raw");
 
     drop(reader);
     cleanup(&path);
@@ -268,8 +324,14 @@ fn layout_owned_reads_apply_materialization_limit_after_bounded_open() -> varlit
         &path,
         ReadLimits::missing().with_max_materialized_bytes(24),
     )?;
-    assert_limit(reader.read_raw(0), "materialized bytes");
-    assert_eq!(reader.read_raw_range(0, 0, 24)?, vec![0x5a; 24]);
+    assert_limit(
+        read_bytes(|o| reader.read_raw_into(0, o)),
+        "materialized bytes",
+    );
+    assert_eq!(
+        read_bytes(|o| reader.read_raw_range_into(0, 0, 24, o))?,
+        vec![0x5a; 24]
+    );
     drop(reader);
     cleanup(&path);
     Ok(())
@@ -366,7 +428,10 @@ fn ordinary_layout_open_resolves_missing_and_handle_specs_sanitize_trust() -> va
         })
     ));
     let reader = unbounded.open_layout_reader_trusted_unbounded(&path)?;
-    assert_eq!(reader.read_metadata(0)?, b"metadata");
+    assert_eq!(
+        read_bytes(|o| reader.read_metadata_into(0, o))?,
+        b"metadata"
+    );
     let reader_spec = reader.spec();
     drop(reader);
     assert!(matches!(
@@ -388,15 +453,236 @@ fn ordinary_layout_open_resolves_missing_and_handle_specs_sanitize_trust() -> va
 
     let missing = LayoutHardeningFormat::spec().with_read_limits(ReadLimits::missing());
     let reader = missing.open_layout_reader(&path)?;
-    assert_eq!(reader.read_metadata(0)?, b"metadata");
     assert_eq!(
-        reader.spec().read_limits.max_records,
+        read_bytes(|o| reader.read_metadata_into(0, o))?,
+        b"metadata"
+    );
+    assert_eq!(
+        reader.spec().read_limits().max_records,
         varlit::ReadLimit::Finite(u64::MAX)
     );
     let reader = LayoutReader::open(missing, &path)?;
-    assert_eq!(reader.read_metadata(0)?, b"metadata");
+    assert_eq!(
+        read_bytes(|o| reader.read_metadata_into(0, o))?,
+        b"metadata"
+    );
 
     cleanup(&path);
+    Ok(())
+}
+
+/// Every `_with_limits` / `_with_resource_limits` / `_trusted_unbounded`
+/// variant of the layout entry points behaves like its base form on a valid
+/// file, and differs from it only in how the limits combine: `_with_limits`
+/// can only tighten what the spec declares, `_with_resource_limits` replaces
+/// it, and `_trusted_unbounded` is the only route that accepts an unbounded
+/// spec.
+#[test]
+fn layout_entry_point_variants_open_read_and_combine_limits() -> varlit::Result<()> {
+    let path = temp_path("entry_variants", "hard");
+    cleanup(&path);
+    write_layout_data(&path, b"metadata", b"raw")?;
+    let file_len = fs::metadata(&path)?.len();
+    let spec = LayoutHardeningFormat::spec();
+    let tight = spec.with_read_limits(ReadLimits::missing().with_max_scan_bytes(file_len - 1));
+    let roomy = ReadLimits::missing().with_max_scan_bytes(file_len);
+    let unbounded = spec.with_read_limits(ReadLimits::trusted_unbounded());
+
+    // Readers through the spec.
+    assert_limit(tight.open_layout_reader(&path), "scan bytes");
+    assert_limit(
+        tight.open_layout_reader_with_limits(&path, roomy),
+        "scan bytes",
+    );
+    let reader = tight.open_layout_reader_with_resource_limits(&path, roomy)?;
+    assert_eq!(read_bytes(|o| reader.read_raw_into(0, o))?, b"raw");
+    assert_eq!(reader.path(), &*path);
+    drop(reader);
+
+    // Readers through `LayoutReader` itself.
+    assert_limit(LayoutReader::open(tight, &path), "scan bytes");
+    assert_limit(
+        LayoutReader::open_with_limits(spec, &path, tight.read_limits()),
+        "scan bytes",
+    );
+    let reader = LayoutReader::open_with_limits(spec, &path, roomy)?;
+    assert_eq!(
+        read_bytes(|o| reader.read_metadata_into(0, o))?,
+        b"metadata"
+    );
+    let reader = LayoutReader::open_with_resource_limits(tight, &path, roomy)?;
+    assert_eq!(
+        read_bytes(|o| reader.read_metadata_into(0, o))?,
+        b"metadata"
+    );
+    assert!(matches!(
+        LayoutReader::open(unbounded, &path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi {
+            resource: "scan bytes"
+        })
+    ));
+    let reader = LayoutReader::open_trusted_unbounded(unbounded, &path)?;
+    assert_eq!(read_bytes(|o| reader.read_raw_into(0, o))?, b"raw");
+    drop(reader);
+
+    // Writers reopened through the spec and through `LayoutWriter`. Each one
+    // takes the writer lock, so each is dropped before the next.
+    assert_limit(tight.open_layout_writer(&path), "scan bytes");
+    let writer = tight.open_layout_writer_with_resource_limits(&path, roomy)?;
+    assert_eq!(writer.path(), &*path);
+    drop(writer);
+    assert_limit(LayoutWriter::open(tight, &path), "scan bytes");
+    assert_limit(
+        LayoutWriter::open_with_limits(spec, &path, tight.read_limits()),
+        "scan bytes",
+    );
+    drop(LayoutWriter::open_with_limits(spec, &path, roomy)?);
+    drop(LayoutWriter::open_with_resource_limits(
+        tight, &path, roomy,
+    )?);
+    assert!(matches!(
+        LayoutWriter::open(unbounded, &path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    drop(LayoutWriter::open_trusted_unbounded(unbounded, &path)?);
+    // None of the reopens changed the file.
+    assert_eq!(fs::metadata(&path)?.len(), file_len);
+
+    // Inspection: one segment, no tail, and the same limit rules.
+    assert_limit(tight.inspect_layout_file(&path), "scan bytes");
+    assert_limit(
+        tight.inspect_layout_file_with_limits(&path, roomy),
+        "scan bytes",
+    );
+    let info = spec.inspect_layout_file_with_limits(&path, roomy)?;
+    assert_eq!(info.segments.len(), 1);
+    assert_eq!(info.segments[0].raw_len, 3);
+    assert_eq!(
+        tight.inspect_layout_file_with_resource_limits(&path, roomy)?,
+        info
+    );
+    assert!(matches!(
+        unbounded.inspect_layout_file(&path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    assert_eq!(
+        unbounded.inspect_layout_file_trusted_unbounded(&path)?,
+        info
+    );
+
+    assert_limit(tight.inspect_layout_file_report(&path), "scan bytes");
+    let report = tight.inspect_layout_file_report_with_resource_limits(&path, roomy)?;
+    assert_eq!(report.segments, info.segments);
+    assert_eq!(report.tail, None);
+    assert!(matches!(
+        unbounded.inspect_layout_file_report(&path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    assert_eq!(
+        unbounded.inspect_layout_file_report_trusted_unbounded(&path)?,
+        report
+    );
+
+    cleanup(&path);
+    Ok(())
+}
+
+/// The create variants make a writer that writes the same file the base
+/// create does; the limit they carry is the one later writes are held to.
+#[test]
+fn layout_create_variants_write_the_same_file_and_keep_their_limits() -> varlit::Result<()> {
+    // Kind 7, as `write_layout_data` writes, so the files compare byte for byte.
+    let fields = data_fields(7);
+    let spec = LayoutHardeningFormat::spec();
+    let unbounded = spec.with_read_limits(ReadLimits::trusted_unbounded());
+    let small_payload = ReadLimits::missing().with_max_record_payload_len(4);
+    let large_payload = ReadLimits::missing().with_max_record_payload_len(1024);
+
+    let baseline = temp_path("create_baseline", "hard");
+    cleanup(&baseline);
+    write_layout_data(&baseline, b"meta", b"raw")?;
+    let expected = fs::read(&baseline)?;
+
+    type Create = fn(&Path) -> varlit::Result<varlit::LayoutWriter>;
+    let creates: [(&str, Create); 7] = [
+        ("LayoutWriter::create", |p| {
+            LayoutWriter::create(LayoutHardeningFormat::spec(), p)
+        }),
+        ("LayoutWriter::create_with_limits", |p| {
+            LayoutWriter::create_with_limits(
+                LayoutHardeningFormat::spec(),
+                p,
+                ReadLimits::missing().with_max_record_payload_len(1024),
+            )
+        }),
+        ("LayoutWriter::create_with_resource_limits", |p| {
+            LayoutWriter::create_with_resource_limits(
+                LayoutHardeningFormat::spec(),
+                p,
+                ReadLimits::missing().with_max_record_payload_len(1024),
+            )
+        }),
+        ("LayoutWriter::create_trusted_unbounded", |p| {
+            LayoutWriter::create_trusted_unbounded(
+                LayoutHardeningFormat::spec().with_read_limits(ReadLimits::trusted_unbounded()),
+                p,
+            )
+        }),
+        (
+            "FormatSpec::create_layout_writer_with_resource_limits",
+            |p| {
+                LayoutHardeningFormat::spec().create_layout_writer_with_resource_limits(
+                    p,
+                    ReadLimits::missing().with_max_record_payload_len(1024),
+                )
+            },
+        ),
+        ("FormatSpec::create_layout_writer_trusted_unbounded", |p| {
+            LayoutHardeningFormat::spec()
+                .with_read_limits(ReadLimits::trusted_unbounded())
+                .create_layout_writer_trusted_unbounded(p)
+        }),
+        ("FormatSpec::create_layout_writer", |p| {
+            LayoutHardeningFormat::spec().create_layout_writer(p)
+        }),
+    ];
+    for (name, create) in creates {
+        let path = temp_path("create_variant", "hard");
+        cleanup(&path);
+        let mut writer = create(&path)?;
+        assert_eq!(writer.path(), &*path, "{name}");
+        writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"meta", b"raw"))?;
+        writer.flush()?;
+        drop(writer);
+        assert_eq!(fs::read(&path)?, expected, "{name} wrote a different file");
+        cleanup(&path);
+    }
+
+    // The ordinary creates refuse an unbounded spec.
+    let path = temp_path("create_refused", "hard");
+    cleanup(&path);
+    assert!(matches!(
+        LayoutWriter::create(unbounded, &path),
+        Err(Error::TrustedUnboundedRequiresExplicitApi { .. })
+    ));
+    // A create-time limit is enforced on the writes that follow, whichever
+    // variant carried it; a replacing limit can also loosen the declared one.
+    let mut writer = LayoutWriter::create_with_limits(spec, &path, small_payload)?;
+    assert_limit(
+        writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"12345", b"")),
+        "record payload length",
+    );
+    drop(writer);
+    let tight = spec.with_read_limits(small_payload);
+    let mut writer = LayoutWriter::create_with_resource_limits(tight, &path, large_payload)?;
+    writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"12345", b""))?;
+    drop(writer);
+    let mut writer = tight.create_layout_writer_with_resource_limits(&path, large_payload)?;
+    writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"12345", b""))?;
+    drop(writer);
+
+    cleanup(&path);
+    cleanup(&baseline);
     Ok(())
 }
 
@@ -646,4 +932,37 @@ fn cleanup(path: &Path) {
     let mut lock = path.as_os_str().to_os_string();
     lock.push(".lock");
     let _ = fs::remove_file(PathBuf::from(lock));
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
+}
+
+#[test]
+fn layout_reads_fill_a_dirty_buffer_exactly() -> varlit::Result<()> {
+    let path = temp_path("into_dirty", "hard");
+    cleanup(&path);
+    write_layout_data(&path, b"metadata", b"raw bytes")?;
+    let reader = LayoutHardeningFormat::spec().open_layout_reader(&path)?;
+    let mut out = vec![0xee; 64];
+    reader.read_metadata_into(0, &mut out)?;
+    assert_eq!(out, b"metadata");
+    out.resize(64, 0xee);
+    reader.read_metadata_range_into(0, 2, 3, &mut out)?;
+    assert_eq!(out, b"tad");
+    out.resize(64, 0xee);
+    reader.read_raw_into(0, &mut out)?;
+    assert_eq!(out, b"raw bytes");
+    out.resize(64, 0xee);
+    reader.read_raw_range_into(0, 4, 5, &mut out)?;
+    assert_eq!(out, b"bytes");
+    // A range outside the region is refused.
+    assert!(reader.read_raw_range_into(0, 5, 5, &mut out).is_err());
+    assert!(reader.read_metadata_into(1, &mut out).is_err());
+    drop(reader);
+    cleanup(&path);
+    Ok(())
 }

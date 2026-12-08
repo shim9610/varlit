@@ -419,7 +419,7 @@ fn the_host_owns_the_buffers_and_chooses_whether_to_keep_the_index() -> varlit::
     let (bytes_before, allocs_before) = totals();
     let mut decoded = 0usize;
     for entry in &index {
-        if entry.block_id != Sample::ID {
+        if entry.block_id() != Sample::ID {
             continue;
         }
         file.decode_block_into(entry, &mut payload, &mut sample)?;
@@ -694,7 +694,7 @@ fn a_handle_can_keep_no_directory_and_still_answer_every_read() -> varlit::Resul
     // --- 3. the handle's own reads walk the file instead of refusing ---
     let samples = index
         .iter()
-        .filter(|entry| entry.block_id == Sample::ID)
+        .filter(|entry| entry.block_id() == Sample::ID)
         .count();
     assert_eq!(crate::pages::all_blocks!(file, Sample)?.len(), samples);
     assert_eq!(

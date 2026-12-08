@@ -127,7 +127,7 @@ pub trait CellReader {
 /// Storage configurations each engine offers for this situation.
 pub fn candidates(engine: &str) -> Result<&'static [&'static str]> {
     Ok(match engine {
-        "varlit" => &["matrix"],
+        "varlit" => &["matrix", "matrix-ring32m", "matrix-ring64m"],
         "sqlite" => sq::CANDIDATES,
         #[cfg(feature = "hdf5")]
         "hdf5" => h5::CANDIDATES,
@@ -143,7 +143,7 @@ fn target(engine: &str, dir: &Path) -> PathBuf {
 }
 fn create(engine: &str, cand: &str, p: &Path) -> Result<Box<dyn CellWriter>> {
     match (engine, cand) {
-        ("varlit", "matrix") => varlit_matrix::create(p),
+        ("varlit", c) if c.starts_with("matrix") => varlit_matrix::create(p, c),
         ("sqlite", c) => sq::create(p, c),
         #[cfg(unix)]
         ("tile", c) => tile_proto::create(p, c),
@@ -157,7 +157,7 @@ fn create(engine: &str, cand: &str, p: &Path) -> Result<Box<dyn CellWriter>> {
 }
 fn open(engine: &str, cand: &str, p: &Path) -> Result<Box<dyn CellReader>> {
     match (engine, cand) {
-        ("varlit", "matrix") => varlit_matrix::open(p),
+        ("varlit", c) if c.starts_with("matrix") => varlit_matrix::open(p, c),
         ("sqlite", c) => sq::open(p, c),
         #[cfg(unix)]
         ("tile", c) => tile_proto::open(p, c),
@@ -170,7 +170,7 @@ fn open(engine: &str, cand: &str, p: &Path) -> Result<Box<dyn CellReader>> {
 /// Effort accounting: the adapter source file for (engine, candidate).
 pub fn adapter_file(engine: &str, cand: &str) -> &'static str {
     match (engine, cand) {
-        ("varlit", "matrix") => "src/cells/varlit_matrix.rs",
+        ("varlit", c) if c.starts_with("matrix") => "src/cells/varlit_matrix.rs",
         ("sqlite", _) => "src/cells/sq.rs",
         ("hdf5", _) => "src/cells/h5.rs",
         ("tile", _) => "src/cells/tile_proto.rs",

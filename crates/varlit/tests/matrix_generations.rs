@@ -102,7 +102,10 @@ fn dirty_overwrites_and_aux_remain_invisible_until_sync_and_follow() -> varlit::
     writer.flush()?;
     let dirty = Generations::open_reader(&path)?;
     assert_eq!(filled_out(|o| dirty.cell(key, o))?.value, 100);
-    assert_eq!(dirty.read_note_aux(0, 3)?, [1, 2, 3]);
+    assert_eq!(
+        read_bytes(|o| dirty.read_note_aux_into(0, 3, o))?,
+        [1, 2, 3]
+    );
     old.follow()?;
     assert_eq!(filled_out(|o| old.cell(key, o))?.value, 100);
     writer.sync()?;
@@ -110,7 +113,7 @@ fn dirty_overwrites_and_aux_remain_invisible_until_sync_and_follow() -> varlit::
     assert_eq!(filled_out(|o| dirty.cell(key, o))?.value, 100);
     old.follow()?;
     assert_eq!(filled_out(|o| old.cell(key, o))?.value, 200);
-    assert_eq!(old.read_note_aux(0, 3)?, [4, 5, 6]);
+    assert_eq!(read_bytes(|o| old.read_note_aux_into(0, 3, o))?, [4, 5, 6]);
     assert_eq!(old.cell_status(key)?, MatrixCellStatus::Committed);
     Ok(())
 }
@@ -240,10 +243,7 @@ fn explicit_immediate_publishes_to_a_following_reader() -> varlit::Result<()> {
             filled_out(|o| reader.read_matrix_cell::<Cell>(varlit::MatrixKey::new(0, 0), o))?.value,
             77
         );
-        assert_eq!(
-            reader.matrix_generation_path(),
-            writer.matrix_generation_path()
-        );
+        assert_eq!(reader.path(), writer.path());
     }
     Ok(())
 }
@@ -572,11 +572,9 @@ fn filled_out<T: varlit::VarlitEmpty, R>(
     Ok(out)
 }
 
-/// Runs a caller-owned-output read that reports presence; `None` when absent.
-#[allow(dead_code)]
-fn filled<T: varlit::VarlitEmpty>(
-    read: impl FnOnce(&mut T) -> varlit::Result<bool>,
-) -> varlit::Result<Option<T>> {
-    let mut out = T::empty();
-    Ok(read(&mut out)?.then_some(out))
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

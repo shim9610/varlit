@@ -240,16 +240,18 @@ impl FormatSpec {
                 "header_tails requires a transaction_marker commit policy",
             ));
         }
+        // A share of the file above all of it is a mistake, not a request
+        // for the most: refused rather than read as 100.
+        if self.ring_growth_percent > 100 {
+            return Err(Error::InvalidFormatSpec(
+                "ring growth must be 0 to 100 percent of the file",
+            ));
+        }
         if let Some(keyed) = self.keyed_storage {
             keyed.validate()?;
             if self.index_policy.keyed_offset_chain {
                 return Err(Error::InvalidFormatSpec(
                     "keyed storage keeps one version per key: it cannot keep a keyed_offset_chain",
-                ));
-            }
-            if self.has_matrix_blocks() {
-                return Err(Error::InvalidFormatSpec(
-                    "keyed storage and matrix blocks in one format are not supported yet",
                 ));
             }
         }
@@ -293,13 +295,13 @@ impl FormatSpec {
             }
         }
         for (index, identity) in self.block_identities.iter().enumerate() {
-            if !self.blocks.iter().any(|block| block.id == identity.0) {
+            if !self.blocks.iter().any(|block| block.id == identity.id()) {
                 return Err(Error::InvalidFormatSpec(
                     "block identity references an unregistered block",
                 ));
             }
             for other in &self.block_identities[(index + 1)..] {
-                if identity.0 == other.0 {
+                if identity.id() == other.id() {
                     return Err(Error::InvalidFormatSpec("duplicate block identity"));
                 }
             }
@@ -670,17 +672,6 @@ impl FormatSpec {
                     "a growing matrix dimension requires a record payload limit",
                 ));
             }
-        }
-        if self.chunk_compression.is_some() && self.growing_matrix.is_none() {
-            return Err(Error::InvalidFormatSpec(
-                "chunk compression requires a growing matrix dimension",
-            ));
-        }
-        // Tiles are rewritten in place, which a compressed tile cannot be.
-        if self.chunk_compression.is_some() {
-            return Err(Error::InvalidFormatSpec(
-                "matrix tiles are rewritten in place and cannot be compressed",
-            ));
         }
         if !self.matrix_aux.is_empty() && self.matrix_blocks.is_empty() {
             return Err(Error::InvalidFormatSpec(

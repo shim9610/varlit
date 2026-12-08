@@ -14,7 +14,7 @@ error[E0277]: `std::cell::Cell<()>` cannot be shared between threads safely
 note: required because it appears within the type `PhantomData<std::cell::Cell<()>>`
   --> $RUST/core/src/marker.rs
 note: required because it appears within the type `VarlitStreamReader`
-  --> $WORKSPACE/crates/varlit-core/src/stream.rs
+  --> $WORKSPACE/crates/varlit-core/src/stream/reader.rs
    |
    | pub struct VarlitStreamReader {
    |            ^^^^^^^^^^^^^^^^^^

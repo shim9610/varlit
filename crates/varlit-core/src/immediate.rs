@@ -14,6 +14,7 @@ pub enum ImmediateOperation {
 /// Counters cover user appends/deletes since the last successful `sync` or
 /// `immediate` on this handle. Bytes include native record framing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImmediateEvent {
     /// For a deletion this is the deleted block's id, not the tombstone id.
     pub block_id: u32,

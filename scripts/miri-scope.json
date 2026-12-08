@@ -39,7 +39,7 @@
       "covered_by": "native tests and ASan with the feature enabled"
     },
     {
-      "source": "crates/varlit-core/src/file/mutation.rs",
+      "source": "crates/varlit-core/src/file/mutation/replace_fixed.rs",
       "reason": "An unsafe fn whose body is safe code: the keyword marks an exclusivity contract for callers, not raw memory.",
       "covered_by": "native tests"
     },
@@ -50,7 +50,7 @@
     },
     {
       "source": "crates/varlit-core/src/primary_file.rs",
-      "reason": "One posix_fadvise call and, on Windows, one DeviceIoControl call marking the file sparse: foreign functions Miri does not support.",
+      "reason": "posix_fadvise calls (on macOS, fcntl F_RDADVISE and F_PUNCHHOLE) and, on Windows, one DeviceIoControl call marking the file sparse: foreign functions Miri does not support.",
       "covered_by": "native tests and ASan"
     },
     {
@@ -59,7 +59,7 @@
       "covered_by": "native tests and ASan"
     },
     {
-      "source": "crates/varlit-core/src/diagnostics.rs",
+      "source": "crates/varlit-core/src/diagnostics/cleanup.rs",
       "reason": "Operating-system calls (openat, unlinkat, geteuid, Windows equivalents) Miri does not support.",
       "covered_by": "native tests and ASan"
     },

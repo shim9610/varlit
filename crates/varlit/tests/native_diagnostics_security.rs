@@ -105,7 +105,11 @@ fn native_header_and_footer_bytes_remain_canonical() -> varlit::Result<()> {
     expected.extend_from_slice(&1u16.to_le_bytes());
     expected.push(1);
     expected.push(DEFAULT_ANCHOR_FLAGS);
-    expected.extend_from_slice(&NativeHeaderSecurityFormat::spec().schema_hash.to_le_bytes());
+    expected.extend_from_slice(
+        &NativeHeaderSecurityFormat::spec()
+            .schema_hash()
+            .to_le_bytes(),
+    );
     expected.extend_from_slice(&0u32.to_le_bytes());
 
     expected.extend_from_slice(&GoldenPoint::ID.to_le_bytes());
@@ -191,7 +195,7 @@ fn native_record_footer_rejects_reserved_and_noncanonical_fields() -> varlit::Re
         let mut file = NativeHeaderSecurityFormat::create(&base)?;
         file.push(&GoldenPoint { x: 1, y: 2 })?;
         file.flush()?;
-        usize::try_from(crate::pages::all_entries!(file)[0].footer_offset.unwrap())
+        usize::try_from(crate::pages::all_entries!(file)[0].footer_offset().unwrap())
             .expect("test footer offset must fit usize")
     };
     let canonical = read(&base)?;
@@ -243,7 +247,7 @@ fn internal_key_and_op_envelopes_reject_trailing_bytes() -> varlit::Result<()> {
         file.flush()?;
         crate::pages::all_entries!(file).last().cloned().unwrap()
     };
-    assert_eq!(tombstone.block_id, TOMBSTONE_BLOCK_ID);
+    assert_eq!(tombstone.block_id(), TOMBSTONE_BLOCK_ID);
     append_declared_trailing_byte(&tombstone_path, &tombstone)?;
 
     let tombstone_error = match NativeEnvelopeSecurityFormat::open_readonly(&tombstone_path) {
@@ -270,7 +274,7 @@ fn internal_key_and_op_envelopes_reject_trailing_bytes() -> varlit::Result<()> {
         file.flush()?;
         crate::pages::all_entries!(file).last().cloned().unwrap()
     };
-    assert_eq!(op.block_id, OP_BLOCK_ID);
+    assert_eq!(op.block_id(), OP_BLOCK_ID);
     append_declared_trailing_byte(&op_path, &op)?;
 
     let op_error = match NativeEnvelopeSecurityFormat::open_readonly(&op_path) {
@@ -331,14 +335,14 @@ fn append_declared_trailing_byte(
         entry.checked_physical_end()?,
         std::fs::metadata(path)?.len()
     );
-    assert!(entry.footer_offset.is_none());
+    assert!(entry.footer_offset().is_none());
 
     let payload_len = entry
-        .payload_len
+        .payload_len()
         .checked_add(1)
         .expect("test payload length must fit u64");
     let payload_len_offset = entry
-        .record_offset
+        .record_offset()
         .checked_add(16)
         .expect("test header offset must fit u64");
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;

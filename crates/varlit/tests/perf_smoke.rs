@@ -198,7 +198,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -226,7 +225,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -261,7 +259,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -314,7 +311,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -488,7 +484,7 @@ fn physical_layout_segments(case: PerfCase) -> varlit::Result<()> {
         let reader = PerfPhysicalLayoutFormat::open_layout_reader(&path)?;
         assert_eq!(reader.file_header_len(), 6);
         assert_eq!(reader.segment_count(), case.records);
-        let raw = reader.read_raw(case.records - 1)?;
+        let raw = read_bytes(|o| reader.read_raw_into(case.records - 1, o))?;
         assert_eq!(
             u64::from_le_bytes(raw[..8].try_into().expect("raw prefix")),
             (case.records - 1) as u64
@@ -664,7 +660,7 @@ fn compressed_variable_blocks(case: PerfCase) -> varlit::Result<()> {
         }
         let compressed_records = crate::pages::all_entries!(file)
             .iter()
-            .filter(|entry| entry.block_id == PerfUser::ID && entry.is_compressed())
+            .filter(|entry| entry.block_id() == PerfUser::ID && entry.is_compressed())
             .count();
         assert_eq!(compressed_records, case.records);
         file.flush()?;
@@ -932,7 +928,7 @@ fn matrix_aux_region_access(case: PerfCase) -> varlit::Result<()> {
     let channels = 8usize;
     let scans = case.records.div_ceil(channels);
     let dims = MatrixDimensions::from_pairs([("scan", scans as u64), ("ch", channels as u64)]);
-    let aux_len = spec.matrix_aux[0].byte_len;
+    let aux_len = spec.matrix_aux()[0].byte_len;
 
     let mut writer = spec.create_writer_with_dims(&path, dims)?;
     let created_len = metadata(&path)?.len();
@@ -946,17 +942,30 @@ fn matrix_aux_region_access(case: PerfCase) -> varlit::Result<()> {
     };
     let elapsed = timed(|| write_aux(0))?;
     // The first publication may append one overflow region for its staged
-    // bytes and index; after that, aux writes reuse the space.
-    let stable_len = metadata(&path)?.len();
-    assert!(stable_len >= created_len);
-    write_aux(1)?;
+    // bytes and index; after that, aux writes reuse the space, except that
+    // the write-ahead ring may grow by segments up to its
+    // `ring_growth_percent` share of the file. Once it has, writes reuse
+    // everything.
+    let first_len = metadata(&path)?.len();
+    assert!(first_len >= created_len);
+    let ring_share = first_len / 100 * u64::from(spec.ring_growth_percent());
+    let mut stable_len = first_len;
+    for round in 1..=3 {
+        write_aux(round)?;
+        stable_len = metadata(&path)?.len();
+        assert!(
+            stable_len <= first_len + ring_share,
+            "round {round}: {stable_len} bytes, past the ring's share over {first_len}"
+        );
+    }
+    write_aux(4)?;
     assert_eq!(metadata(&path)?.len(), stable_len);
     report("matrix aux write", case.records, &path, elapsed);
 
     let elapsed = timed(|| {
         for index in 0..case.records {
             let offset = ((index * 4) as u64) % (aux_len - 4);
-            let payload = writer.read_matrix_aux("scratch", offset, 4)?;
+            let payload = read_bytes(|o| writer.read_matrix_aux_into("scratch", offset, 4, o))?;
             let _ = u32::from_le_bytes(payload.try_into().expect("matrix aux u32 payload"));
         }
         Ok(())
@@ -1085,11 +1094,25 @@ fn matrix_direct_access_with_spec(
     };
     let elapsed = timed(|| overwrite(1))?;
     // The first overwrite publication may append one overflow region for
-    // its staged bytes and index; after that, overwrites reuse the space.
+    // its staged bytes and index; after that, overwrites reuse the space,
+    // except that the write-ahead ring may grow by segments up to its
+    // `ring_growth_percent` share of the file. Once it has, overwrites
+    // reuse everything.
     let overwritten_len = metadata(&path)?.len();
     assert!(overwritten_len >= stable_len);
-    overwrite(2)?;
-    assert_eq!(metadata(&path)?.len(), overwritten_len);
+    let ring_share = overwritten_len / 100 * u64::from(spec.ring_growth_percent());
+    let mut settled_len = overwritten_len;
+    for round in 2..=4 {
+        overwrite(round)?;
+        let len = metadata(&path)?.len();
+        assert!(
+            len <= overwritten_len + ring_share,
+            "round {round}: {len} bytes, past the ring's share over {overwritten_len}"
+        );
+        settled_len = len;
+    }
+    overwrite(5)?;
+    assert_eq!(metadata(&path)?.len(), settled_len);
     report(
         &format!("{label_prefix} overwrite"),
         overwrite_count,
@@ -1183,20 +1206,14 @@ fn append_partial_record_header(path: &Path) -> varlit::Result<()> {
 }
 
 fn perf_layout_segment_info(raw_offset: u64, raw_len: u64) -> LayoutSegmentInfo {
-    LayoutSegmentInfo {
-        name: "PerfAdapterSegment",
-        segment_start: raw_offset,
-        lead_in_len: 0,
-        metadata_offset: raw_offset,
-        metadata_len: 0,
-        raw_offset,
-        raw_len,
-        footer_offset: raw_offset + raw_len,
-        footer_len: 0,
-        segment_end: raw_offset + raw_len,
-        fields: Vec::new(),
-        footer_fields: Vec::new(),
-    }
+    let mut info = LayoutSegmentInfo::new("PerfAdapterSegment");
+    info.segment_start = raw_offset;
+    info.metadata_offset = raw_offset;
+    info.raw_offset = raw_offset;
+    info.raw_len = raw_len;
+    info.footer_offset = raw_offset + raw_len;
+    info.segment_end = raw_offset + raw_len;
+    info
 }
 
 struct TempPath {
@@ -1251,4 +1268,11 @@ impl PerfCase {
     fn new(name: &'static str, records: usize) -> Self {
         Self { name, records }
     }
+}
+
+/// Runs a read that fills a caller's buffer and returns the buffer.
+fn read_bytes(fill: impl FnOnce(&mut Vec<u8>) -> varlit::Result<()>) -> varlit::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fill(&mut out)?;
+    Ok(out)
 }

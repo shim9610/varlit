@@ -1,0 +1,10 @@
+error[E0080]: evaluation panicked: ring_bytes must be from FormatSpec::MIN_RING_BYTES to FormatSpec::MAX_RING_BYTES
+  --> tests/ui/fail_ring_bytes_out_of_range.rs:3:1
+   |
+ 3 | / varlit_format! {
+ 4 | |     pub format HugeRing {
+ 5 | |         magic: b"HUGERING";
+ 6 | |         version: 1;
+...  |
+13 | | }
+   | |_^ evaluation of `HugeRing::spec::_` failed here

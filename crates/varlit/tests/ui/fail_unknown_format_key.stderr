@@ -1,5 +1,5 @@
 error: unsupported varlit_format key
-  --> tests/ui/fail_unknown_format_key.rs:32:9
+  --> tests/ui/fail_unknown_format_key.rs:31:9
    |
-32 |         cache: none;
+31 |         cache: none;
    |         ^^^^^

@@ -58,10 +58,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err("invalid work shape".into());
     }
     let spec = if residency == "nonresident" {
-        Format::spec().with_block_residency(&[BlockResidencyDescriptor {
-            block_id: 1,
-            resident: false,
-        }])
+        Format::spec().with_block_residency(const { &[BlockResidencyDescriptor::new(1, false)] })
     } else if residency == "resident" {
         Format::spec()
     } else {

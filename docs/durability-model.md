@@ -290,7 +290,7 @@ rewritten in place. Overwrites do not grow the file
 `the_ring_holds_the_disk_space_constant`), except that a publication larger
 than half the ring adds overflow records once, which later large publications
 of the same writer reuse (see below). There is no companion file:
-`matrix_generation_path()` returns the primary path, and copying the primary
+the matrix lives in the file `path()` names, and copying the primary
 copies the whole matrix. Primary-file replacement, rewrite and defragmentation
 are refused for matrix files with `InvalidFormatSpec`. Stream handles refuse
 a format that declares a matrix block with `StreamingUnsupported`; the indexed
@@ -347,9 +347,11 @@ use `commit_durable()`, or `flush()` followed by `sync()` for `OnFlush` markers.
 ### The ring and checkpoints
 
 The ring size is fixed when the matrix is created.
-`FormatSpec::with_matrix_ring_bytes(bytes)` declares it; otherwise it is twice
+`FormatSpec::with_ring_bytes(bytes)` (`ring_bytes` in `varlit_format!`)
+declares it, for keyed storage sharing the ring too; otherwise it is twice
 the slot bytes of the declared extents, kept between 256 KiB and 16 MiB and no
-larger than the `RecordPayloadLen` limit. A ring larger than 64 MiB is refused
+larger than the `RecordPayloadLen` limit, and at least 2 MiB when keyed
+storage shares it. A ring larger than 64 MiB is refused
 with `LimitExceeded`. A frame holds at most a quarter of the ring.
 
 ### Publications larger than the ring
@@ -511,17 +513,41 @@ once and to readers once it is published:
   (`KeyedStorage::with_change_budget`, default 64 MiB) or the ring — publishes
   everything staged up to and including it before `sync`. A large load is
   therefore several publications, each atomic.
-- A publication whose new values were written straight to the file makes them
-  durable before its commit frame, so it costs two barriers instead of one.
-  Once publications fill half the ring, the writer puts them all in place in
-  one pass, a checkpoint with two more barriers.
-- To reuse freed pages, the writer raises the ring's mark at the end of every
-  round and when freed pages have waited past the free-space ratio. A reader
-  whose snapshot is older than the mark gets `SnapshotExpired` and must
+- A publication pays one barrier. Values it writes straight into space the
+  file already held (overflow pages, pages carved from free space) are named
+  with their CRC32s in a frame of checks before its commit frame instead of
+  being made durable first; a recovery that finds the newest publication
+  unconfirmed by the ring header reads them back and drops the publication if
+  any did not arrive. Such a publication never returned from its barrier, so
+  nothing acknowledged is lost. A publication that appended a record (a new
+  block of pages), wrote more than 256 such ranges, or staged a range over
+  one of them in the same generation still makes them durable before its
+  commit frame: two barriers.
+  The ring grows by segments (8 at most by default) before it checkpoints,
+  and once publications fill half of what it may grow to, the writer puts
+  them all in place in one pass: a few large checkpoints instead of many
+  small ones. That checkpoint has no barriers of its own: its pages become
+  durable with the next publication's barrier, the header that moves the
+  ring's tail is written after it and becomes durable with the barrier after
+  that, and until then a crash still shows the header from before, which
+  replays the same bytes from the ring. The ring space it frees is reused
+  only once that header is durable; a frame that needs the space sooner
+  finishes the checkpoint at once (one or two barriers).
+- A freed page is taken again by the next change that needs one. Its new
+  bytes go through the ring until a checkpoint, which raises the ring's mark
+  before it writes anything in place; only bytes written straight to the
+  file wait for the checkpoint to pass the generation that freed the page.
+  The writer also raises the mark at the end of every round. A reader whose
+  snapshot is older than the mark gets `SnapshotExpired` and must
   `follow()`.
 
 A crash before a publication's commit frame leaves readers and the next open
 at the previous publication.
+
+With matrix blocks in the same format, keyed storage and the matrix share one
+ring: `sync` publishes both as one generation, and no put or remove ends a
+round (it would publish the matrix's staged changes). A `sync` larger than the
+ring streams past it into a publication index, still one generation.
 
 ## Append-Log Transaction Markers
 
@@ -717,70 +743,19 @@ write appended a tile), then invokes the hook.
 `write_matrix_cell_durable_with_barrier` takes a caller-supplied
 `MatrixDurabilityBarrier` for the two barrier phases, which lets tests and
 policy adapters record or replace them; the publication's sync is not part of
-the barrier. Sidecar-aware barriers remain future hardening work.
+the barrier.
 
 Per-record or per-cell fsync is not the default. Ordered barrier is chosen only
 when callers need the stronger completion semantics.
 
-## Sidecar Ordering
+## Resume State
 
-When a sidecar participates in the same logical commit:
-
-1. write and sync sidecar data needed for resume
-2. write and sync main file data/index
-3. set and sync main commit bit
-4. update sidecar progress metadata if configured
-5. invoke post-commit hook
-
-The current implementation provides an optional sidecar envelope and verified
-resume signal. A separate durable parent sidecar-active flag remains future
-policy work; callers that need that stronger contract should encode the active
-state in their own payload or metadata until the policy is promoted.
-
-## Matrix Sidecar Identity And Atomic Publication
-
-The matrix sidecar manifest is version 3 (104-byte fixed header). Beyond the
-existing format/schema/category/caller-generation/length/CRC fields it binds
-the sidecar to a specific native file and a specific logical creation with
-three additions:
-
-- a native object fingerprint that folds the OS file identity (Windows
-  volume + file id, Unix device + inode) with the schema hash,
-- the offset of the matrix metadata record (still reported as
-  `"matrix layout generation"` on a mismatch), and
-- the 16-byte matrix creation nonce.
-
-The creation nonce closes the same-object recreation gap: OS file identity and
-the metadata record offset are stable when a matrix is recreated into the
-same pathname/file object, so identity and offset alone could accept the
-previous creation's sidecar. Every matrix create stores a fresh 128-bit nonce
-in the matrix metadata record; the handle reads it when it opens its matrix and
-keeps it. A caller-supplied application generation cannot substitute for the
-native creation identity.
-
-A reader recomputes the identity from its own native file and rejects a
-mismatch as `MatrixSidecarMismatch("native identity")`,
-`MatrixSidecarMismatch("matrix layout generation")`, or
-`MatrixSidecarMismatch("creation nonce")`. A version-1, version-2, or
-otherwise unrecognized envelope is refused as
-`MatrixSidecarMismatch("sidecar version")`. Because sidecars are regenerable
-resume state, a refused sidecar is a regenerate-and-retry signal, not data
-loss — so neither a same-spec sibling file nor a recreated matrix in the same
-file object can silently adopt another creation's sidecar. All fixed-header
-identity fields and the small payload magic/category prefix are validated
-before any payload allocation, read, or hash, so an obviously foreign sidecar
-is rejected without configured-limit-sized work.
-
-Publication is atomic and ordered. `write_matrix_sidecar` writes the new
-manifest to a same-directory RAII temp file, `sync`s it, atomically replaces the
-existing sidecar, and syncs the parent directory. The native file is the
-authority: the caller publishes the matrix data the sidecar summarizes
-(`sync()`) before writing the sidecar, since `write_matrix_sidecar` does not
-sync the native file. A parent-sync failure after the replace returns
-`PublishedButParentSyncPending` without deleting the now-published sidecar; the
-temp is removed only when the replace itself failed. This replaces the former
-in-place `File::create` truncate-and-`sync_all` publication, which exposed a
-partially written sidecar during a crash.
+Varlit keeps no resume companion for a matrix. The matrix sidecar API
+(`write_matrix_sidecar`, `read_matrix_sidecar*`,
+`matrix_sidecar_resume_signal`, `matrix_verified_sidecar_resume_signal*` and
+`MatrixSidecarManifest`) was removed in 0.13.0. `matrix_resume_signal(category)`
+reports a category's commit progress; a caller that needs resume state stores
+it in its own records or matrix aux, which publish with the matrix.
 
 ## Acceptance Tests
 

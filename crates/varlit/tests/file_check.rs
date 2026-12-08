@@ -36,7 +36,7 @@ fn populate(spec: varlit::FormatSpec, path: &std::path::Path) -> varlit::Result<
     let flag = writer.push_info(&Flag { value: true })?;
     writer.flush()?;
     writer.sync()?;
-    let offset = writer.record_entry_at(flag.record_offset)?.payload_offset;
+    let offset = writer.record_entry_at(flag.record_offset)?.payload_offset();
     Ok(offset)
 }
 
@@ -243,10 +243,8 @@ fn exhausted_budget_is_unverified_instead_of_success() -> varlit::Result<()> {
 fn nonresident_records_are_decoded_too() -> varlit::Result<()> {
     let dir = private_tempdir::private_tempdir()?;
     let path = dir.path().join("nonresident.varlit");
-    let spec = Chained::spec().with_block_residency(&[varlit::BlockResidencyDescriptor {
-        block_id: 3,
-        resident: false,
-    }]);
+    let spec = Chained::spec()
+        .with_block_residency(const { &[varlit::BlockResidencyDescriptor::new(3, false)] });
     let offset = populate(spec, &path)?;
     let validators = [
         Point::__VARLIT_RECORD_VALIDATOR,
@@ -433,12 +431,10 @@ varlit_format! {
     }
 }
 
-/// A keyed native file has no companion file: the disk-index companion this
-/// check used to leave `Unverified` was removed with the indexed primary
-/// (`key_index = disk` is now a compile error), so the coherence check does
-/// not apply and the file passes on its own bytes.
+/// A keyed native file has no companion file, so it passes the check on its
+/// own bytes.
 #[test]
-fn a_keyed_file_has_no_companion_to_certify() -> varlit::Result<()> {
+fn a_keyed_file_passes_on_its_own_bytes() -> varlit::Result<()> {
     let dir = private_tempdir::private_tempdir()?;
     let path = dir.path().join("disk.varlit");
     {
@@ -450,13 +446,14 @@ fn a_keyed_file_has_no_companion_to_certify() -> varlit::Result<()> {
         file.sync()?;
     }
     let report = DiskChecked::check_file(&path)?;
-    let check = report
-        .checks()
-        .iter()
-        .find(|c| c.code == "sidecar.coherence")
-        .unwrap();
-    assert_eq!(check.status, FileCheckStatus::NotApplicable, "{report:#?}");
     assert!(report.passed(), "{report:#?}");
+    assert!(
+        report
+            .checks()
+            .iter()
+            .all(|c| c.code != "sidecar.coherence"),
+        "{report:#?}"
+    );
     Ok(())
 }
 
@@ -649,7 +646,7 @@ fn malformed_standalone_tombstone_payload_does_not_pass() -> varlit::Result<()> 
         let tombstone = file.delete_info::<Reading>(&key)?;
         file.sync()?;
         file.record_entry_at(tombstone.record_offset)?
-            .payload_offset
+            .payload_offset()
     };
     let mut bytes = std::fs::OpenOptions::new().write(true).open(&path)?;
     bytes.seek(SeekFrom::Start(offset + 4))?;

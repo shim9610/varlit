@@ -349,7 +349,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -876,16 +875,6 @@ fn append_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let mut file = fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(bytes)?;
     Ok(())
-}
-
-/// Runs a caller-owned-output read that always fills `out`, returning the value.
-#[allow(dead_code)]
-fn filled_out<T: varlit::VarlitEmpty, R>(
-    read: impl FnOnce(&mut T) -> varlit::Result<R>,
-) -> varlit::Result<T> {
-    let mut out = T::empty();
-    read(&mut out)?;
-    Ok(out)
 }
 
 /// Runs a caller-owned-output read that reports presence; `None` when absent.

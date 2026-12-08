@@ -32,7 +32,7 @@ varlit_format! {
                  logical_payload: 268_435_456; materialized_bytes: 1_073_741_824;
                  segments: 4_000_000; matrix_dimension: 16_000_000; matrix_cells: 16_000_000;
                  matrix_bitmap: 64_000_000; matrix_crc: 128_000_000; matrix_metadata: 268_435_456;
-                 matrix_slot_region: 8_589_934_592; sidecar: 268_435_456; mmap: 8_589_934_592; }
+                 matrix_slot_region: 8_589_934_592; mmap: 8_589_934_592; }
         endian: little; schema_hash: computed; integrity: crc32;
         index: block_offset_chain; commit: transaction_marker(on_flush);
         blocks: [Reading]; }
@@ -58,7 +58,7 @@ fn a_follow_is_refused_by_the_ceiling_that_refuses_an_open() -> varlit::Result<(
 
     // Only the reader is tightened; the writer keeps the declared ceiling, so
     // the file legitimately grows past what this reader may hold.
-    let tight = L::spec().with_read_limits(L::spec().read_limits.with_max_records(30));
+    let tight = L::spec().with_read_limits(L::spec().read_limits().with_max_records(30));
     let mut reader = varlit::VarlitFile::open_readonly(tight, &path)?;
     let held = n(&reader)?;
     assert!(

@@ -61,7 +61,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -89,8 +88,8 @@ fn codec_bench(records: usize) -> varlit::Result<()> {
     let point = BenchPoint { x: 1, y: 3 };
     let elapsed = timed(|| {
         for _ in 0..records {
-            let bytes = encode_to_vec(&point, BenchFormat::spec().endian)?;
-            let decoded: BenchPoint = decode_from_slice(&bytes, BenchFormat::spec().endian)?;
+            let bytes = encode_to_vec(&point, BenchFormat::spec().endian())?;
+            let decoded: BenchPoint = decode_from_slice(&bytes, BenchFormat::spec().endian())?;
             black_box(decoded);
         }
         Ok(())
@@ -100,8 +99,8 @@ fn codec_bench(records: usize) -> varlit::Result<()> {
     let user = bench_user(42);
     let elapsed = timed(|| {
         for _ in 0..records {
-            let bytes = encode_to_vec(&user, BenchFormat::spec().endian)?;
-            let decoded: BenchUser = decode_from_slice(&bytes, BenchFormat::spec().endian)?;
+            let bytes = encode_to_vec(&user, BenchFormat::spec().endian())?;
+            let decoded: BenchUser = decode_from_slice(&bytes, BenchFormat::spec().endian())?;
             black_box(decoded);
         }
         Ok(())

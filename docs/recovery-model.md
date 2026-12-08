@@ -72,7 +72,6 @@ pub enum MatrixRecoveryAction {
     RebuildCommitMap { category: Option<String> },
     Resume,
     Restart,
-    DiscardSidecar,
 }
 ```
 
@@ -93,7 +92,8 @@ There is no quarantine. `MatrixCommitQuarantined`, `MatrixFatalCorruption` and
 `clear_matrix_cell_by_category` and `ClearCategory` as `clear_matrix_category`.
 It refuses `RebuildCommitMap` with `InvalidFormatSpec` because the rebuild needs
 the block type: call `rebuild_matrix_commit_from_crc::<T>()`. `Resume`,
-`Restart` and `DiscardSidecar` are caller decisions and do nothing.
+and `Restart` are caller decisions and do nothing. `DiscardSidecar` was
+removed in 0.13.0 with the matrix sidecar API.
 
 Every action is a writer call. Its changes are staged like any other matrix
 change and reach readers at the next publication (`sync()`); a reader that is
@@ -152,45 +152,22 @@ dimension's declared extent (`the_bulk_clear_reaches_every_written_chunk_and_rea
 This is the action for localized slot damage: keep the file, hide the
 affected cells, and leave recomputation to the caller.
 
-## Sidecar And Resume Signals
-
-Sidecar support exposes signals, not domain policy:
+## Resume Signals
 
 ```rust
 pub enum MatrixResumeSignal {
     Clean,
     Partial { committed: u64, total: u64 },
-    ResumeAvailable { committed: u64, total: u64 },
-    RestartRecommended,
-    DiscardRecommended,
 }
 ```
 
-Varlit determines the signal from:
-
-- sidecar file presence
-- committed/total progress in relevant commit maps
-- optional Varlit sidecar envelope validation
-
-The current API `matrix_sidecar_resume_signal(category, path)` intentionally
-uses only sidecar presence plus commit progress. The verified path,
-`matrix_verified_sidecar_resume_signal(category, path)`, reads the optional
-Varlit sidecar envelope written by `write_matrix_sidecar` and checks parent
-format identity, category, payload length, and payload CRC32 when the
-`integrity` feature is enabled. Parent schema identity uses
-`computed_schema_hash()`, not the pinned file-header `schema_hash`, so manually
-pinned release hashes do not change the sidecar schema fingerprint. Generation
-is stored and returned by the base read API;
-`matrix_verified_sidecar_resume_signal_with_generation` and
-`read_matrix_sidecar_with_generation` additionally require an exact caller
-generation match. A missing verified sidecar follows normal restart/clean logic;
-a corrupt or mismatched verified sidecar returns `DiscardRecommended`.
-
-The envelope validates bytes and parent identity. Domain merge semantics,
-whether a generation is recent enough, and how resume payloads are interpreted
-remain caller-owned.
-
-The caller decides whether to resume, restart, or discard.
+`matrix_resume_signal(category)` returns `Clean` when none or all of the
+category's cells are committed and `Partial` otherwise. The caller decides
+whether to resume, restart, or discard. Varlit keeps no resume companion: the
+matrix sidecar API and the sidecar-only signals `ResumeAvailable`,
+`RestartRecommended` and `DiscardRecommended` were removed in 0.13.0. Resume
+state a caller needs goes in its own records or matrix aux, which publish with
+the matrix.
 
 ## Tests
 
@@ -205,8 +182,5 @@ The caller decides whether to resume, restart, or discard.
 - `matrix_recovery_clear_category_and_cell_actions_are_applied`
   (`crates/varlit/tests/matrix.rs`): clear-category and `ClearCell` hide
   committed cells; the resume signal afterwards is `Clean`.
-- `matrix_verified_sidecar_checks_parent_identity_and_payload_crc`
-  (`matrix.rs`, `integrity` feature): verified sidecar identity and payload
-  checks.
 - The ring crash tests in `crates/varlit-core/src/matrix_tiles/tests.rs`,
   listed in the [durability model](durability-model.md#crash-and-reopen).

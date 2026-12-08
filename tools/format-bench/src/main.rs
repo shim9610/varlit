@@ -5,6 +5,7 @@ mod grid;
 mod mixed;
 mod oltp;
 mod platform;
+mod sim;
 
 use common::Result;
 use std::path::PathBuf;
@@ -33,6 +34,7 @@ fn main() -> Result<()> {
                 "analytics" => analytics::run(&a[3], &dir)?,
                 "mixed" => mixed::run(&a[3], &dir)?,
                 "cells" => cells::run(&a[3], &dir)?,
+                "sim" => sim::run(&a[3], &dir)?,
                 s => return Err(format!("unknown scenario {s}").into()),
             };
             m.set("scenario", a[2].as_str());
@@ -51,6 +53,7 @@ fn main() -> Result<()> {
                 "analytics" => analytics::candidates(&a[3])?,
                 "mixed" => mixed::candidates(&a[3])?,
                 "grid" => grid::candidates(&a[3])?,
+                "sim" => sim::candidates(&a[3])?,
                 s => return Err(format!("no candidates for {s}").into()),
             };
             println!("{}", serde_json::to_string(c)?);
@@ -63,6 +66,7 @@ fn main() -> Result<()> {
                 "analytics" => analytics::adapter_files(&a[3], &a[4]),
                 "mixed" => mixed::adapter_files(&a[3], &a[4]),
                 "grid" => grid::adapter_files(&a[3], &a[4]),
+                "sim" => sim::adapter_file(&a[3], &a[4]),
                 s => return Err(format!("no adapters for {s}").into()),
             };
             println!("{f}");
@@ -72,6 +76,7 @@ fn main() -> Result<()> {
         Some("probe") => println!("{}", common::probe(&PathBuf::from(&a[2]))?),
         Some("evict-check") => println!("{}", platform::evict_check(&PathBuf::from(&a[2]))?),
         Some("codec-probe") => mixed::codec_probe()?,
+        Some("follow-sim") => sim::follower_main(&a[2], &PathBuf::from(&a[3]), a[4].parse()?)?,
         Some("follow-cells") => cells::follower_main(&a[2], &PathBuf::from(&a[3]), a[4].parse()?)?,
         Some("follow-mixed") => {
             mixed::follower_main(&a[2], &PathBuf::from(&a[3]), &a[4], a[5].parse()?)?

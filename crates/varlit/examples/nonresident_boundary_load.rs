@@ -65,16 +65,14 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
     };
     if mode.starts_with("nonresident") {
-        spec = spec.with_block_residency(&[
-            BlockResidencyDescriptor {
-                block_id: 1,
-                resident: false,
+        spec = spec.with_block_residency(
+            const {
+                &[
+                    BlockResidencyDescriptor::new(1, false),
+                    BlockResidencyDescriptor::new(2, false),
+                ]
             },
-            BlockResidencyDescriptor {
-                block_id: 2,
-                resident: false,
-            },
-        ]);
+        );
     }
     let mut writer = spec.create(&path)?;
     if mode == "recovery" {

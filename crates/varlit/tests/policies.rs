@@ -161,7 +161,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -189,7 +188,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -217,7 +215,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -255,7 +252,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -280,7 +276,7 @@ fn header_contract_rejects_version_endian_and_schema_mismatch() -> varlit::Resul
     }
 
     let mut bad_version = ContractFormat::spec();
-    bad_version.version = 2;
+    bad_version = bad_version.with_version(2);
     assert!(matches!(
         bad_version.open_readonly(&path),
         Err(Error::FormatVersionMismatch {
@@ -290,14 +286,14 @@ fn header_contract_rejects_version_endian_and_schema_mismatch() -> varlit::Resul
     ));
 
     let mut bad_endian = ContractFormat::spec();
-    bad_endian.endian = Endian::Big;
+    bad_endian = bad_endian.with_endian(Endian::Big);
     assert!(matches!(
         bad_endian.open_readonly(&path),
         Err(Error::EndianMismatch { .. })
     ));
 
     let mut bad_schema = ContractFormat::spec();
-    bad_schema.schema_hash = 100;
+    bad_schema = bad_schema.with_schema_hash(100);
     assert!(matches!(
         bad_schema.open_readonly(&path),
         Err(Error::SchemaHashMismatch {
@@ -538,7 +534,7 @@ fn metadata_is_written_and_no_checkpoint_is() -> varlit::Result<()> {
     assert!(
         !crate::pages::all_entries!(file)
             .iter()
-            .any(|entry| entry.block_id == INDEX_BLOCK_ID)
+            .any(|entry| entry.block_id() == INDEX_BLOCK_ID)
     );
 
     cleanup(&path);
@@ -565,7 +561,7 @@ fn embedded_manifest_is_optional_and_retrievable() -> varlit::Result<()> {
         assert!(
             crate::pages::all_entries!(file)
                 .iter()
-                .any(|entry| entry.block_id == MANIFEST_BLOCK_ID)
+                .any(|entry| entry.block_id() == MANIFEST_BLOCK_ID)
         );
         file.push(&ContractBlock { value: 4 })?;
         file.flush()?;
@@ -616,11 +612,11 @@ fn schema_debug_dump_and_hash_are_stable_and_field_aware() {
     assert_eq!(hash, ManifestFormat::spec().computed_schema_hash());
 
     let mut repinned = spec;
-    repinned.schema_hash = hash.wrapping_add(1);
+    repinned = repinned.with_schema_hash(hash.wrapping_add(1));
     assert_eq!(repinned.computed_schema_hash(), hash);
 
     let mut versioned = spec;
-    versioned.version = spec.version + 1;
+    versioned = versioned.with_version(spec.version() + 1);
     assert_ne!(versioned.computed_schema_hash(), hash);
 
     let dump = spec.schema_debug_dump();
@@ -715,7 +711,7 @@ fn crc_integrity_detects_payload_tampering() -> varlit::Result<()> {
         let mut file = CrcFormat::create(&path)?;
         file.push(&ContractBlock { value: 123 })?;
         file.flush()?;
-        crate::pages::all_entries!(file)[0].payload_offset
+        crate::pages::all_entries!(file)[0].payload_offset()
     };
 
     tamper_byte(&path, payload_offset)?;
@@ -879,19 +875,147 @@ fn format_spec_builder_matches_direct_spec_construction() -> varlit::Result<()> 
         .blocks(BLOCKS)
         .build()?;
 
-    assert_eq!(spec.magic, b"BUILDER");
-    assert_eq!(spec.version, 7);
-    assert_eq!(spec.endian, Endian::Big);
-    assert_eq!(spec.schema_hash, 1234);
-    assert_eq!(spec.extension, Some("vbf"));
-    assert_eq!(spec.index_policy, IndexPolicy::CheckpointOnFlush);
-    assert_eq!(spec.recovery_policy, RecoveryPolicy::TruncateTail);
-    assert_eq!(spec.manifest_policy, ManifestPolicy::Embedded);
-    assert_eq!(spec.blocks[0].id, ContractBlock::ID);
+    assert_eq!(spec.magic(), b"BUILDER");
+    assert_eq!(spec.version(), 7);
+    assert_eq!(spec.endian(), Endian::Big);
+    assert_eq!(spec.schema_hash(), 1234);
+    assert_eq!(spec.extension(), Some("vbf"));
+    assert_eq!(spec.index_policy(), IndexPolicy::CheckpointOnFlush);
+    assert_eq!(spec.recovery_policy(), RecoveryPolicy::TruncateTail);
+    assert_eq!(spec.manifest_policy(), ManifestPolicy::Embedded);
+    assert_eq!(spec.blocks()[0].id, ContractBlock::ID);
     assert!(matches!(
         FormatSpec::builder().build(),
         Err(Error::InvalidFormatSpec("missing magic"))
     ));
+
+    Ok(())
+}
+
+// A generated format that sets the matrix, aux, header-slot and liveness
+// parts of a spec, so rebuilding it through the builder exercises every
+// builder setter with a non-default value.
+varlit_format! {
+    pub format BuilderMirrorGrid {
+        magic: b"BLDMIRR1";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        index: block_offset_chain;
+        commit: transaction_marker(on_flush);
+        liveness: footer_flags;
+        header_slots {
+            capacity: 256;
+            integrity: rolling;
+            blocks: [MirrorNote];
+        }
+        dims { row: u32, col: u32, }
+        commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+        aux { thumbnail: 16, }
+        blocks {
+            matrix MirrorCell(id = 1, dims = [row, col], category = data) { value: u64, }
+            variable MirrorNote(id = 2) { text: String, }
+        }
+    }
+}
+
+// A generated keyed format that declares its ring, ring growth and device
+// flush, so the builder's keyed-storage and ring setters are exercised too.
+varlit_format! {
+    pub format BuilderMirrorKeyed {
+        magic: b"BLDMIRK1";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        keyed_storage: in_place(free_space = 3%);
+        ring_bytes: 4_194_304;
+        ring_growth: 40;
+        device_flush: os;
+        blocks {
+            variable MirrorProfile(id = 1, key = [user]) { user: String, bio: String, }
+        }
+    }
+}
+
+/// Rebuilds `spec` field by field through `FormatSpecBuilder`.
+fn rebuilt_through_builder(spec: FormatSpec) -> varlit::Result<FormatSpec> {
+    let mut builder = FormatSpec::builder()
+        .magic(spec.magic())
+        .version(spec.version())
+        .endian(spec.endian())
+        .schema_hash(spec.schema_hash())
+        .extension(spec.extension())
+        .index_policy(spec.index_policy())
+        .commit_policy(spec.commit_policy())
+        .header_slots(spec.header_slots())
+        .liveness_policy(spec.liveness_policy())
+        .integrity_policy(spec.integrity_policy())
+        .recovery_policy(spec.recovery_policy())
+        .manifest_policy(spec.manifest_policy())
+        .compression_policy(spec.compression_policy())
+        .block_compression(spec.block_compression())
+        .block_residency(spec.block_residency())
+        .blocks(spec.blocks())
+        .matrix_spec(
+            spec.matrix_dimensions(),
+            spec.matrix_commits(),
+            spec.matrix_blocks(),
+        )
+        .matrix_aux(spec.matrix_aux())
+        .block_identities(spec.block_identities())
+        .layout(spec.layout())
+        .read_limits(spec.read_limits())
+        .ring_growth_percent(spec.ring_growth_percent())
+        .anchors(spec.effective_anchors())
+        .device_flush(spec.device_flush());
+    if let Some(bytes) = spec.ring_bytes() {
+        builder = builder.ring_bytes(bytes);
+    }
+    if let Some(storage) = spec.keyed_storage() {
+        builder = builder.keyed_storage(storage);
+    }
+    if let Some(growing) = spec.growing_matrix() {
+        builder = builder.growing_matrix_dimension(growing.name, growing.rows_per_chunk);
+    }
+    builder.build()
+}
+
+#[test]
+fn format_spec_builder_reproduces_every_setting_of_a_generated_spec() -> varlit::Result<()> {
+    let grid = BuilderMirrorGrid::spec();
+    let growing = grid
+        .with_growing_matrix_dimension("row", 4)
+        .with_resource_limits(varlit::ReadLimits::STANDARD);
+    let keyed = BuilderMirrorKeyed::spec();
+    let unanchored = ContractFormat::spec().with_anchors(varlit::AnchorPolicy::NONE);
+    let small_anchors = ContractFormat::spec().with_anchors(varlit::AnchorPolicy::every(16, true));
+    for (name, spec) in [
+        ("matrix with aux, header slots and liveness", grid),
+        ("growing matrix", growing),
+        ("plain log", ContractFormat::spec()),
+        (
+            "keyed storage, ring bytes, ring growth, device flush",
+            keyed,
+        ),
+        ("no anchors", unanchored),
+        ("small anchors", small_anchors),
+    ] {
+        spec.validate()?;
+        let rebuilt = rebuilt_through_builder(spec)?;
+        assert_eq!(format!("{rebuilt:?}"), format!("{spec:?}"), "{name}");
+        assert_eq!(
+            rebuilt.computed_schema_hash(),
+            spec.computed_schema_hash(),
+            "{name}"
+        );
+    }
+    assert!(!grid.header_slots().blocks.is_empty());
+    assert_eq!(grid.matrix_aux().len(), 1);
+    assert!(keyed.keyed_storage().is_some());
+    assert_eq!(keyed.ring_bytes(), Some(4_194_304));
+    assert_eq!(keyed.ring_growth_percent(), 40);
+    assert_eq!(keyed.device_flush(), varlit::DeviceFlush::Os);
+    assert!(!unanchored.effective_anchors().is_anchored());
 
     Ok(())
 }

@@ -63,7 +63,6 @@ varlit_format! {
             matrix_crc: 128_000_000;
             matrix_metadata: 268_435_456;
             matrix_slot_region: 8_589_934_592;
-            sidecar: 268_435_456;
             mmap: 8_589_934_592;
         }
         endian: little;
@@ -77,7 +76,7 @@ varlit_format! {
 fn digest_spec() -> FormatSpec {
     DigestFormat::spec().with_index_policy(
         DigestFormat::spec()
-            .index_policy
+            .index_policy()
             .with_open_digest_on_flush(true),
     )
 }
@@ -115,7 +114,7 @@ fn scanned_shape(spec: FormatSpec, path: &Path) -> varlit::Result<Vec<(u32, u64,
     let file = VarlitFile::open_readonly(spec, path)?;
     Ok(crate::pages::all_entries!(file)
         .iter()
-        .map(|entry| (entry.block_id, entry.record_offset, entry.payload_len))
+        .map(|entry| (entry.block_id(), entry.record_offset(), entry.payload_len()))
         .collect())
 }
 
@@ -129,7 +128,7 @@ fn the_option_is_inert_when_it_is_off() -> varlit::Result<()> {
 
     // Byte-identical, which is the whole of "defaults are inert".
     assert_eq!(std::fs::read(&off)?, std::fs::read(&reference)?);
-    assert!(!plain_spec().index_policy.open_digest_on_flush);
+    assert!(!plain_spec().index_policy().open_digest_on_flush());
 
     // And a file with no digest opens lazily by falling back, with the same
     // answer the scan gives.
@@ -202,7 +201,7 @@ fn the_digest_open_keeps_no_directory_and_the_map_supplies_one() -> varlit::Resu
     let walked: Vec<_> = map
         .entries()
         .iter()
-        .map(|entry| (entry.block_id, entry.record_offset, entry.payload_len))
+        .map(|entry| (entry.block_id(), entry.record_offset(), entry.payload_len()))
         .collect();
     assert_eq!(walked, expected);
 
@@ -213,7 +212,7 @@ fn the_digest_open_keeps_no_directory_and_the_map_supplies_one() -> varlit::Resu
     assert_eq!(entries.len(), 12);
     let mut payload = Vec::new();
     file.read_payload_into(&entries[0], &mut payload)?;
-    assert_eq!(payload.len() as u64, entries[0].payload_len);
+    assert_eq!(payload.len() as u64, entries[0].payload_len());
     Ok(())
 }
 
@@ -231,7 +230,7 @@ fn the_block_chain_still_walks_from_a_digest_open() -> varlit::Result<()> {
     for step in file.block_chain(Note::ID)? {
         let entry = step?;
         let note: Note =
-            filled_out(|o| file.read_block_at::<Note>(entry.record_offset, &mut Vec::new(), o))?;
+            filled_out(|o| file.read_block_at::<Note>(entry.record_offset(), &mut Vec::new(), o))?;
         assert!(note.body.starts_with("note "));
         notes += 1;
     }
@@ -376,22 +375,13 @@ fn the_digest_costs_the_same_bytes_however_many_records_there_are() -> varlit::R
 fn a_digest_requires_the_chain_it_hands_out_entry_points_to() {
     let refused = DigestFormat::spec()
         .with_index_policy(
-            IndexPolicy::new(true, false, false, false).with_open_digest_on_flush(
+            IndexPolicy::new(true, false, false, false)
+                .with_open_digest_on_flush(true)
                 // `with_open_digest_on_flush` turns the chain on itself, so the
                 // refusal has to be reached by putting it back off afterwards —
                 // which is exactly the shape a hand-built policy can take.
-                true,
-            ),
+                .with_block_offset_chain(false),
         )
-        .with_index_policy(IndexPolicy {
-            scan_on_open: true,
-            checkpoint_on_flush: false,
-            block_offset_chain: false,
-            keyed_offset_chain: false,
-            segment_on_flush: false,
-            open_digest_on_flush: true,
-            header_tails: false,
-        })
         .validate();
     assert!(matches!(
         refused,
@@ -417,7 +407,7 @@ fn both_tail_records_at_once_do_not_grow_an_idle_file() -> varlit::Result<()> {
     let path = directory.path().join("both.varlit");
     let spec = DigestFormat::spec().with_index_policy(
         DigestFormat::spec()
-            .index_policy
+            .index_policy()
             .with_segment_on_flush(true)
             .with_open_digest_on_flush(true),
     );
@@ -469,11 +459,11 @@ fn both_tail_records_at_once_do_not_grow_an_idle_file() -> varlit::Result<()> {
     assert_eq!(
         crate::pages::all_entries!(chained)
             .iter()
-            .map(|entry| (entry.block_id, entry.record_offset))
+            .map(|entry| (entry.block_id(), entry.record_offset()))
             .collect::<Vec<_>>(),
         crate::pages::all_entries!(scanned)
             .iter()
-            .map(|entry| (entry.block_id, entry.record_offset))
+            .map(|entry| (entry.block_id(), entry.record_offset()))
             .collect::<Vec<_>>()
     );
     Ok(())
@@ -491,7 +481,7 @@ fn a_reopened_writer_does_not_pile_up_digests() -> varlit::Result<()> {
         Ok(
             crate::pages::all_entries!(VarlitFile::open_readonly(spec, path)?)
                 .iter()
-                .filter(|entry| entry.block_id == varlit::__private::OPEN_DIGEST_BLOCK_ID)
+                .filter(|entry| entry.block_id() == varlit::__private::OPEN_DIGEST_BLOCK_ID)
                 .count(),
         )
     };
@@ -681,11 +671,11 @@ fn a_reader_that_does_not_declare_the_digest_still_reads_the_file() -> varlit::R
     assert_eq!(
         crate::pages::all_entries!(unaware)
             .iter()
-            .map(|entry| (entry.block_id, entry.record_offset))
+            .map(|entry| (entry.block_id(), entry.record_offset()))
             .collect::<Vec<_>>(),
         crate::pages::all_entries!(aware)
             .iter()
-            .map(|entry| (entry.block_id, entry.record_offset))
+            .map(|entry| (entry.block_id(), entry.record_offset()))
             .collect::<Vec<_>>(),
         "the two must index the same file identically"
     );
@@ -693,7 +683,7 @@ fn a_reader_that_does_not_declare_the_digest_still_reads_the_file() -> varlit::R
     // The digests are there, and they are invisible to a typed read.
     let digests = crate::pages::all_entries!(unaware)
         .iter()
-        .filter(|entry| entry.block_id == varlit::__private::OPEN_DIGEST_BLOCK_ID)
+        .filter(|entry| entry.block_id() == varlit::__private::OPEN_DIGEST_BLOCK_ID)
         .count();
     assert!(digests > 0, "the fixture must actually contain digests");
     assert_eq!(crate::pages::all_blocks!(unaware, Line)?.len(), 120);
@@ -758,7 +748,7 @@ fn a_real_digest_sets_the_sequence_flag_and_carries_its_own_sequence() -> varlit
     let scanned = VarlitFile::open_readonly(spec, &path)?;
     let highest = crate::pages::all_entries!(scanned)
         .iter()
-        .map(|entry| entry.sequence)
+        .map(|entry| entry.sequence())
         .max()
         .expect("the file holds records");
     assert_eq!(
@@ -843,7 +833,7 @@ fn strict_lazy_at_open_verification_requests_scan_without_doing_it() -> varlit::
     let spec = digest_spec();
     write_lines(spec, &path, 128, 64)?;
     let strict = spec.with_read_limits(
-        spec.read_limits
+        spec.read_limits()
             .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
     );
     for writer in [false, true] {

@@ -14,7 +14,7 @@ tempfile = "3"
 
 [dependencies.varlit]
 path = "../crates/varlit"
-version = "0.13.0-alpha.2"
+version = "0.13.0"
 features = ["integrity", "mmap", "zero-copy", "compression-zstd", "experimental-matrix-reuse", "__test-fault-injection"]
 
 # Use independent workspace for fuzzers
@@ -109,6 +109,13 @@ bench = false
 [[bin]]
 name = "keyed_storage_corrupt"
 path = "fuzz_targets/keyed_storage_corrupt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "matrix_damage"
+path = "fuzz_targets/matrix_damage.rs"
 test = false
 doc = false
 bench = false

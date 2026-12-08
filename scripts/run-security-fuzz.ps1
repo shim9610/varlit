@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("all", "native_arbitrary", "codec_arbitrary", "layout_arbitrary", "matrix_arbitrary", "stream_damage", "stream_state_machine")]
+    [ValidateSet("all", "codec_arbitrary", "digest_arbitrary", "header_tails_arbitrary", "keyed_storage_corrupt", "keyed_storage_model", "layout_arbitrary", "matrix_arbitrary", "matrix_damage", "matrix_reuse_publication", "matrix_reuse_state_machine", "matrix_state_machine", "native_arbitrary", "published_end_damage", "stream_damage", "stream_state_machine")]
     [string]$Target = "all",
     [ValidateRange(1, 86400)]
     [int]$Seconds = 60,
@@ -86,7 +86,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $targets = if ($Target -eq "all") {
-    @("native_arbitrary", "codec_arbitrary", "layout_arbitrary", "matrix_arbitrary", "stream_damage", "stream_state_machine")
+    # Every target in fuzz/Cargo.toml.
+    @("codec_arbitrary", "digest_arbitrary", "header_tails_arbitrary", "keyed_storage_corrupt", "keyed_storage_model", "layout_arbitrary", "matrix_arbitrary", "matrix_damage", "matrix_reuse_publication", "matrix_reuse_state_machine", "matrix_state_machine", "native_arbitrary", "published_end_damage", "stream_damage", "stream_state_machine")
 } else {
     @($Target)
 }

@@ -38,7 +38,7 @@ changes go in their own commits.
 | `scan.rs` | Framing records during a scan, building the directory, the incremental stream scanner |
 | `publication.rs` | Replacement publication: temp files, object identity, rename, directory sync |
 | `locks.rs` | Writer exclusion: lock marker, native object lock, the OS calls behind them |
-| `matrix_access.rs`, `matrix_tiles_io.rs`, `matrix_sidecar.rs` | Matrix cells and aux bytes, the tile store, and sidecar resume files |
+| `matrix_access.rs`, `matrix_tiles_io.rs` | Matrix cells and aux bytes, and the tile store |
 | `mmap_views.rs`, `mapped_access.rs` | Memory-mapped views (`mmap` feature) |
 | `tests.rs`, `validation_tests.rs` | Unit tests that need private access |
 

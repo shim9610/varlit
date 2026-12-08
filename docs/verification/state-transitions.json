@@ -27,7 +27,7 @@
         "callback_scope"
       ],
       "writers": {
-        "codec::<impl at crates/varlit-core/src/codec.rs>::new_limited": {
+        "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::new_limited": {
           "fields": [
             "*"
           ],
@@ -45,7 +45,7 @@
             }
           }
         },
-        "codec::<impl at crates/varlit-core/src/codec.rs>::with_callback": {
+        "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::with_callback": {
           "fields": [
             "*",
             "position",
@@ -68,7 +68,7 @@
           },
           "guarded_commit": "restore"
         },
-        "codec::<impl at crates/varlit-core/src/codec.rs>::decode_nested": {
+        "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::decode_nested": {
           "fields": [
             "materialization_remaining"
           ],
@@ -77,7 +77,7 @@
             "codec::caller_proofs::safe_whole_value_replacement_cannot_escape_nested_or_accounted_decode"
           ]
         },
-        "codec::<impl at crates/varlit-core/src/codec.rs>::decode_nested_into": {
+        "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::decode_nested_into": {
           "fields": [
             "materialization_remaining"
           ],
@@ -86,7 +86,7 @@
             "codec::caller_proofs::safe_whole_value_replacement_cannot_escape_an_in_place_decode"
           ]
         },
-        "codec::<impl at crates/varlit-core/src/codec.rs>::charge_materialization": {
+        "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::charge_materialization": {
           "fields": [
             "materialization_remaining"
           ],
@@ -103,7 +103,7 @@
             "field": "materialization_remaining"
           }
         },
-        "codec::<impl at crates/varlit-core/src/codec.rs>::read_exact": {
+        "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_exact": {
           "fields": [
             "position"
           ],
@@ -121,7 +121,7 @@
             "field": "position"
           }
         },
-        "codec::<impl at crates/varlit-core/src/codec.rs>::drop": {
+        "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::drop": {
           "fields": [
             "*"
           ],
@@ -240,7 +240,7 @@
         "decoder": "decoder"
       },
       "writers": {
-        "codec::<impl at crates/varlit-core/src/codec.rs>::with_existing_callback": {
+        "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::with_existing_callback": {
           "fields": [
             "*"
           ],
@@ -334,11 +334,11 @@
     }
   ],
   "callback_boundaries": [
-    "codec::<impl at crates/varlit-core/src/codec.rs>::with_callback",
-    "codec::<impl at crates/varlit-core/src/codec.rs>::with_existing_callback"
+    "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::with_callback",
+    "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::with_existing_callback"
   ],
   "callback_adapters": [
-    "codec::<impl at crates/varlit-core/src/codec.rs>::call"
+    "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::call"
   ],
   "adapter_count": 6,
   "builtin_evidence": true

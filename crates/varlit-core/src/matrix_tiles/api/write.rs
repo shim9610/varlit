@@ -81,6 +81,29 @@ impl TiledMatrix {
         })
     }
 
+    /// The key `offset` cells after `start` in `block_id`'s storage order
+    /// (row after row of the keyspace); an error when either is outside the
+    /// matrix.
+    pub(crate) fn run_key(
+        &self,
+        block_id: u32,
+        start: MatrixKey,
+        offset: u64,
+    ) -> Result<MatrixKey> {
+        let block = self.block_index(block_id)?;
+        self.geom.check_key(block, start)?;
+        let width = self.geom.blocks[block].extent[1];
+        let at = start
+            .scan
+            .checked_mul(width)
+            .and_then(|at| at.checked_add(start.ch))
+            .and_then(|at| at.checked_add(offset))
+            .ok_or(Error::InvalidMatrixLayout)?;
+        let key = MatrixKey::new(at / width, at % width);
+        self.geom.check_key(block, key)?;
+        Ok(key)
+    }
+
     /// Writes and commits a run of cells: `payloads` holds consecutive
     /// cells' payloads in storage order (row after row of the keyspace) from
     /// `start`. Equivalent to [`Self::write_cell`] then [`Self::commit_cell`]
@@ -114,7 +137,9 @@ impl TiledMatrix {
             .checked_mul(width)
             .and_then(|at| at.checked_add(start.ch))
             .ok_or(Error::InvalidMatrixLayout)?;
-        let last = first + cells - 1;
+        let last = first
+            .checked_add(cells - 1)
+            .ok_or(Error::InvalidMatrixLayout)?;
         self.geom.check_key(self.block_index(block_id)?, start)?;
         self.geom.check_key(
             self.block_index(block_id)?,
@@ -206,13 +231,27 @@ impl TiledMatrix {
     ) -> Result<TileState> {
         let header = crate::width::index(geom.bitmap_at())?;
         let bytes = sized(buf, geom.bitmap_at() + geom.bitmap_unit_len())?;
-        self.read(store, tile, bytes)?;
+        // The unit as this writer last read or staged it, or from its view.
+        let cached = match self.writer()?.units.get(tile, bytes.len()) {
+            Some(unit) => {
+                bytes.copy_from_slice(unit);
+                true
+            }
+            None => false,
+        };
+        if !cached {
+            self.read(store, tile, bytes)?;
+        }
         let writer = self.writer()?;
         let state = writer.state(&bytes[..header]);
         if state != TileState::New {
             checked_bitmap(&bytes[header..])?;
+            if !cached {
+                writer.units.put(tile, bytes);
+            }
             return Ok(state);
         }
+        writer.units.forget(tile);
         let left = super::fresh::created(&bytes[..header]).is_some();
         bytes.fill(0);
         if let Some(coord) = coord {
@@ -289,7 +328,13 @@ impl TiledMatrix {
         buf: &[u8],
     ) -> Result<()> {
         let end = crate::width::index(geom.bitmap_at() + geom.bitmap_unit_len())?;
-        self.write_tile_bytes(store, tile, state, None, &buf[..end])
+        let staged = self.write_tile_bytes(store, tile, state, None, &buf[..end]);
+        let units = &mut self.writer()?.units;
+        match staged {
+            Ok(()) => units.put(tile, &buf[..end]),
+            Err(_) => units.forget(tile),
+        }
+        staged
     }
 
     /// Sets or clears `slot`'s commit bit in the unit [`Self::writable_unit`]

@@ -3,6 +3,10 @@
 
 // Included by `ring_store.rs`, whose module it shares.
 
+/// Where keyed heap pages start in the file: on a boundary of this many
+/// bytes, so writing a page dirties one page of the host's cache, not two.
+pub(crate) const PAGE_ALIGN: u64 = 4096;
+
 impl RingStore {
     /// Stages `bytes` to be written at `target` by the next publication. A
     /// later stage of the same range replaces it.
@@ -18,10 +22,15 @@ impl RingStore {
     fn stage_src(&mut self, store: &mut dyn TileStore, target: u64, src: Src<'_>) -> Result<()> {
         if self.is_fresh(target, src.len()) {
             self.write_src(store, target, src, false)?;
-            self.appended = true;
+            let Src::Bytes(bytes) = src;
+            self.written_direct(target, src.len(), crc32fast::hash(bytes));
             return Ok(());
         }
         self.spilled = true;
+        // A range staged over bytes this generation wrote and checked would
+        // be copied over them by a checkpoint before this publication is
+        // confirmed: its check would then fail a recovery that needs it.
+        self.uncheck(target, src.len());
         if self.building.is_none() && !self.stage_in_ring(store, target, src)? {
             self.start_index(store)?;
         }
@@ -53,7 +62,19 @@ impl RingStore {
     /// Ring bytes the open generation may still take before the rest of it
     /// streams into an index appended to the file.
     pub(crate) fn ring_room(&self) -> u64 {
-        (self.ring.area() / 2).saturating_sub(self.open_ring_bytes)
+        let half = if self.can_grow_now() {
+            self.checkpoint_after()
+        } else {
+            self.ring.area() / 2
+        };
+        half.saturating_sub(self.open_ring_bytes)
+    }
+
+    /// Whether the ring may take a segment now: below its most, its overlay
+    /// with room, and not wrapped (a segment goes after the last one, past
+    /// the frames kept).
+    fn can_grow_now(&self) -> bool {
+        self.may_grow() && self.kept_tail() <= self.cursor
     }
 
     /// The bytes of the ring's frame area.
@@ -68,8 +89,25 @@ impl RingStore {
 
     /// The newest generation in place: ranges staged in it or before are no
     /// longer in any overlay.
-    pub(crate) const fn checkpointed(&self) -> u64 {
-        self.header.checkpointed
+    ///
+    /// While a checkpoint settles, the one before it: what a crash may still
+    /// show.
+    pub(crate) fn checkpointed(&self) -> u64 {
+        self.settling
+            .map_or(self.header.checkpointed, |s| s.before.checkpointed)
+    }
+
+    /// The newest generation whose overflow regions may be reused: while a
+    /// checkpoint settles, the one before it.
+    fn reclaimed(&self) -> u64 {
+        self.settling
+            .map_or(self.header.reclaimed, |s| s.before.reclaimed)
+    }
+
+    /// Where the frames kept in the ring begin: while a checkpoint settles,
+    /// the tail before it, whose frames a crash may still replay.
+    fn kept_tail(&self) -> u64 {
+        self.settling.map_or(self.header.tail, |s| s.before.tail)
     }
 
     /// The oldest generation a reader may still show: a reader whose
@@ -115,7 +153,102 @@ impl RingStore {
             return Ok(false);
         }
         store.write_at(target, bytes)?;
-        self.appended = true;
+        self.written_direct(target, len, crc32fast::hash(bytes));
+        Ok(true)
+    }
+
+    /// Notes `len` bytes whose CRC32 is `crc`, written straight to the file
+    /// at `target` by the open generation. In space the file held at the
+    /// last publication they become a check, which spares the publication
+    /// its barrier before the commit frame; a record appended since, or more
+    /// checks than fit, or a write over part of an earlier one, needs that
+    /// barrier. A second write of the same range replaces its check.
+    fn written_direct(&mut self, target: u64, len: u64, crc: u32) {
+        if self.appended {
+            return;
+        }
+        let Ok(len) = u32::try_from(len) else {
+            self.appended = true;
+            return;
+        };
+        if target.saturating_add(u64::from(len)) > self.fresh_floor {
+            self.appended = true;
+            return;
+        }
+        let end = target + u64::from(len);
+        for check in &mut self.checks[..self.checked] {
+            if check.0 == target && check.1 == len {
+                check.2 = crc;
+                return;
+            }
+            if check.0 < end && target < check.0 + u64::from(check.1) {
+                self.appended = true;
+                return;
+            }
+        }
+        if self.checked == MAX_CHECKS {
+            self.appended = true;
+            return;
+        }
+        self.checks[self.checked] = (target, len, crc);
+        self.checked += 1;
+    }
+
+    /// Gives up the open generation's checks (it pays the barrier instead)
+    /// when `[target, target + len)` overlaps one.
+    fn uncheck(&mut self, target: u64, len: u64) {
+        if self.appended || self.checked == 0 {
+            return;
+        }
+        let end = target.saturating_add(len);
+        if self.checks[..self.checked]
+            .iter()
+            .any(|check| check.0 < end && target < check.0 + u64::from(check.1))
+        {
+            self.appended = true;
+        }
+    }
+
+    /// Writes the open generation's checks as a frame before its commit
+    /// frame. `false`, writing nothing, when they do not fit a frame: the
+    /// publication pays the barrier instead.
+    pub(super) fn write_checks(&mut self, store: &mut dyn TileStore) -> Result<bool> {
+        let count = self.checked as u64;
+        let len = (FRAME_HEADER + wal::CHECK_ENTRY * count + 4).next_multiple_of(8);
+        if len > self.frame_limit() || crate::width::index(len)? > self.copy.len() {
+            return Ok(false);
+        }
+        self.close_frame(store, false)?;
+        self.write_held(store)?;
+        let at = self.place(store, len)?;
+        let header = frame_header(
+            wal::FRAME_CHECKS,
+            self.header.published + 1,
+            len,
+            u32::try_from(count).map_err(|_| Error::InvalidMatrixLayout)?,
+            self.space.requires,
+        );
+        let bytes = &mut self.copy[..crate::width::index(len)?];
+        bytes.fill(0);
+        bytes[..header.len()].copy_from_slice(&header);
+        let mut pos = header.len();
+        for &(target, n, crc) in &self.checks[..self.checked] {
+            bytes[pos..pos + 8].copy_from_slice(&target.to_le_bytes());
+            bytes[pos + 8..pos + 12].copy_from_slice(&n.to_le_bytes());
+            bytes[pos + 12..pos + 16].copy_from_slice(&crc.to_le_bytes());
+            pos += crate::width::small(wal::CHECK_ENTRY);
+        }
+        let body = bytes.len() - 4;
+        let crc = crc32fast::hash(&bytes[..body]);
+        bytes[body..].copy_from_slice(&crc.to_le_bytes());
+        store.write_at(self.ring.at(at), bytes)?;
+        self.stats.frames += 1;
+        self.stats.checked_publications += 1;
+        self.open_ring_bytes += len;
+        self.cursor = at + len;
+        if self.cursor == self.ring.area() {
+            self.cursor = 0;
+        }
         Ok(true)
     }
 
@@ -132,7 +265,7 @@ impl RingStore {
         if covered {
             return Ok(true);
         }
-        let checkpointed = self.header.checkpointed;
+        let checkpointed = self.checkpointed();
         let open = self.building.map(|b| (b.generation, b.root));
         let indexes = self.layers.indexes().iter().copied();
         let mut cache = self.cache()?;
@@ -165,7 +298,7 @@ impl RingStore {
     /// The largest frame: a quarter of the ring, so a checkpoint can always
     /// make room for the next one.
     fn frame_limit(&self) -> u64 {
-        (self.ring.area() / 4).max(FRAME_MIN * 2)
+        (self.ring.seg_area() / 4).max(FRAME_MIN * 2)
     }
 
     /// Writes the range into the open ring frame. `false` when it belongs in
@@ -181,12 +314,21 @@ impl RingStore {
         let need = ENTRY_HEADER + len;
         // Room for the entry, a header, padding and the checksum.
         let whole = FRAME_HEADER + need + 12;
-        if whole > self.frame_limit() || self.open_ring_bytes + whole > self.ring.area() / 2 {
+        if whole > self.frame_limit() {
             return Ok(false);
         }
+        // The open generation takes at most half the ring, so a checkpoint
+        // of everything published always makes room for it; a ring that may
+        // grow grows first.
+        while self.open_ring_bytes + whole > self.ring.area() / 2 {
+            if !self.can_grow_now() {
+                return Ok(false);
+            }
+            self.grow(store)?;
+        }
+        let in_place = self.checkpointed();
         let overlay = &mut self.layers.overlay;
         if overlay.len() == overlay.capacity() && overlay.get(target).is_none() {
-            let in_place = self.header.checkpointed;
             overlay.retain(|_, entry| entry.generation > in_place);
             if overlay.len() == overlay.capacity() {
                 return Ok(false);
@@ -204,7 +346,7 @@ impl RingStore {
         let at = self.ring.at(frame.at + frame.len);
         let mut entry = [0u8; crate::width::small(ENTRY_HEADER)];
         entry[..8].copy_from_slice(&target.to_le_bytes());
-        let len32 = crate::width::field32(crate::width::small(len))?;
+        let len32 = crate::width::field32(crate::width::index(len)?)?;
         entry[8..].copy_from_slice(&len32.to_le_bytes());
         let header_len = entry.len();
         frame.hasher.update(&entry);
@@ -265,7 +407,7 @@ impl RingStore {
     /// Opens a frame of at least `least` bytes at the next ring room.
     fn open_frame(&mut self, store: &mut dyn TileStore, least: u64) -> Result<()> {
         let at = self.place(store, least)?;
-        let (room, _) = self.ring.room(self.header.tail, at);
+        let (room, _) = self.ring.room(self.kept_tail(), at);
         let reserved = room.min(self.frame_limit()).max(least);
         self.frame = Some(OpenFrame {
             at,
@@ -331,12 +473,13 @@ impl RingStore {
     /// the only one a writer adds, and the regions earlier ones used are free.
     fn start_index(&mut self, store: &mut dyn TileStore) -> Result<()> {
         self.close_frame(store, false)?;
+        self.settle(store)?;
         if self.header.published > self.header.checkpointed {
             self.checkpoint(store, u64::MAX)?;
         }
         debug_assert!(self.layers.indexes().len() < MAX_INDEXES);
         let generation = self.header.published + 1;
-        let reclaimed = self.header.reclaimed;
+        let reclaimed = self.reclaimed();
         let space = &mut self.space;
         let cache = self
             .cache
@@ -359,7 +502,7 @@ impl RingStore {
         src: Src<'_>,
     ) -> Result<()> {
         let generation = self.header.published + 1;
-        let reclaimed = self.header.reclaimed;
+        let reclaimed = self.reclaimed();
         let mut pending = Some((target, src));
         let mut head: [u8; 8];
         while let Some((target, src)) = pending.take() {
@@ -379,7 +522,7 @@ impl RingStore {
                 &mut |store, len| space.reserve(store, len, generation, reclaimed),
                 target,
                 at,
-                crate::width::field32(crate::width::small(len))?,
+                crate::width::field32(crate::width::index(len)?)?,
             )?;
             // Pages written back now keep room for clean pages a read can
             // evict.
@@ -402,15 +545,15 @@ impl RingStore {
         self.stats.overflow_appended = self.space.appended;
         self.stats.overflow_reused = self.space.reused;
     }
-    /// Writes a new keyed heap page of `len` bytes, `prefix` and then
-    /// zeros: into free overflow space when a region has room, else as a new
-    /// record. Either way nothing published points at it yet, so it is
-    /// fresh until the next publication.
+    /// Gives `len` bytes reading as zeros for new keyed heap pages, starting
+    /// on a [`PAGE_ALIGN`] boundary of the file: free overflow space when a
+    /// region has room, zeroed now, else a new record left as a hole, which
+    /// takes disk space only as its pages are written. Either way nothing published
+    /// points at it yet, so it is fresh until the next publication.
     pub(crate) fn place_record(
         &mut self,
         store: &mut dyn TileStore,
         kind: RecordKind,
-        prefix: &[u8],
         len: u64,
     ) -> Result<u64> {
         let at = match self.carve(store, len)? {
@@ -422,17 +565,25 @@ impl RingStore {
                     store.write_at(at + done, &ZEROS[..n])?;
                     done += n as u64;
                 }
-                store.write_at(at, prefix)?;
                 self.stats.carved += 1;
+                let mut crc = crc32fast::Hasher::new();
+                let mut done = 0u64;
+                while done < len {
+                    let n = crate::width::bounded(len - done, ZEROS.len());
+                    crc.update(&ZEROS[..n]);
+                    done += n as u64;
+                }
+                self.written_direct(at, len, crc.finalize());
                 at
             }
             None => {
-                let at = store.append_zeroed(kind, prefix, len)?;
-                self.space.requires = self.space.requires.max(at + len);
-                at
+                // Room for the pages from the first boundary in the payload,
+                // wherever the record's header puts it.
+                let room = len + (PAGE_ALIGN - 1);
+                let (payload, _) = self.append_hole_record(store, kind, room)?;
+                payload.next_multiple_of(PAGE_ALIGN)
             }
         };
-        self.appended = true;
         Ok(at)
     }
     /// Writes `bytes` at `target` in place now, outside the ring: for bytes
@@ -493,32 +644,41 @@ impl RingStore {
             &self.layers,
             &mut cache,
             store,
-            self.header.checkpointed,
+            self.checkpointed(),
             self.header.published,
             None,
             visit,
         )
     }
 
-    /// Takes `len` bytes (rounded up to 8) from the end of the free space of
-    /// the reclaimed overflow region with the least room that holds them, and
-    /// stages the region's new carved count. `None` when no region can.
+    /// Takes `len` bytes starting on a [`PAGE_ALIGN`] boundary from the end
+    /// of the free space of the reclaimed overflow region with the least room
+    /// that holds them, and stages the region's new carved count, which
+    /// counts the bytes between their end and the space carved before. `None`
+    /// when no region can.
     fn carve(&mut self, store: &mut dyn TileStore, len: u64) -> Result<Option<u64>> {
-        let len = len.next_multiple_of(8);
-        let reclaimed = self.header.reclaimed;
-        let Some(index) = self
+        let reclaimed = self.reclaimed();
+        // The bytes a region gives up for `len` aligned ones at the end of
+        // its free space.
+        let taken = |region: &OverflowRegion| {
+            let end = region.at + region.len - region.carved;
+            let start = end.checked_sub(len)? / PAGE_ALIGN * PAGE_ALIGN;
+            let taken = end - start;
+            (taken <= region.free_room()).then_some(taken)
+        };
+        let Some((index, taken)) = self
             .space
             .regions()
             .iter()
             .enumerate()
-            .filter(|(_, region)| region.generation <= reclaimed && region.free_room() >= len)
-            .min_by_key(|(_, region)| region.free_room())
-            .map(|(index, _)| index)
+            .filter(|(_, region)| region.generation <= reclaimed)
+            .filter_map(|(index, region)| taken(region).map(|taken| (index, taken)))
+            .min_by_key(|(index, _)| self.space.regions[*index].free_room())
         else {
             return Ok(None);
         };
         let region = &mut self.space.regions[index];
-        region.carved += len;
+        region.carved += taken;
         let (region_at, next, region_len, carved) =
             (region.at, region.next, region.len, region.carved);
         self.stage(
@@ -543,6 +703,7 @@ impl RingStore {
         self.held = 0;
         self.building = None;
         self.spilled = false;
+        self.checked = 0;
         self.cursor = self.header.head;
         self.open_ring_bytes = 0;
         self.space.filling = None;

@@ -176,6 +176,7 @@ fn every_builtin_decoder_allocation_failure_returns_and_releases() {
             let id = match endian {
                 Endian::Little => id.to_le_bytes(),
                 Endian::Big => id.to_be_bytes(),
+                _ => unreachable!("only the two byte orders are exercised"),
             };
             fields.extend_from_slice(&id);
             fields.extend_from_slice(&[0; 12]); // Unit type, no flags, empty payload

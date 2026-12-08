@@ -46,7 +46,7 @@ fn values(file: &VarlitFile, from: u64, out: &mut Vec<u64>) -> varlit::Result<u6
     let mut scratch = Vec::new();
     let mut reading = Reading::empty();
     while let Some(entry) = map.advance()? {
-        if entry.block_id == Reading::ID {
+        if entry.block_id() == Reading::ID {
             file.decode_block_into(&entry, &mut scratch, &mut reading)?;
             out.push(reading.value);
         }

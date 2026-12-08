@@ -452,6 +452,65 @@ impl PrimaryFile {
         }
     }
 
+    /// Gives back the disk space of the logical range `offset..offset + len`,
+    /// which the caller left as a hole and has written nothing into but the
+    /// anchors [`Self::write_anchors_in`] put there. APFS on Apple Silicon
+    /// allocates and zero-fills a gap of up to 16 MiB when the file is
+    /// extended past it, by a write or by `ftruncate` alike (measured on
+    /// macOS 27, 2026-12-08: every gap from 64 KiB to 16 MiB took its full
+    /// size on disk, a 64 MiB gap took none); `F_PUNCHHOLE` frees it again.
+    /// Whole 4 KiB blocks between anchors are released, the anchors are left
+    /// alone. Only a request: a refusal leaves the range allocated and
+    /// reading as zeros, as it was. Nothing to do on other systems, whose
+    /// file systems keep such a gap a hole.
+    #[allow(unsafe_code, reason = "F_PUNCHHOLE through fcntl on Apple systems")]
+    #[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
+    pub(crate) fn release_hole(&self, offset: u64, len: u64) {
+        #[cfg(target_vendor = "apple")]
+        {
+            use std::os::fd::AsRawFd;
+            const BLOCK: u64 = 4096;
+            let fd = self.file.as_raw_fd();
+            let punch = |physical: u64, len: u64| {
+                let Some(end) = physical.checked_add(len) else {
+                    return;
+                };
+                let from = physical.div_ceil(BLOCK) * BLOCK;
+                let to = end / BLOCK * BLOCK;
+                if from >= to {
+                    return;
+                }
+                let (Ok(fp_offset), Ok(fp_length)) = (
+                    libc::off_t::try_from(from),
+                    libc::off_t::try_from(to - from),
+                ) else {
+                    return;
+                };
+                let hole = libc::fpunchhole_t {
+                    fp_flags: 0,
+                    reserved: 0,
+                    fp_offset,
+                    fp_length,
+                };
+                // SAFETY: `fd` is this handle's open file for the whole
+                // call, and `F_PUNCHHOLE` only reads the `fpunchhole_t` it
+                // is given, which outlives the call.
+                unsafe { libc::fcntl(fd, libc::F_PUNCHHOLE, &hole) };
+            };
+            match self.layout {
+                None => punch(offset, len),
+                Some(layout) => {
+                    let _ = layout.split(offset, len, |segment| {
+                        if let Segment::Data { physical, len, .. } = segment {
+                            punch(physical, len);
+                        }
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+
     /// Tells the kernel the logical range `offset..offset + len` is about to
     /// be read whole, so it can fetch it with large requests ahead of a reader
     /// that walks it a fixed buffer at a time. Only a hint: the pages go to the
@@ -459,10 +518,20 @@ impl PrimaryFile {
     /// nothing but speed.
     #[allow(unsafe_code, reason = "a read-ahead hint to the kernel")]
     pub(crate) fn will_need(&self, offset: u64, len: u64) {
-        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        // To `posix_fadvise` a zero length means "to the end of the file".
+        if len == 0 {
+            return;
+        }
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_vendor = "apple"
+        ))]
         {
             use std::os::fd::AsRawFd;
             let fd = self.file.as_raw_fd();
+            #[cfg(not(target_vendor = "apple"))]
             let advise = |physical: u64, len: u64| {
                 if let (Ok(at), Ok(len)) =
                     (libc::off_t::try_from(physical), libc::off_t::try_from(len))
@@ -473,19 +542,45 @@ impl PrimaryFile {
                     unsafe { libc::posix_fadvise(fd, at, len, libc::POSIX_FADV_WILLNEED) };
                 }
             };
+            #[cfg(target_vendor = "apple")]
+            let advise = |physical: u64, len: u64| {
+                // `ra_count` is an `int`: a longer range is hinted as far as
+                // one call reaches.
+                let ra_count = libc::c_int::try_from(len).unwrap_or(libc::c_int::MAX);
+                if let Ok(ra_offset) = libc::off_t::try_from(physical) {
+                    let advisory = libc::radvisory {
+                        ra_offset,
+                        ra_count,
+                    };
+                    // SAFETY: `fd` is this handle's open file for the whole
+                    // call, and `F_RDADVISE` only reads the `radvisory` it is
+                    // given, which outlives the call.
+                    unsafe { libc::fcntl(fd, libc::F_RDADVISE, &advisory) };
+                }
+            };
             match self.layout {
                 None => advise(offset, len),
                 Some(layout) => {
-                    let _ = layout.split(offset, len, |segment| {
-                        if let Segment::Data { physical, len, .. } = segment {
-                            advise(physical, len);
-                        }
-                        Ok(())
-                    });
+                    // One hint from the first byte's place to the last
+                    // byte's: the anchors between them are read along. The
+                    // work does not grow with the range, whatever length a
+                    // caller passes.
+                    let last = offset.checked_add(len - 1);
+                    if let (Some(from), Some(to)) = (
+                        layout.physical(offset),
+                        last.and_then(|last| layout.physical(last)),
+                    ) {
+                        advise(from, to.saturating_sub(from).saturating_add(1));
+                    }
                 }
             }
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_vendor = "apple"
+        )))]
         let _ = (offset, len);
     }
 
@@ -867,6 +962,43 @@ impl Write for PrimaryFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The read-ahead hint is advice: any range, empty, past the end or
+    /// too long for the platform's call, leaves the file and its contents
+    /// as they were, with and without an anchored layout.
+    #[test]
+    fn a_read_ahead_hint_for_any_range_changes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        for layout in [None, Some(AnchorLayout::new(16, 256, 64).unwrap())] {
+            let path = directory
+                .path()
+                .join(format!("hinted-{}", layout.is_some()));
+            let mut file = File::options()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap();
+            let bytes: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+            std::io::Write::write_all(&mut file, &bytes).unwrap();
+            let primary = PrimaryFile::new(file, layout);
+            for (offset, len) in [
+                (0, 0),
+                (100, 0),
+                (0, 48),
+                (4000, 200),
+                (8192, 4096),
+                (1 << 40, 4096),
+                (0, u64::MAX),
+                (u64::MAX - 1, 16),
+                (u64::MAX, u64::MAX),
+            ] {
+                primary.will_need(offset, len);
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn logical_writes_flow_around_anchors_and_read_back_contiguously() {

@@ -51,7 +51,6 @@ varlit_format! {
             matrix_crc: 1_048_576;
             matrix_metadata: 1_048_576;
             matrix_slot_region: 2_097_152;
-            sidecar: 2_097_152;
             mmap: 2_097_152;
         }
         endian: little;
@@ -104,13 +103,13 @@ fn scanned_shape(
 ) -> Option<(Vec<(u32, u64, u64)>, Vec<Option<u64>>)> {
     let file = VarlitFile::open_readonly(spec, path).ok()?;
     let mut entries = Vec::new();
-    let mut buffer = vec![varlit::RecordIndexEntry::default(); 64];
+    let mut buffer = vec![varlit::RecordIndexEntry::EMPTY; 64];
     let mut page = file.index_entries(&mut buffer).ok()?;
     loop {
         entries.extend(
             buffer[..page.filled]
                 .iter()
-                .map(|entry| (entry.block_id, entry.record_offset, entry.payload_len)),
+                .map(|entry| (entry.block_id(), entry.record_offset(), entry.payload_len())),
         );
         match page.next {
             Some(next) => page = file.index_entries_from(next, &mut buffer).ok()?,
@@ -376,7 +375,7 @@ fn compare_route(spec: FormatSpec, path: &Path, oracle: Oracle, strict: bool) {
                 let walked: Vec<_> = map
                     .entries()
                     .iter()
-                    .map(|entry| (entry.block_id, entry.record_offset, entry.payload_len))
+                    .map(|entry| (entry.block_id(), entry.record_offset(), entry.payload_len()))
                     .collect();
                 assert_eq!(
                     walked, scanned_entries,

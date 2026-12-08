@@ -10,7 +10,7 @@ pub(crate) const PAGE: usize = 7;
 macro_rules! all_entries {
     ($file:expr) => {{
         let source = &$file;
-        let mut out = vec![crate::RecordIndexEntry::default(); crate::test_pages::PAGE];
+        let mut out = vec![crate::RecordIndexEntry::EMPTY; crate::test_pages::PAGE];
         let mut all = Vec::new();
         let mut page = source.index_entries(&mut out).expect("index entries page");
         loop {

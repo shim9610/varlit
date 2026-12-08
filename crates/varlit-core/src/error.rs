@@ -286,6 +286,18 @@ pub enum Error {
     #[error("format version mismatch: expected {expected}, got {actual}")]
     FormatVersionMismatch { expected: u16, actual: u16 },
 
+    /// The file's matrix or keyed storage was laid out by another version of
+    /// the library than this build reads. Its metadata record is intact (its
+    /// checksum holds); only the layout version differs.
+    #[error(
+        "{storage} layout version mismatch: this build reads {expected}, the file has {actual}"
+    )]
+    StorageVersionMismatch {
+        storage: &'static str,
+        expected: u16,
+        actual: u16,
+    },
+
     #[error("writer lock is already held for {0}")]
     WriterLockHeld(String),
 
@@ -320,6 +332,12 @@ pub enum Error {
          VarlitFile::push_keyed_info"
     )]
     KeyedChainRequiresKeyedApi { block_id: u32 },
+
+    #[error(
+        "block {block_id}: a previous same-key offset was given, but this format does not chain \
+         keyed offsets (index policy without keyed_offset_chain), so it would not be stored"
+    )]
+    KeyedChainNotDeclared { block_id: u32 },
 
     #[error(
         "block {block_id} is keyed and this format stores keyed blocks in place: write it with \
@@ -584,6 +602,13 @@ pub enum Error {
     )]
     SnapshotExpired { snapshot: u64, checkpointed: u64 },
 
+    /// The file this reader opened was emptied and created again at the same
+    /// path, in the same file object. What the reader holds describes the
+    /// file that was there before. Open a new reader
+    /// (`reopen_readonly`, `VarlitReader::reopen`).
+    #[error("the file was created again in place; reopen to read it")]
+    FileRecreated,
+
     #[error("matrix cell was not written before commit")]
     MatrixCellNotWritten,
 
@@ -605,15 +630,6 @@ pub enum Error {
          not keep; a digest and an index segment answer the same question, so declare one"
     )]
     LazyWriterIndexPolicy { policy: &'static str },
-
-    #[error("invalid matrix sidecar envelope")]
-    InvalidMatrixSidecar,
-
-    #[error("matrix sidecar does not match parent: {0}")]
-    MatrixSidecarMismatch(&'static str),
-
-    #[error("matrix sidecar checksum mismatch: expected {expected:#010x}, got {actual:#010x}")]
-    MatrixSidecarChecksumMismatch { expected: u32, actual: u32 },
 
     #[error(
         "matrix checksum mismatch at offset {offset}: expected {expected:#010x}, got {actual:#010x}"
@@ -753,8 +769,6 @@ impl Error {
 pub enum AllocationFailureContext {
     /// The append happened; its requested Immediate boundary failed.
     Appended { sequence: u64 },
-    /// The record was published; the derived index needs repair.
-    PublishedIndex { sequence: u64 },
     /// The replacement was published; this handle could not rebind to it.
     PublishedRebind {
         sequence: u64,

@@ -24,6 +24,8 @@ pub(crate) const TILE_SESSION_AT: usize = 48;
 /// fields (48), the creation nonce (16), their CRC32 (4), padding, and the
 /// head of the overflow region list.
 pub(crate) const META_FIXED_LEN: u64 = 80;
+/// Where in the metadata record the creation nonce is.
+pub(crate) const META_CREATION_AT: usize = 48;
 /// Where in the metadata record the newest overflow region's payload offset
 /// is (`0`: none). Outside the CRC: it changes through the ring like a chunk
 /// offset.
@@ -577,11 +579,21 @@ impl Geometry {
     pub(crate) fn decode_meta(&self, bytes: &[u8]) -> Result<(u64, u64)> {
         if bytes.len() < crate::width::small(META_FIXED_LEN)
             || &bytes[0..4] != META_MAGIC
-            || u16::from_le_bytes([bytes[4], bytes[5]]) != LAYOUT_VERSION
             || crc32fast::hash(&bytes[..64])
                 != u32::from_le_bytes(bytes[64..68].try_into().expect("four"))
-            || u32::from_le_bytes(bytes[8..12].try_into().expect("four")) as usize
-                != self.blocks.len()
+        {
+            return Err(Error::InvalidMatrixLayout);
+        }
+        // An intact record of another layout version is not damage.
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        if version != LAYOUT_VERSION {
+            return Err(Error::StorageVersionMismatch {
+                storage: "matrix",
+                expected: LAYOUT_VERSION,
+                actual: version,
+            });
+        }
+        if u32::from_le_bytes(bytes[8..12].try_into().expect("four")) as usize != self.blocks.len()
             || (u16::from_le_bytes([bytes[6], bytes[7]]) != 0) != self.growing
         {
             return Err(Error::InvalidMatrixLayout);
@@ -594,11 +606,6 @@ impl Geometry {
             return Err(Error::InvalidMatrixLayout);
         }
         Ok((ring_base, ring_len))
-    }
-
-    /// The creation nonce stored in a metadata record.
-    pub(crate) fn decode_creation_id(bytes: &[u8]) -> [u8; 16] {
-        bytes[48..64].try_into().expect("sixteen")
     }
 
     /// The extents stored in a metadata record.

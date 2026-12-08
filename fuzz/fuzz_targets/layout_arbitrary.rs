@@ -14,9 +14,10 @@ fuzz_target!(|data: &[u8]| {
         // so the count is not available without walking it. Walking at most 16
         // keeps the per-input work bounded, which is what the old `.min(16)`
         // was for.
+        let mut bytes = Vec::new();
         for index in 0..reader.segments().take(16).count() {
-            let _ = reader.read_metadata(index);
-            let _ = reader.read_raw(index);
+            let _ = reader.read_metadata_into(index, &mut bytes);
+            let _ = reader.read_raw_into(index, &mut bytes);
         }
     }
 });

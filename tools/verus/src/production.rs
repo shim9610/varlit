@@ -16,6 +16,7 @@ pub enum Error {
     AllocationFailed { resource: &'static str, requested: u64 },
     MatrixKeyOutOfBounds { scan: u64, ch: u64 },
     LengthOverflow { value: u64 },
+    StorageVersionMismatch { storage: &'static str, expected: u16, actual: u16 },
 }
 pub type Result<T> = core::result::Result<T, Error>;
 
