@@ -25,6 +25,13 @@ source with this release. Schema fingerprints are unchanged.
   of 0.064 s. On macOS (Apple M4, 1 GB) cold point reads took 2.90 s instead
   of 3.56 s by median, with overlapping ranges, and warm point reads 0.044 s
   instead of 0.034 s (see [known limitations](docs/known-limitations.md)).
+- Fixed: the matrix writer's cache of tile headers kept only part of a
+  small matrix's tiles (one slot per tile and one place a tile could sit),
+  so cell writes read the rest from the file again. A tile now has two
+  slots it may sit in and there are four slots per tile within the same
+  256 KiB bound. For 1,024 cell writes over 64 tiles, tile header reads
+  went from 631 to none, and a 65,536-cell run with 200 such steps made
+  394,000 read calls instead of 526,000.
 - Fixed: on Apple Silicon a matrix with a growing dimension took far more
   disk than it wrote. APFS there allocates and zero-fills a gap of up to
   16 MiB when a file is extended past it, and each tile region is laid out

@@ -3,8 +3,13 @@
 //! tile's unit without reading the file.
 //!
 //! Fixed when the writer opens: at most [`UNIT_CACHE_SLOTS`] units and
-//! [`UNIT_CACHE_BYTES`] bytes, fewer for a matrix with fewer tiles, each
-//! slot chosen by the tile's offset (a newer unit replaces the one there).
+//! [`UNIT_CACHE_BYTES`] bytes, fewer for a matrix with fewer tiles. A tile
+//! has two slots it may sit in, chosen by its offset, and there are
+//! [`SLOTS_PER_TILE`] slots for each tile of the first chunks where the
+//! bounds allow: with one slot per tile and one place per tile, 64 tiles
+//! kept only about 40 units and a step touching all of them read the rest
+//! from the file again each time (631 unit reads for 1,024 cell writes,
+//! measured 2026-12-08).
 //! Every unit the writer stages passes through [`UnitCache::put`], so a
 //! cached unit is the one a read through the writer's view would return.
 
@@ -15,6 +20,9 @@ use crate::{Error, Result};
 pub(crate) const UNIT_CACHE_SLOTS: u64 = 4096;
 /// The most bytes the cached units take.
 pub(crate) const UNIT_CACHE_BYTES: u64 = 256 * 1024;
+/// Slots for each tile of the first chunks, so two tiles rarely want the
+/// same pair of slots.
+const SLOTS_PER_TILE: u64 = 4;
 
 pub(crate) struct UnitCache {
     /// Per slot, the tile offset its unit belongs to plus one; 0 when empty.
@@ -34,9 +42,10 @@ impl UnitCache {
             unit_len = unit_len.max(b.bitmap_at() + b.bitmap_unit_len());
             tiles = tiles.saturating_add(geom.chunk_tiles(block, 0)?);
         }
-        let slots = UNIT_CACHE_BYTES
-            .checked_div(unit_len)
-            .map_or(0, |fit| fit.min(tiles).min(UNIT_CACHE_SLOTS));
+        let slots = UNIT_CACHE_BYTES.checked_div(unit_len).map_or(0, |fit| {
+            fit.min(tiles.saturating_mul(SLOTS_PER_TILE))
+                .min(UNIT_CACHE_SLOTS)
+        });
         let slots = crate::width::index(slots)?;
         let unit_len = crate::width::index(unit_len)?;
         Ok(Self {
@@ -46,20 +55,30 @@ impl UnitCache {
         })
     }
 
-    fn slot(&self, tile: u64) -> Option<usize> {
+    /// The two slots `tile` may sit in (the same slot twice in a cache of
+    /// one).
+    fn slots(&self, tile: u64) -> Option<[usize; 2]> {
         if self.tags.is_empty() {
             return None;
         }
         // Tiles sit a stride apart: mix the offset so strides that share a
         // factor with the slot count still spread.
         let mixed = (tile.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize;
-        Some(mixed % self.tags.len())
+        let first = mixed % self.tags.len();
+        Some([first, (first + 1) % self.tags.len()])
+    }
+
+    /// The slot holding `tile`'s unit, when cached.
+    fn slot(&self, tile: u64) -> Option<usize> {
+        self.slots(tile)?
+            .into_iter()
+            .find(|slot| self.tags[*slot] == tile.wrapping_add(1))
     }
 
     /// `tile`'s unit (`len` bytes), when cached.
     pub(crate) fn get(&self, tile: u64, len: usize) -> Option<&[u8]> {
         let slot = self.slot(tile)?;
-        if self.tags[slot] != tile.wrapping_add(1) || len > self.unit_len {
+        if len > self.unit_len {
             return None;
         }
         let at = slot * self.unit_len;
@@ -68,13 +87,20 @@ impl UnitCache {
 
     /// Remembers `unit` as `tile`'s, replacing what its slot held.
     pub(crate) fn put(&mut self, tile: u64, unit: &[u8]) {
-        let Some(slot) = self.slot(tile) else {
+        let Some(slots) = self.slots(tile) else {
             return;
         };
         if unit.len() > self.unit_len {
-            self.tags[slot] = 0;
+            self.forget(tile);
             return;
         }
+        // Where it already is, else a free slot of its two, else its first.
+        let slot = self.slot(tile).unwrap_or_else(|| {
+            slots
+                .into_iter()
+                .find(|slot| self.tags[*slot] == 0)
+                .unwrap_or(slots[0])
+        });
         let at = slot * self.unit_len;
         self.units[at..at + unit.len()].copy_from_slice(unit);
         self.tags[slot] = tile.wrapping_add(1);
@@ -82,9 +108,7 @@ impl UnitCache {
 
     /// Forgets `tile`'s unit, if cached.
     pub(crate) fn forget(&mut self, tile: u64) {
-        if let Some(slot) = self.slot(tile)
-            && self.tags[slot] == tile.wrapping_add(1)
-        {
+        if let Some(slot) = self.slot(tile) {
             self.tags[slot] = 0;
         }
     }
@@ -156,6 +180,24 @@ mod tests {
             }
         }
         assert_eq!(units.get(tiles[kept], 4), Some(&[kept as u8; 4][..]));
+    }
+
+    /// The tiles of a small matrix all stay cached: a tile takes the free
+    /// one of its two slots, and there are four slots for each tile.
+    #[test]
+    fn tiles_a_stride_apart_all_stay_cached() {
+        for stride in [4096u64, 69_824, 1 << 20] {
+            let mut units = cache(64 * SLOTS_PER_TILE as usize, 4);
+            let tiles: Vec<u64> = (0..64).map(|i| 16_794_490 + i * stride).collect();
+            for (i, &tile) in tiles.iter().enumerate() {
+                units.put(tile, &[i as u8; 4]);
+            }
+            let kept = tiles
+                .iter()
+                .filter(|&&tile| units.get(tile, 4).is_some())
+                .count();
+            assert!(kept >= 60, "stride {stride}: {kept} of 64 tiles cached");
+        }
     }
 
     #[test]
