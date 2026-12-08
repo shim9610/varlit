@@ -609,6 +609,14 @@ jobs:
         run: |
           cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
           cargo audit
+          # The benchmark tools are separate workspaces with their own lock
+          # files, which the workspace's audit does not read.
+          cargo audit --file tools/format-bench/Cargo.lock
+          cargo audit --file tools/storage-bench/Cargo.lock
+      - name: Benchmark tool lock files match their manifests
+        run: |
+          cargo metadata --locked --format-version 1 --manifest-path tools/format-bench/Cargo.toml > /dev/null
+          cargo metadata --locked --format-version 1 --manifest-path tools/storage-bench/Cargo.toml > /dev/null
       - name: Vendored package advisories and detection control
         run: |
           python3 scripts/check_vendored_advisories.py --self-test

@@ -179,7 +179,8 @@ fn undamaged_keyed_file() -> &'static (Vec<u8>, Model) {
 
 /// Keyed storage read back from damaged bytes: a valid file (records of
 /// every size class, some removed, two publications) whose bytes the input
-/// overwrites, flips or cuts, then opened by a reader (lookups, a range, the
+/// overwrites, flips or cuts, or whose page links it points at other pages
+/// (with the page checksums put right, so the damage is read), then opened by a reader (lookups, a range, the
 /// stats, a follow) and by a writer (recovery, a put, a sync). Only soundness
 /// is owed: every refusal is an error, never a panic, a hang or a record that
 /// was never written. A record read back from a damaged file may be missing
@@ -202,6 +203,10 @@ pub fn run_corrupt(data: &[u8]) {
     let mut bytes = pristine_bytes.clone();
 
     let pristine = rest.is_empty();
+    // Damage with the page checksums put right afterwards gets past them:
+    // what such a file returns is not held to what was written, only every
+    // call to an end.
+    let resealed = !pristine && (control % 4 == 3 || control & 0x80 != 0);
     if !pristine && !bytes.is_empty() {
         let len = bytes.len();
         let at = |pair: &[u8]| {
@@ -211,7 +216,7 @@ pub fn run_corrupt(data: &[u8]) {
             ])) * len
                 / 65_536
         };
-        match control % 3 {
+        match control % 4 {
             // Overwrite a run of bytes somewhere in the file.
             0 => {
                 let start = at(rest);
@@ -227,10 +232,19 @@ pub fn run_corrupt(data: &[u8]) {
                 }
             }
             // Cut the file.
-            _ => {
+            2 => {
                 let cut = at(rest);
                 bytes.truncate(cut);
             }
+            // Point page links at other pages, or at their own.
+            _ => {
+                let pages = crate::hostile::pages(&bytes);
+                crate::hostile::point(&mut bytes, &pages, rest);
+            }
+        }
+        if resealed {
+            let pages = crate::hostile::pages(&bytes);
+            crate::hostile::reseal(&mut bytes, &pages);
         }
     }
     if std::fs::write(&path, &bytes).is_err() {
@@ -246,7 +260,7 @@ pub fn run_corrupt(data: &[u8]) {
                         assert_eq!(Some(&out.value), model.get(&key), "key {key}");
                     } else {
                         assert!(
-                            out.value == written_value(key),
+                            resealed || out.value == written_value(key),
                             "a damaged file returned {} bytes for key {key} that were never written",
                             out.value.len()
                         );
@@ -259,7 +273,7 @@ pub fn run_corrupt(data: &[u8]) {
         let mut seen = 0u64;
         let visited = reader.range_keyed::<FuzzEntry, _>(.., &mut out, &mut |entry| {
             assert!(
-                entry.value == written_value(entry.key),
+                resealed || entry.value == written_value(entry.key),
                 "a range over a damaged file returned bytes for key {} that were never written",
                 entry.key
             );
@@ -277,6 +291,14 @@ pub fn run_corrupt(data: &[u8]) {
     }
     if let Ok(mut writer) = varlit::VarlitFile::open(spec, &path) {
         let _ = writer.get_keyed::<FuzzEntry>(&1, &mut out);
+        // Records with overflow chains, removed and replaced: their chains
+        // are followed to be freed.
+        let _ = writer.remove_keyed::<FuzzEntry>(&2);
+        let _ = writer.put_keyed(&FuzzEntry {
+            key: 8,
+            value: vec![7; 9_000],
+        });
+        let _ = writer.remove_keyed::<FuzzEntry>(&11);
         if writer
             .put_keyed(&FuzzEntry {
                 key: 1,
@@ -314,12 +336,35 @@ mod tests {
         }
     }
 
+    /// Every checksummed page's link to the next (where an overflow page
+    /// keeps it) pointed at the page itself and at the page after it, one
+    /// at a time: a chain or a tree with a loop in it, which every reader
+    /// and writer call must come back from.
+    #[test]
+    fn a_page_link_pointed_at_any_page_ends() {
+        let (pristine, _) = super::undamaged_keyed_file();
+        let pages = crate::hostile::pages(pristine).len();
+        for page in 0..pages {
+            for target in [page, (page + 1) % pages] {
+                super::run_corrupt(&[3, page as u8, 6, target as u8, 0]);
+            }
+        }
+    }
+
     #[test]
     fn damaged_files_are_refused_or_read_soundly() {
         // Undamaged first: it must read back exactly.
         super::run_corrupt(&[0]);
+        // The pages are found by their magic and sealed as the library
+        // seals them: sealing the undamaged file changes nothing.
+        let (pristine, _) = super::undamaged_keyed_file();
+        let pages = crate::hostile::pages(pristine);
+        assert!(pages.len() >= 4, "{}", pages.len());
+        let mut sealed = pristine.clone();
+        crate::hostile::reseal(&mut sealed, &pages);
+        assert!(sealed == *pristine);
         let mut state = 0x1234_5678_u64;
-        for control in 0u8..3 {
+        for control in [0u8, 1, 2, 3, 0x80, 0x81] {
             for len in [2usize, 8, 40, 200] {
                 for _ in 0..6 {
                     let mut data = vec![control];

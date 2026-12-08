@@ -6,7 +6,9 @@ use varlit::varlit_format;
 
 pub mod digest;
 pub mod header_tails;
+pub mod hostile;
 pub mod keyed;
+pub mod matrix_damage;
 pub mod published;
 pub mod published_end;
 pub mod stream;

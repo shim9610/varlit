@@ -72,7 +72,7 @@ fn generate_codec(corpus: &Path) -> varlit::Result<()> {
         65536,
         varlit::CompressionLevel::Fast,
     )?;
-    fs::write(output.join("zstd-chunks"), prefixed(12, chunks.encoded()))?;
+    fs::write(output.join("zstd-chunks"), prefixed(15, chunks.encoded()))?;
     let mut inflated = vec![0; 48];
     inflated[..8].copy_from_slice(b"VCHK\x01\x00\x01\x00");
     inflated[8..16].copy_from_slice(&4194304u64.to_le_bytes());
@@ -81,7 +81,7 @@ fn generate_codec(corpus: &Path) -> varlit::Result<()> {
     inflated[32..36].copy_from_slice(&4194304u32.to_le_bytes());
     inflated[36..40].copy_from_slice(&13u32.to_le_bytes());
     inflated.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0xa0, 0, 0, 0x40, 0, 9, 0, 0, 7]);
-    fs::write(output.join("inflated-zstd-size"), prefixed(12, &inflated))?;
+    fs::write(output.join("inflated-zstd-size"), prefixed(15, &inflated))?;
     fs::write(output.join("point"), prefixed(0, &point))?;
     fs::write(output.join("record"), prefixed(1, &record))?;
     fs::write(
@@ -201,6 +201,37 @@ fn generate_damage(corpus: &Path) -> varlit::Result<()> {
     )?;
     fs::write(keyed.join("flips"), [1u8, 0x00, 0x40, 3, 0x00, 0xc0, 5])?;
     fs::write(keyed.join("cut"), [2u8, 0x00, 0xa0])?;
+    // An overflow page's link to the next (at byte 24) pointed at the page
+    // itself and at another page, and an overwrite with the page checksums
+    // put right afterwards.
+    fs::write(
+        keyed.join("links"),
+        [3u8, 0, 6, 0, 0, 1, 6, 2, 0, 2, 2, 2, 1, 3, 8, 3, 2],
+    )?;
+    fs::write(
+        keyed.join("resealed-overwrite"),
+        [0x80u8, 0x00, 0x80, 0xff, 0x00, 0x13, 0x37],
+    )?;
+
+    let matrix = corpus.join("matrix_damage");
+    fs::create_dir_all(&matrix)?;
+    fs::write(matrix.join("undamaged"), [0u8])?;
+    fs::write(
+        matrix.join("overwrite"),
+        [0u8, 0x00, 0x80, 0xff, 0x00, 0x13, 0x37],
+    )?;
+    fs::write(matrix.join("flips"), [1u8, 0x00, 0x40, 3, 0x00, 0xc0, 5])?;
+    fs::write(matrix.join("cut"), [2u8, 0x00, 0xa0])?;
+    // An index page's link to the next leaf (at byte 8) pointed at the page
+    // itself and at another page, and a first entry moved a little.
+    fs::write(
+        matrix.join("links"),
+        [3u8, 0, 2, 0, 0, 1, 2, 2, 0, 0, 6, 0, 1, 1, 8, 1, 2],
+    )?;
+    fs::write(
+        matrix.join("resealed-flips"),
+        [0x81u8, 0x00, 0x40, 3, 0x00, 0xc0, 5],
+    )?;
 
     let published = corpus.join("published_end_damage");
     fs::create_dir_all(&published)?;

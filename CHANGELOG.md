@@ -54,7 +54,9 @@ source with this release. Schema fingerprints are unchanged.
   changes; one read without validation is cached only after its pass
   settles.
 - Dependencies: `crc32fast` 1.5.6, `zerocopy` 0.8.66 and `zstd` 0.14.5,
-  whose bundled C library moves from zstd 1.5.7 to 1.6.0. Files and data
+  whose bundled C library moves from zstd 1.5.7 to 1.6.0. These are also
+  the lowest versions the manifests accept: the ones the release was tested
+  with. Files and data
   checksums are unchanged: the compression, codec and core tests, and the
   0.13 pre-release fixture, pass on the new versions. Varlit-only A/Bs
   (7 scenarios, 1 GB) flagged no regression on Linux (3 runs per side) or

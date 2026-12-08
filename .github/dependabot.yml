@@ -4,8 +4,10 @@ updates:
     directories:
       - '/'
       - '/fuzz'
+      - '/tools/format-bench'
       - '/tools/public-api-fixture'
       - '/tools/rename-fixture'
+      - '/tools/storage-bench'
       - '/tools/verification'
     schedule:
       interval: weekly

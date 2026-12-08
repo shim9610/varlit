@@ -114,6 +114,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "matrix_damage"
+path = "fuzz_targets/matrix_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "published_end_damage"
 path = "fuzz_targets/published_end_damage.rs"
 test = false
