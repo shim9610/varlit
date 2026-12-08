@@ -4,11 +4,13 @@
 //! place, and a publication larger than the ring, taken as a crash right
 //! after it leaves the file.
 //!
-//! What this does not reach: the index pages of that publication are no
-//! longer followed once it is published (a run of this harness against a
-//! library whose index walks did not end found nothing). Those walks are
-//! covered where pages can be handed to them directly: the unit tests of
-//! `matrix_tiles::index` and the Kani harnesses beside them.
+//! The index pages of that publication are still followed in this image:
+//! it is published but not yet copied into place, so a reader and a
+//! recovering writer both walk them. Checked on 2026-12-08 by destroying
+//! each index page (reads fail) and by running this harness against a
+//! library with the leaf-chain bounds taken out (`run` on a chain pointed
+//! at itself does not return). The unit tests of `matrix_tiles::index` and
+//! the Kani harnesses beside them cover the same walks page by page.
 
 use varlit::{MatrixDimensions, MatrixKey};
 

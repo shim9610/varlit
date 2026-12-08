@@ -304,8 +304,8 @@ interchangeable with the native tiled matrix format.
 
 ## Verification scope
 
-Native CI runs on Linux, Windows and Intel macOS. Other targets, ARM64 macOS
-and every mounted filesystem are not covered by those jobs.
+Native CI runs on Linux, Windows, Intel macOS and Apple Silicon macOS. Other
+targets and every mounted filesystem are not covered by those jobs.
 
 32-bit and big-endian targets are checked in CI but not on hardware, and
 support for them is unstable:

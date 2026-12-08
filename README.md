@@ -263,10 +263,10 @@ runners vary, so treat those numbers as comparisons, not absolute figures.
 [`tools/storage-bench`](https://github.com/shim9610/varlit/blob/main/tools/storage-bench/README.md) keeps the older storage
 workload definitions.
 
-CI covers native Linux, Windows and Intel macOS, 32-bit x86 Linux, s390x
+CI covers native Linux, Windows and macOS (Intel and Apple Silicon), 32-bit x86 Linux, s390x
 big-endian Linux under QEMU, feature interactions, external API consumers,
 package archives, CodeQL, Kani, Verus, Loom, coverage and deliberate-defect
-controls. The Sanitizers workflow separately runs Miri (including 32-bit and
+controls. The Sanitizers workflow, part of the required gate, runs Miri (including 32-bit and
 big-endian targets), ASan/leak checks and a 90-second fuzz smoke run per target,
 starting from the saved corpus and the committed seed corpus. Scheduled
 workflows grow the fuzz corpus and run longer qualification profiles. Scopes and

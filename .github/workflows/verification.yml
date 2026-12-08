@@ -42,6 +42,14 @@ jobs:
           cargo llvm-cov report --ignore-filename-regex "$exclude" --json --output-path target/coverage/coverage.json
           cargo llvm-cov report --ignore-filename-regex "$exclude" --html --output-dir target/coverage
           cargo llvm-cov report --ignore-filename-regex "$exclude" --show-missing-lines > target/coverage/missing-lines.txt
+      # A floor, not a target: line coverage measured 89.39% (48,202 of 53,922
+      # lines) on 2026-12-08. The job fails when a change drops it below 88%,
+      # so untested code cannot arrive unnoticed. Raise the floor when the
+      # measured figure rises; it says nothing about how good the tests are.
+      - name: Line coverage does not fall below the recorded floor
+        run: |
+          exclude='/(vendor|tests|examples|tools)/|/src/verification/'
+          cargo llvm-cov report --ignore-filename-regex "$exclude" --summary-only --fail-under-lines 88 > target/coverage/summary.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
