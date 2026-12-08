@@ -13,7 +13,7 @@ hdf5 = { package = "hdf5-metno", version = "0.15", features = ["static", "zlib",
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd", "snap"] }
 arrow-array = "60"
 arrow-schema = "60"
-rand = "0.9"
+rand = "0.10"
 crc32fast = "1"
 rand_chacha = "0.9"
 ndarray = { version = "0.17", optional = true }
