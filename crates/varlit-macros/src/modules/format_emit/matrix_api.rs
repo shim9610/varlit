@@ -109,6 +109,7 @@ pub(super) fn matrix_writer_methods(
         let write = format_ident!("write_{}", name);
         let put = format_ident!("put_{}", name);
         let put_run = format_ident!("put_{}_run", name);
+        let put_region = format_ident!("put_{}_region", name);
         let commit_method = format_ident!("commit_{}", name);
         let clear = format_ident!("clear_{}", name);
         let rebuild = format_ident!("rebuild_{}_commit_from_crc", name);
@@ -150,6 +151,18 @@ pub(super) fn matrix_writer_methods(
                     self.inner.put_matrix_run::<#ty>(start.into(), values)
                 }
 
+                /// Writes and commits a rectangle of cells from values in
+                /// row-major order: the same result as the put method on
+                /// each, staged tile by tile. The region and every value
+                /// are checked before any cell is staged.
+                pub fn #put_region(
+                    &mut self,
+                    region: ::varlit::__core::MatrixRegion,
+                    values: &[#ty],
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.put_matrix_region::<#ty>(region, values)
+                }
+
                 pub fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()> {
                     self.inner.clear_matrix_cell::<#ty>(key.into())
                 }
@@ -189,6 +202,14 @@ pub(super) fn matrix_writer_methods(
                     values: &[#ty],
                 ) -> ::varlit::__core::Result<()>;
 
+                /// Writes and commits a rectangle of cells from values in
+                /// row-major order.
+                fn #put_region(
+                    &mut self,
+                    region: ::varlit::__core::MatrixRegion,
+                    values: &[#ty],
+                ) -> ::varlit::__core::Result<()>;
+
                 fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()>;
 
                 fn #rebuild(&mut self) -> ::varlit::__core::Result<u64>;
@@ -225,6 +246,14 @@ pub(super) fn matrix_writer_methods(
                     values: &[#ty],
                 ) -> ::varlit::__core::Result<()> {
                     self.inner.put_matrix_run::<#ty>(start.into(), values)
+                }
+
+                fn #put_region(
+                    &mut self,
+                    region: ::varlit::__core::MatrixRegion,
+                    values: &[#ty],
+                ) -> ::varlit::__core::Result<()> {
+                    self.inner.put_matrix_region::<#ty>(region, values)
                 }
 
                 fn #clear(&mut self, key: #key_ty) -> ::varlit::__core::Result<()> {

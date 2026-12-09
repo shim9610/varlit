@@ -136,6 +136,46 @@ fn batches_larger_than_their_order_allocate_nothing() -> varlit::Result<()> {
     Ok(())
 }
 
+/// A region write, larger than the slot buffer and spanning many tiles, at
+/// an offset that cuts tiles at every edge, then a sync, make no allocator
+/// call once the handle has made the tiles it touches: values pass through
+/// the handle's record buffer and slots through the matrix's own.
+#[test]
+fn region_writes_allocate_nothing() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut grid = Grid::spec().create_writer_with_dims(
+        directory.path().join("region.varlit"),
+        varlit::MatrixDimensions::from_pairs([("row", 512), ("col", 512)]),
+    )?;
+    let regions = [
+        varlit::MatrixRegion::new(7..307, 9..409),
+        varlit::MatrixRegion::new(0..512, 0..512),
+        varlit::MatrixRegion::row(511, 3..500),
+        varlit::MatrixRegion::column(0, 1..512),
+    ];
+    let mut values: Vec<Point> = (0..512 * 512u64).map(|value| Point { value }).collect();
+    let mut round = |grid: &mut varlit::VarlitWriter, n: u64| -> varlit::Result<()> {
+        for value in &mut values {
+            value.value += n;
+        }
+        for region in regions {
+            let cells = region.cells().unwrap_or(0) as usize;
+            grid.put_matrix_region(region, &values[..cells])?;
+        }
+        grid.sync()
+    };
+    for n in 0..3 {
+        round(&mut grid, n)?;
+    }
+    let before = ALLOCATIONS.with(Cell::get);
+    for n in 3..8 {
+        round(&mut grid, n)?;
+    }
+    let made = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!(made, 0, "settled region writes made {made} allocator calls");
+    Ok(())
+}
+
 #[test]
 fn settled_appends_deletes_and_syncs_allocate_nothing() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

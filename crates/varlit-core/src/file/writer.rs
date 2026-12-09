@@ -916,6 +916,15 @@ impl VarlitWriter {
         self.file.put_matrix_cells(keys, values)
     }
 
+    /// See [`VarlitFile::put_matrix_region`].
+    pub fn put_matrix_region<T: VarlitMatrixBlock>(
+        &mut self,
+        region: MatrixRegion,
+        values: &[T],
+    ) -> Result<()> {
+        self.file.put_matrix_region(region, values)
+    }
+
     pub fn clear_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         self.file.clear_matrix_cell::<T>(key)
     }
