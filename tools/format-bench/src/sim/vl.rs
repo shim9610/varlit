@@ -190,6 +190,34 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
         used: 0,
     }))
 }
+/// `FB_RING_STATS=1`: the ring writer's counters (barriers, checkpoints
+/// lazy and synchronous, in-place writes, segments) after the load and when
+/// the writer closes.
+fn ring_stats(f: &VarlitFile, when: &str) {
+    if std::env::var_os("FB_RING_STATS").is_none() {
+        return;
+    }
+    if let Some(s) = f.ring_writer_stats() {
+        eprintln!(
+            "ring {when}: barriers {} checkpoints {} (lazy {} sync {}) in_place_writes {} \
+             segments {} frames {} indexed {} checked {}",
+            s.barriers,
+            s.checkpoints,
+            s.lazy_checkpoints,
+            s.checkpoints - s.lazy_checkpoints,
+            s.in_place_writes,
+            s.segments,
+            s.frames,
+            s.indexed,
+            s.checked_publications,
+        );
+    }
+}
+impl Drop for W {
+    fn drop(&mut self) {
+        ring_stats(&self.f, "end");
+    }
+}
 impl SimWriter for W {
     fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
         if self.batch {
@@ -219,7 +247,9 @@ impl SimWriter for W {
     }
     fn loaded(&mut self) -> Result<()> {
         self.loading = false;
-        self.sync()
+        self.sync()?;
+        ring_stats(&self.f, "loaded");
+        Ok(())
     }
     fn publish(&mut self) -> Result<()> {
         self.sync()
@@ -320,6 +350,7 @@ impl RowsW {
 }
 impl Drop for RowsW {
     fn drop(&mut self) {
+        ring_stats(&self.f, "end");
         if std::env::var_os("FB_KEYED_STATS").is_some() {
             eprintln!("end {:?}", self.f.keyed_storage_stats());
         }

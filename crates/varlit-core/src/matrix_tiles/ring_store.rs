@@ -33,13 +33,20 @@ pub(crate) const COALESCE_BYTES: usize = 64 * 1024;
 /// barrier before its commit frame instead.
 const MAX_CHECKS: usize = 256;
 
+/// Counters of one ring writer since it was opened. Hidden: for this
+/// repository's tests and tools ([`crate::__private`]), not part of the API.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WriterStats {
+pub struct WriterStats {
+    /// Durability barriers (`fdatasync` or the platform's equivalent).
     pub barriers: u64,
     /// Publications whose direct writes a frame of checks covered instead of
     /// a barrier before the commit frame.
     pub checked_publications: u64,
+    /// Checkpoints of every kind; `lazy_checkpoints` of them settled on the
+    /// barriers of later publications, the rest paid two barriers of their
+    /// own.
     pub checkpoints: u64,
+    pub lazy_checkpoints: u64,
     pub frames: u64,
     pub in_place_writes: u64,
     /// Overflow regions taken: reused ones and appended ones.

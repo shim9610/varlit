@@ -117,6 +117,7 @@ impl RingStore {
             before,
         });
         self.stats.checkpoints += 1;
+        self.stats.lazy_checkpoints += 1;
         Ok(())
     }
 
