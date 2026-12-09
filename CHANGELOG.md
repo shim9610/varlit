@@ -53,6 +53,21 @@ This release has breaking API changes; see the
   opens; a batch still allocates nothing. New:
   `KeyedStorage::with_batch_order(entries)` (0 keeps the order given),
   `batch_order()`, `DEFAULT_BATCH_ORDER` and `MAX_BATCH_ORDER`.
+- Added: `KeyedBatch<T>`, a batch of keyed puts and removes held in two
+  buffers the caller allocates and owns (encoded keys and values, and one
+  `KeyedBatchEntry` per operation), and `put_keyed_batch` on `VarlitFile`
+  and `VarlitWriter` (generated: `put_<block>_batch`). `push` and `remove`
+  encode and check an operation when it is added and refuse one that does
+  not fit (`Error::LimitExceeded`) instead of growing the buffers; `clear`
+  reuses them. `put_keyed_batch` sorts the whole batch in place by its
+  full encoded keys, applies the last operation on each key in key order,
+  and stores the keys that fall in one tree leaf without another search
+  from the root. Filling and storing a batch allocate nothing. On Linux,
+  two batches of 100,000 puts of random keys into 1,000,000 records made
+  46,061 read and 6,325 write calls and took 0.62 to 0.79 s, against
+  153,173, 75,483 and 1.93 to 2.12 s for `put_keyed_many` with its default
+  chunks and 0.71 to 0.84 s for `put_keyed_many` of the same batch sorted
+  by the caller (three runs each).
 - Changed: `put_matrix_cells` puts a batch in tile order 4096 keys at a
   time: a tile is found and its commit bitmap read once per visit, adjacent
   cells are staged as one range and the bitmap is staged once per visit

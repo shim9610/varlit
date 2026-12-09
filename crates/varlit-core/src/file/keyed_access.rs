@@ -551,6 +551,56 @@ impl VarlitFile {
         result
     }
 
+    /// Stores and removes what `batch` holds: the same result as
+    /// [`Self::put_keyed`] and [`Self::remove_keyed`] on each operation in
+    /// the order it was added, so the last operation on a key is the one
+    /// that counts. Visible to readers after the same [`Self::sync`].
+    ///
+    /// The batch is sorted by key, in its own buffer, unless it is sorted
+    /// already, and applied in key order: the tree is searched from its
+    /// root once for a leaf, and every key of the batch that falls in that
+    /// leaf is stored there without another search, until a key lies past
+    /// the leaf or the tree changes shape (a leaf splits, merges or moves
+    /// cells to a neighbour). A batch larger than
+    /// [`KeyedStorage::batch_order`](crate::KeyedStorage::batch_order) thus
+    /// reads and writes each leaf it touches once, where
+    /// [`Self::put_keyed_many`] sorts a chunk at a time.
+    ///
+    /// The operations were encoded and checked against the format's limits
+    /// when they were added; the batch is checked against this file's
+    /// format before anything is stored, and its size sets the next heap
+    /// block the file appends, as for [`Self::put_keyed_many`]. Storing
+    /// allocates nothing: the keys and values are read from the batch's
+    /// buffers. The batch is left sorted; [`KeyedBatch::clear`] it to reuse
+    /// it.
+    ///
+    /// A failure while storing (an I/O error) may leave some operations of
+    /// the batch applied and others not: each key holds its old record or
+    /// its new one.
+    pub fn put_keyed_batch<T>(&mut self, batch: &mut KeyedBatch<T>) -> Result<()>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let () = crate::traits::KeyedBlockContract::<T>::OK;
+        self.require_keyed_storage()?;
+        self.ensure_user_block::<T>()?;
+        crate::collections::ensure_registered_block::<T>(self.spec)?;
+        batch.check_spec(self.spec)?;
+        batch.sort();
+        let (puts, bytes) = batch.put_totals();
+        let batch = &*batch;
+        self.with_keyed_writer(|heap, ring, store| {
+            heap.reserve_for(puts, bytes);
+            let mut cursor = crate::keyed_heap::heap::LeafCursor::new();
+            batch.apply(&mut |key, value| match value {
+                Some(value) => heap.put_near(store, ring, Some(&mut cursor), T::ID, key, value),
+                None => heap
+                    .delete_near(store, ring, Some(&mut cursor), T::ID, key)
+                    .map(drop),
+            })
+        })
+    }
+
     /// Removes the record of every key of `keys`, with the same result as
     /// [`Self::remove_keyed`] on each key in turn, and returns how many
     /// there were. Every key is encoded and checked before any record is

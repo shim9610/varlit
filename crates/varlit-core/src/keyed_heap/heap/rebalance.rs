@@ -42,6 +42,8 @@ impl KeyedHeap {
         if fitted {
             return Ok(());
         }
+        // The cell does not fit: cells move to another leaf.
+        self.reshaped();
         if replace {
             node::remove(self.nodes.page_mut(slot), index)?;
         }

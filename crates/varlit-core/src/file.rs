@@ -521,6 +521,9 @@ use replacement_target::{RecordOverwrite, ReplacementTarget};
 
 #[path = "file/keyed_access.rs"]
 mod keyed_access;
+#[path = "file/keyed_batch.rs"]
+mod keyed_batch;
+pub use keyed_batch::{KeyedBatch, KeyedBatchEntry};
 #[path = "file/matrix_tiles_io.rs"]
 mod matrix_tiles_io;
 /// Mechanical enforcement for shape A/B on the primary file handle: the record

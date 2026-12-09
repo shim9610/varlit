@@ -1924,7 +1924,79 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_d, path) = keyed_fixture()?; let stats: varlit::KeyedStorageStats = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?.keyed_storage_stats()?; assert!(stats.generation >= 1 && stats.leaf_pages >= 1 && stats.free_region_bytes <= stats.heap_bytes && stats.keys == 3 && stats.live_bytes > 0); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::Result<varlit::KeyedStorageStats> = file.keyed_storage_stats(); assert!(stats.map(|s| s.leaf_pages + s.index_pages + s.free_region_bytes + s.generation + s.heap_bytes + s.keys + s.live_bytes).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:keyed_storage_methods@7a0eff9120bf8cc3", generated "put_keyed_value",
+    contract!("core/file.rs::file::VarlitWriter::fn:put_keyed_batch@0df9c8473c27f37d",
+        valid { let (_d, path) = keyed_fixture()?; let mut writer = varlit::VarlitWriter::open(KeyedStore::spec(), &path)?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 7, bytes: vec![7; 3] })?; batch.remove(&1)?; writer.put_keyed_batch(&mut batch)?; let mut out = keyed_out(); assert!(writer.get_keyed::<KeyedValue>(&7, &mut out)?); assert!(!writer.get_keyed::<KeyedValue>(&1, &mut out)?); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let mut writer = varlit::VarlitWriter::open(KeyedStore::spec(), &path)?; let other = KeyedStore::spec().with_resource_limits(varlit::ResourceLimits::MISSING.with_max_logical_payload_len(1 << 20)); let mut batch = varlit::KeyedBatch::<KeyedValue>::new(other, Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.remove(&1)?; assert!(matches!(writer.put_keyed_batch(&mut batch), Err(varlit::Error::InvalidFormatSpec(_)))); assert!(writer.get_keyed::<KeyedValue>(&1, &mut keyed_out())?); Ok(()) }
+    ),
+    contract!("core/file/keyed_access.rs::file::keyed_access::VarlitFile::fn:put_keyed_batch@d07e5aeebec7369a",
+        valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 2, bytes: vec![2; 1] })?; batch.remove(&2)?; batch.push(&KeyedValue { id: 9, bytes: vec![9; 2] })?; file.put_keyed_batch(&mut batch)?; assert!(!file.get_keyed::<KeyedValue>(&2, &mut keyed_out())?); let mut out = keyed_out(); assert!(file.get_keyed::<KeyedValue>(&9, &mut out)?); assert_eq!(out.bytes, vec![9; 2]); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 2, bytes: vec![2; 1] })?; assert!(file.put_keyed_batch(&mut batch).is_err()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::export:KeyedBatch@7285f9b3fbd9d28e",
+        valid { let batch: varlit::KeyedBatch<KeyedValue> = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), Vec::with_capacity(2))?; assert_eq!((batch.len(), batch.capacity()), (0, 2)); Ok(()) },
+        invalid { let made: varlit::Result<varlit::KeyedBatch<KeyedValue>> = varlit::KeyedBatch::new(ProbeFormat::spec(), Vec::new(), Vec::new()); assert!(matches!(made, Err(varlit::Error::UnregisteredBlock(83)))); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:KeyedBatch@2067e3b6d3bef037",
+        valid { let batch: varlit::KeyedBatch<KeyedValue> = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), Vec::with_capacity(2))?; assert_eq!((batch.len(), batch.capacity()), (0, 2)); Ok(()) },
+        invalid { let made: varlit::Result<varlit::KeyedBatch<KeyedValue>> = varlit::KeyedBatch::new(ProbeFormat::spec(), Vec::new(), Vec::new()); assert!(matches!(made, Err(varlit::Error::UnregisteredBlock(83)))); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::struct:KeyedBatch@253d4ad21b3759f9",
+        valid { let batch: varlit::KeyedBatch<KeyedValue> = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), Vec::with_capacity(2))?; assert_eq!((batch.len(), batch.capacity()), (0, 2)); Ok(()) },
+        invalid { let made: varlit::Result<varlit::KeyedBatch<KeyedValue>> = varlit::KeyedBatch::new(ProbeFormat::spec(), Vec::new(), Vec::new()); assert!(matches!(made, Err(varlit::Error::UnregisteredBlock(83)))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::export:KeyedBatchEntry@345ec5aafcfc0cb6",
+        valid { let entries: Vec<varlit::KeyedBatchEntry> = Vec::with_capacity(3); let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), entries)?; batch.remove(&1)?; let (_, entries) = batch.into_parts(); assert_eq!(entries.capacity(), 3); assert_eq!(varlit::KeyedBatchEntry::default(), varlit::KeyedBatchEntry::default()); Ok(()) },
+        invalid { let entries: Vec<varlit::KeyedBatchEntry> = Vec::new(); let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), entries)?; assert!(matches!(batch.remove(&1), Err(varlit::Error::LimitExceeded { resource: "keyed batch entries", .. }))); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:KeyedBatchEntry@159e39867c09eab1",
+        valid { let entries: Vec<varlit::KeyedBatchEntry> = Vec::with_capacity(3); let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), entries)?; batch.remove(&1)?; let (_, entries) = batch.into_parts(); assert_eq!(entries.capacity(), 3); assert_eq!(varlit::KeyedBatchEntry::default(), varlit::KeyedBatchEntry::default()); Ok(()) },
+        invalid { let entries: Vec<varlit::KeyedBatchEntry> = Vec::new(); let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), entries)?; assert!(matches!(batch.remove(&1), Err(varlit::Error::LimitExceeded { resource: "keyed batch entries", .. }))); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::struct:KeyedBatchEntry@cbf29ce484222325",
+        valid { let entries: Vec<varlit::KeyedBatchEntry> = Vec::with_capacity(3); let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), entries)?; batch.remove(&1)?; let (_, entries) = batch.into_parts(); assert_eq!(entries.capacity(), 3); assert_eq!(varlit::KeyedBatchEntry::default(), varlit::KeyedBatchEntry::default()); Ok(()) },
+        invalid { let entries: Vec<varlit::KeyedBatchEntry> = Vec::new(); let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), entries)?; assert!(matches!(batch.remove(&1), Err(varlit::Error::LimitExceeded { resource: "keyed batch entries", .. }))); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:bytes_used@39c85c4327ae4cb7",
+        valid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; assert_eq!(batch.bytes_used(), (0, 4096)); batch.push(&KeyedValue { id: 1, bytes: vec![1; 5] })?; assert!(batch.bytes_used().0 > 5); Ok(()) },
+        invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; assert!(batch.push(&KeyedValue { id: 1, bytes: vec![1; 5000] }).is_err()); assert_eq!(batch.bytes_used(), (0, 4096)); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:capacity@bbfdd6551bd7caaf",
+        valid { let batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; assert_eq!(batch.capacity(), 4); Ok(()) },
+        invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), Vec::with_capacity(1))?; batch.remove(&1)?; assert!(batch.remove(&2).is_err()); assert_eq!((batch.len(), batch.capacity()), (1, 1)); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:clear@b469b0ccd7ef2899",
+        valid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.remove(&1)?; batch.clear(); assert!(batch.is_empty()); assert_eq!(batch.bytes_used(), (0, 4096)); Ok(()) },
+        invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.clear(); assert_eq!((batch.len(), batch.capacity()), (0, 4)); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:into_parts@923117017c57d4cc",
+        valid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 1, bytes: vec![1; 5] })?; let (bytes, entries) = batch.into_parts(); assert_eq!((bytes.len(), bytes.capacity(), entries.len(), entries.capacity()), (0, 4096, 0, 4)); Ok(()) },
+        invalid { let batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::new(), Vec::new())?; let (bytes, entries) = batch.into_parts(); assert_eq!(bytes.capacity() + entries.capacity(), 0); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:is_empty@e7e3831b94a3c46d",
+        valid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; assert!(batch.is_empty()); batch.remove(&1)?; assert!(!batch.is_empty()); Ok(()) },
+        invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; assert!(batch.push(&KeyedValue { id: 1, bytes: vec![1; 5000] }).is_err()); assert!(batch.is_empty()); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:len@65247375ae88e3da",
+        valid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.remove(&1)?; batch.remove(&1)?; assert_eq!(batch.len(), 2); Ok(()) },
+        invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; assert!(batch.push(&KeyedValue { id: 1, bytes: vec![1; 5000] }).is_err()); assert_eq!(batch.len(), 0); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:new@b1c84b92dcfb2abd",
+        valid { let batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), vec![1, 2, 3], Vec::with_capacity(2))?; assert_eq!(batch.bytes_used().0, 0); assert_eq!(batch.capacity(), 2); Ok(()) },
+        invalid { assert!(matches!(varlit::KeyedBatch::<KeyedValue>::new(ProbeFormat::spec(), Vec::new(), Vec::new()), Err(varlit::Error::UnregisteredBlock(83)))); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:push@0151b851fd058ea4",
+        valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 1, bytes: vec![1; 4] })?; batch.push(&KeyedValue { id: 1, bytes: vec![1; 6] })?; file.put_keyed_batch(&mut batch)?; let mut out = keyed_out(); assert!(file.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(out.bytes, vec![1; 6]); Ok(()) },
+        invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 1, bytes: vec![1; 4] })?; assert!(matches!(batch.push(&KeyedValue { id: 2, bytes: vec![2; 5000] }), Err(varlit::Error::LimitExceeded { resource: "keyed batch bytes", .. }))); assert_eq!(batch.len(), 1); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:remove@8cbf203fd068b375",
+        valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 3, bytes: vec![3; 4] })?; batch.remove(&3)?; batch.remove(&1)?; file.put_keyed_batch(&mut batch)?; assert!(!file.get_keyed::<KeyedValue>(&3, &mut keyed_out())?); assert!(!file.get_keyed::<KeyedValue>(&1, &mut keyed_out())?); assert!(file.get_keyed::<KeyedValue>(&2, &mut keyed_out())?); Ok(()) },
+        invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4), Vec::with_capacity(4))?; assert!(matches!(batch.remove(&u64::MAX), Err(varlit::Error::LimitExceeded { resource: "keyed batch bytes", .. }))); assert!(batch.is_empty()); Ok(()) }
+    ),
+    contract!("core/file/keyed_batch.rs::file::keyed_batch::KeyedBatch < T >::fn:sort@a1c7953f5108c770",
+        valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 3, bytes: vec![3; 2] })?; batch.remove(&3)?; batch.push(&KeyedValue { id: 1, bytes: vec![1; 2] })?; batch.sort(); batch.sort(); assert_eq!(batch.len(), 3); file.put_keyed_batch(&mut batch)?; assert!(!file.get_keyed::<KeyedValue>(&3, &mut keyed_out())?); assert!(file.get_keyed::<KeyedValue>(&1, &mut keyed_out())?); Ok(()) },
+        invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::new(), Vec::new())?; batch.sort(); assert!(batch.is_empty()); Ok(()) }
+    ),
+    contract!("macros/modules/format_emit.rs::format_emit::generator:keyed_storage_methods@44b7584ff62be077", generated "put_keyed_value",
         valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 5, bytes: vec![5] })?; assert!(writer.remove_keyed_value(&1)?); let mut out = keyed_out(); assert!(writer.get_keyed_value(&5, &mut out)?); assert_eq!(out.bytes, vec![5]); Ok(()) },
         invalid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 6, bytes: vec![] })?; let mut out = keyed_out(); assert!(!writer.get_keyed_value(&5, &mut out)?); assert!(!writer.remove_keyed_value(&5)?); Ok(()) }
     ),
