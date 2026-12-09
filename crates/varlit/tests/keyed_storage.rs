@@ -911,3 +911,143 @@ fn a_reader_is_told_its_keyed_file_was_created_again_in_place() -> varlit::Resul
     assert_eq!(get_account(&reader, 5), Some(account(5, 64, 1005)));
     Ok(())
 }
+
+/// The spec of the tests below: a declared record payload limit of
+/// `record` bytes, which readers hold keyed values to.
+fn record_limited_spec(record: u64) -> FormatSpec {
+    spec().with_resource_limits(ReadLimits::STANDARD.with_max_record_payload_len(record))
+}
+
+/// A value the writer accepts is one its readers can read: a value over the
+/// record payload limit is refused before anything is written, alone or in
+/// a batch, and everything accepted reads back on a reader.
+#[test]
+fn the_writer_refuses_a_value_its_readers_could_not_read() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("record-limit.varlit");
+    let limit = 1u64 << 20;
+    let spec = record_limited_spec(limit);
+    let largest = account(5, limit as usize - 64, 5);
+    {
+        let mut file = VarlitFile::create(spec, &path)?;
+        file.put_keyed(&account(1, 10, 1))?;
+        let refused = file.put_keyed(&account(2, 3 << 20, 2));
+        assert!(
+            matches!(refused, Err(varlit::Error::LimitExceeded { .. })),
+            "{refused:?}"
+        );
+        let refused =
+            file.put_keyed_many(&[account(3, 10, 3), account(4, (limit + 1) as usize, 4)]);
+        assert!(
+            matches!(refused, Err(varlit::Error::LimitExceeded { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(get_account(&file, 2), None);
+        assert_eq!(get_account(&file, 3), None);
+        assert_eq!(get_account(&file, 4), None);
+        file.put_keyed(&largest)?;
+        file.sync()?;
+    }
+    let reader = VarlitFile::open_readonly(spec, &path)?;
+    assert_eq!(get_account(&reader, 1), Some(account(1, 10, 1)));
+    assert_eq!(get_account(&reader, 5), Some(largest));
+    let mut out = account(0, 0, 0);
+    assert_eq!(
+        reader.range_keyed::<Account, _>(.., &mut out, &mut |_| Ok(true))?,
+        2
+    );
+    Ok(())
+}
+
+/// Keyed storage keeps growing under a declared record payload limit: its
+/// blocks stay within the limit, so puts never stop for it.
+#[test]
+fn keyed_storage_grows_past_a_one_mib_record_limit() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("growth.varlit");
+    let spec = record_limited_spec(1 << 20);
+    let count = 20_000u64;
+    {
+        let mut file = VarlitFile::create(spec, &path)?;
+        for id in 0..count {
+            file.put_keyed(&account(id, 100, id))?;
+        }
+        file.sync()?;
+        assert!(file.keyed_storage_stats()?.heap_bytes > 2 << 20);
+    }
+    let reader = VarlitFile::open_readonly(spec, &path)?;
+    assert_eq!(reader.keyed_storage_stats()?.keys, count);
+    for id in (0..count).step_by(97).chain([count - 1]) {
+        assert_eq!(
+            get_account(&reader, id),
+            Some(account(id, 100, id)),
+            "account {id}"
+        );
+    }
+    Ok(())
+}
+
+/// A keyed storage format with no declared ring gets one that fits its
+/// record payload limit; a declared ring past the limit is refused when the
+/// spec is validated, not when a file is created.
+#[test]
+fn the_ring_fits_the_record_limit_or_the_spec_is_refused() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let limit = 1u64 << 20;
+    let limits = ReadLimits::STANDARD.with_max_record_payload_len(limit);
+    let default_ring = Format::spec()
+        .with_keyed_storage(KeyedStorage::IN_PLACE)
+        .with_resource_limits(limits);
+    let mut file = VarlitFile::create(default_ring, dir.path().join("default-ring.varlit"))?;
+    file.put_keyed(&account(1, 10, 1))?;
+    file.sync()?;
+    let declared = default_ring.with_ring_bytes(2 << 20);
+    assert!(
+        matches!(
+            declared.validate(),
+            Err(varlit::Error::InvalidFormatSpec(_))
+        ),
+        "{:?}",
+        declared.validate()
+    );
+    assert!(matches!(
+        VarlitFile::create(declared, dir.path().join("declared-ring.varlit")),
+        Err(varlit::Error::InvalidFormatSpec(_))
+    ));
+    default_ring.with_ring_bytes(limit).validate()?;
+    Ok(())
+}
+
+/// The spec of a keyed storage format with `types` keyed block types.
+fn keyed_types_spec(types: u32) -> FormatSpec {
+    let blocks: Vec<BlockDescriptor> = (1..=types)
+        .map(|id| BlockDescriptor::new(id, "Keyed", 1, BlockKind::Variable, &[]))
+        .collect();
+    let identities: Vec<BlockIdentity> = (1..=types)
+        .map(|id| BlockIdentity::new(id, None, true, u64::from(id)))
+        .collect();
+    FormatSpec::new(
+        b"KEYTYPES",
+        1,
+        Endian::Little,
+        0,
+        IndexPolicy::ScanOnOpen,
+        IntegrityPolicy::None,
+        RecoveryPolicy::Strict,
+        ManifestPolicy::None,
+        Vec::leak(blocks),
+    )
+    .with_block_identities(Vec::leak(identities))
+    .with_keyed_storage(KeyedStorage::IN_PLACE)
+}
+
+/// Keyed storage holds 64 keyed block types; a format declaring more is
+/// refused when it is validated, not at the first put of the 65th type.
+#[test]
+fn more_than_64_keyed_block_types_are_refused_at_validation() {
+    keyed_types_spec(64).validate().unwrap();
+    assert!(matches!(
+        keyed_types_spec(65).validate(),
+        Err(varlit::Error::InvalidFormatSpec(_))
+    ));
+}

@@ -1,0 +1,10 @@
+error[E0080]: evaluation panicked: keyed_storage holds at most 64 keyed block types
+  --> tests/ui/fail_keyed_storage_too_many_types.rs:4:1
+   |
+ 4 | / varlit_format! {
+ 5 | |     pub format ManyKeyed {
+ 6 | |         magic: b"MANYKEYS";
+ 7 | |         version: 1;
+...  |
+77 | | }
+   | |_^ evaluation of `ManyKeyed::spec::_` failed here

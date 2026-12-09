@@ -52,6 +52,7 @@ fn macro_compile_contracts() {
     tests.compile_fail("tests/ui/fail_builtin_codec_evidence_reuse.rs");
     tests.compile_fail("tests/ui/fail_ring_bytes_without_ring.rs");
     tests.compile_fail("tests/ui/fail_ring_bytes_out_of_range.rs");
+    tests.compile_fail("tests/ui/fail_keyed_storage_too_many_types.rs");
     tests.compile_fail("tests/ui/fail_ring_growth_without_ring.rs");
     tests.compile_fail("tests/ui/fail_finite_key_limit.rs");
     tests.compile_fail("tests/ui/fail_finite_key_hash.rs");

@@ -254,6 +254,37 @@ impl FormatSpec {
                     "keyed storage keeps one version per key: it cannot keep a keyed_offset_chain",
                 ));
             }
+            // Each keyed block type has a root in the storage's metadata,
+            // which has room for a fixed number of them.
+            let keyed_types = self
+                .block_identities
+                .iter()
+                .filter(|identity| identity.is_keyed())
+                .count();
+            if keyed_types > crate::keyed_heap::MAX_TYPES {
+                return Err(Error::InvalidFormatSpec(
+                    "keyed storage holds at most 64 keyed block types",
+                ));
+            }
+        }
+        // The write-ahead ring is one record: a declared ring the record
+        // payload limit cannot hold could never be created. (One past the
+        // format's bound is refused at create, as it always was.)
+        if let (true, Some(ring), ReadLimit::Finite(limit)) = (
+            self.keyed_storage.is_some() || self.has_matrix_blocks(),
+            self.ring_bytes,
+            self.read_limits.max_record_payload_len,
+        ) {
+            let laid = ring
+                .max(crate::matrix_tiles::wal::MIN_RING)
+                .checked_next_multiple_of(8);
+            if laid.is_some_and(|laid| {
+                laid <= crate::matrix_tiles::wal::MAX_RING_BYTES && laid > limit
+            }) {
+                return Err(Error::InvalidFormatSpec(
+                    "the declared write-ahead ring is larger than the record payload limit",
+                ));
+            }
         }
         for (index, block) in self.blocks.iter().enumerate() {
             if block.id >= RESERVED_BLOCK_ID_START {
