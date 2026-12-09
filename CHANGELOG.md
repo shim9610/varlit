@@ -4,6 +4,33 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## Unreleased
+
+- Changed: `put_keyed_many` and `remove_keyed_many` (and the generated
+  `put_<block>_many`, `remove_<block>_many`) apply a batch in key order a
+  chunk at a time instead of in the order given: each chunk of
+  `KeyedStorage::batch_order()` items (16,384 by default) is sorted by the
+  first 12 bytes of its keys, so keys sharing tree pages are stored one
+  after another. The result is the same as before (a key given twice keeps
+  its later value). On Linux, two batches of 100,000 puts of random keys
+  into 1,000,000 records made 153,173 read and 75,483 write calls instead
+  of 380,746 and 203,311, and took 2.0 to 2.2 s instead of 3.6 to 10.0 s
+  (three runs). The writer reserves the order, 16 bytes per entry, when it
+  opens; a batch still allocates nothing. New:
+  `KeyedStorage::with_batch_order(entries)` (0 keeps the order given),
+  `batch_order()`, `DEFAULT_BATCH_ORDER` and `MAX_BATCH_ORDER`.
+- Changed: `put_matrix_cells` puts a batch in tile order 4096 keys at a
+  time: a tile is found and its commit bitmap read once per visit, adjacent
+  cells are staged as one range and the bitmap is staged once per visit
+  instead of once per cell. Two batches of 100,000 random cells of a
+  4096 x 4096 matrix made 259,815 read and 390,309 write calls instead of
+  346,601 and 548,330 (0.8 to 1.2 s instead of 1.3 to 1.8 s); sorted by
+  tile, 112,561 and 247,172 instead of 126,594 and 434,150.
+- Changed: a batch put or remove that fails while storing (an I/O error)
+  may leave some items of the batch stored and others not, in no
+  particular order, where it used to leave a prefix of the batch. Each key
+  or cell holds its old value or its new one.
+
 ## 0.13.0 - 2026-12-08
 
 This release has breaking API and format changes; see the

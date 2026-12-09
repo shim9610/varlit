@@ -30,6 +30,80 @@ use crate::matrix_tiles::view::RingReader;
 pub(super) struct KeyedWriter {
     heap: KeyedHeap,
     ring: Option<RingStore>,
+    /// The order a batch put or remove is applied in, a chunk of the batch
+    /// at a time: each entry a key's first 12 bytes above the item's index
+    /// in its chunk. Reserved when the writer opens, sized by
+    /// `KeyedStorage::batch_order`; empty when that is 0.
+    order: Box<[u128]>,
+}
+
+/// The order buffer a keyed writer reserves when it opens: `entries`
+/// entries, nothing when 0.
+fn order_buffer(entries: usize) -> Result<Box<[u128]>> {
+    let mut order = Vec::new();
+    order
+        .try_reserve_exact(entries)
+        .map_err(|_| Error::AllocationFailed {
+            resource: "keyed batch order",
+            requested: (entries as u64).saturating_mul(16),
+        })?;
+    order.resize(entries, 0);
+    Ok(order.into_boxed_slice())
+}
+
+/// What [`apply_in_order`] asks of its caller for the batch item at an
+/// index.
+enum BatchStep {
+    /// Encode its key and return [`key_prefix`] of it.
+    Key(usize),
+    /// Store (or remove) it.
+    Apply(usize),
+}
+
+/// The order key of an encoded internal key: its first 12 bytes, zero
+/// padded, in the high 96 bits.
+fn key_prefix(key: &[u8]) -> u128 {
+    let mut bytes = [0u8; 16];
+    let n = key.len().min(12);
+    bytes[..n].copy_from_slice(&key[..n]);
+    u128::from_be_bytes(bytes)
+}
+
+/// Applies the `len` items of a batch a chunk of `order.len()` at a time,
+/// each chunk sorted by its keys' first 12 bytes and, among equal
+/// prefixes, by place in the batch: items whose keys are equal keep their
+/// order, so the later of a repeated key is applied last. Chunks go in the
+/// batch's order. An empty `order` applies the batch as given.
+fn apply_in_order(
+    len: usize,
+    order: &mut [u128],
+    step: &mut dyn FnMut(BatchStep) -> Result<u128>,
+) -> Result<()> {
+    if order.is_empty() {
+        for index in 0..len {
+            step(BatchStep::Apply(index))?;
+        }
+        return Ok(());
+    }
+    let mut first = 0usize;
+    while first < len {
+        let count = order.len().min(len - first);
+        let entries = &mut order[..count];
+        for (at, entry) in entries.iter_mut().enumerate() {
+            let prefix = step(BatchStep::Key(first + at))?;
+            *entry = (prefix & !u128::from(u32::MAX)) | at as u128;
+        }
+        // Unstable: it sorts in place, where a stable sort allocates. The
+        // entries differ in their low 32 bits, so the order is total.
+        entries.sort_unstable();
+        for entry in entries.iter() {
+            let [.., a, b, c, d] = entry.to_be_bytes();
+            let at = crate::width::index(u64::from(u32::from_be_bytes([a, b, c, d])))?;
+            step(BatchStep::Apply(first + at))?;
+        }
+        first += count;
+    }
+    Ok(())
 }
 
 /// Keyed storage's reader: its snapshot and, unless the matrix's ring reader
@@ -68,6 +142,7 @@ impl VarlitFile {
         let expected = self.keyed_meta_offset()?;
         let ring = self.spec.ring_bytes().unwrap_or(DEFAULT_RING_BYTES);
         let tuning = self.keyed_tuning();
+        let order = order_buffer(tuning.batch_order)?;
         let mut store = FileTiles::new(self);
         let (heap, mut ring) = KeyedHeap::create(
             &mut store,
@@ -86,6 +161,7 @@ impl VarlitFile {
         let _ = self.keyed.set(KeyedEngine::Writer(Box::new(KeyedWriter {
             heap,
             ring: Some(ring),
+            order,
         })));
         Ok(())
     }
@@ -98,6 +174,7 @@ impl VarlitFile {
             return Ok(());
         };
         let tuning = self.keyed_tuning();
+        let order = order_buffer(tuning.batch_order)?;
         let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
         let result = (|| -> Result<KeyedHeap> {
             let field = tiles.keyed_meta_field().ok_or(Error::InvalidMatrixLayout)?;
@@ -118,6 +195,7 @@ impl VarlitFile {
         let _ = self.keyed.set(KeyedEngine::Writer(Box::new(KeyedWriter {
             heap,
             ring: None,
+            order,
         })));
         Ok(())
     }
@@ -247,6 +325,10 @@ impl VarlitFile {
     fn keyed_tuning(&self) -> Tuning {
         Tuning {
             verify: self.keyed_verify(),
+            batch_order: self
+                .spec
+                .keyed_storage
+                .map_or(0, |keyed| keyed.batch_order() as usize),
             ..Tuning::DEFAULT
         }
     }
@@ -265,6 +347,7 @@ impl VarlitFile {
             return Ok(KeyedWriter {
                 heap,
                 ring: Some(ring),
+                order: order_buffer(tuning.batch_order)?,
             });
         }
         let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
@@ -276,7 +359,27 @@ impl VarlitFile {
         Ok(KeyedWriter {
             heap: heap?,
             ring: None,
+            order: order_buffer(tuning.batch_order)?,
         })
+    }
+
+    /// Takes the keyed writer's batch order out of it, so a batch can sort
+    /// through it while the writer stores; empty when the writer is not
+    /// open. Taking it allocates nothing.
+    fn take_keyed_order(&mut self) -> Box<[u128]> {
+        match self.keyed.get_mut() {
+            Some(KeyedEngine::Writer(writer)) => std::mem::take(&mut writer.order),
+            _ => Box::default(),
+        }
+    }
+
+    /// Puts back the batch order [`Self::take_keyed_order`] took.
+    fn restore_keyed_order(&mut self, order: Box<[u128]>) {
+        if let Some(KeyedEngine::Writer(writer)) = self.keyed.get_mut()
+            && writer.order.is_empty()
+        {
+            writer.order = order;
+        }
     }
 
     /// The ring a keyed writer's `&self` reads go through: its own, or the
@@ -375,18 +478,30 @@ impl VarlitFile {
         result
     }
 
-    /// Stores every block of `blocks` as the one record of its key, as
-    /// [`Self::put_keyed`] would one after another: a key given twice keeps
-    /// its later block. Visible to readers after the same [`Self::sync`].
+    /// Stores every block of `blocks` as the one record of its key: the
+    /// same result as [`Self::put_keyed`] on each block in turn, so a key
+    /// given twice keeps its later block. Visible to readers after the same
+    /// [`Self::sync`].
     ///
     /// Every block is encoded and checked against the format's limits
     /// before any is stored, so a block that cannot be stored leaves the
     /// file as it was. The batch's size then sets the next heap block the
     /// file appends: a batch takes one block where puts made one by one
-    /// would append several smaller ones. Blocks pass through the buffer
-    /// the handle reserved at open; nothing is allocated for the batch.
-    /// A failure while storing (an I/O error) may leave the blocks before
-    /// it stored, as a sequence of [`Self::put_keyed`] calls would.
+    /// would append several smaller ones.
+    ///
+    /// Blocks are stored in key order a chunk at a time: each chunk of
+    /// [`KeyedStorage::batch_order`](crate::KeyedStorage::batch_order)
+    /// blocks (16 384 by default) is sorted by its keys' first 12 bytes, so
+    /// keys that share pages are stored one after another and those pages
+    /// are found once for them rather than once per block. Chunks are stored
+    /// in the batch's order; a batch the caller sorted by key gains the same
+    /// at any size. The order is sorted in the buffer the writer reserved
+    /// when it opened, and blocks pass through the one the handle reserved;
+    /// nothing is allocated for the batch.
+    ///
+    /// A failure while storing (an I/O error) may leave some blocks of the
+    /// batch stored and others not, in no particular order: each key holds
+    /// its old record or its new one.
     pub fn put_keyed_many<T>(&mut self, blocks: &[T]) -> Result<()>
     where
         T: VarlitKeyedBlock,
@@ -396,12 +511,14 @@ impl VarlitFile {
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let endian = T::ENDIAN.unwrap_or(self.spec.endian);
+        let spec = self.spec;
         let mut buffer = std::mem::take(&mut self.record_buffer);
+        let mut order = Box::default();
         let result = (|| {
             let mut bytes = 0u64;
             for block in blocks {
-                encode_keyed_storage_key_into::<T>(self.spec, &block.key(), &mut buffer)?;
-                encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
+                encode_keyed_storage_key_into::<T>(spec, &block.key(), &mut buffer)?;
+                encode_keyed_value_after(spec, block, endian, &mut buffer)?;
                 bytes = bytes.saturating_add((buffer.len() - KEY_ENVELOPE) as u64);
             }
             let puts = blocks.len() as u64;
@@ -409,25 +526,38 @@ impl VarlitFile {
                 heap.reserve_for(puts, bytes);
                 Ok(())
             })?;
-            for block in blocks {
-                encode_keyed_storage_key_into::<T>(self.spec, &block.key(), &mut buffer)?;
-                let key_end = buffer.len();
-                encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
-                let (key, payload) = buffer.split_at(key_end);
-                let key = &key[KEY_ENVELOPE..];
-                self.with_keyed_writer(|heap, ring, store| {
-                    heap.put(store, ring, T::ID, key, payload)
-                })?;
-            }
-            Ok(())
+            order = self.take_keyed_order();
+            apply_in_order(blocks.len(), &mut order, &mut |step| match step {
+                BatchStep::Key(index) => {
+                    encode_keyed_storage_key_into::<T>(spec, &blocks[index].key(), &mut buffer)?;
+                    Ok(key_prefix(&buffer[KEY_ENVELOPE..]))
+                }
+                BatchStep::Apply(index) => {
+                    let block = &blocks[index];
+                    encode_keyed_storage_key_into::<T>(spec, &block.key(), &mut buffer)?;
+                    let key_end = buffer.len();
+                    encode_keyed_value_after(spec, block, endian, &mut buffer)?;
+                    let (key, payload) = buffer.split_at(key_end);
+                    let key = &key[KEY_ENVELOPE..];
+                    self.with_keyed_writer(|heap, ring, store| {
+                        heap.put(store, ring, T::ID, key, payload)
+                    })?;
+                    Ok(0)
+                }
+            })
         })();
+        self.restore_keyed_order(order);
         self.record_buffer = buffer;
         result
     }
 
-    /// Removes the record of every key of `keys`, as [`Self::remove_keyed`]
-    /// would one after another, and returns how many there were. Every key
-    /// is encoded and checked before any record is removed.
+    /// Removes the record of every key of `keys`, with the same result as
+    /// [`Self::remove_keyed`] on each key in turn, and returns how many
+    /// there were. Every key is encoded and checked before any record is
+    /// removed. Keys are removed in key order a chunk at a time, as
+    /// [`Self::put_keyed_many`] stores blocks, through the same buffers;
+    /// nothing is allocated for the batch. A failure while removing (an I/O
+    /// error) may leave some records of the batch removed and others not.
     pub fn remove_keyed_many<T>(&mut self, keys: &[T::Key]) -> Result<u64>
     where
         T: VarlitKeyedBlock,
@@ -435,23 +565,36 @@ impl VarlitFile {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
         self.require_keyed_storage()?;
         self.ensure_user_block::<T>()?;
+        let spec = self.spec;
         let mut buffer = std::mem::take(&mut self.record_buffer);
+        let mut order = Box::default();
         let result = (|| {
             for key in keys {
-                encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
+                encode_keyed_storage_key_into::<T>(spec, key, &mut buffer)?;
             }
+            // Opens the writer, whose order the batch sorts through.
+            self.with_keyed_writer(|_, _, _| Ok(()))?;
+            order = self.take_keyed_order();
             let mut removed = 0u64;
-            for key in keys {
-                encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
-                let key = &buffer[KEY_ENVELOPE..];
-                if self
-                    .with_keyed_writer(|heap, ring, store| heap.delete(store, ring, T::ID, key))?
-                {
-                    removed += 1;
+            apply_in_order(keys.len(), &mut order, &mut |step| match step {
+                BatchStep::Key(index) => {
+                    encode_keyed_storage_key_into::<T>(spec, &keys[index], &mut buffer)?;
+                    Ok(key_prefix(&buffer[KEY_ENVELOPE..]))
                 }
-            }
+                BatchStep::Apply(index) => {
+                    encode_keyed_storage_key_into::<T>(spec, &keys[index], &mut buffer)?;
+                    let key = &buffer[KEY_ENVELOPE..];
+                    if self.with_keyed_writer(|heap, ring, store| {
+                        heap.delete(store, ring, T::ID, key)
+                    })? {
+                        removed += 1;
+                    }
+                    Ok(0)
+                }
+            })?;
             Ok(removed)
         })();
+        self.restore_keyed_order(order);
         self.record_buffer = buffer;
         result
     }

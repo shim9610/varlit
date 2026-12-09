@@ -52,6 +52,90 @@ varlit_format! {
     }
 }
 
+varlit_format! {
+    pub format Keyed {
+        magic: b"WALLOCKY"; version: 1; endian: little; integrity: crc32;
+        keyed_storage: in_place;
+        blocks {
+            variable Entry(id = 1, key = [id]) { id: u64, body: Vec<u8>, }
+        }
+    }
+}
+
+varlit_format! {
+    pub format Grid {
+        magic: b"WALLOCGR"; version: 1; endian: little;
+        dims { row: u32, col: u32, }
+        commit: cell_bitmap { keyspace = [row, col]; categories = [cells]; };
+        blocks { matrix Point(id = 1, dims = [row, col], category = cells) { value: u64, } }
+    }
+}
+
+/// A batch put and a batch remove larger than the order they are sorted
+/// through, then a sync, make no allocator call once the handle has made
+/// the pages they touch: the order and the blocks pass through buffers
+/// reserved when it opened.
+#[test]
+fn batches_larger_than_their_order_allocate_nothing() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let spec = Keyed::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_batch_order(4));
+    let mut file = spec.create(directory.path().join("k.varlit"))?;
+    let mut blocks: Vec<Entry> = (0..50u64)
+        .map(|id| Entry {
+            id: (id * 7919) % 50,
+            body: vec![id as u8; 40 + (id as usize % 3) * 900],
+        })
+        .collect();
+    let keys: Vec<u64> = (0..50u64).step_by(3).collect();
+    let mut round = |file: &mut varlit::VarlitFile, n: u8| -> varlit::Result<()> {
+        for block in &mut blocks {
+            block.body[0] = n;
+        }
+        file.put_keyed_many(&blocks)?;
+        file.remove_keyed_many::<Entry>(&keys)?;
+        file.sync()
+    };
+    for n in 0..4 {
+        round(&mut file, n)?;
+    }
+    let before = ALLOCATIONS.with(Cell::get);
+    for n in 4..12 {
+        round(&mut file, n)?;
+    }
+    let made = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!(made, 0, "settled keyed batches made {made} allocator calls");
+
+    let mut grid = Grid::spec().create_writer_with_dims(
+        directory.path().join("g.varlit"),
+        varlit::MatrixDimensions::from_pairs([("row", 512), ("col", 512)]),
+    )?;
+    // More keys than one tile-order pass takes (4096), in no order.
+    let keys: Vec<varlit::MatrixKey> = (0..10_000u64)
+        .map(|i| {
+            let at = (i * 7919) % (512 * 512);
+            varlit::MatrixKey::new(at / 512, at % 512)
+        })
+        .collect();
+    let mut values: Vec<Point> = (0..10_000u64).map(|value| Point { value }).collect();
+    let mut round = |grid: &mut varlit::VarlitWriter, n: u64| -> varlit::Result<()> {
+        for value in &mut values {
+            value.value += n;
+        }
+        grid.put_matrix_cells(&keys, &values)?;
+        grid.sync()
+    };
+    for n in 0..3 {
+        round(&mut grid, n)?;
+    }
+    let before = ALLOCATIONS.with(Cell::get);
+    for n in 3..8 {
+        round(&mut grid, n)?;
+    }
+    let made = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!(made, 0, "settled cell batches made {made} allocator calls");
+    Ok(())
+}
+
 #[test]
 fn settled_appends_deletes_and_syncs_allocate_nothing() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
