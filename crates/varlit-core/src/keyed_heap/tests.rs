@@ -653,19 +653,20 @@ fn a_reader_keeps_its_generation_until_it_follows() {
     );
 }
 
-/// Past a quarter of the ring, the oldest publications go in place after
-/// every publication, a few at a time, instead of half a ring at once; the
-/// ones kept stay readable, so a reader of the newest reads on after the
-/// next publication.
+/// At half the ring, the older half of the publications goes in place and
+/// the newer half stays in the ring, readable: a reader of the newest reads
+/// on after the next publication, and no frame waits for a checkpoint of
+/// its own.
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
-fn publications_go_in_place_a_few_at_a_time_and_the_newest_stays_readable() {
+fn the_older_half_goes_in_place_and_the_newest_stays_readable() {
     let mut store = MemStore::new();
     let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
     heap.ring.set_max_segments(1);
     let (mut model, mut seed) = (Model::new(), 3u64);
-    let mut most = 0;
+    let (mut most, mut kept) = (0, u64::MAX);
     for generation in 0..60u64 {
+        let lazy = heap.ring.stats.lazy_checkpoints;
         for _ in 0..20 {
             let key = random(&mut seed) % 400;
             let bytes = value(100 + (random(&mut seed) % 2000) as usize, generation);
@@ -680,6 +681,9 @@ fn publications_go_in_place_a_few_at_a_time_and_the_newest_stays_readable() {
         let value = value.clone();
         heap.put(&mut store, 1, &key, b"changed").unwrap();
         heap.publish(&mut store).unwrap();
+        if heap.ring.stats.lazy_checkpoints > lazy {
+            kept = kept.min(heap.ring.published_ring_bytes());
+        }
         model.insert((1, key.clone()), b"changed".to_vec());
         assert_eq!(
             read(&mut reader, &store, &key).unwrap().as_deref(),
@@ -687,14 +691,13 @@ fn publications_go_in_place_a_few_at_a_time_and_the_newest_stays_readable() {
             "generation {generation}"
         );
     }
-    // Never half a ring: the checkpoint that puts everything in place at
-    // once never fired.
+    // Publications never pass the threshold by more than a round, and a
+    // checkpoint always leaves some of them in the ring.
     let stats = heap.ring.stats;
-    assert!(
-        most < heap.ring.ring_area() / 2,
-        "{most} ring bytes: {stats:?}"
-    );
-    assert!(stats.lazy_checkpoints >= 20, "{stats:?}");
+    let after = heap.ring.checkpoint_after();
+    assert!(most < after * 2, "{most} ring bytes: {stats:?}");
+    assert!(kept > 0 && kept < u64::MAX, "{kept} kept: {stats:?}");
+    assert!(stats.lazy_checkpoints >= 5, "{stats:?}");
     assert_eq!(stats.checkpoints, stats.lazy_checkpoints, "{stats:?}");
     check(&heap, &store, &model);
     consistent(&heap, &store, "after the history");
