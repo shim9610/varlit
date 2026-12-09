@@ -136,6 +136,65 @@ fn batches_larger_than_their_order_allocate_nothing() -> varlit::Result<()> {
     Ok(())
 }
 
+/// A `KeyedBatch` of puts and removes, filled again after `clear` and
+/// stored with `put_keyed_batch`, then a sync, makes no allocator call once
+/// the handle has made the pages they touch: the batch sorts and is read in
+/// the buffers its caller gave it.
+#[test]
+fn a_warm_keyed_batch_allocates_nothing() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let spec = Keyed::spec();
+    let mut file = spec.create(directory.path().join("kb.varlit"))?;
+    let mut batch = varlit::KeyedBatch::<Entry>::new(
+        spec,
+        Vec::with_capacity(256 << 10),
+        Vec::with_capacity(256),
+    )?;
+    let mut blocks: Vec<Entry> = (0..120u64)
+        .map(|id| Entry {
+            id: (id * 7919) % 120,
+            body: vec![id as u8; 40 + (id as usize % 3) * 900],
+        })
+        .collect();
+    let mut round = |file: &mut varlit::VarlitFile,
+                     batch: &mut varlit::KeyedBatch<Entry>,
+                     n: u8|
+     -> varlit::Result<u64> {
+        for block in &mut blocks {
+            block.body[0] = n;
+        }
+        batch.clear();
+        for (at, block) in blocks.iter().enumerate() {
+            batch.push(block)?;
+            if at % 4 == 1 {
+                batch.remove(&((block.id + 1) % 120))?;
+            }
+        }
+        let before = ALLOCATIONS.with(Cell::get);
+        file.put_keyed_batch(batch)?;
+        file.sync()?;
+        Ok(ALLOCATIONS.with(Cell::get) - before)
+    };
+    for n in 0..4 {
+        round(&mut file, &mut batch, n)?;
+    }
+    let before = ALLOCATIONS.with(Cell::get);
+    let mut stored = 0;
+    for n in 4..12 {
+        stored += round(&mut file, &mut batch, n)?;
+    }
+    let made = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!(
+        stored, 0,
+        "storing warm keyed batches made {stored} allocator calls"
+    );
+    assert_eq!(
+        made, 0,
+        "filling and storing warm keyed batches made {made} allocator calls"
+    );
+    Ok(())
+}
+
 #[test]
 fn settled_appends_deletes_and_syncs_allocate_nothing() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

@@ -160,7 +160,7 @@ Generated typed methods depend on block names:
 | --- | --- | --- |
 | `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points_page(&mut payload, &mut out) -> Page`, `points_page_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
 | `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
-| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
+| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `put_user_many(&[User])`, `put_user_batch(&mut KeyedBatch<User>)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
 | `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
 | `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux_into(offset, len, &mut out)`, `thumbnail_aux_len()` |
 
@@ -1222,14 +1222,26 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
 ```
 
 - **Generated methods.** For each keyed block of such a format the writer has
-  `put_<block>`, `put_<block>_many`, `remove_<block>`,
+  `put_<block>`, `put_<block>_many`, `put_<block>_batch`, `remove_<block>`,
   `remove_<block>_many`, `get_<block>` and `range_<block>`, the reader
   `get_<block>` and `range_<block>`. No `push_`, `delete_` or `replace_`
   methods are generated for those blocks. The untyped equivalents are
-  `VarlitFile::put_keyed`, `put_keyed_many`, `remove_keyed`,
-  `remove_keyed_many`, `get_keyed` and `range_keyed` (also on
-  `VarlitWriter` and `VarlitReader`).
-- **Batches.** `put_keyed_many(&[T])` and `remove_keyed_many(&[T::Key])`
+  `VarlitFile::put_keyed`, `put_keyed_many`, `put_keyed_batch`,
+  `remove_keyed`, `remove_keyed_many`, `get_keyed` and `range_keyed` (also
+  on `VarlitWriter` and `VarlitReader`).
+- **Batches.** There are three ways to hand over many keys, all with the
+  result of the single calls made in the batch's order:
+
+  1. `put_keyed_many(&[T])` and `remove_keyed_many(&[T::Key])`, the
+     convenience: the batch is the caller's slice, ordered internally a
+     chunk of `KeyedStorage::batch_order()` items at a time.
+  2. `KeyedStorage::with_batch_order(entries)`, the knob for the first: a
+     larger chunk orders more of a large batch, at 16 bytes per entry the
+     writer reserves when it opens; 0 keeps the order given.
+  3. `KeyedBatch<T>` and `put_keyed_batch`, for large batches: the caller
+     owns the batch's memory and the batch is sorted whole, once.
+
+  `put_keyed_many(&[T])` and `remove_keyed_many(&[T::Key])`
   have the result of `put_keyed` or `remove_keyed` on each item in turn: a
   key given twice keeps its later value, and a remove batch returns how
   many records it found. They encode and check every item against the
@@ -1261,6 +1273,45 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   It is not stored in the file. A failure while storing (an I/O error) may
   leave some items of the batch stored and others not, in no particular
   order: each key holds its old record or its new one.
+
+  `KeyedBatch::<T>::new(spec, bytes, entries)` makes a batch from two
+  buffers the caller allocates (`Vec::with_capacity`): `bytes` for the
+  encoded keys and values, `entries` for one entry per operation
+  (`KeyedBatchEntry`, 40 bytes on 64-bit targets). `push(&block)` adds a
+  put and `remove(&key)` a remove; each encodes and checks the operation
+  against the format's limits at once, and an operation that does not fit
+  in the room left is refused with `Error::LimitExceeded` (resource
+  `"keyed batch bytes"` or `"keyed batch entries"`), leaving the batch as
+  it was: the batch never grows its buffers. `clear()` empties it for
+  reuse, `len()`, `capacity()` and `bytes_used()` report it, and
+  `into_parts()` returns the buffers. `put_keyed_batch(&mut batch)` (and
+  the generated `put_<block>_batch`) checks that the batch was made for a
+  format with this file's byte order and payload limit, sorts it in its
+  entry buffer by the whole encoded key (operations on one key by their
+  place in the batch; `sort()` does it ahead of time), and applies the
+  last operation on each key in key order. A put after a remove of a key
+  puts it; a remove after a put removes it. The tree is searched from its
+  root for a leaf once, and every following key that lies between two keys
+  of that leaf is stored there without another search, until a key falls
+  past the leaf or the tree changes shape (a split, a shift between
+  leaves, a merge, a new root). Neither filling nor storing a batch
+  allocates. Measured 2026-12-09 on Linux, the same files and batches as
+  above, three runs, read and write calls while staging and the time of
+  both batches with their syncs (the `KeyedBatch` time includes encoding
+  and sorting; the caller-sorted time excludes the caller's sort):
+
+  | keys in the file | batch | read calls | write calls | time |
+  | --- | --- | --- | --- | --- |
+  | 1,000,000 | `KeyedBatch` | 46,061 | 6,325 | 0.62 to 0.79 s |
+  | 1,000,000 | `put_keyed_many`, chunks of 16,384 | 153,173 | 75,483 | 1.93 to 2.12 s |
+  | 1,000,000 | `put_keyed_many`, sorted whole by the caller | 46,061 | 6,325 | 0.71 to 0.84 s |
+  | 200,000 | `KeyedBatch` | 9,207 | 1,144 | 0.21 to 0.30 s |
+  | 200,000 | `put_keyed_many`, chunks of 16,384 | 57,505 | 8,241 | 0.78 to 0.90 s |
+  | 200,000 | `put_keyed_many`, sorted whole by the caller | 9,207 | 1,144 | 0.26 to 0.31 s |
+
+  A failure while storing a `KeyedBatch` (an I/O error) may leave some of
+  its operations applied and others not: each key holds its old record or
+  its new one (none, for a remove).
 - **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
   into a buffer the handle reserved at open, then decodes into `out`; it
   allocates nothing. The buffer is sized by the declared

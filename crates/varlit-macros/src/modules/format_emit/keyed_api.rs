@@ -3,7 +3,8 @@
 // Included by `format_emit.rs`, whose module it shares.
 
 /// The methods a keyed block of a keyed-storage format gets: `put_`,
-/// `remove_`, `get_` and `range_` on the writer, `get_` and `range_` on the
+/// `put_..._many`, `put_..._batch`, `remove_`, `get_` and `range_` on the
+/// writer, `get_` and `range_` on the
 /// reader.
 pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<TokenStream2> {
     let ty = &block.name;
@@ -11,6 +12,7 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
     let put = format_ident!("put_{}", name);
     let remove = format_ident!("remove_{}", name);
     let put_many = format_ident!("put_{}_many", name);
+    let put_batch = format_ident!("put_{}_batch", name);
     let remove_many = format_ident!("remove_{}_many", name);
     let get = format_ident!("get_{}", name);
     let get_method = quote! {
@@ -61,6 +63,19 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
             /// leave some values stored and others not.
             pub fn #put_many(&mut self, values: &[#ty]) -> ::varlit::__core::Result<()> {
                 self.inner.put_keyed_many(values)
+            }
+        },
+        quote! {
+            /// Stores and removes what `batch` holds, sorted by key once
+            /// in the batch's own buffers; the last operation on a key is
+            /// the one that counts. Each leaf the batch touches is read and
+            /// written once; it allocates nothing. An I/O error part way
+            /// may leave some operations applied and others not.
+            pub fn #put_batch(
+                &mut self,
+                batch: &mut ::varlit::__core::KeyedBatch<#ty>,
+            ) -> ::varlit::__core::Result<()> {
+                self.inner.put_keyed_batch(batch)
             }
         },
         quote! {

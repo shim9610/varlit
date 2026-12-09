@@ -120,6 +120,11 @@ pub(crate) struct KeyedHeap {
     /// Pages a batch asked the next block to hold at least (see
     /// [`Self::reserve_pages`]); zero when none.
     wanted: u64,
+    /// Counts changes to the shape of the trees: a split, a shift between
+    /// leaves, a merge, a page leaving a tree, a new root or a new tree. A
+    /// [`LeafCursor`] holds the count it was taken at and is used only while
+    /// it is unchanged.
+    epoch: u64,
     pub(crate) stats: HeapStats,
 }
 
@@ -250,6 +255,7 @@ impl KeyedHeap {
             tuning,
             round_bytes: 0,
             wanted: 0,
+            epoch: 0,
             stats: HeapStats::default(),
         })
     }
@@ -267,12 +273,19 @@ impl KeyedHeap {
             || self.roots != self.staged_roots
     }
 
+    /// Notes a change to the shape of the trees: leaf cursors taken before
+    /// it no longer hold.
+    fn reshaped(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
     /// The root of the type the open change is on.
     fn root(&self) -> (u64, u64) {
         self.roots.slots[self.slot].root()
     }
 
     fn set_root(&mut self, (page, height): (u64, u64)) -> Result<()> {
+        self.reshaped();
         let slot = &mut self.roots.slots[self.slot];
         slot.page = page;
         slot.height = u32::try_from(height).map_err(|_| corrupt("keyed tree height"))?;
@@ -304,6 +317,7 @@ impl KeyedHeap {
             });
         }
         let (page, _) = self.new_node(store, ring, node::Kind::Leaf, &[])?;
+        self.reshaped();
         self.roots.slots[slot] = TypeRoot {
             block_id,
             height: 1,
@@ -551,6 +565,47 @@ impl KeyedHeap {
         Ok((path, None))
     }
 
+    /// Finds `key` as [`Self::find_path`] does, first in the leaf `cursor`
+    /// holds when no change to the trees' shape came since it was taken.
+    /// That leaf is the key's when the key is in it or lies between two of
+    /// its keys: a leaf holds every key between its first and its last.
+    /// Otherwise (the key is before its first key or past its last, or the
+    /// shape changed) the search starts again at the root. The cursor is
+    /// left at the key's leaf.
+    pub(crate) fn locate(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        cursor: Option<&mut LeafCursor>,
+        key: &[u8],
+    ) -> Result<(Path, Option<Body>)> {
+        let key = KeySrc::Parts(key);
+        let Some(cursor) = cursor else {
+            return self.find_path(store, ring, &key);
+        };
+        if cursor.held && cursor.epoch == self.epoch && cursor.slot == self.slot {
+            let mut path = cursor.path;
+            let at = path.pages[0];
+            let slot = self.nodes.load(ring, store, at, &[])?;
+            let mut view = self.view(ring);
+            let mut ctx = self.ctx(&mut view, &*store);
+            let found = tree::step(&mut ctx, self.nodes.page(slot), at, &key, 0, &mut path)?;
+            if path.found || (path.index[0] > 0 && path.index[0] < path.counts[0]) {
+                super::nodes::Counters::bump(&self.nodes.counters.lookups);
+                cursor.path = path;
+                return Ok((path, found));
+            }
+        }
+        let (path, found) = self.find_path(store, ring, &key)?;
+        *cursor = LeafCursor {
+            path,
+            epoch: self.epoch,
+            slot: self.slot,
+            held: true,
+        };
+        Ok((path, found))
+    }
+
     // ---- puts and deletes ----
 
     /// Asks that the next block appended hold at least the pages a batch
@@ -577,6 +632,20 @@ impl KeyedHeap {
         key: &[u8],
         payload: &[u8],
     ) -> Result<()> {
+        self.put_near(store, ring, None, block_id, key, payload)
+    }
+
+    /// [`Self::put`] that looks for `key` in the leaf `cursor` holds first
+    /// (see [`Self::locate`]), and leaves the cursor at its leaf.
+    pub(crate) fn put_near(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        cursor: Option<&mut LeafCursor>,
+        block_id: u32,
+        key: &[u8],
+        payload: &[u8],
+    ) -> Result<()> {
         if block_id == RESERVED_BLOCK {
             return Err(corrupt("reserved keyed block id"));
         }
@@ -584,7 +653,7 @@ impl KeyedHeap {
         let key_len = key.len() as u64;
         let value_len = payload.len() as u64;
         let total = key_len + value_len;
-        let (path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
+        let (path, old) = self.locate(store, ring, cursor, key)?;
         if let Some(old) = old {
             if old.overflowed() {
                 self.free_chain(store, ring, &old)?;
@@ -621,10 +690,23 @@ impl KeyedHeap {
         block_id: u32,
         key: &[u8],
     ) -> Result<bool> {
+        self.delete_near(store, ring, None, block_id, key)
+    }
+
+    /// [`Self::delete`] that looks for `key` in the leaf `cursor` holds
+    /// first (see [`Self::locate`]), and leaves the cursor at its leaf.
+    pub(crate) fn delete_near(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        cursor: Option<&mut LeafCursor>,
+        block_id: u32,
+        key: &[u8],
+    ) -> Result<bool> {
         if !self.enter(store, ring, block_id, false)? {
             return Ok(false);
         }
-        let (path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
+        let (path, old) = self.locate(store, ring, cursor, key)?;
         let Some(old) = old else {
             return Ok(false);
         };
@@ -637,8 +719,10 @@ impl KeyedHeap {
         node::remove(self.nodes.page_mut(slot), path.index[0])?;
         if path.height > 1 {
             if node::count(self.nodes.page(slot)) == 0 {
+                self.reshaped();
                 self.remove_child(store, ring, &path, 0)?;
             } else if used(self.nodes.page(slot)) < self.tuning.node_bytes / 4 {
+                self.reshaped();
                 self.merge_leaf(store, ring, &path)?;
             }
         }
@@ -651,6 +735,29 @@ impl KeyedHeap {
 mod consistency;
 mod pages;
 mod rebalance;
+
+/// The leaf a batch applied in key order last reached, and the path to it,
+/// so that the next key, often in the same leaf, is looked for there first
+/// (see [`KeyedHeap::locate`]). Held only while the trees keep their shape.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LeafCursor {
+    path: Path,
+    epoch: u64,
+    slot: usize,
+    held: bool,
+}
+
+impl LeafCursor {
+    /// A cursor that holds no leaf yet.
+    pub(crate) fn new() -> Self {
+        Self {
+            path: Path::new(0),
+            epoch: 0,
+            slot: 0,
+            held: false,
+        }
+    }
+}
 
 /// Where a key's record is: its leaf cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -134,9 +134,9 @@ pub use fallible::TryClone;
 pub use file::RawView;
 pub use file::{
     AppendInfo, BlockChain, BlockEvent, DefragmentReport, DirectoryRead, FieldSpan,
-    FileMatrixDurabilityBarrier, KeyedChain, KeyedMergeEstimate, LazyOpenSource,
-    MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page, PageCursor, RecordCursor,
-    RecordDirectory, RecordIndexEntry, RecordMap, RecordPage, RecoveryReport,
+    FileMatrixDurabilityBarrier, KeyedBatch, KeyedBatchEntry, KeyedChain, KeyedMergeEstimate,
+    LazyOpenSource, MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page, PageCursor,
+    RecordCursor, RecordDirectory, RecordIndexEntry, RecordMap, RecordPage, RecoveryReport,
     ReplacePublicationFailure, ReplacementInfo, SchemaBlockDescriptor, SchemaFieldDescriptor,
     SchemaManifest, VarlitFile, VarlitReader, VarlitView, VarlitWriter, WriterLockBreakPolicy,
     WriterLockInfo, classify_replace_publication_error, clear_stale_writer_lock,
