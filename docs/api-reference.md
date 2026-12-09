@@ -1299,7 +1299,39 @@ page; freed pages are reused once no reader can still show them. Beyond the
 - **Stats.** `keyed_storage_stats()` on `VarlitFile`, `VarlitReader`,
   `VarlitWriter` and the generated reader and writer of a keyed-storage format
   returns `KeyedStorageStats`: the generation shown, keys, live bytes, heap
-  bytes, free region bytes, leaf pages and index pages.
+  bytes, free region bytes, leaf pages and index pages, the height of the
+  tallest tree (`height`), and cumulative counters since the handle opened:
+  tree `lookups` (a reader's point lookups; a writer's lookups and the
+  descents its puts and deletes make) and the whole tree pages they visited,
+  found in memory (`page_hits`: a reader's page cache, a writer's page
+  buffers) or read from the file (`page_loads`). Pages visited per lookup is
+  `(page_hits + page_loads) / lookups`.
+
+### Storage engine counters
+
+`storage_stats()` on `VarlitFile`, `VarlitReader` and `VarlitWriter` returns
+`StorageStats` (`#[non_exhaustive]`, `Default`), cumulative counts of what the
+handle's matrix and keyed storage engines did since it opened. They are for
+measurement, such as the scaling study in
+[benchmarks](benchmarks.md#scaling-study); what each counts may change with
+the implementation. Reading them does no I/O, allocates nothing and opens no
+engine the handle has not opened (an engine not opened yet counts nothing).
+All are zero for a format with neither matrix nor keyed storage.
+
+| Field | Counts |
+| --- | --- |
+| `barriers` | ordering barriers (`sync_data`-class calls) the write-ahead ring paid |
+| `checkpoints` | ring checkpoints: ring contents copied to their places |
+| `frames` | ring frames written |
+| `in_place_writes` | positional writes checkpoints made |
+| `segments` | segments the ring grew by |
+| `keyed_splits`, `keyed_shifts`, `keyed_merges` | keyed tree leaf splits, full leaves that moved cells to a neighbour instead, merges of underfull pages |
+| `keyed_rounds` | keyed rounds published because the change budget was spent |
+| `keyed_checkpoints` | checkpoints the keyed storage ran itself |
+| `tile_reads` | tiles a matrix reader located for cell reads |
+
+Writer counters are zero on a reader and `tile_reads` is zero on a writer.
+Counts only grow: take the difference across an operation to measure it.
 
 ## Collections
 

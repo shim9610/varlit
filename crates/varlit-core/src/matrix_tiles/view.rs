@@ -648,6 +648,8 @@ pub(crate) struct TileReader {
     /// A chunk offset read without validation, cached once the pass that
     /// read it settles: `(block, chunk, base)`.
     pending_chunk: Option<(usize, u64, u64)>,
+    /// Tiles located for reads, for the storage statistics.
+    pub(crate) tile_reads: u64,
 }
 
 impl TileReader {
@@ -680,6 +682,7 @@ impl TileReader {
             fresh,
             chunk_bases: chunk_bases.into_boxed_slice(),
             pending_chunk: None,
+            tile_reads: 0,
         })
     }
 
@@ -738,6 +741,7 @@ impl TileReader {
         block: usize,
         coord: TileCoord,
     ) -> Result<Option<u64>> {
+        self.tile_reads += 1;
         match TileReader::locate(&self.geom, self.meta, block, coord)? {
             Located::At(offset) => Ok(Some(offset)),
             Located::Chunk { chunk, at, index } => {
@@ -768,6 +772,7 @@ impl TileReader {
         coord: TileCoord,
         oldest: &mut u64,
     ) -> Result<Option<u64>> {
+        self.tile_reads += 1;
         match TileReader::locate(&self.geom, self.meta, block, coord)? {
             Located::At(offset) => Ok(Some(offset)),
             Located::Chunk { chunk, at, index } => {

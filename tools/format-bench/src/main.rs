@@ -37,6 +37,14 @@ fn main() -> Result<()> {
                 "sim" => sim::run(&a[3], &dir)?,
                 s => return Err(format!("unknown scenario {s}").into()),
             };
+            // File bytes per byte of logical data the scenario holds.
+            if let (Some(bytes), Some(logical)) = (
+                m.0.get("bytes").and_then(|v| v.as_f64()),
+                m.0.get("logical_bytes").and_then(|v| v.as_f64()),
+            ) && logical > 0.0
+            {
+                m.set("bytes_per_logical", bytes / logical);
+            }
             m.set("scenario", a[2].as_str());
             m.set("format", fmt_full.as_str());
             m.print();

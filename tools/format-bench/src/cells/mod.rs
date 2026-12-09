@@ -113,6 +113,11 @@ pub trait CellWriter {
     }
     fn write(&mut self, id: u32, cell: &[u8]) -> Result<()>;
     fn publish(&mut self, durable: bool) -> Result<()>;
+    /// The engine's storage counters, where it has them (see
+    /// [`crate::common::vl_stats`]).
+    fn stats(&self) -> Option<serde_json::Value> {
+        None
+    }
 }
 pub trait CellReader {
     /// Adopt the latest publication; reads until `end` see one snapshot where
@@ -189,8 +194,9 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     let mut m = Metrics::default();
     m.set("candidate", cand.as_str());
     m.set("cells", cells() as u64);
+    m.set("logical_bytes", (cells() * CELL) as u64);
 
-    let t = Timer::start();
+    let ph = Phase::start();
     let mut w = create(engine, &cand, &p)?;
     const RUN: usize = 4096;
     let mut buf = vec![0u8; RUN * CELL];
@@ -201,7 +207,9 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
         w.load(first as u32, &buf)?;
     }
     w.loaded()?;
-    m.set("init_s", t.secs());
+    let init_s = ph.end(&mut m, "load", cells() as u64);
+    m.set("init_s", init_s);
+    set_stats(&mut m, "load", w.stats());
     let init_bytes = dir_bytes(dir);
     m.set("init_bytes", init_bytes);
 
@@ -237,6 +245,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     let mut pubs = Vec::new();
     let mut stages = Vec::new();
     let mut ndur = 0u64;
+    let ph = Phase::start();
     let start = std::time::Instant::now();
     let mut write = || -> Result<()> {
         let mut buf = vec![0u8; CELL];
@@ -277,6 +286,8 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
             return Err("follower failed".into());
         }
     }
+    ph.end_timed(&mut m, "write", batches(), wall);
+    set_stats(&mut m, "end", w.stats());
     drop(w);
     m.set("write_s", wall);
     m.set("batches_per_s", batches() as f64 / wall);
@@ -292,9 +303,11 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     let (mut p50, mut p99, mut torn, mut obs, mut cpu, mut rss) =
         (0f64, 0f64, 0u64, 0u64, 0f64, 0u64);
     let (mut corrupt, mut first_err) = (0u64, None::<String>);
+    let mut reports = Vec::new();
     for i in 0..readers() {
         let f = dir.join(format!("cells-{i}.json"));
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f)?)?;
+        reports.push(v.clone());
         let mut l: Vec<f64> = v["lags"]
             .as_array()
             .unwrap()
@@ -323,6 +336,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
         eprintln!("first corrupt read: {e}");
     }
     m.set("observations", obs);
+    follower_reads(&mut m, &reports);
     m.set("reader_cpu_s", cpu / readers() as f64);
     m.set("reader_peak_rss_mb", rss);
     m.set("writer_peak_rss_mb", peak_rss_mb());
@@ -351,6 +365,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     let mut lags = Vec::new();
     let mut buf = vec![0u8; CELL];
     let mut rng = splitmix(idx as u64 + 1);
+    let mut meter = ReadMeter::default();
     // A read that errors or returns bytes matching no whole version counts as
     // `corrupt` (and the observation as torn) instead of aborting.
     let cell = |r: &mut Box<dyn CellReader>,
@@ -388,6 +403,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
         }
         let now = mono_ns();
         let mut bad = false;
+        meter.begin();
         for id in batch_cells(b) {
             match cell(&mut r, id, &mut buf, &mut corrupt, &mut first_err) {
                 Some((v, _)) => bad |= v != b,
@@ -402,6 +418,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                 None => bad = true,
             }
         }
+        meter.end(2 * BATCH as u64);
         r.end()?;
         torn += u64::from(bad);
         obs += 1;
@@ -411,6 +428,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     let out = serde_json::json!({
         "lags": lags, "torn": torn, "observations": obs, "cpu_s": process_cpu_s() - cpu0,
         "corrupt": corrupt, "first_error": first_err, "peak_rss_mb": peak_rss_mb(),
+        "read_meter": meter.json(),
     });
     std::fs::write(dir.join(format!("cells-{idx}.json")), out.to_string())?;
     Ok(())

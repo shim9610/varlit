@@ -162,7 +162,57 @@ pub fn peak_rss_mb() -> u64 {
     if cfg!(any(target_os = "macos", target_os = "ios")) {
         maxrss / (1024 * 1024)
     } else {
-        maxrss / 1024
+        // `reset_phase_peak` lowers the kernel's peak; the highest it saw
+        // before is kept here.
+        maxrss.max(PEAK_BEFORE_RESET_KB.load(std::sync::atomic::Ordering::Relaxed)) / 1024
+    }
+}
+
+/// The highest `VmHWM` (KiB) seen before [`reset_phase_peak`] reset it.
+#[cfg_attr(not(unix), allow(dead_code))]
+static PEAK_BEFORE_RESET_KB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Current and peak resident set of this process in MiB (`VmRSS`, `VmHWM`
+/// of `/proc/self/status`); the peak since the last [`reset_phase_peak`].
+/// `None` off Linux.
+pub fn rss_mb() -> Option<(f64, f64)> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let field = |name: &str| -> Option<f64> {
+            let line = status.lines().find(|l| l.starts_with(name))?;
+            let kb: f64 = line[name.len()..]
+                .trim()
+                .trim_end_matches("kB")
+                .trim()
+                .parse()
+                .ok()?;
+            Some(kb / 1024.0)
+        };
+        Some((field("VmRSS:")?, field("VmHWM:")?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Starts a phase's peak resident set: resets `VmHWM` to the current
+/// resident set (`5` to `/proc/self/clear_refs`, Linux 4.0+). The process
+/// peak [`peak_rss_mb`] reports is kept. Returns whether it was reset; a
+/// phase peak read without a reset covers the process so far.
+pub fn reset_phase_peak() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some((_, hwm)) = rss_mb() {
+            PEAK_BEFORE_RESET_KB
+                .fetch_max((hwm * 1024.0) as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        std::fs::write("/proc/self/clear_refs", b"5").is_ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
     }
 }
 

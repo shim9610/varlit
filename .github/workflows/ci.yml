@@ -1030,6 +1030,15 @@ jobs:
           assert rows and not failed, failed
           print(rows[0]["platform"])
           PYEOF
+      - name: Run a tiny scaling study
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" -m py_compile tools/format-bench/run.py tools/format-bench/report.py \
+            tools/format-bench/scale.py tools/format-bench/scale_report.py
+          "$PY" tools/format-bench/scale.py --sizes 0.01,0.02 --repeats 1 --only oltp-sparse,cells \
+            --formats varlit --out "$RUNNER_TEMP/bench-scale"
+          "$PY" tools/format-bench/scale_report.py "$RUNNER_TEMP/bench-scale"
+          "$PY" -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 4 and not any(x.get("failed") or x.get("skipped") for x in r), r; assert all("bytes_per_logical" in x for x in r), r' "$RUNNER_TEMP/bench-scale/results.jsonl"
       - name: Check that cold reads are cold
         run: |
           PY="$(command -v python3 || command -v python)"

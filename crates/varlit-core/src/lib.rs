@@ -157,7 +157,7 @@ pub use format::{
     MATRIX_MAX_TILE_CELLS, ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor,
     MatrixCommitDescriptor, MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor,
     RawRegionDescriptor, ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits,
-    SegmentDescriptor, SegmentRepeat, TransactionMarkerMode, VariableCompression,
+    SegmentDescriptor, SegmentRepeat, StorageStats, TransactionMarkerMode, VariableCompression,
 };
 /// Introspection of a format's resolved physical layout. Unstable: these
 /// types follow the implementation and may change in any release.

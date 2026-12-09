@@ -23,6 +23,8 @@ pub(crate) struct KeyedReader {
     roots: Roots,
     /// Tree pages of this snapshot, kept in memory taken at open.
     cache: PageCache,
+    /// Lookups run, for the storage statistics.
+    lookups: u64,
 }
 
 impl KeyedReader {
@@ -54,6 +56,7 @@ impl KeyedReader {
             state: State::default(),
             roots: Roots::default(),
             cache: PageCache::new()?,
+            lookups: 0,
         };
         keyed.load_state(source, reader)?;
         Ok(keyed)
@@ -90,6 +93,17 @@ impl KeyedReader {
     /// for a trusted file).
     pub(crate) fn set_verify(&mut self, verify: bool) {
         self.cache.verify = verify;
+    }
+
+    /// The height of the tallest tree of this snapshot.
+    pub(crate) fn tallest(&self) -> u64 {
+        self.roots.tallest()
+    }
+
+    /// Cumulative `(lookups, page hits, page loads)`: whole tree pages
+    /// taken from the page cache, and read through the snapshot.
+    pub(crate) const fn page_counters(&self) -> (u64, u64, u64) {
+        (self.lookups, self.cache.hits, self.cache.misses)
     }
 
     pub(crate) const fn state(&self) -> &State {
@@ -173,6 +187,7 @@ impl KeyedReader {
         buf: &mut Vec<u8>,
         encode: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
     ) -> Result<bool> {
+        self.lookups += 1;
         for _ in 0..8 {
             let mut unsettled = Unsettled {
                 reader,

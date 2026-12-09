@@ -556,6 +556,8 @@ mod matrix_tiles_io;
 /// `crates/varlit/tests/enforcement_gates.rs::the_primary_handle_escape_is_only_for_the_matrix_region`.
 #[path = "file/record_file.rs"]
 mod record_file;
+#[path = "file/storage_stats.rs"]
+mod storage_stats;
 
 use record_file::{AppendPayload, RecordFile};
 

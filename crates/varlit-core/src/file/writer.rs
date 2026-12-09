@@ -211,6 +211,11 @@ impl VarlitWriter {
         self.file.keyed_storage_stats()
     }
 
+    /// See [`VarlitFile::storage_stats`].
+    pub fn storage_stats(&self) -> Result<crate::StorageStats> {
+        self.file.storage_stats()
+    }
+
     /// Reads a block out of the editable header region.
     /// See [`VarlitFile::read_header_block`].
     ///

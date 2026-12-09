@@ -417,6 +417,7 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    let ph = Phase::start();
     let start = std::time::Instant::now();
     let (ra, rb, rc) = (
         producer(NA, gen_a, start),
@@ -508,7 +509,9 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
     }
     drop(w);
     let mut m = Metrics::default();
+    ph.end_timed(&mut m, "write", windows(), wall);
     m.set("candidate", cand.as_str());
+    m.set("logical_bytes", windows() * bytes_per_window());
     m.set("writer_peak_rss_mb", peak_rss_mb());
     let data_s = windows() as f64 * WIN_NS as f64 / 1e9;
     m.set("write_s", wall);
@@ -631,6 +634,17 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
         "catchup_peak_rss_mb",
         v["peak_rss_mb"].as_u64().unwrap_or(0),
     );
+    // Its reads per window: time and I/O calls.
+    let r = &v["read_meter"];
+    let per = |x: f64| x / r["reads"].as_u64().unwrap_or(0).max(1) as f64;
+    m.set(
+        "query_op_us",
+        per(r["read_s"].as_f64().unwrap_or(0.0) * 1e6),
+    );
+    let io = r["read_io"].as_array().cloned().unwrap_or_default();
+    for (name, x) in ["reads", "writes", "majflt", "disk_bytes"].iter().zip(io) {
+        m.set(&format!("query_{name}"), per(x.as_f64().unwrap_or(0.0)));
+    }
     Ok(m)
 }
 
@@ -654,6 +668,8 @@ pub fn follower_main(fmt: &str, dir: &Path, role: &str, idx: usize) -> Result<()
         verify: verify(),
     };
     let cpu0 = process_cpu_s();
+    let mut meter = ReadMeter::default();
+    meter.begin();
     while !s.finished() {
         if r.poll(&mut s)? {
             s.observe();
@@ -661,10 +677,11 @@ pub fn follower_main(fmt: &str, dir: &Path, role: &str, idx: usize) -> Result<()
             std::thread::sleep(POLL);
         }
     }
+    meter.end(windows());
     let cpu_s = process_cpu_s() - cpu0;
     std::hint::black_box(s.sum);
     let out = serde_json::json!({ "lags": s.lags, "b_seen_ns": s.b_seen_ns, "inconsistent": s.inconsistent, "observations": s.observations,
-        "cpu_s": cpu_s, "peak_rss_mb": peak_rss_mb() });
+        "cpu_s": cpu_s, "peak_rss_mb": peak_rss_mb(), "read_meter": meter.json() });
     std::fs::write(dir.join(format!("mixed-{idx}.json")), out.to_string())?;
     Ok(())
 }

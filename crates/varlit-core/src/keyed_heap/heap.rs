@@ -317,6 +317,16 @@ impl KeyedHeap {
             .map(|slot| self.roots.slots[slot].root().1)
     }
 
+    /// The height of the tallest tree, 0 when no type has stored a key.
+    pub(crate) fn tallest(&self) -> u64 {
+        self.roots.tallest()
+    }
+
+    /// Cumulative `(lookups, page hits, page loads)` of the page buffers.
+    pub(crate) fn page_counters(&self) -> (u64, u64, u64) {
+        self.nodes.counters.get()
+    }
+
     /// Publishes the open changes on `ring`: stages them, publishes the
     /// ring, and checkpoints it when publications fill half of it.
     pub(crate) fn publish(
@@ -450,6 +460,7 @@ impl KeyedHeap {
         let Some(slot) = self.roots.find(block_id) else {
             return Ok(None);
         };
+        super::nodes::Counters::bump(&self.nodes.counters.lookups);
         let mut page = [0u8; PAGE];
         let mut view = self.view(ring);
         let mut ctx = self.ctx(&mut view, store);
@@ -519,6 +530,7 @@ impl KeyedHeap {
         ring: &mut RingStore,
         key: &KeySrc<'_>,
     ) -> Result<(Path, Option<Body>)> {
+        super::nodes::Counters::bump(&self.nodes.counters.lookups);
         let (mut at, height) = self.root();
         let height = crate::width::index(height)?;
         let mut path = Path::new(height);

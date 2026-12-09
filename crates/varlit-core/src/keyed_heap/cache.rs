@@ -30,6 +30,9 @@ pub(crate) struct PageCache {
     /// Whether a page read from the file has its checksum checked before
     /// it is kept.
     pub(crate) verify: bool,
+    /// Whole pages lookups took from the cache, and read from the file.
+    pub(crate) hits: u64,
+    pub(crate) misses: u64,
 }
 
 impl PageCache {
@@ -55,6 +58,8 @@ impl PageCache {
             ways: ways.into_boxed_slice(),
             clock: 0,
             verify: true,
+            hits: 0,
+            misses: 0,
         })
     }
 
@@ -105,8 +110,10 @@ impl View for Cached<'_> {
         }
         if let Some(page) = self.cache.get(at) {
             buf.copy_from_slice(page);
+            self.cache.hits += 1;
             return Ok(());
         }
+        self.cache.misses += 1;
         self.missed = true;
         self.inner.read(source, at, buf)?;
         if self.cache.verify {

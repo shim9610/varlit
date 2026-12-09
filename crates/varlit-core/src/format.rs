@@ -1134,6 +1134,51 @@ pub struct KeyedStorageStats {
     /// leaf.
     pub leaf_pages: u64,
     pub index_pages: u64,
+    /// Pages on the path from the root to a leaf in the tallest block
+    /// type's tree (1: the root is a leaf); 0 when no key was ever stored.
+    pub height: u64,
+    /// Tree lookups this handle ran since it opened: a reader's point
+    /// lookups; a writer's lookups and the descents its puts and deletes
+    /// make.
+    pub lookups: u64,
+    /// Whole tree pages those lookups and changes visited since the handle
+    /// opened, found in memory (a reader's page cache, a writer's page
+    /// buffers) and read from the file. Pages visited per lookup is
+    /// `(page_hits + page_loads) / lookups`.
+    pub page_hits: u64,
+    pub page_loads: u64,
+}
+
+/// Cumulative work counters of a handle's matrix and keyed storage engines,
+/// since the handle opened (see
+/// [`VarlitFile::storage_stats`](crate::VarlitFile::storage_stats)). Writer
+/// counters are zero on a reader and reader counters zero on a writer; an
+/// engine the handle has not opened yet counts nothing. Meant for
+/// measurement, not for decisions: what each counts may change with the
+/// implementation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StorageStats {
+    /// Write-ahead ring of the writer: ordering barriers (`sync_data`
+    /// class calls) paid, checkpoints run, frames written, positional
+    /// writes that copied ring contents to their place, and segments the
+    /// ring grew by.
+    pub barriers: u64,
+    pub checkpoints: u64,
+    pub frames: u64,
+    pub in_place_writes: u64,
+    pub segments: u64,
+    /// Keyed storage writer: leaf splits, full leaves that moved cells to a
+    /// neighbour instead, merges of underfull pages, rounds published
+    /// because the change budget was spent, and checkpoints the keyed
+    /// storage ran itself.
+    pub keyed_splits: u64,
+    pub keyed_shifts: u64,
+    pub keyed_merges: u64,
+    pub keyed_rounds: u64,
+    pub keyed_checkpoints: u64,
+    /// Matrix reader: tiles located for cell reads.
+    pub tile_reads: u64,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -83,6 +83,43 @@ Rules that apply to every engine:
 - Numbers from different machines or operating systems are not comparable
   row by row; compare engines within one run, and revisions with `ab.py`.
 
+### Scaling study
+
+The tables below compare engines at one size. A scaling study asks a
+different question of one engine: how its costs per operation change as the
+data grows from well inside memory to several times the memory it may use,
+and, where a cost bends, whether the structure (more pages visited, more read
+calls per lookup) or the hardware (the working set leaving the page cache,
+more bytes read from the device per lookup) caused it. `scale.py` runs the
+scenarios at several sizes (`--sizes 0.25,0.5,1,2,4,10`) and memory caps
+(`--memcaps none,1G`), repeated with the sizes in a shuffled order; the
+harness
+[README](../tools/format-bench/README.md#scaling-study) lists its options and
+recorded fields. Per run it records:
+
+- per phase (load, update, queries) the time, read and write system calls,
+  major faults and device bytes read per operation, and the resident set and
+  its peak during the phase (Linux);
+- file bytes per logical byte;
+- for Varlit, the engine counters `StorageStats` and `KeyedStorageStats`
+  report (see the [API reference](api-reference.md#storage-engine-counters)):
+  the keyed tree height, pages visited and read per lookup, splits,
+  checkpoints and ring frames;
+- the peak memory of the cgroup that held a capped run, the disk probe, the
+  revision and the machine.
+
+`scale_report.py` fits a log-log slope per series over the sizes whose data
+is under half the memory the run had, and flags the sizes that leave the
+fitted band by more than the spread of their repeats or whose local slope
+exceeds the fit by more than 0.2. A flagged step in lookup time is attributed
+to the hardware when device bytes per lookup jump while read calls stay flat,
+and to the structure when read calls or pages visited per lookup rise.
+
+No study has been run at full size yet. A smoke run on a 4-vCPU cloud VM
+(0.05 and 0.1 GB, one repeat, Varlit only, uncapped and under a 256 MiB
+cgroup v1 cap) exercised every scenario but `grid`, which is skipped below
+its 2.15 GB smallest shape; its numbers are too small to describe scaling.
+
 ## Latest results
 
 Two runs of 0.13.0, one per machine. Each table lists, per metric, the value
@@ -358,6 +395,10 @@ cargo build --release --locked --manifest-path tools/format-bench/Cargo.toml
 tools/format-bench/target/release/varlit-format-bench evict-check /abs/real-disk/dir
 python3 tools/format-bench/run.py --data-gb 1 --repeats 3 --gate --out /abs/real-disk/dir
 python3 tools/format-bench/report.py /abs/real-disk/dir
+# scaling study, Varlit only
+python3 tools/format-bench/scale.py --sizes 0.25,0.5,1,2,4,10 --memcaps none,1G \
+    --repeats 3 --formats varlit --gate --resume --out /abs/real-disk/scale
+python3 tools/format-bench/scale_report.py /abs/real-disk/scale
 ```
 
 Add results for a new host under `tools/format-bench/results-<host>/` and a

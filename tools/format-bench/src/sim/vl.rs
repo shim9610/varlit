@@ -191,6 +191,12 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
     }))
 }
 impl SimWriter for W {
+    fn stats(&self) -> Option<serde_json::Value> {
+        Some(vl_stats(
+            Some(self.f.keyed_storage_stats()),
+            self.f.storage_stats(),
+        ))
+    }
     fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
         if self.batch {
             if self.used == self.lists.len() {
@@ -322,10 +328,17 @@ impl Drop for RowsW {
     fn drop(&mut self) {
         if std::env::var_os("FB_KEYED_STATS").is_some() {
             eprintln!("end {:?}", self.f.keyed_storage_stats());
+            eprintln!("end {:?}", self.f.storage_stats());
         }
     }
 }
 impl SimWriter for RowsW {
+    fn stats(&self) -> Option<serde_json::Value> {
+        Some(vl_stats(
+            Some(self.f.keyed_storage_stats()),
+            self.f.storage_stats(),
+        ))
+    }
     fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
         let row = if self.batch {
             if self.used == self.rows.len() {
@@ -353,6 +366,7 @@ impl SimWriter for RowsW {
         self.sync()?;
         if std::env::var_os("FB_KEYED_STATS").is_some() {
             eprintln!("loaded {:?}", self.f.keyed_storage_stats()?);
+            eprintln!("loaded {:?}", self.f.storage_stats()?);
         }
         Ok(())
     }
@@ -361,9 +375,10 @@ impl SimWriter for RowsW {
         self.published += 1;
         if self.published % 250 == 0 && std::env::var_os("FB_KEYED_STATS").is_some() {
             eprintln!(
-                "step {} {:?}",
+                "step {} {:?} {:?}",
                 self.published,
-                self.f.keyed_storage_stats()?
+                self.f.keyed_storage_stats()?,
+                self.f.storage_stats()?
             );
         }
         Ok(())

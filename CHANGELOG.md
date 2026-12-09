@@ -32,6 +32,14 @@ This release has breaking API changes; see the
   the crate, with layout checks for 32-bit and 64-bit targets. CI now also
   tests, lints and runs the bounded-I/O checks for 32-bit Windows
   (`i686-pc-windows-msvc`), and `cargo-deny` checks that target (#76).
+- Added: `storage_stats()` on `VarlitFile`, `VarlitReader` and `VarlitWriter`
+  returns `StorageStats`, cumulative counters of the write-ahead ring
+  (barriers, checkpoints, frames, in-place writes, segments), the keyed
+  storage writer (splits, shifts, merges, rounds, checkpoints) and matrix
+  reader tile reads. `KeyedStorageStats` adds `height`, `lookups`,
+  `page_hits` and `page_loads`. Both are for measurement (see
+  [API reference](docs/api-reference.md#storage-engine-counters)); reading
+  them allocates nothing.
 
 ## 0.13.0 - 2026-12-08
 

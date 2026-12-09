@@ -179,3 +179,186 @@ pub fn data_gb() -> Option<f64> {
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| *v > 0.0)
 }
+
+/// Read and write calls, major faults and device bytes read, per operation,
+/// since `from` (an [`crate::platform::io_calls`] reading):
+/// `{what}_reads`, `{what}_writes`, `{what}_majflt`, `{what}_disk_bytes`.
+pub fn io_per(m: &mut Metrics, what: &str, from: [u64; 4], ops: u64) {
+    let now = crate::platform::io_calls();
+    for (i, name) in ["reads", "writes", "majflt", "disk_bytes"]
+        .iter()
+        .enumerate()
+    {
+        let per = now[i].saturating_sub(from[i]) as f64 / ops.max(1) as f64;
+        m.set(&format!("{what}_{name}"), per);
+    }
+}
+
+/// One timed phase of a scenario (load, write, query): its I/O calls per
+/// operation and its resident memory. Starting one resets the phase peak
+/// resident set (Linux; see [`crate::platform::reset_phase_peak`]).
+pub struct Phase {
+    io: [u64; 4],
+    t: Timer,
+}
+impl Phase {
+    pub fn start() -> Self {
+        crate::platform::reset_phase_peak();
+        Self {
+            io: crate::platform::io_calls(),
+            t: Timer::start(),
+        }
+    }
+    /// Records `{name}_reads`, ... per operation (see [`io_per`]),
+    /// `{name}_ops`, `{name}_op_us` and, on Linux, `{name}_vmrss_mb` and
+    /// `{name}_vmhwm_mb`; returns the phase's seconds.
+    pub fn end(self, m: &mut Metrics, name: &str, ops: u64) -> f64 {
+        let secs = self.t.secs();
+        self.end_timed(m, name, ops, secs)
+    }
+    /// Seconds since the phase started.
+    pub fn t_secs(&self) -> f64 {
+        self.t.secs()
+    }
+    /// As [`Self::end`], with the phase's work timed by the caller (`secs`,
+    /// returned): for a phase that also does untimed work.
+    pub fn end_timed(self, m: &mut Metrics, name: &str, ops: u64, secs: f64) -> f64 {
+        io_per(m, name, self.io, ops);
+        m.set(&format!("{name}_ops"), ops);
+        m.set(&format!("{name}_op_us"), secs * 1e6 / ops.max(1) as f64);
+        if let Some((rss, hwm)) = crate::platform::rss_mb() {
+            m.set(&format!("{name}_vmrss_mb"), rss);
+            m.set(&format!("{name}_vmhwm_mb"), hwm);
+        }
+        secs
+    }
+}
+
+/// Accumulates a follower's reads, their time and I/O calls, over whole
+/// observations (one `begin` .. `end` each; an observation abandoned
+/// without `end` is not counted).
+#[derive(Default)]
+pub struct ReadMeter {
+    from: Option<([u64; 4], std::time::Instant)>,
+    reads: u64,
+    secs: f64,
+    io: [u64; 4],
+}
+impl ReadMeter {
+    pub fn begin(&mut self) {
+        self.from = Some((crate::platform::io_calls(), std::time::Instant::now()));
+    }
+    /// Ends the observation `begin` started, which made `reads` reads.
+    pub fn end(&mut self, reads: u64) {
+        let Some((io, t)) = self.from.take() else {
+            return;
+        };
+        self.secs += t.elapsed().as_secs_f64();
+        let now = crate::platform::io_calls();
+        for (sum, (now, was)) in self.io.iter_mut().zip(now.iter().zip(io)) {
+            *sum += now.saturating_sub(was);
+        }
+        self.reads += reads;
+    }
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"reads": self.reads, "read_s": self.secs, "read_io": self.io})
+    }
+}
+
+/// Sets the followers' per-read time and I/O calls from the `read_meter`
+/// ([`ReadMeter::json`]) of their reports: `follower_read_us`,
+/// `follower_read_reads`, `follower_read_writes`, `follower_read_majflt`
+/// and `follower_read_disk_bytes`, each per read over every follower.
+pub fn follower_reads(m: &mut Metrics, reports: &[serde_json::Value]) {
+    let (mut reads, mut secs, mut io) = (0u64, 0f64, [0u64; 4]);
+    for v in reports {
+        let Some(r) = v.get("read_meter") else {
+            continue;
+        };
+        reads += r["reads"].as_u64().unwrap_or(0);
+        secs += r["read_s"].as_f64().unwrap_or(0.0);
+        let parts = r["read_io"].as_array().into_iter().flatten();
+        for (sum, x) in io.iter_mut().zip(parts) {
+            *sum += x.as_u64().unwrap_or(0);
+        }
+    }
+    let per = |x: f64| x / reads.max(1) as f64;
+    m.set("follower_reads", reads);
+    m.set("follower_read_us", per(secs * 1e6));
+    for (name, n) in ["reads", "writes", "majflt", "disk_bytes"].iter().zip(io) {
+        m.set(&format!("follower_read_{name}"), per(n as f64));
+    }
+}
+
+/// Varlit storage counters of a handle as JSON: its keyed storage
+/// statistics (when it has keyed storage) and its engines' work counters.
+pub fn vl_stats(
+    keyed: Option<varlit::Result<varlit::KeyedStorageStats>>,
+    storage: varlit::Result<varlit::StorageStats>,
+) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    if let Some(Ok(k)) = keyed {
+        for (name, v) in [
+            ("generation", k.generation),
+            ("keys", k.keys),
+            ("live_bytes", k.live_bytes),
+            ("heap_bytes", k.heap_bytes),
+            ("free_region_bytes", k.free_region_bytes),
+            ("leaf_pages", k.leaf_pages),
+            ("index_pages", k.index_pages),
+            ("height", k.height),
+            ("lookups", k.lookups),
+            ("page_hits", k.page_hits),
+            ("page_loads", k.page_loads),
+        ] {
+            out.insert(name.into(), v.into());
+        }
+    }
+    if let Ok(s) = storage {
+        for (name, v) in [
+            ("barriers", s.barriers),
+            ("checkpoints", s.checkpoints),
+            ("frames", s.frames),
+            ("in_place_writes", s.in_place_writes),
+            ("segments", s.segments),
+            ("keyed_splits", s.keyed_splits),
+            ("keyed_shifts", s.keyed_shifts),
+            ("keyed_merges", s.keyed_merges),
+            ("keyed_rounds", s.keyed_rounds),
+            ("keyed_checkpoints", s.keyed_checkpoints),
+            ("tile_reads", s.tile_reads),
+        ] {
+            out.insert(name.into(), v.into());
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
+/// Records engine counters `stats` (see [`vl_stats`]) under `{at}_stats`
+/// and, flat, the keyed tree height and the pages visited (and read from
+/// the file) per lookup when the counters have them.
+pub fn set_stats(m: &mut Metrics, at: &str, stats: Option<serde_json::Value>) {
+    let Some(stats) = stats else {
+        return;
+    };
+    let get = |k: &str| stats.get(k).and_then(|v| v.as_u64());
+    if let Some(h) = get("height") {
+        m.set(&format!("{at}_height"), h);
+    }
+    let lookups = get("lookups").unwrap_or(0);
+    if lookups > 0 {
+        let (hits, loads) = (
+            get("page_hits").unwrap_or(0),
+            get("page_loads").unwrap_or(0),
+        );
+        m.set(
+            &format!("{at}_pages_per_lookup"),
+            (hits + loads) as f64 / lookups as f64,
+        );
+        m.set(
+            &format!("{at}_page_loads_per_lookup"),
+            loads as f64 / lookups as f64,
+        );
+    }
+    m.set(&format!("{at}_stats"), stats);
+}

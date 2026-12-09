@@ -91,6 +91,10 @@ impl Oltp for W {
         self.w.sync()?;
         Ok(())
     }
+    fn stats(&self) -> Option<serde_json::Value> {
+        let w = self.w.inner();
+        Some(vl_stats(Some(w.keyed_storage_stats()), w.storage_stats()))
+    }
 }
 
 pub struct R {
@@ -126,5 +130,11 @@ impl OltpRead for R {
             sum += self.acc.balance;
         }
         Ok((sum, self.br.ids.len() as u64))
+    }
+    fn stats(&self) -> Option<serde_json::Value> {
+        Some(vl_stats(
+            Some(self.r.keyed_storage_stats()),
+            self.r.storage_stats(),
+        ))
     }
 }
