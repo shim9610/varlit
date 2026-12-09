@@ -128,7 +128,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
     let inline_blocks = input.inline_blocks;
     let inline_block_defs = inline_blocks
         .iter()
-        .map(|block| inline_block_tokens(&vis, block, &dims));
+        .map(|block| inline_block_tokens(&vis, block, &dims, input.crate_path.as_ref()));
     let matrix_type_defs = matrix_type_tokens(&vis, &name, &dims, &inline_blocks);
     let inline_block_types = inline_blocks.iter().map(|block| {
         let block = &block.name;

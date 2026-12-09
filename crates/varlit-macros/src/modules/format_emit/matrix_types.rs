@@ -261,8 +261,12 @@ pub(super) fn inline_block_tokens(
     vis: &Visibility,
     block: &InlineBlock,
     dims: &[MatrixDim],
+    facade: Option<&syn::Path>,
 ) -> TokenStream2 {
     let name = &block.name;
+    // The nested derive generates code of its own; it needs the facade path
+    // the format declared.
+    let crate_attr = facade.map(|path| quote!(#[varlit(crate = #path)]));
     let finite_key = block
         .finite_key
         .as_ref()
@@ -335,6 +339,7 @@ pub(super) fn inline_block_tokens(
         #finite_key
         #[derive(Clone, Debug, PartialEq, ::varlit::VarlitBlock)]
         #[varlit(id = #id, version = #version, kind = #kind)]
+        #crate_attr
         #key_attr
         #durability_attr
         #immediate_if_attr

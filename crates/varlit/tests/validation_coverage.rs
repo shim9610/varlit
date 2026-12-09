@@ -573,6 +573,41 @@ varlit::varlit_format! {
     }
 }
 
+/// Issue #80: the facade reached through a re-export module and named to the
+/// macros with `crate = …` / `crate: …;`, including the derive that the format
+/// emits for its matrix block.
+mod facade_reexport {
+    pub use ::varlit as facade;
+}
+
+#[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+#[varlit(id = 1, version = 1, kind = "fixed", crate = crate::facade_reexport::facade)]
+struct PathedProbe {
+    value: u64,
+}
+
+varlit::varlit_format! {
+    pub format PathedGrid {
+        crate: crate::facade_reexport::facade;
+        magic: b"VPATHGRD"; version: 1; endian: little;
+        dims { row: u32, col: u32, }
+        commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+        blocks { matrix PathedCell(id = 78, dims = [row, col], category = data) { value: u64, } }
+    }
+}
+
+/// A 2x2 `PathedGrid` whose cell (1, 0) holds 42.
+fn pathed_grid_fixture()
+-> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("pathed.varlit");
+    let mut writer = PathedGrid::create_writer_with_dims(&path, PathedGridDims { row: 2, col: 2 })?;
+    writer.put_pathed_cell(PathedCellKey { row: 1, col: 0 }, &PathedCell { value: 42 })?;
+    writer.sync()?;
+    drop(writer);
+    Ok((directory, path))
+}
+
 varlit::varlit_format! {
     pub format ShapedMatrix {
         magic: b"VSHAPEDM"; version: 1; endian: little;
@@ -1334,7 +1369,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[<Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR])?; assert!(r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let v = <Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[v, v])?; assert!(!r.passed()); assert!(!r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@1ce6fe2683100f32", generated "check_file",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@f1ac495a55bcdde4", generated "check_file",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("ok"); { let mut w = QualificationProbe::create(&path)?; w.push(&Probe { value: 1 })?; w.sync()?; } let r = QualificationProbe::check_file_with_resource_limits(&path, varlit::ReadLimits::STANDARD)?; assert!(r.passed(), "{r:#?}"); let r = QualificationProbe::check_file(&path)?; assert!(r.passed()); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let r = QualificationProbe::check_file(dir.path().join("missing"))?; assert!(!r.passed()); let r = QualificationProbe::check_file_with_resource_limits(dir.path().join("missing"), varlit::ReadLimits::STANDARD)?; assert!(!r.passed()); Ok(()) }
     ),
@@ -1382,9 +1417,32 @@ const CONTRACTS: &[Contract] = &[
         valid { let bytes=varlit::encode_to_vec(&vec![true,false,true],varlit::Endian::Little)?; let mut out=vec![false;9]; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,[true,false,true]); Ok(()) },
         invalid { let mut bytes=varlit::encode_to_vec(&vec![true,false],varlit::Endian::Little)?; *bytes.last_mut().unwrap()=2; let mut out=Vec::<bool>::new(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@4f7d022261cc1586", generated "decode_value_into",
+    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@cf0c06a6519ed22e", generated "decode_value_into",
         valid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,Probe{value:7}); Ok(()) },
         invalid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    ),
+    // Issue #80: generated code reaches the facade through the declared
+    // `crate` path (a re-export module here), for the derive, the format, and
+    // the derive the format emits for its matrix block.
+    contract!("macros/lib.rs::::generator:derive_varlit_block@72c3e92b8d1a4856", generated "decode_value_into",
+        valid { let bytes=varlit::encode_to_vec(&PathedProbe{value:7},varlit::Endian::Little)?; let mut out=<PathedProbe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,PathedProbe{value:7}); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&PathedProbe{value:7},varlit::Endian::Little)?; let mut out=<PathedProbe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    ),
+    contract!("macros/lib.rs::::generator:parse_facade_path@ce1f573d38436172", generated "decode_value_into",
+        valid { let bytes=varlit::encode_to_vec(&PathedProbe{value:7},varlit::Endian::Little)?; let mut out=<PathedProbe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,PathedProbe{value:7}); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&PathedProbe{value:7},varlit::Endian::Little)?; let mut out=<PathedProbe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    ),
+    contract!("macros/lib.rs::::generator:rebrand_facade@974cc953c5d0d8e4", generated "pathed_cell",
+        valid { let (_directory, path) = pathed_grid_fixture()?; let reader = PathedGrid::open_reader(&path)?; let mut out = <PathedCell as varlit::VarlitEmpty>::empty(); reader.pathed_cell(PathedCellKey { row: 1, col: 0 }, &mut out)?; assert_eq!(out, PathedCell { value: 42 }); Ok(()) },
+        invalid { let (_directory, path) = pathed_grid_fixture()?; let reader = PathedGrid::open_reader(&path)?; let mut out = <PathedCell as varlit::VarlitEmpty>::empty(); assert!(matches!(reader.pathed_cell(PathedCellKey { row: 2, col: 0 }, &mut out), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
+    ),
+    contract!("macros/lib.rs::::generator:rebrand_facade_tokens@13f2b73f09be336e", generated "pathed_cell",
+        valid { let (_directory, path) = pathed_grid_fixture()?; let reader = PathedGrid::open_reader(&path)?; let mut out = <PathedCell as varlit::VarlitEmpty>::empty(); reader.pathed_cell(PathedCellKey { row: 1, col: 0 }, &mut out)?; assert_eq!(out, PathedCell { value: 42 }); Ok(()) },
+        invalid { let (_directory, path) = pathed_grid_fixture()?; let reader = PathedGrid::open_reader(&path)?; let mut out = <PathedCell as varlit::VarlitEmpty>::empty(); assert!(matches!(reader.pathed_cell(PathedCellKey { row: 2, col: 0 }, &mut out), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
+    ),
+    contract!("macros/lib.rs::::generator:varlit_format@fe9fb8045249678b", generated "pathed_cell",
+        valid { let (_directory, path) = pathed_grid_fixture()?; let reader = PathedGrid::open_reader(&path)?; let mut out = <PathedCell as varlit::VarlitEmpty>::empty(); reader.pathed_cell(PathedCellKey { row: 1, col: 0 }, &mut out)?; assert_eq!(out, PathedCell { value: 42 }); Ok(()) },
+        invalid { let (_directory, path) = pathed_grid_fixture()?; let reader = PathedGrid::open_reader(&path)?; let mut out = <PathedCell as varlit::VarlitEmpty>::empty(); assert!(matches!(reader.pathed_cell(PathedCellKey { row: 2, col: 0 }, &mut out), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
     ),
     contract!("macros/modules/block_derive.rs::block_derive::generator:seen_ident@eb2d230ef54d4dca", generated "decode_from_slice_into",
         valid { let bytes=varlit::encode_to_vec(&IntoWindowRequiredOnly{w:3},varlit::Endian::Little)?; let mut out=IntoWindow{w:9,added:vec![1,2]}; varlit::decode_from_slice_into(&bytes,varlit::Endian::Little,&mut out)?; assert_eq!(out,IntoWindow{w:3,added:Vec::new()}); Ok(()) },
@@ -2560,7 +2618,7 @@ const CONTRACTS: &[Contract] = &[
         valid { assert_eq!(<GridCell as varlit::VarlitMatrixBlock>::TILE, varlit::__private::matrix_default_tile(8)); Ok(()) },
         invalid { assert_ne!(<GridCell as varlit::VarlitMatrixBlock>::TILE, [0, 0]); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@98c10ef2f838ec81", generated "write_grid_cell",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@32ceb5bca1866467", generated "write_grid_cell",
         valid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; writer.write_grid_cell(GridCellKey { row: 1, col: 1 }, &GridCell { value: 5 })?; writer.commit_grid_cell(GridCellKey { row: 1, col: 1 })?; assert_eq!(writer.grid_cell_status(GridCellKey { row: 1, col: 1 })?, varlit::MatrixCellStatus::Committed); Ok(()) },
         invalid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; assert!(matches!(writer.write_grid_cell(GridCellKey { row: 2, col: 0 }, &GridCell { value: 5 }), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
     ),
