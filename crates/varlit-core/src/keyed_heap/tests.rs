@@ -562,6 +562,57 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
     }
 }
 
+/// A ring that wrapped cannot take a segment until its frames are put in
+/// place, however far it may grow: the lazy checkpoint after a publication
+/// still fires once publications fill half the ring it has, so no frame
+/// finds the ring full and checkpoints synchronously, mid-staging, with two
+/// barriers of its own.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn lazy_checkpoints_fire_on_a_ring_that_wrapped_and_may_still_grow() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
+    let (mut model, mut seed) = (Model::new(), 11u64);
+    // A publication of puts of about a sixth of the ring.
+    let mut publish = |heap: &mut KeyedHeap, store: &mut MemStore, generation: u64| {
+        for _ in 0..40 {
+            let key = random(&mut seed) % 400;
+            let bytes = value(100 + (random(&mut seed) % 3000) as usize, generation);
+            heap.put(store, 1, &key.to_le_bytes(), &bytes).unwrap();
+            model.insert((1, key.to_le_bytes().to_vec()), bytes);
+        }
+        heap.publish(store).unwrap();
+    };
+    // Publications without the lazy checkpoint (as the matrix's own
+    // publications are) fill a one-segment ring until its frames wrap.
+    heap.ring.set_max_segments(1);
+    heap.ring.set_lazy_off(true);
+    let mut generation = 0;
+    while !heap.ring.is_wrapped() {
+        assert!(generation < 200, "the ring never wrapped");
+        publish(&mut heap, &mut store, generation);
+        generation += 1;
+    }
+    heap.ring.set_lazy_off(false);
+    // The file may now hold a ring eight times as large, but this one
+    // cannot grow while it is wrapped.
+    heap.ring.set_max_segments(8);
+    publish(&mut heap, &mut store, generation);
+    let before = heap.ring.stats;
+    for generation in generation + 1..generation + 40 {
+        publish(&mut heap, &mut store, generation);
+    }
+    let after = heap.ring.stats;
+    let sync = |s: crate::matrix_tiles::ring_store::WriterStats| s.checkpoints - s.lazy_checkpoints;
+    assert!(
+        after.lazy_checkpoints > before.lazy_checkpoints,
+        "no lazy checkpoint: {after:?}"
+    );
+    assert_eq!(sync(after), sync(before), "a frame checkpointed: {after:?}");
+    check(&heap, &store, &model);
+    consistent(&heap, &store, "after the history");
+}
+
 fn read(reader: &mut KeyedReader, store: &MemStore, key: &[u8]) -> crate::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     let found = reader.get(store, 1, &mut out, 0, u64::MAX, &mut |buf| {

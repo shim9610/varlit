@@ -62,12 +62,7 @@ impl RingStore {
     /// Ring bytes the open generation may still take before the rest of it
     /// streams into an index appended to the file.
     pub(crate) fn ring_room(&self) -> u64 {
-        let half = if self.can_grow_now() {
-            self.checkpoint_after()
-        } else {
-            self.ring.area() / 2
-        };
-        half.saturating_sub(self.open_ring_bytes)
+        self.checkpoint_after().saturating_sub(self.open_ring_bytes)
     }
 
     /// Whether the ring may take a segment now: below its most, its overlay

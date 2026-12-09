@@ -452,6 +452,10 @@ pub(crate) struct RingStore {
     /// A fixed most of segments instead (tests).
     #[cfg(test)]
     fixed_max: Option<usize>,
+    /// Lazy checkpoints are skipped (tests: publications as a matrix makes
+    /// them, which checkpoint only when a frame finds no room).
+    #[cfg(test)]
+    no_lazy: bool,
 }
 
 /// A checkpoint that finishes on later barriers instead of its own two: its
@@ -566,6 +570,8 @@ impl RingStore {
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
             #[cfg(test)]
             fixed_max: None,
+            #[cfg(test)]
+            no_lazy: false,
         })
     }
 
@@ -686,6 +692,16 @@ impl RingStore {
             }
             match plan {
                 FramePlan::AtCursor => return Ok(self.cursor),
+                // At the end of the last segment of a ring that may still
+                // grow, a segment is added instead of wrapping to the start:
+                // a wrapped ring cannot grow until its frames are put in
+                // place, and the lazy checkpoint's threshold counts on the
+                // ring growing while it may (see `checkpoint_after`).
+                FramePlan::AtStart
+                    if self.ring.next_start(self.cursor) == 0 && self.can_grow_now() =>
+                {
+                    self.grow(store)?;
+                }
                 FramePlan::AtStart => {
                     self.wrap(store)?;
                     return Ok(self.cursor);
@@ -716,6 +732,19 @@ impl RingStore {
         self.fixed_max = Some(max_segments.clamp(1, wal::MAX_SEGMENTS));
     }
 
+    /// Skips lazy checkpoints while `off`.
+    #[cfg(test)]
+    pub(crate) fn set_lazy_off(&mut self, off: bool) {
+        self.no_lazy = off;
+    }
+
+    /// Whether the frames kept wrap past the end of the ring: no segment can
+    /// be added until they are checkpointed.
+    #[cfg(test)]
+    pub(crate) fn is_wrapped(&self) -> bool {
+        self.kept_tail() > self.cursor
+    }
+
     /// Lets the ring grow to `percent` of what the file holds.
     pub(crate) fn set_growth_percent(&mut self, percent: u8) {
         self.growth_percent = u64::from(percent.min(100));
@@ -735,9 +764,18 @@ impl RingStore {
     }
 
     /// The ring bytes the published generations may take before a lazy
-    /// checkpoint puts them in place: half of what the ring may grow to.
+    /// checkpoint puts them in place: half of what the ring may grow to,
+    /// while it may grow now; half of the ring it has otherwise. A ring that
+    /// wrapped cannot take a segment until its frames are checkpointed, so a
+    /// threshold counted from segments it may never get would never be
+    /// reached, and every frame that found no room would checkpoint
+    /// synchronously, in the middle of staging, with two barriers of its own.
     pub(crate) fn checkpoint_after(&self) -> u64 {
-        self.ring.seg_area() * self.max_segments() as u64 / 2
+        if self.can_grow_now() {
+            self.ring.seg_area() * self.max_segments() as u64 / 2
+        } else {
+            self.ring.area() / 2
+        }
     }
 
     /// Whether the ring may take another segment: below its most, and the

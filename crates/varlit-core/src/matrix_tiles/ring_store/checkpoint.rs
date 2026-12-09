@@ -99,6 +99,10 @@ impl RingStore {
     /// reused; a frame that needs it settles it at once. Nothing to do while
     /// an earlier one settles.
     pub(crate) fn checkpoint_lazily(&mut self, store: &mut dyn TileStore, keep: u64) -> Result<()> {
+        #[cfg(test)]
+        if self.no_lazy {
+            return Ok(());
+        }
         if self.settling.is_some() || self.header.published == self.header.checkpointed {
             return Ok(());
         }
