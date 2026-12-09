@@ -3,7 +3,7 @@
 medians of the key metrics, one table per scenario.
 
 usage: run.py [--data-gb GB] [--repeats N] [--out DIR] [--only SCENARIO,...]
-              [--formats a,b] [--gate]
+              [--formats a,b] [--target TRIPLE] [--gate]
 
 DIR must be on a real disk (fsync costs matter); default target/runs. Every
 scenario is sized to --data-gb (default 10 GB of logical data). Scenarios in
@@ -18,7 +18,17 @@ import argparse, json, os, shutil, statistics, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BIN = HERE / "target/release" / ("varlit-format-bench" + (".exe" if os.name == "nt" else ""))
+
+
+def bench_binary(target=None):
+    """The release harness binary: `target/release`, or `target/<triple>/release`
+    when it was built for an explicit target (`--target` or `CARGO_BUILD_TARGET`)."""
+    target = target or os.environ.get("CARGO_BUILD_TARGET")
+    release = HERE / "target" / target / "release" if target else HERE / "target/release"
+    return release / ("varlit-format-bench" + (".exe" if os.name == "nt" else ""))
+
+
+BIN = bench_binary()
 LINUX = sys.platform.startswith("linux")
 
 # (label, scenario, extra environment, engines). Each engine runs with its
@@ -143,9 +153,13 @@ def main():
     ap.add_argument("--device-flush", choices=["full", "os"], default="full",
                     help="durable syncs flush the drive cache (full) or stop at the OS sync (os); "
                          "differs only on macOS")
+    ap.add_argument("--target", help="target triple the harness was built for (default: "
+                    "CARGO_BUILD_TARGET, else the host build in target/release)")
     ap.add_argument("--gate", action="store_true",
                     help="wait for a healthy disk before each repeat; redo a repeat if the disk degraded during it")
     a = ap.parse_args()
+    global BIN
+    BIN = bench_binary(a.target)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     results_path = out / "results.jsonl"

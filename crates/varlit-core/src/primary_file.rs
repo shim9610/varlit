@@ -430,8 +430,8 @@ impl PrimaryFile {
     pub(crate) fn mark_sparse(&self) {
         #[cfg(windows)]
         {
+            use crate::win32::{DeviceIoControl, FSCTL_SET_SPARSE};
             use std::{os::windows::io::AsRawHandle, ptr};
-            use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
 
             let mut returned = 0;
             // SAFETY: the handle is this live `File`'s for the whole call;

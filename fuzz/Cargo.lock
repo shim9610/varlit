@@ -252,10 +252,8 @@ dependencies = [
  "crc32fast",
  "libc",
  "memmap2",
- "tempfile",
  "thiserror",
  "triomphe",
- "windows-sys",
  "zerocopy",
  "zstd",
 ]

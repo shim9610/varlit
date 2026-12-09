@@ -18,6 +18,20 @@ This release has breaking API changes; see the
   `varlit_format!`; a format's setting also reaches the blocks it declares
   inline. A crate that renames the dependency must add the setting, or
   `extern crate vv as varlit;` at its root (issue #80).
+- Changed: `varlit-core` no longer depends on `tempfile` at run time (and with
+  it `fastrand`, `getrandom` and `rustix`). Scratch files and adapter input
+  files are created by a small internal module on the standard library: an
+  unnamed `O_TMPFILE` file on Linux, a file created with `O_EXCL` and mode
+  0600 and unlinked at once on other Unix systems, and an unshared
+  delete-on-close file on Windows. Adapter input files keep their
+  `varlit-adapter-input-` names in the system temporary directory and are
+  removed when the last owner drops them. `tempfile` remains a
+  dev-dependency (#79).
+- Changed: `varlit-core` no longer depends on `windows-sys`. The fourteen
+  kernel32 functions it calls and their types and constants are declared in
+  the crate, with layout checks for 32-bit and 64-bit targets. CI now also
+  tests, lints and runs the bounded-I/O checks for 32-bit Windows
+  (`i686-pc-windows-msvc`), and `cargo-deny` checks that target (#76).
 
 ## 0.13.0 - 2026-12-08
 

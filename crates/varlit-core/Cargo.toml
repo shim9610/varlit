@@ -39,13 +39,9 @@ experimental-matrix-reuse = []
 triomphe = { version = "=0.1.17", default-features = false, features = ["std"] }
 crc32fast.workspace = true
 memmap2 = { workspace = true, optional = true }
-tempfile.workspace = true
 thiserror.workspace = true
 zerocopy = { workspace = true, optional = true, features = ["derive"] }
 zstd = { workspace = true, optional = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -53,6 +49,7 @@ libc.workspace = true
 # redb is only an independent test oracle, never a runtime dependency.
 [dev-dependencies]
 redb = { version = "4.4.0", path = "../../vendor/redb" }
+tempfile.workspace = true
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(varlit_loom)', 'cfg(verus_keep_ghost)'] }

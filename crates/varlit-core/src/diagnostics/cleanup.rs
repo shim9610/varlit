@@ -101,13 +101,12 @@ pub(crate) fn remove_path_if_same_object(
     path: &Path,
     pinned: &crate::file::PinnedObject,
 ) -> ObjectRemoval {
+    use crate::win32::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FileDispositionInfo,
+        HANDLE, SetFileInformationByHandle,
+    };
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_DISPOSITION_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FileDispositionInfo,
-        SetFileInformationByHandle,
-    };
 
     let Ok(file) = std::fs::OpenOptions::new()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES)
@@ -120,7 +119,7 @@ pub(crate) fn remove_path_if_same_object(
         Ok(identity) if identity == pinned.identity() => {}
         _ => return ObjectRemoval::NotOwned,
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the handle stays open with DELETE access for the duration of
     // the call and the info pointer references a live FILE_DISPOSITION_INFO
     // of the size passed alongside it.

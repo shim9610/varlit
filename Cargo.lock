@@ -615,7 +615,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "triomphe",
- "windows-sys",
  "zerocopy",
  "zstd",
 ]
