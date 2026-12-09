@@ -66,6 +66,7 @@ mod spill_rows;
 
 mod stream;
 mod sync_marker;
+mod temp_file;
 mod traits;
 mod width;
 mod writer_permit;

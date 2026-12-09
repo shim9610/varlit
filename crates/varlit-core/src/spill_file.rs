@@ -51,8 +51,8 @@ impl SpillFile {
                     "VARLIT_SPILL_DIR is empty",
                 ));
             }
-            Some(directory) => tempfile::tempfile_in(directory)?,
-            None => tempfile::tempfile()?,
+            Some(directory) => crate::temp_file::anonymous_in(std::path::Path::new(&directory))?,
+            None => crate::temp_file::anonymous()?,
         };
         Ok(Self {
             file,

@@ -358,15 +358,15 @@
     }
   },
   "functions": {
-    "catalogue": "533201d86cf43d71",
-    "count": 3649
+    "catalogue": "bf5fd2299bafec2d",
+    "count": 3663
   },
   "schema": 1,
   "sources": {
     "Cargo.lock": "0ca55d43e8b8a0fb",
     "Cargo.toml": "e40ef30072685827",
-    "crates/varlit-core/Cargo.toml": "2c35e323ee373869",
-    "crates/varlit-core/src/adapter.rs": "70ed70f037a228c6",
+    "crates/varlit-core/Cargo.toml": "fa6bd9fb108e8335",
+    "crates/varlit-core/src/adapter.rs": "55cd2259bce7d985",
     "crates/varlit-core/src/anchor.rs": "a5cfc577ca590efe",
     "crates/varlit-core/src/chunks.rs": "4b7fdc96d6089a10",
     "crates/varlit-core/src/codec.rs": "8f9ffe6544c27480",
@@ -487,7 +487,7 @@
     "crates/varlit-core/src/layout/scan.rs": "85950bf74e1a94cb",
     "crates/varlit-core/src/layout/values.rs": "aa1a61ffd58046d7",
     "crates/varlit-core/src/layout/writer.rs": "8135e02a815a3e0a",
-    "crates/varlit-core/src/lib.rs": "2837779ee0bda45f",
+    "crates/varlit-core/src/lib.rs": "d900ecd2da93211b",
     "crates/varlit-core/src/matrix.rs": "a3dff4e5c55ee4c6",
     "crates/varlit-core/src/matrix_bulk.rs": "56ec114b0c38ea7b",
     "crates/varlit-core/src/matrix_tiles/api.rs": "5437e53f9fd502cf",
@@ -534,7 +534,7 @@
     "crates/varlit-core/src/scratch_index/tree/corruption_guards.rs": "753b5e005acee4d7",
     "crates/varlit-core/src/scratch_index/tree/tests.rs": "a9de52a815e005b8",
     "crates/varlit-core/src/snapshot.rs": "bb8243c93a02f44d",
-    "crates/varlit-core/src/spill_file.rs": "2f836dcbff8ab333",
+    "crates/varlit-core/src/spill_file.rs": "3cf0c519d4f03a9b",
     "crates/varlit-core/src/spill_rows.rs": "6910a54278ec6ae1",
     "crates/varlit-core/src/stream.rs": "3f3bb9f5878e2638",
     "crates/varlit-core/src/stream/blocks.rs": "36880f4d83764b93",
@@ -544,6 +544,7 @@
     "crates/varlit-core/src/stream/tests.rs": "67770c8ed75d4d06",
     "crates/varlit-core/src/stream/writer.rs": "fe879feccde52b5f",
     "crates/varlit-core/src/sync_marker.rs": "f317c5fdd23fe8a5",
+    "crates/varlit-core/src/temp_file.rs": "7c7f9150e60a88f5",
     "crates/varlit-core/src/test_pages.rs": "b61a894718e08d7d",
     "crates/varlit-core/src/traits.rs": "5c2bfaa6338438a2",
     "crates/varlit-core/src/verification/buffered_row.rs": "f55517868cadee1c",

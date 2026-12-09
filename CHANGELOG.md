@@ -4,6 +4,18 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## Unreleased
+
+- Changed: `varlit-core` no longer depends on `tempfile` at run time (and with
+  it `fastrand`, `getrandom` and `rustix`). Scratch files and adapter input
+  files are created by a small internal module on the standard library: an
+  unnamed `O_TMPFILE` file on Linux, a file created with `O_EXCL` and mode
+  0600 and unlinked at once on other Unix systems, and an unshared
+  delete-on-close file on Windows. Adapter input files keep their
+  `varlit-adapter-input-` names in the system temporary directory and are
+  removed when the last owner drops them. `tempfile` remains a
+  dev-dependency (#79).
+
 ## 0.13.0 - 2026-12-08
 
 This release has breaking API and format changes; see the
