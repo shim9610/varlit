@@ -299,6 +299,29 @@ Where a `sim` step's time goes, measured on Linux at 1 GB on 2026-12-08
   and a batch sorted by key all ran within each other's range. They are a
   convenience (see the [API reference](api-reference.md)).
 
+After the checkpoint changes of 2026-12-09 (unreleased), measured on a shared
+4-core Linux VM at 1 GB, three runs each, median [min-max]; the machine ran
+other jobs (load 5 to 6), so the spread is wide:
+
+- Checkpoints: 278 that synced on their own and 2 that rode on later
+  barriers before; 1 and 115 after. Barriers a step fell from about 1.63
+  to 1.08. The ring now grows to its declared size before it wraps, and a
+  keyed checkpoint fires when publications fill half of it, keeping the
+  newer half.
+- Steps a second: 20.4 [18.5-21.6] before, 22.9 [15.6-26.0] after. Stage
+  p99 152 ms before, 44 ms after; slowest stage 257 ms before, 70 ms after.
+  Publish p99 rose from 13.5 ms to 331 ms [237-449]: the checkpoint now
+  runs at publication instead of in the next round's staging. Follower lag
+  p99 41 and 48 ms. No retries either way.
+- Putting the oldest publications in place after every publication
+  instead (a few pages at a time) ran slower: 13.3 [7.2-22.4] steps a
+  second in the same series.
+- A 1 MiB tile unit cache (256 KiB before) raised a quieter series from 24.2
+  to 26.2 steps a second; a keyed page pool of 256 pages (64 before) lowered
+  it from 25.0 to 23.1 and was not kept.
+- `oltp` showed no difference outside the noise. The 10 GB runs were not
+  repeated.
+
 ## Where Varlit is behind
 
 Every metric (file size aside) where another engine measured a better value

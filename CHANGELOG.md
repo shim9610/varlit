@@ -4,6 +4,22 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## Unreleased
+
+- Write-ahead ring: the ring grows to its declared size before it wraps,
+  and keyed storage starts its lazy checkpoint from the ring it has: when
+  publications fill half of it, the older half goes in place and settles
+  on the next publications' barriers, the newer half stays readable. In
+  the 1 GB `sim` benchmark, checkpoints that sync on their own fell from
+  278 to 1 and the slowest stage from 257 ms to 70 ms; publish p99 rose
+  from 13.5 ms to 331 ms ([benchmarks](docs/benchmarks.md)).
+- Checkpoints take the generations to put in place from a fixed table of
+  publication ends, allocated at open, instead of reading the ring back;
+  past the table they read the ring as before.
+- On Linux, a lazy checkpoint starts write-back of the pages it wrote
+  (`sync_file_range`) so the next barrier waits for less.
+- The matrix tile unit cache holds 1 MiB (256 KiB before).
+
 ## 0.13.0 - 2026-12-08
 
 This release has breaking API and format changes; see the

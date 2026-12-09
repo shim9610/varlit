@@ -21,7 +21,8 @@ when there is room, otherwise appended as an internal record; cells are
 then overwritten in place. Each publication goes through a write-ahead ring in
 the same file and syncs the file once (twice when it appended tiles) before it
 is visible; a publication that needs ring space also runs a checkpoint, which
-syncs twice more. A reader that falls further behind than the ring holds gets
+syncs twice more. The ring grows to its declared size before it wraps, so
+those checkpoints start only once it is full. A reader that falls further behind than the ring holds gets
 `SnapshotExpired` and must `follow()`; the ring is sized once per format
 (`ring_bytes`, `FormatSpec::with_ring_bytes`), at most 64 MiB. `verify_matrix_metadata()` visits the tiles that exist; its cost is
 proportional to written tiles, not to the cells a reader intends to access.
@@ -108,9 +109,11 @@ An entry changed to point at other well-formed tiles is not detected.
   fit one page, so a leaf may hold as little as a quarter of a page; values
   over 1 KiB fill overflow pages but the last.
 - **Readers expire at rounds and checkpoints.** The writer raises the
-  ring's mark to its last publication at the end of every round and at each
-  checkpoint: a reader older than that gets `SnapshotExpired` and must
-  `follow`.
+  ring's mark to its last publication at the end of every round: a reader
+  older than that gets `SnapshotExpired` and must `follow`. When
+  publications fill half of what the ring may grow to, the older half of
+  them goes in place and a reader of those generations expires too; the
+  newer half stays in the ring.
 - **Deletes leave pages in the file.** Freed pages wait in a free list that
   new keys take from before the file grows; the file itself does not
   shrink. To reclaim it, copy the keys into a new file with `range_*` and
@@ -126,7 +129,9 @@ An entry changed to point at other well-formed tiles is not detected.
   publications pay one barrier; one that appended a record (a new block of
   pages, a new tile region), wrote more than 256 such ranges, or restaged one
   of them pays two. Keyed checkpoints ride on the next publications'
-  barriers, but one whose ring space is needed sooner adds one or two.
+  barriers, but one whose ring space is needed sooner adds one or two. In
+  the 1 GB `sim` benchmark that happens once in 1,000 steps (278 times
+  before 2026-12-09), about 1.08 barriers a step (1.63 before).
 - **Records larger than the change budget** are written in one round for
   now; the streamed replacement and the `Refuse` policy are not implemented
   yet ([design](design/bounded-keyed-storage.md#bounds-at-the-extremes)).
