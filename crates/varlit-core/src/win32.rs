@@ -202,34 +202,9 @@ unsafe extern "system" {
         lpBytesReturned: *mut u32,
         lpOverlapped: *mut OVERLAPPED,
     ) -> BOOL;
-    // Used only by the test-only allocation probe.
-    #[cfg(test)]
-    pub(crate) fn GetCompressedFileSizeW(lpFileName: *const u16, lpFileSizeHigh: *mut u32) -> u32;
     pub(crate) fn GetFileInformationByHandle(
         hFile: HANDLE,
         lpFileInformation: *mut BY_HANDLE_FILE_INFORMATION,
-    ) -> BOOL;
-    // Used only by the test-only allocation probe.
-    #[cfg(test)]
-    pub(crate) fn GetLastError() -> u32;
-    // Used only by the test-only allocation probe.
-    #[cfg(test)]
-    pub(crate) fn GetVolumeInformationW(
-        lpRootPathName: *const u16,
-        lpVolumeNameBuffer: *mut u16,
-        nVolumeNameSize: u32,
-        lpVolumeSerialNumber: *mut u32,
-        lpMaximumComponentLength: *mut u32,
-        lpFileSystemFlags: *mut u32,
-        lpFileSystemNameBuffer: *mut u16,
-        nFileSystemNameSize: u32,
-    ) -> BOOL;
-    // Used only by the test-only allocation probe.
-    #[cfg(test)]
-    pub(crate) fn GetVolumePathNameW(
-        lpszFileName: *const u16,
-        lpszVolumePathName: *mut u16,
-        cchBufferLength: u32,
     ) -> BOOL;
     pub(crate) fn LockFileEx(
         hFile: HANDLE,
@@ -258,9 +233,6 @@ unsafe extern "system" {
         lpFileInformation: *const c_void,
         dwBufferSize: u32,
     ) -> BOOL;
-    // Used only by the test-only allocation probe.
-    #[cfg(test)]
-    pub(crate) fn SetLastError(dwErrCode: u32);
     pub(crate) fn UnlockFileEx(
         hFile: HANDLE,
         dwReserved: u32,
@@ -269,6 +241,34 @@ unsafe extern "system" {
         lpOverlapped: *mut OVERLAPPED,
     ) -> BOOL;
     pub(crate) fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: u32) -> u32;
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "declares the kernel32 functions used only by the test-only allocation probe"
+)]
+#[link(name = "kernel32")]
+#[cfg(test)]
+unsafe extern "system" {
+    pub(crate) fn GetCompressedFileSizeW(lpFileName: *const u16, lpFileSizeHigh: *mut u32) -> u32;
+    pub(crate) fn GetLastError() -> u32;
+    pub(crate) fn GetVolumeInformationW(
+        lpRootPathName: *const u16,
+        lpVolumeNameBuffer: *mut u16,
+        nVolumeNameSize: u32,
+        lpVolumeSerialNumber: *mut u32,
+        lpMaximumComponentLength: *mut u32,
+        lpFileSystemFlags: *mut u32,
+        lpFileSystemNameBuffer: *mut u16,
+        nFileSystemNameSize: u32,
+    ) -> BOOL;
+    pub(crate) fn GetVolumePathNameW(
+        lpszFileName: *const u16,
+        lpszVolumePathName: *mut u16,
+        cchBufferLength: u32,
+    ) -> BOOL;
+    pub(crate) fn SetLastError(dwErrCode: u32);
 }
 
 #[cfg(test)]

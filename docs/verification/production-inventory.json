@@ -569,7 +569,7 @@
     "crates/varlit-core/src/verification/traversal_contracts.rs": "bc347d57d1cbe74c",
     "crates/varlit-core/src/verification/uniform_prefix.rs": "b1f28689e621911d",
     "crates/varlit-core/src/width.rs": "4151099355551f75",
-    "crates/varlit-core/src/win32.rs": "e53df61862583848",
+    "crates/varlit-core/src/win32.rs": "af6fe107089982c5",
     "crates/varlit-core/src/writer_permit.rs": "c29e25880a294922",
     "crates/varlit-macros/Cargo.toml": "dd4e81b3fb43094e",
     "crates/varlit-macros/src/finite_key.rs": "d01a15bad25ca1da",
