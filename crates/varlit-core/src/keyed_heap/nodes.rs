@@ -12,6 +12,7 @@ use super::node::NODE_BYTES;
 use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::{TileSource, TileStore};
 use crate::{Error, Result};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Page buffers.
 pub(crate) const SLOTS: usize = 64;
@@ -42,6 +43,34 @@ pub(crate) struct Nodes {
     written: u64,
     /// Whether a page read from the file has its checksum checked.
     verify: bool,
+    /// Cumulative counts for the storage statistics; atomic because lookups
+    /// read through `&self`.
+    pub(crate) counters: Counters,
+}
+
+/// Cumulative counts of the writer's tree lookups and of the whole pages
+/// they and its changes visited: found in a buffer (`hits`) or read from
+/// the file (`loads`).
+#[derive(Debug, Default)]
+pub(crate) struct Counters {
+    pub(crate) lookups: AtomicU64,
+    pub(crate) hits: AtomicU64,
+    pub(crate) loads: AtomicU64,
+}
+
+impl Counters {
+    pub(crate) fn bump(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `(lookups, hits, loads)`.
+    pub(crate) fn get(&self) -> (u64, u64, u64) {
+        (
+            self.lookups.load(Ordering::Relaxed),
+            self.hits.load(Ordering::Relaxed),
+            self.loads.load(Ordering::Relaxed),
+        )
+    }
 }
 
 impl Nodes {
@@ -66,6 +95,7 @@ impl Nodes {
             hand: 0,
             written: 0,
             verify,
+            counters: Counters::default(),
         })
     }
 
@@ -105,7 +135,11 @@ impl Nodes {
         at: u64,
         buf: &mut [u8],
     ) -> Result<()> {
+        let whole = buf.len() == NODE_BYTES;
         if let Some(slot) = self.slot_containing(at) {
+            if whole {
+                Counters::bump(&self.counters.hits);
+            }
             let start = crate::width::index(at - self.ats[slot])?;
             let bytes = self.bytes[Self::range(slot)]
                 .get(start..start + buf.len())
@@ -115,8 +149,11 @@ impl Nodes {
             buf.copy_from_slice(bytes);
             return Ok(());
         }
+        if whole {
+            Counters::bump(&self.counters.loads);
+        }
         ring.read(store, at, buf)?;
-        if self.verify && buf.len() == NODE_BYTES {
+        if self.verify && whole {
             super::tree::check(buf)?;
         }
         Ok(())
@@ -172,6 +209,10 @@ impl Nodes {
         keep: &[usize],
     ) -> Result<usize> {
         let (slot, held) = self.take(ring, store, at, keep)?;
+        Counters::bump(match held {
+            true => &self.counters.hits,
+            false => &self.counters.loads,
+        });
         if !held {
             let page = &mut self.bytes[Self::range(slot)];
             let read = ring

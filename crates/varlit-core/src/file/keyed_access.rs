@@ -550,19 +550,31 @@ impl VarlitFile {
 
     /// What the keyed storage holds, as this handle sees it.
     pub fn keyed_storage_stats(&self) -> Result<crate::KeyedStorageStats> {
-        let (state, generation) = match self.keyed_engine()? {
-            KeyedEngine::Writer(writer) => (
-                *writer.heap.state(),
-                self.keyed_writer_ring(writer)?.published(),
-            ),
-            KeyedEngine::Reader(reader) => {
-                let state = *reader.borrow().keyed.state();
-                (
-                    state,
-                    self.with_keyed_read(reader, |_, ring| Ok(ring.snapshot()))?,
-                )
-            }
-        };
+        let (state, generation, height, (lookups, page_hits, page_loads)) =
+            match self.keyed_engine()? {
+                KeyedEngine::Writer(writer) => (
+                    *writer.heap.state(),
+                    self.keyed_writer_ring(writer)?.published(),
+                    writer.heap.tallest(),
+                    writer.heap.page_counters(),
+                ),
+                KeyedEngine::Reader(reader) => {
+                    let (state, height, counters) = {
+                        let read = reader.borrow();
+                        (
+                            *read.keyed.state(),
+                            read.keyed.tallest(),
+                            read.keyed.page_counters(),
+                        )
+                    };
+                    (
+                        state,
+                        self.with_keyed_read(reader, |_, ring| Ok(ring.snapshot()))?,
+                        height,
+                        counters,
+                    )
+                }
+            };
         Ok(crate::KeyedStorageStats {
             generation,
             keys: state.keys,
@@ -571,6 +583,10 @@ impl VarlitFile {
             free_region_bytes: state.free * crate::keyed_heap::PAGE_BYTES,
             leaf_pages: state.leaves,
             index_pages: state.interiors,
+            height,
+            lookups,
+            page_hits,
+            page_loads,
         })
     }
 
@@ -863,4 +879,23 @@ fn read_into(
         })?;
     scratch.resize(len, 0);
     read(scratch)
+}
+
+impl KeyedEngine {
+    /// Adds this engine's writer counters to `stats`: its keyed heap's and,
+    /// when it has a ring of its own, the ring's.
+    pub(super) fn add_writer_stats(&self, stats: &mut crate::StorageStats) {
+        let Self::Writer(writer) = self else {
+            return;
+        };
+        let heap = writer.heap.stats;
+        stats.keyed_splits += heap.splits;
+        stats.keyed_shifts += heap.shifts;
+        stats.keyed_merges += heap.merges;
+        stats.keyed_rounds += heap.rounds;
+        stats.keyed_checkpoints += heap.checkpoints;
+        if let Some(ring) = &writer.ring {
+            super::storage_stats::add_ring_stats(stats, ring);
+        }
+    }
 }

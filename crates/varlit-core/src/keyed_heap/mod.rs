@@ -313,6 +313,15 @@ impl Roots {
             .position(|slot| slot.block_id == block_id)
     }
 
+    /// The height of the tallest tree, 0 when no slot is in use.
+    pub(crate) fn tallest(&self) -> u64 {
+        self.slots[..self.used()]
+            .iter()
+            .map(|slot| u64::from(slot.height))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Slots in use: they come first.
     pub(crate) fn used(&self) -> usize {
         self.slots

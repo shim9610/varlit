@@ -4,6 +4,17 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## Unreleased
+
+- Added: `storage_stats()` on `VarlitFile`, `VarlitReader` and `VarlitWriter`
+  returns `StorageStats`, cumulative counters of the write-ahead ring
+  (barriers, checkpoints, frames, in-place writes, segments), the keyed
+  storage writer (splits, shifts, merges, rounds, checkpoints) and matrix
+  reader tile reads. `KeyedStorageStats` adds `height`, `lookups`,
+  `page_hits` and `page_loads`. Both are for measurement (see
+  [API reference](docs/api-reference.md#storage-engine-counters)); reading
+  them allocates nothing.
+
 ## 0.13.0 - 2026-12-08
 
 This release has breaking API and format changes; see the

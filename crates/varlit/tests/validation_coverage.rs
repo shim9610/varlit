@@ -625,6 +625,56 @@ fn keyed_fixture() -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn st
     Ok((directory, path))
 }
 
+/// Storage counters after real work: a keyed writer with a 1 MiB ring that
+/// stores, publishes and removes enough records to split, merge, run rounds,
+/// checkpoint and grow its ring; a reader of the 2x2 `AuxGrid` fixture after
+/// one cell read; and that fixture's writer after a put. Returns (keyed
+/// writer, matrix writer, matrix reader).
+fn storage_stats_after_work() -> Result<
+    (
+        varlit::StorageStats,
+        varlit::StorageStats,
+        varlit::StorageStats,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let dir = private_tempdir::private_tempdir()?;
+    let mut keyed = varlit::VarlitFile::create(TunedRing::spec(), dir.path().join("work"))?;
+    for n in 0..3000u64 {
+        let id = n * 7919 % 3000;
+        let len = 64 + (id % 7) as usize * 300;
+        keyed.put_keyed(&TunedValue {
+            id,
+            bytes: vec![id as u8; len],
+        })?;
+        if n % 500 == 499 {
+            keyed.sync()?;
+        }
+    }
+    for id in 0..2900u64 {
+        keyed.remove_keyed::<TunedValue>(&id)?;
+    }
+    keyed.sync()?;
+    // One round of 6 MiB: past the 4 MiB change budget.
+    for id in 10_000..10_096u64 {
+        keyed.put_keyed(&TunedValue {
+            id,
+            bytes: vec![1; 64 << 10],
+        })?;
+    }
+    keyed.sync()?;
+    let keyed_stats = keyed.storage_stats()?;
+    let (_grid, path) = aux_grid_fixture()?;
+    let reader = varlit::VarlitFile::open_readonly(AuxGrid::spec(), &path)?;
+    let mut cell = AuxCell { value: 0 };
+    reader.read_matrix_cell(varlit::MatrixKey::new(0, 0), &mut cell)?;
+    let reader_stats = reader.storage_stats()?;
+    let mut writer = varlit::VarlitFile::open(AuxGrid::spec(), &path)?;
+    writer.put_matrix_cell(varlit::MatrixKey::new(1, 1), &AuxCell { value: 5 })?;
+    writer.sync()?;
+    Ok((keyed_stats, writer.storage_stats()?, reader_stats))
+}
+
 fn keyed_out() -> KeyedValue {
     KeyedValue {
         id: 0,
@@ -1693,6 +1743,86 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/format.rs::format::struct:KeyedStorage@cbf29ce484222325",
         valid { let storage: varlit::KeyedStorage = varlit::KeyedStorage::IN_PLACE; assert!(ProbeFormat::spec().with_keyed_storage(storage).validate().is_ok()); Ok(()) },
         invalid { assert!(ProbeFormat::spec().with_index_policy(varlit::IndexPolicy::KeyedOffsetChain).with_keyed_storage(varlit::KeyedStorage::IN_PLACE).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorageStats::field:height@4d35d3193e8d66f2",
+        valid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&2, &mut out)?); assert!(reader.get_keyed::<KeyedValue>(&3, &mut out)?); let stats = reader.keyed_storage_stats()?; assert_eq!(stats.height, 1); assert!(stats.leaf_pages >= 1); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::Result<varlit::KeyedStorageStats> = file.keyed_storage_stats(); assert!(stats.map(|s| s.height).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorageStats::field:lookups@4d35d3193e8d66f2",
+        valid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&2, &mut out)?); assert!(reader.get_keyed::<KeyedValue>(&3, &mut out)?); let stats = reader.keyed_storage_stats()?; assert_eq!(stats.lookups, 2); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::Result<varlit::KeyedStorageStats> = file.keyed_storage_stats(); assert!(stats.map(|s| s.lookups).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorageStats::field:page_hits@4d35d3193e8d66f2",
+        valid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&2, &mut out)?); assert!(reader.get_keyed::<KeyedValue>(&3, &mut out)?); let stats = reader.keyed_storage_stats()?; assert!(stats.page_hits >= 1 && stats.page_hits + stats.page_loads == 2); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::Result<varlit::KeyedStorageStats> = file.keyed_storage_stats(); assert!(stats.map(|s| s.page_hits).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorageStats::field:page_loads@4d35d3193e8d66f2",
+        valid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&2, &mut out)?); assert!(reader.get_keyed::<KeyedValue>(&3, &mut out)?); let stats = reader.keyed_storage_stats()?; assert!(stats.page_loads >= 1 && stats.page_hits + stats.page_loads == 2); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::Result<varlit::KeyedStorageStats> = file.keyed_storage_stats(); assert!(stats.map(|s| s.page_loads).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:barriers@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.barriers > 0 && matrix.barriers > 0); assert_eq!(reader.barriers, 0); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.barriers, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:checkpoints@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.checkpoints > 0); assert_eq!(reader.checkpoints, 0); let _ = matrix; Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.checkpoints, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:frames@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.frames > 0 && matrix.frames > 0); assert_eq!(reader.frames, 0); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.frames, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:in_place_writes@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.in_place_writes > 0); assert_eq!(reader.in_place_writes, 0); let _ = matrix; Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.in_place_writes, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:segments@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.segments > 0); assert_eq!(reader.segments, 0); let _ = matrix; Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.segments, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:keyed_splits@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.keyed_splits > 0); assert_eq!(reader.keyed_splits, 0); let _ = matrix; Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.keyed_splits, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:keyed_shifts@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.keyed_shifts > 0); assert_eq!(reader.keyed_shifts, 0); let _ = matrix; Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.keyed_shifts, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:keyed_merges@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.keyed_merges > 0); assert_eq!(reader.keyed_merges, 0); let _ = matrix; Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.keyed_merges, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:keyed_rounds@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.keyed_rounds > 0); assert_eq!(reader.keyed_rounds, 0); let _ = matrix; Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.keyed_rounds, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:keyed_checkpoints@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert!(keyed.keyed_checkpoints > 0); assert_eq!(reader.keyed_checkpoints, 0); let _ = matrix; Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(reader.storage_stats()?.keyed_checkpoints, 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::StorageStats::field:tile_reads@4d35d3193e8d66f2",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert_eq!(reader.tile_reads, 1); assert_eq!(keyed.tile_reads, 0); let _ = matrix; Ok(()) },
+        invalid { let (keyed, matrix, reader) = storage_stats_after_work()?; assert_eq!(matrix.tile_reads, 0); let _ = (keyed, reader); Ok(()) }
+    ),
+    contract!("core/format.rs::format::struct:StorageStats@cbf29ce484222325",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; let stats: varlit::StorageStats = keyed; assert!(stats.frames > 0 && stats.keyed_splits > 0); assert_ne!(reader, varlit::StorageStats::default()); let _ = matrix; Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::StorageStats = file.storage_stats()?; assert_eq!(stats, varlit::StorageStats::default()); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:StorageStats@1c44e88f83857874",
+        valid { let (keyed, matrix, reader) = storage_stats_after_work()?; let stats: varlit::StorageStats = keyed; assert!(stats.frames > 0 && stats.keyed_splits > 0); assert_ne!(reader, varlit::StorageStats::default()); let _ = matrix; Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::StorageStats = file.storage_stats()?; assert_eq!(stats, varlit::StorageStats::default()); Ok(()) }
+    ),
+    contract!("core/file/storage_stats.rs::file::storage_stats::VarlitFile::fn:storage_stats@22367430ca5986ab",
+        valid { let (_grid, path) = aux_grid_fixture()?; let reader = varlit::VarlitFile::open_readonly(AuxGrid::spec(), &path)?; let mut cell = AuxCell { value: 0 }; reader.read_matrix_cell(varlit::MatrixKey::new(0, 0), &mut cell)?; reader.read_matrix_cell(varlit::MatrixKey::new(0, 0), &mut cell)?; assert_eq!(reader.storage_stats()?.tile_reads, 2); let mut writer = varlit::VarlitFile::open(AuxGrid::spec(), &path)?; writer.put_matrix_cell(varlit::MatrixKey::new(1, 0), &AuxCell { value: 3 })?; writer.sync()?; assert!(writer.storage_stats()?.frames >= 1); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; assert_eq!(file.storage_stats()?, varlit::StorageStats::default()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitReader::fn:storage_stats@11aca80ca6ecfac6",
+        valid { let (_grid, path) = aux_grid_fixture()?; let reader = AuxGrid::spec().open_reader(&path)?; let mut cell = AuxCell { value: 0 }; reader.read_matrix_cell(varlit::MatrixKey::new(0, 0), &mut cell)?; assert_eq!(reader.storage_stats()?.tile_reads, 1); assert_eq!(reader.storage_stats()?, reader.file().storage_stats()?); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("plain"); ProbeFormat::spec().create_writer(&path)?.sync()?; let reader = ProbeFormat::spec().open_reader(&path)?; assert_eq!(reader.storage_stats()?, varlit::StorageStats::default()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:storage_stats@11aca80ca6ecfac6",
+        valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::spec().open_writer(&path)?; writer.put_keyed(&KeyedValue { id: 9, bytes: vec![9] })?; writer.sync()?; let stats = writer.storage_stats()?; assert!(stats.frames >= 1 && stats.barriers >= 1); assert_eq!(stats.tile_reads, 0); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let writer = ProbeFormat::spec().create_writer(dir.path().join("plain"))?; assert_eq!(writer.storage_stats()?, varlit::StorageStats::default()); Ok(()) }
     ),
     contract!("core/format.rs::format::struct:KeyedStorageStats@cbf29ce484222325",
         valid { let (_d, path) = keyed_fixture()?; let stats: varlit::KeyedStorageStats = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?.keyed_storage_stats()?; assert!(stats.generation >= 1 && stats.leaf_pages >= 1 && stats.free_region_bytes <= stats.heap_bytes && stats.keys == 3 && stats.live_bytes > 0); Ok(()) },
