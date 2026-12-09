@@ -8,7 +8,8 @@
 //! a record nothing published points at yet, into a ring frame, or, for a
 //! publication too large for the ring, into overflow space recorded by an
 //! on-disk index. The writer's memory is allocated when it is opened (the
-//! overlay, the index page cache, two scan and copy buffers) and never grows:
+//! overlay, the index page cache, two scan and copy buffers, the table of where
+//! published generations end) and never grows:
 //! staging, publishing and checkpointing allocate nothing.
 
 use std::sync::Mutex;
@@ -446,6 +447,12 @@ pub(crate) struct RingStore {
     /// A checkpoint whose pages are in place but whose header may not be
     /// durable yet.
     settling: Option<Settling>,
+    /// Where the published generations not yet in place end in the ring.
+    ends: Ends,
+    /// Checkpoint choices that read the ring because `ends` did not hold
+    /// their generations (tests).
+    #[cfg(test)]
+    pub(crate) ends_missed: u64,
     pub(crate) stats: WriterStats,
     /// The share of the file, in percent, the ring may grow to.
     growth_percent: u64,
@@ -475,6 +482,80 @@ struct Settling {
     tail: u64,
     /// The header fields a crash may still show.
     before: RingHeader,
+}
+
+/// Published generations whose ring ends [`Ends`] holds: enough for every
+/// generation a lazy checkpoint keeps in the ring unless publications are
+/// tiny. 16 KiB, taken when the writer opens.
+const MAX_ENDS: usize = 1024;
+
+/// Where the frames of each published generation end in the ring, oldest
+/// first, for the newest [`MAX_ENDS`] consecutive generations: what a
+/// checkpoint chooses its generations by, without reading the ring to find
+/// them. A cache of what the frames say, and the frames stay the authority:
+/// a recovery reads them, and a choice whose generations the table does not
+/// all hold scans the ring instead.
+struct Ends {
+    slots: Box<[(u64, u64)]>,
+    /// Index of the oldest held, and how many are held.
+    first: usize,
+    len: usize,
+}
+
+impl Ends {
+    fn new() -> Result<Self> {
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(MAX_ENDS)
+            .map_err(|_| Error::AllocationFailed {
+                resource: "matrix ring generation ends",
+                requested: (MAX_ENDS * std::mem::size_of::<(u64, u64)>()) as u64,
+            })?;
+        slots.resize(MAX_ENDS, (0, 0));
+        Ok(Self {
+            slots: slots.into_boxed_slice(),
+            first: 0,
+            len: 0,
+        })
+    }
+
+    fn clear(&mut self) {
+        self.first = 0;
+        self.len = 0;
+    }
+
+    fn get(&self, index: usize) -> (u64, u64) {
+        self.slots[(self.first + index) % self.slots.len()]
+    }
+
+    /// Records that `generation`'s frames end at ring offset `end`. A gap
+    /// after the newest held forgets them all; past [`MAX_ENDS`] the oldest
+    /// is forgotten.
+    fn push(&mut self, generation: u64, end: u64) {
+        if self.len > 0 && self.get(self.len - 1).0.checked_add(1) != Some(generation) {
+            self.clear();
+        }
+        if self.len == self.slots.len() {
+            self.first = (self.first + 1) % self.slots.len();
+            self.len -= 1;
+        }
+        let at = (self.first + self.len) % self.slots.len();
+        self.slots[at] = (generation, end);
+        self.len += 1;
+    }
+
+    /// Forgets the generations up to `checkpointed`, which are in place.
+    fn forget_through(&mut self, checkpointed: u64) {
+        while self.len > 0 && self.get(0).0 <= checkpointed {
+            self.first = (self.first + 1) % self.slots.len();
+            self.len -= 1;
+        }
+    }
+
+    /// Whether it holds every generation from `from` to `to`, none other.
+    fn holds(&self, from: u64, to: u64) -> bool {
+        self.len > 0 && self.get(0).0 == from && self.get(self.len - 1).0 == to
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -566,6 +647,9 @@ impl RingStore {
             open_ring_bytes: 0,
             space: Space::new(),
             settling: None,
+            ends: Ends::new()?,
+            #[cfg(test)]
+            ends_missed: 0,
             stats: WriterStats::default(),
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
             #[cfg(test)]
@@ -668,6 +752,7 @@ impl RingStore {
         header.published = generation;
         header.head = self.cursor;
         self.write_header(store, header)?;
+        self.ends.push(generation, self.cursor);
         self.spilled = false;
         self.open_ring_bytes = 0;
         // Published now: later changes to them must not reach a reader early.
