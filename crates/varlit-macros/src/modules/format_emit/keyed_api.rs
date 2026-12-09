@@ -54,14 +54,18 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
         quote! {
             /// Stores every value of `values` as the one record of its key,
             /// checking all of them before storing any; a key given twice
-            /// keeps its later value.
+            /// keeps its later value. Values are stored in key order a
+            /// chunk at a time (`KeyedStorage::batch_order`), so a batch
+            /// in no order reads and writes fewer pages than a put per
+            /// value; it allocates nothing. An I/O error part way may
+            /// leave some values stored and others not.
             pub fn #put_many(&mut self, values: &[#ty]) -> ::varlit::__core::Result<()> {
                 self.inner.put_keyed_many(values)
             }
         },
         quote! {
-            /// Removes the record of every key of `keys`; returns how many
-            /// there were.
+            /// Removes the record of every key of `keys`, in key order a
+            /// chunk at a time; returns how many there were.
             pub fn #remove_many(
                 &mut self,
                 keys: &[<#ty as ::varlit::__core::VarlitKeyedBlock>::Key],

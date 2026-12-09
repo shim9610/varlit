@@ -77,12 +77,16 @@ pub(crate) struct Tuning {
     /// Whether pages read from the file have their checksum checked (off
     /// for a trusted file: `ReadValidation::data_crc`).
     pub verify: bool,
+    /// Entries of the order a batch put or remove is sorted through
+    /// (`KeyedStorage::batch_order`); 0 keeps a batch's order.
+    pub batch_order: usize,
 }
 
 impl Tuning {
     pub(crate) const DEFAULT: Self = Self {
         node_bytes: node::CAPACITY,
         verify: true,
+        batch_order: crate::KeyedStorage::DEFAULT_BATCH_ORDER as usize,
     };
 }
 

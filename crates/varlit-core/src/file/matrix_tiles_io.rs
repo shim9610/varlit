@@ -39,9 +39,51 @@ impl TileSource for FileTiles<'_> {
     }
 }
 
+#[cfg(feature = "__test-fault-injection")]
+std::thread_local! {
+    /// In-place writes of the storage engines that succeed before the next
+    /// one fails: `None` when none is armed.
+    static TILE_WRITE_FAILURE_AFTER: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Arms (`Some(writes)`) or disarms an injected failure of the in-place
+/// write that follows `writes` successful ones on this thread.
+#[cfg(feature = "__test-fault-injection")]
+pub(super) fn arm_tile_write_failure(after: Option<u64>) {
+    TILE_WRITE_FAILURE_AFTER.with(|armed| armed.set(after));
+}
+
+/// Fails this in-place write when an injected failure is due. Inert without
+/// the `__test-fault-injection` feature.
+#[inline]
+fn take_injected_tile_write_failure() -> Result<()> {
+    #[cfg(feature = "__test-fault-injection")]
+    {
+        let fail = TILE_WRITE_FAILURE_AFTER.with(|armed| match armed.get() {
+            Some(0) => {
+                armed.set(None);
+                true
+            }
+            Some(left) => {
+                armed.set(Some(left - 1));
+                false
+            }
+            None => false,
+        });
+        if fail {
+            return Err(Error::Io(std::io::Error::other(
+                "injected in-place write failure",
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl TileStore for FileTiles<'_> {
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
         self.file.check_write()?;
+        take_injected_tile_write_failure()?;
         self.file.file.overwrite_matrix_bytes(offset, bytes)
     }
 

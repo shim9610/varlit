@@ -1760,7 +1760,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let spec = ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE); spec.validate()?; assert_ne!(spec.computed_schema_hash(), ProbeFormat::spec().computed_schema_hash()); Ok(()) },
         invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(6)).validate().is_err()); Ok(()) }
     ),
-    contract!("core/format.rs::format::KeyedStorage::const:IN_PLACE@ca089678ba4f2c1f",
+    contract!("core/format.rs::format::KeyedStorage::const:IN_PLACE@ddf841c4eddbe5c9",
         valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.free_space_percent(), 5); assert_eq!(varlit::KeyedStorage::IN_PLACE.change_budget(), 64 << 20); Ok(()) },
         invalid { assert!(ProbeFormat::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(0)).validate().is_err()); assert_ne!(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(1), varlit::KeyedStorage::IN_PLACE); Ok(()) }
     ),
@@ -1771,6 +1771,30 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/format.rs::format::KeyedStorage::fn:change_budget@ada66172725723e9",
         valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.change_budget(), 64 << 20); assert_eq!(varlit::KeyedStorage::IN_PLACE.with_change_budget(2 << 20).change_budget(), 2 << 20); Ok(()) },
         invalid { let small = varlit::KeyedStorage::IN_PLACE.with_change_budget(1024); assert_eq!(small.change_budget(), 1024); assert!(ProbeFormat::spec().with_keyed_storage(small).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorage::const:DEFAULT_BATCH_ORDER@9a6244752445e19b",
+        valid { assert_eq!(varlit::KeyedStorage::DEFAULT_BATCH_ORDER, 16_384); assert_eq!(varlit::KeyedStorage::IN_PLACE.batch_order(), varlit::KeyedStorage::DEFAULT_BATCH_ORDER); Ok(()) },
+        invalid { assert!(varlit::KeyedStorage::DEFAULT_BATCH_ORDER <= varlit::KeyedStorage::MAX_BATCH_ORDER); assert_ne!(varlit::KeyedStorage::IN_PLACE.with_batch_order(0), varlit::KeyedStorage::IN_PLACE); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorage::const:MAX_BATCH_ORDER@32206b3499914052",
+        valid { assert_eq!(varlit::KeyedStorage::MAX_BATCH_ORDER, 1 << 20); assert!(KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_batch_order(varlit::KeyedStorage::MAX_BATCH_ORDER)).validate().is_ok()); Ok(()) },
+        invalid { assert!(matches!(KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_batch_order(varlit::KeyedStorage::MAX_BATCH_ORDER + 1)).validate(), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorage::fn:batch_order@e4293d4e6d0bc92d",
+        valid { assert_eq!(varlit::KeyedStorage::IN_PLACE.with_batch_order(7).batch_order(), 7); assert_eq!(varlit::KeyedStorage::IN_PLACE.with_batch_order(0).batch_order(), 0); Ok(()) },
+        invalid { let large = varlit::KeyedStorage::IN_PLACE.with_batch_order(u32::MAX); assert_eq!(large.batch_order(), u32::MAX); assert!(KeyedStore::spec().with_keyed_storage(large).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::KeyedStorage::fn:with_batch_order@3c2423a8c850ef30",
+        valid { let dir = private_tempdir::private_tempdir()?; let spec = KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_batch_order(2)); let mut file = varlit::VarlitFile::create(spec, dir.path().join("order"))?; file.put_keyed_many(&[KeyedValue { id: 9, bytes: vec![1] }, KeyedValue { id: 3, bytes: vec![2] }, KeyedValue { id: 9, bytes: vec![3] }, KeyedValue { id: 1, bytes: vec![4] }, KeyedValue { id: 3, bytes: vec![5] }])?; let mut out = keyed_out(); assert!(file.get_keyed::<KeyedValue>(&9, &mut out)?); assert_eq!(out.bytes, vec![3]); assert!(file.get_keyed::<KeyedValue>(&3, &mut out)?); assert_eq!(out.bytes, vec![5]); assert_eq!(file.remove_keyed_many::<KeyedValue>(&[3, 9, 3, 7])?, 2); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let spec = KeyedStore::spec().with_keyed_storage(varlit::KeyedStorage::IN_PLACE.with_batch_order(varlit::KeyedStorage::MAX_BATCH_ORDER + 1)); assert!(varlit::VarlitFile::create(spec, dir.path().join("order")).is_err()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:inject_in_place_write_failure@40090ebe25aa588a",
+        valid { #[cfg(feature = "__test-fault-injection")] { let (_d, path) = keyed_fixture()?; { let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; varlit::VarlitFile::inject_in_place_write_failure(Some(0)); let failed = file.put_keyed_many(&[KeyedValue { id: 1, bytes: vec![9; 5000] }]).and_then(|()| file.sync()); varlit::VarlitFile::inject_in_place_write_failure(None); assert!(matches!(failed, Err(varlit::Error::Io(_)))); } let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut out = keyed_out(); assert!(file.get_keyed::<KeyedValue>(&1, &mut out)?); assert_eq!(out.bytes, vec![1; 10]); } Ok(()) },
+        invalid { #[cfg(feature = "__test-fault-injection")] { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; varlit::VarlitFile::inject_in_place_write_failure(None); assert!(file.put_keyed_many(&[KeyedValue { id: 1, bytes: vec![9; 5000] }]).and_then(|()| file.sync()).is_ok()); } Ok(()) }
+    ),
+    contract!("core/file/matrix_tiles_io.rs::file::matrix_tiles_io::macro:thread_local@1d2e193e548d3ca2", generated "inject_in_place_write_failure",
+        valid { #[cfg(feature = "__test-fault-injection")] { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; varlit::VarlitFile::inject_in_place_write_failure(Some(1_000_000)); let stored = file.put_keyed(&KeyedValue { id: 4, bytes: vec![4] }).and_then(|()| file.sync()); varlit::VarlitFile::inject_in_place_write_failure(None); stored?; assert!(file.get_keyed::<KeyedValue>(&4, &mut keyed_out())?); } Ok(()) },
+        invalid { #[cfg(feature = "__test-fault-injection")] { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; varlit::VarlitFile::inject_in_place_write_failure(Some(0)); let failed = file.put_keyed(&KeyedValue { id: 4, bytes: vec![4] }).and_then(|()| file.sync()); varlit::VarlitFile::inject_in_place_write_failure(None); assert!(failed.is_err()); } Ok(()) }
     ),
     contract!("core/format.rs::format::KeyedStorage::fn:with_free_space_percent@20e89ce17cfcf759",
         valid { let storage = varlit::KeyedStorage::IN_PLACE.with_free_space_percent(3); assert_eq!(storage.free_space_percent(), 3); ProbeFormat::spec().with_keyed_storage(storage).validate()?; Ok(()) },
@@ -1900,7 +1924,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_d, path) = keyed_fixture()?; let stats: varlit::KeyedStorageStats = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?.keyed_storage_stats()?; assert!(stats.generation >= 1 && stats.leaf_pages >= 1 && stats.free_region_bytes <= stats.heap_bytes && stats.keys == 3 && stats.live_bytes > 0); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let stats: varlit::Result<varlit::KeyedStorageStats> = file.keyed_storage_stats(); assert!(stats.map(|s| s.leaf_pages + s.index_pages + s.free_region_bytes + s.generation + s.heap_bytes + s.keys + s.live_bytes).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:keyed_storage_methods@812b14221dae971b", generated "put_keyed_value",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:keyed_storage_methods@7a0eff9120bf8cc3", generated "put_keyed_value",
         valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 5, bytes: vec![5] })?; assert!(writer.remove_keyed_value(&1)?); let mut out = keyed_out(); assert!(writer.get_keyed_value(&5, &mut out)?); assert_eq!(out.bytes, vec![5]); Ok(()) },
         invalid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 6, bytes: vec![] })?; let mut out = keyed_out(); assert!(!writer.get_keyed_value(&5, &mut out)?); assert!(!writer.remove_keyed_value(&5)?); Ok(()) }
     ),

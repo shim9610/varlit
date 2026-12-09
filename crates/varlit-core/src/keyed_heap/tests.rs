@@ -135,7 +135,7 @@ const BUDGET: u64 = super::DEFAULT_BUDGET;
 /// largest cells still fit a page.
 const SMALL_PAGES: Tuning = Tuning {
     node_bytes: 2400,
-    verify: true,
+    ..Tuning::DEFAULT
 };
 
 type Model = BTreeMap<(u32, Vec<u8>), Vec<u8>>;

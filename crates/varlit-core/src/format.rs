@@ -1058,6 +1058,10 @@ pub struct KeyedStorage {
     /// it; `None` for the default (64 MiB). A `sync` that changes more is
     /// several publications, each atomic. 1 MiB to 1 TiB.
     pub(crate) change_budget: Option<u64>,
+    /// Entries of the order a batch put or remove is sorted through: see
+    /// [`Self::with_batch_order`]. Not stored in the file: a writer applies
+    /// its own.
+    pub(crate) batch_order: u32,
 }
 
 impl KeyedStorage {
@@ -1066,7 +1070,15 @@ impl KeyedStorage {
     pub const IN_PLACE: Self = Self {
         free_space_permille: 50,
         change_budget: None,
+        batch_order: Self::DEFAULT_BATCH_ORDER,
     };
+
+    /// The entries of a batch's order by default: 16 384, which a writer
+    /// reserves as 256 KiB when it opens.
+    pub const DEFAULT_BATCH_ORDER: u32 = 16_384;
+
+    /// The most entries a batch's order may hold: 1 048 576 (16 MiB).
+    pub const MAX_BATCH_ORDER: u32 = 1 << 20;
 
     /// Allows `percent` (1 to 5) of free space before compaction.
     pub const fn with_free_space_percent(mut self, percent: u16) -> Self {
@@ -1078,6 +1090,25 @@ impl KeyedStorage {
     pub const fn with_change_budget(mut self, bytes: u64) -> Self {
         self.change_budget = Some(bytes);
         self
+    }
+
+    /// Sorts a batch put or remove ([`VarlitFile::put_keyed_many`],
+    /// [`VarlitFile::remove_keyed_many`]) by key `entries` keys at a time
+    /// (0 to [`Self::MAX_BATCH_ORDER`]; default
+    /// [`Self::DEFAULT_BATCH_ORDER`]): keys stored near each other are then
+    /// stored one after another, through the same pages, rather than in the
+    /// order given. The writer reserves 16 bytes per entry when it opens and
+    /// allocates nothing more for a batch; 0 stores a batch in the order
+    /// given and reserves nothing. Not stored in the file.
+    pub const fn with_batch_order(mut self, entries: u32) -> Self {
+        self.batch_order = entries;
+        self
+    }
+
+    /// Entries of the order a batch is sorted through, as
+    /// [`Self::with_batch_order`] set it.
+    pub const fn batch_order(self) -> u32 {
+        self.batch_order
     }
 
     /// Free space allowed in the heap before the writer compacts, in percent
@@ -1108,6 +1139,11 @@ impl KeyedStorage {
         if budget < crate::keyed_heap::MIN_BUDGET || budget > crate::keyed_heap::MAX_BUDGET {
             return Err(Error::InvalidFormatSpec(
                 "keyed storage change budget must be 1 MiB to 1 TiB",
+            ));
+        }
+        if self.batch_order > Self::MAX_BATCH_ORDER {
+            return Err(Error::InvalidFormatSpec(
+                "keyed storage batch order must be at most 1 048 576 entries",
             ));
         }
         Ok(())

@@ -16,32 +16,6 @@ impl VarlitFile {
         self.finish_matrix_mutation(result)
     }
 
-    /// Encodes `value` into exactly `T::SLOT_STRIDE` bytes of `encoded`,
-    /// the handle's record buffer lent for the call.
-    fn encode_matrix_slot<T: VarlitMatrixBlock>(
-        &self,
-        value: &T,
-        encoded: &mut Vec<u8>,
-    ) -> Result<()> {
-        match crate::codec::encode_into_limited(
-            value,
-            T::ENDIAN.unwrap_or(self.spec.endian),
-            T::SLOT_STRIDE.saturating_add(1),
-            "matrix slot payload",
-            encoded,
-        ) {
-            Ok(()) if encoded.len() as u64 == T::SLOT_STRIDE => Ok(()),
-            Ok(()) => Err(Error::MatrixSizeMismatch {
-                expected: T::SLOT_STRIDE,
-                actual: encoded.len() as u64,
-            }),
-            Err(Error::LimitExceeded { actual, .. }) => Err(Error::MatrixSizeMismatch {
-                expected: T::SLOT_STRIDE,
-                actual,
-            }),
-            Err(error) => Err(error),
-        }
-    }
 
     pub fn write_matrix_cell<T: VarlitMatrixBlock>(
         &mut self,
@@ -53,7 +27,7 @@ impl VarlitFile {
         // Encoded into the handle's record buffer and staged from it: no
         // buffer is made for the call.
         let mut encoded = std::mem::take(&mut self.record_buffer);
-        let result = self.encode_matrix_slot(value, &mut encoded).and_then(|()| {
+        let result = encode_matrix_slot(self.spec, value, &mut encoded).and_then(|()| {
             self.matrix_mutation(|tiles, store| tiles.write_cell(store, T::ID, key, &encoded))
         });
         self.record_buffer = encoded;
@@ -72,7 +46,7 @@ impl VarlitFile {
         crate::matrix::ensure_matrix_block::<T>(self.spec)?;
         self.check_write()?;
         let mut encoded = std::mem::take(&mut self.record_buffer);
-        let result = self.encode_matrix_slot(value, &mut encoded).and_then(|()| {
+        let result = encode_matrix_slot(self.spec, value, &mut encoded).and_then(|()| {
             self.matrix_mutation(|tiles, store| tiles.put_cell(store, T::ID, key, &encoded))
         });
         self.record_buffer = encoded;
@@ -144,7 +118,7 @@ impl VarlitFile {
                     .map(drop)
             })?;
             for value in values {
-                self.encode_matrix_slot(value, &mut encoded)?;
+                encode_matrix_slot(self.spec, value, &mut encoded)?;
             }
             let mut done = 0usize;
             for chunk in values.chunks(batch) {
@@ -164,18 +138,25 @@ impl VarlitFile {
         result
     }
 
-    /// Writes and commits the cells `keys`, in order: the same result as
-    /// [`Self::put_matrix_cell`] on each `(keys[i], values[i])`, visible to
-    /// readers at the next publication. Keys that follow one another in
-    /// storage order are staged as one run ([`Self::put_matrix_run`]), so a
-    /// batch sorted by key costs per tile where it is dense; a key apart
-    /// from its neighbours costs what one `put_matrix_cell` does. A key may
-    /// repeat: the last value given for it is the one stored.
+    /// Writes and commits the cells `keys`: the same result as
+    /// [`Self::put_matrix_cell`] on each `(keys[i], values[i])` in turn,
+    /// visible to readers at the next publication. A key may repeat: the
+    /// last value given for it is the one stored.
     ///
     /// Every key and every value's encoding is checked before any cell is
-    /// staged. Values pass through the handle's record buffer a bounded
-    /// batch at a time; nothing is allocated for the batch. A failure while
-    /// staging (an I/O error) may leave the cells before it staged.
+    /// staged, so a bad key or value changes nothing. The cells are then
+    /// put in tile order a chunk of 4096 keys at a time (chunks in the
+    /// batch's order): each tile a chunk touches is found and its commit
+    /// bitmap read once, the slots of adjacent cells are staged as one
+    /// range, and the bitmap is staged once per tile rather than once per
+    /// cell. A batch the caller sorted by tile gains the same at any size.
+    /// The order is sorted in the buffer the matrix reserved at open and
+    /// values pass through the handle's record buffer; nothing is allocated
+    /// for the batch.
+    ///
+    /// A failure while staging (an I/O error) may leave some cells of the
+    /// batch staged and others not, in no particular order: each cell holds
+    /// its old value or its new one.
     pub fn put_matrix_cells<T: VarlitMatrixBlock>(
         &mut self,
         keys: &[MatrixKey],
@@ -189,8 +170,10 @@ impl VarlitFile {
                 actual: values.len() as u64,
             });
         }
-        let stride = crate::width::index(T::SLOT_STRIDE)?;
-        let batch = crate::matrix_tiles::api::batch_cells(stride.max(1), values.len());
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let spec = self.spec;
         let mut encoded = std::mem::take(&mut self.record_buffer);
         let result = (|| {
             self.matrix_mutation(|tiles, _| {
@@ -198,36 +181,15 @@ impl VarlitFile {
                     .try_for_each(|key| tiles.run_key(T::ID, *key, 0).map(drop))
             })?;
             for value in values {
-                self.encode_matrix_slot(value, &mut encoded)?;
+                encode_matrix_slot(spec, value, &mut encoded)?;
             }
-            let mut done = 0usize;
-            while done < keys.len() {
-                // The keys from `done` that follow one another, up to a
-                // batch.
-                let mut count = 1usize;
-                encoded.clear();
-                self.encode_matrix_slot_after(&values[done], &mut encoded)?;
-                while count < batch && done + count < keys.len() {
-                    let follows = self.matrix_mutation(|tiles, _| {
-                        Ok(tiles.run_key(T::ID, keys[done + count - 1], 1).ok()
-                            == Some(keys[done + count]))
-                    })?;
-                    if !follows {
-                        break;
-                    }
-                    self.encode_matrix_slot_after(&values[done + count], &mut encoded)?;
-                    count += 1;
-                }
-                self.matrix_mutation(|tiles, store| {
-                    if count == 1 {
-                        tiles.put_cell(store, T::ID, keys[done], &encoded)
-                    } else {
-                        tiles.write_run(store, T::ID, keys[done], &encoded)
-                    }
-                })?;
-                done += count;
-            }
-            Ok(())
+            self.matrix_mutation(|tiles, store| {
+                tiles.put_cells_ordered(store, T::ID, keys, &mut |index, slot| {
+                    encode_matrix_slot(spec, &values[index], &mut encoded)?;
+                    slot.copy_from_slice(&encoded);
+                    Ok(())
+                })
+            })
         })();
         self.record_buffer = encoded;
         result
@@ -567,5 +529,33 @@ impl VarlitFile {
     pub fn verify_matrix_metadata(&self) -> Result<MatrixRecoveryReport> {
         let (tiles, source) = self.tiles_read()?;
         tiles.verify(&source)
+    }
+}
+
+/// Encodes `value` into exactly `T::SLOT_STRIDE` bytes of `encoded`, the
+/// handle's record buffer lent for the call, in the block's byte order or,
+/// when it declares none, `spec`'s.
+fn encode_matrix_slot<T: VarlitMatrixBlock>(
+    spec: FormatSpec,
+    value: &T,
+    encoded: &mut Vec<u8>,
+) -> Result<()> {
+    match crate::codec::encode_into_limited(
+        value,
+        T::ENDIAN.unwrap_or(spec.endian),
+        T::SLOT_STRIDE.saturating_add(1),
+        "matrix slot payload",
+        encoded,
+    ) {
+        Ok(()) if encoded.len() as u64 == T::SLOT_STRIDE => Ok(()),
+        Ok(()) => Err(Error::MatrixSizeMismatch {
+            expected: T::SLOT_STRIDE,
+            actual: encoded.len() as u64,
+        }),
+        Err(Error::LimitExceeded { actual, .. }) => Err(Error::MatrixSizeMismatch {
+            expected: T::SLOT_STRIDE,
+            actual,
+        }),
+        Err(error) => Err(error),
     }
 }

@@ -77,6 +77,19 @@ impl VarlitFile {
         INJECTED_KEYED_TAIL_COMMIT_LOSSES.with(|armed| armed.set(count));
     }
 
+    /// Arms an injected I/O failure of the in-place write of keyed storage
+    /// or a matrix (a page, a slot, the ring) that follows `after` successful
+    /// ones; `None` disarms it.
+    ///
+    /// Fault-testing hook only: it makes a batch put fail part way, the way
+    /// a full or failing disk would, so a test can check what the file holds
+    /// once it is opened again. Thread-local.
+    #[cfg(feature = "__test-fault-injection")]
+    #[doc(hidden)]
+    pub fn inject_in_place_write_failure(after: Option<u64>) {
+        matrix_tiles_io::arm_tile_write_failure(after);
+    }
+
     /// Arms `count` injected post-commit-marker durability failures.
     ///
     /// Fault-testing hook only: each armed failure makes the next

@@ -259,9 +259,11 @@ constants (`ScanOnOpen`, `CheckpointOnFlush`, `BlockOffsetChain`,
 `with_*` setters, and read it with `scan_on_open()`, `checkpoint_on_flush()`,
 `block_offset_chain()`, `keyed_offset_chain()`, `segment_on_flush()`,
 `open_digest_on_flush()` and `header_tails()`. `KeyedStorage` likewise: build
-from `KeyedStorage::IN_PLACE` with `with_free_space_percent` and
-`with_change_budget`, read with `free_space_percent()` and `change_budget()`
-(the effective budget, 64 MiB when unset).
+from `KeyedStorage::IN_PLACE` with `with_free_space_percent`,
+`with_change_budget` and `with_batch_order`, read with
+`free_space_percent()`, `change_budget()` (the effective budget, 64 MiB when
+unset) and `batch_order()` (`KeyedStorage::DEFAULT_BATCH_ORDER`, 16,384,
+unless set; at most `KeyedStorage::MAX_BATCH_ORDER`).
 
 The computed schema hash covers wire layout, not just field membership: fields
 are hashed in declaration order with their encoding ordinal and a field-count
@@ -1227,24 +1229,38 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   `VarlitFile::put_keyed`, `put_keyed_many`, `remove_keyed`,
   `remove_keyed_many`, `get_keyed` and `range_keyed` (also on
   `VarlitWriter` and `VarlitReader`).
-- **Batches.** The batch calls are a convenience, not a faster path: they
-  apply their items one at a time and bring no performance gain over a
-  loop of single calls. `put_keyed_many(&[T])` and
-  `remove_keyed_many(&[T::Key])` encode and check every item against the format's limits before changing
-  anything, so an item that cannot be stored leaves the file as it was; a
-  key given twice keeps its later value. The batch's size sets the next
-  heap block, so a large batch takes one block instead of several. The
-  batch is applied in the order given, through the handle's buffers; it
-  allocates nothing. A batch makes the same reads and writes as one
-  `put_keyed` per item (422,060 and 422,051 read calls for the same 270,000
-  puts, measured 2026-12-08): what it adds is the check of every item
-  first. The order matters more than the call: the writer keeps 64 tree
-  pages, and keys handed over in ascending order walk the tree once
-  instead of evicting those pages, 253,000 read calls instead of 395,000
-  for the same puts. In the 1 GB `sim` benchmark neither the batch call nor
-  sorting changed steps per second beyond the run-to-run spread
-  (single puts 19.9 to 22.8, batch 18.2 to 20.2, sorted batch 21.2 to 23.2,
-  three runs each).
+- **Batches.** `put_keyed_many(&[T])` and `remove_keyed_many(&[T::Key])`
+  have the result of `put_keyed` or `remove_keyed` on each item in turn: a
+  key given twice keeps its later value, and a remove batch returns how
+  many records it found. They encode and check every item against the
+  format's limits before changing anything, so an item that cannot be
+  stored leaves the file as it was. The batch's size sets the next heap
+  block, so a large batch takes one block instead of several.
+
+  A batch is applied in key order a chunk at a time: each chunk of
+  `KeyedStorage::batch_order()` items (16,384 by default) is sorted by the
+  first 12 bytes of its encoded keys (equal prefixes keep the batch's
+  order), and the chunks go in the batch's order. The writer keeps 64 tree
+  pages; keys handed over in order walk the tree once instead of evicting
+  those pages, so a batch in no order costs fewer reads and writes than a
+  loop of single calls, and a batch the caller sorts whole costs fewer
+  still. The order is sorted in a buffer of 16 bytes per entry the writer
+  reserves when it opens (256 KiB by default), and items pass through the
+  handle's own buffer: a batch allocates nothing, at any size. Measured
+  2026-12-09 on Linux with 1,000,000 keys of 48-byte values and two batches
+  of 100,000 puts of random existing keys, three runs:
+
+  | batch | read calls | write calls | time |
+  | --- | --- | --- | --- |
+  | in the order given (`batch_order` 0, as before) | 380,746 | 203,311 | 3.6 to 10.0 s |
+  | ordered by chunks of 16,384 (default) | 153,173 | 75,483 | 2.0 to 2.2 s |
+  | sorted whole by the caller | 46,061 | 6,325 | 0.8 s |
+
+  `KeyedStorage::with_batch_order(entries)` sets the chunk (0 to
+  1,048,576; 0 applies a batch in the order given and reserves nothing).
+  It is not stored in the file. A failure while storing (an I/O error) may
+  leave some items of the batch stored and others not, in no particular
+  order: each key holds its old record or its new one.
 - **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
   into a buffer the handle reserved at open, then decodes into `out`; it
   allocates nothing. The buffer is sized by the declared
@@ -1453,7 +1469,7 @@ do not grow the file, so there is nothing to reclaim. See [durability](durabilit
 | `commit_matrix_cell::<T>(key)` | mark a written cell visible |
 | `write_matrix_run_bytes::<T>(start, payloads)` | write and commit consecutive cells in storage order from encoded payloads (slot stride each); staged a tile row at a time, each tile's bitmap once |
 | `put_matrix_run::<T>(start, &values)` | write and commit consecutive cells in storage order from typed values: `write_matrix_run_bytes` with the encoding done for the caller. The run's keys and every value's encoding are checked before any cell is staged; values pass through the handle's buffer a bounded batch at a time. Generated as `put_<block>_run(start, &values)` |
-| `put_matrix_cells::<T>(&keys, &values)` | a convenience, not a faster path: write and commit the cells `keys`, in order, as `put_matrix_cell` on each pair. Keys that follow one another in storage order are staged as one run. Scattered keys cost what `put_matrix_cell` on each costs: the call checks the whole batch first, it does not reduce I/O. A repeated key keeps its last value. Checked before anything is staged |
+| `put_matrix_cells::<T>(&keys, &values)` | write and commit the cells `keys`, with the result of `put_matrix_cell` on each pair in turn; a repeated key keeps its last value. Every key and value is checked before anything is staged. The cells are then put in tile order a chunk of 4096 keys at a time (chunks in the batch's order): a tile a chunk touches is found and its commit bitmap read once, adjacent cells are staged as one range, and the bitmap is staged once per tile visit instead of once per cell. The order is sorted in a buffer the matrix reserved at open; the call allocates nothing. Measured 2026-12-09 on Linux, a 4096 x 4096 matrix of `u64` cells (64 x 64 tiles), two batches of 100,000 random cells, three runs: in no order 259,815 read and 390,309 write calls, 0.8 to 1.2 s, against 346,601, 548,330 and 1.3 to 1.8 s when the call put the cells in the order given (0.13.0); sorted by tile by the caller 112,561 and 247,172 calls, 0.5 to 0.6 s, against 126,594, 434,150 and 0.7 to 0.8 s. A failure while staging (an I/O error) may leave some cells of the batch staged and others not, in no particular order: each cell holds its old value or its new one |
 | `read_matrix_cell::<T>(key, &mut out)` | decode committed cell into `out` or return `MatrixNotCommitted` |
 | `read_matrix_run_into::<T>(start, out)` | read consecutive cells into a caller-owned typed slice |
 | `read_matrix_run_bytes_into::<T>(start, out)` | read verified encoded cells into a byte slice, length divisible by slot stride |
