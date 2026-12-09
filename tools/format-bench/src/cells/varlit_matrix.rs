@@ -64,6 +64,9 @@ impl CellWriter for W {
         self.0.sync()?;
         Ok(())
     }
+    fn stats(&self) -> Option<serde_json::Value> {
+        Some(vl_stats(None, self.0.storage_stats()))
+    }
 }
 
 pub struct R(VarlitReader);

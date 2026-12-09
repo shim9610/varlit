@@ -165,6 +165,9 @@ impl Oltp for W {
         self.f.sync()?;
         Ok(())
     }
+    fn stats(&self) -> Option<serde_json::Value> {
+        Some(vl_stats(None, self.f.storage_stats()))
+    }
 }
 
 pub struct R {
@@ -207,5 +210,8 @@ impl OltpRead for R {
             sum += self.a.balance;
         }
         Ok((sum, to - from))
+    }
+    fn stats(&self) -> Option<serde_json::Value> {
+        Some(vl_stats(None, self.r.storage_stats()))
     }
 }

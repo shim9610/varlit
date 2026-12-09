@@ -26,6 +26,67 @@ with `--only <labels>` and `--formats <engines>`, and size the data with
 sweeps of `mixed` and `cells`. Build with `--no-default-features` to leave out
 HDF5, which builds its C library with CMake.
 
+### Scaling study
+
+`scale.py` runs scenarios of the `run.py` plan at several data sizes and
+memory caps, `--repeats` times, the sizes in a shuffled order each repeat,
+and appends one row per run to `DIR/results.jsonl`; `scale_report.py DIR`
+turns them into tables, slopes and departure flags.
+
+```sh
+python3 tools/format-bench/scale.py --sizes 0.25,0.5,1,2,4,10 --memcaps none,1G \
+    --repeats 3 --only oltp-sparse,cells,sim --formats varlit --out /abs/real-disk/scale --gate --resume
+python3 tools/format-bench/scale_report.py /abs/real-disk/scale   # scale.md, scale.csv, PNGs
+```
+
+- `--memcaps none,1G,...`: each size runs uncapped and under each cap (the
+  process and its page cache, as `run.py` caps `grid`). On Linux without root
+  or a user systemd, point `FB_CGROUP` at a cgroup directory you may write
+  (v2, or a v1 memory hierarchy); every run gets a child group of it, which
+  also yields the run's peak memory (`cgroup_peak_mb`: `memory.peak`, or v1
+  `memory.memsw.max_usage_in_bytes`) and is removed afterwards. A v1 group
+  caps memory plus swap where the kernel accounts swap
+  (`memory.memsw.limit_in_bytes`).
+- Preflight: a run is skipped, with the reason in its row (`skipped`), when
+  free disk is under 1.5 x its size + 2 GB, or for `grid` under 2.15 GB (its
+  smallest shape). Above 10 GB `mixed-live`, which runs in real time, emits
+  10 GB of windows (`FB_WINDOWS`, recorded as `windows_capped`).
+- Every row adds `data_gb`, `memcap`, `rep`, `wall_s`, `disk_probe_s` (the
+  disk probe before the size), `git_sha` and `machine` (OS, kernel, CPU,
+  memory; not the host name). `--gate` waits for a healthy disk before each
+  size and runs the size again when the disk slowed down during it;
+  `--resume` skips runs already recorded (a run skipped for lack of disk is
+  tried again).
+- `scale_report.py` writes per scenario, engine and cap a table with a row
+  per size (medians over repeats: file MB, bytes per logical byte, insert
+  time per op, read calls, lookup time and device bytes per lookup, pages per
+  lookup, tree height, peak RSS, cgroup peak), a log-log slope per column
+  fitted over the sizes whose data is under half the memory the run had, and
+  flags: a size whose median lies outside the fit by more than its repeat
+  spread (at least 5 %), or whose local slope exceeds the fit by more than
+  0.2; a step in lookup time is attributed to the hardware when device bytes
+  per lookup jump with read calls flat, and to the structure when read calls
+  or pages visited per lookup rise. With matplotlib installed it also draws
+  a log-log PNG per table.
+
+Each scenario records, besides its own metrics: `logical_bytes` (the data
+it holds) and `bytes_per_logical` (`bytes` over it); per phase (`load`,
+`write` or `txn`, and the queries: `cold_point`, `warm_point`,
+`cold_branch`, `warm_branch`, `query`) the read and write system calls,
+major faults and device bytes read per operation (`<phase>_reads`,
+`_writes`, `_majflt`, `_disk_bytes`), the operations and microseconds per
+operation (`<phase>_ops`, `_op_us`) and, on Linux, the resident set at the
+end of the phase and its peak during it (`_vmrss_mb`, `_vmhwm_mb`: the
+phase starts by writing `5` to `/proc/self/clear_refs`); `oltp` point
+lookups add `<phase>_p50_us` and `_p99_us`. `cells` and `sim` followers add
+their time and I/O calls per read (`follower_read_us`,
+`follower_read_reads`, ...), and the `mixed` catch-up reader its own per
+window (`query_*`). Varlit adapters record the engine counters after the
+load and at the end (`load_stats`, `end_stats`, the `oltp` reader's
+`reader_stats`), with the keyed tree height and pages visited per lookup
+also flat (`end_height`, `reader_pages_per_lookup`, ...). The I/O counters
+come from `/proc/self/io` and are zero off Linux.
+
 ### Comparing two Varlit revisions
 
 `ab.py --base BIN --head BIN [--repeats N] [--only ..]` runs the harness built
@@ -97,7 +158,7 @@ scripts set them; set them by hand for a single `bench` run.
 | variable | scenarios | default | meaning |
 |---|---|---|---|
 | `FB_SMALL` | all | unset | any value: the small smoke shapes (`grid` aside, which uses `FB_GRID`); takes precedence over `FB_DATA_GB` |
-| `FB_DATA_GB` | all but `grid` | each scenario's own size | logical data size in GB (10^9 bytes) the scenario is scaled to |
+| `FB_DATA_GB` | all | each scenario's own size | logical data size in GB (10^9 bytes) the scenario is scaled to; `grid` grows its time axis to it, at least 8 time steps (2.15 GB) |
 | `FB_GRID` | `grid` | full 17.2 GB shape | `small`: the 268 MB smoke shape |
 | `FB_DEVICE_FLUSH` | all | `full` | `full` or `os`: one durability level for every engine (also `--device-flush`) |
 | `FB_TRUSTED` | all | unset | set by the `<format>+trusted` engine name: Varlit readers skip data CRCs |
@@ -116,7 +177,7 @@ scripts set them; set them by hand for a single `bench` run.
 | `FB_READERS` | `cells`, `sim` | 4 (`cells`), 2 (`sim`) | follower processes |
 | `FB_STEPS` | `sim` | 1000 | steps to run |
 | `FB_OBJECTS` | `sim` | unset | `seq` or `scatter`: objects also appear and disappear (see `sim`) |
-| `FB_KEYED_STATS` | `sim` | unset | the Varlit writer prints its keyed storage counters (pages, splits, shifts, checkpoints) |
+| `FB_KEYED_STATS` | `sim` | unset | the Varlit `keyed` writer prints its `KeyedStorageStats` (keys, bytes, leaf and index page counts, height, lookups and pages visited) and its `StorageStats` (ring frames and checkpoints, splits, shifts, merges) after the load, every 250 steps and at the end; every Varlit result also records them (`load_stats`, `end_stats`) |
 | `FB_PHASE_MARK` | all | unset | stats a nonexistent `/fb-phase-mark` at each phase boundary, so a syscall trace can be split by phase |
 
 Each engine's layouts to try are its *candidates*
