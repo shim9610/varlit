@@ -166,6 +166,9 @@ impl RingStore {
             self.oldest_leaving(store, keep)?
         };
         self.copy_in_place(store, target, tail)?;
+        // The pages just put in place become durable with the next
+        // barrier: the device can start on them while the caller works.
+        store.start_writeback();
         self.settling = Some(Settling {
             stage: Settle::Copied,
             target,

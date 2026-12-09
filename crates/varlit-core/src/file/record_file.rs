@@ -246,6 +246,11 @@ impl RecordFile {
         self.file.sync_data()
     }
 
+    /// [`PrimaryFile::start_writeback`].
+    pub(super) fn start_writeback(&self) {
+        self.file.start_writeback();
+    }
+
     /// OS-object identity bytes of the open handle.
     ///
     /// Returned as bytes rather than as a `&File` on purpose: `&File`
