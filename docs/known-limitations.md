@@ -1,6 +1,6 @@
 # Known limitations
 
-This describes Varlit 0.13.0. Choose the storage path and budgets for the actual
+This describes Varlit 0.13.1. Choose the storage path and budgets for the actual
 workload; [API reference](api-reference.md) gives the supported options.
 
 <a id="1-matrix-opening-a-matrix-is-not-o1-because-opening-it-verifies-it"></a>
@@ -127,6 +127,13 @@ An entry changed to point at other well-formed tiles is not detected.
   pages, a new tile region), wrote more than 256 such ranges, or restaged one
   of them pays two. Keyed checkpoints ride on the next publications'
   barriers, but one whose ring space is needed sooner adds one or two.
+- **0.13.0 files with values past the record limit.** The 0.13.0 writer
+  stored keyed values up to the logical payload limit, longer than the
+  record payload limit readers hold them to. A file written by 0.13.0 that
+  holds such a value keeps it: a reader refuses that key (and a range over
+  it) with `LimitExceeded`, while the writer still reads it. Raise the
+  readers' `max_record_payload_len` to read it, or rewrite the value
+  smaller with 0.13.1, which refuses such values.
 - **Records larger than the change budget** are written in one round for
   now; the streamed replacement and the `Refuse` policy are not implemented
   yet ([design](design/bounded-keyed-storage.md#bounds-at-the-extremes)).

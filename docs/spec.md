@@ -729,12 +729,15 @@ ring, the matrix's, and both engines publish through it as one generation.
   1: the root is a leaf). Used slots come first and hold distinct block
   ids; unused slots are zero. A lookup takes its type's slot and searches
   that type's tree; a type with no slot has no keys. A file holds at most
-  64 keyed block types.
+  64 keyed block types, and a format declaring more is refused when it is
+  validated.
 
 ### Blocks And Pages
 
 - A block is a record of block version 7 holding whole 4096-byte pages: 16
-  for the first, twice the last after that up to 256 (1 MiB); a reader
+  for the first, twice the last after that up to 256 (1 MiB), and never
+  more than a record within the format's record payload limit holds with
+  4095 bytes of alignment room; a reader
   accepts blocks of up to 4096 pages (16 MiB). Pages are
   carved from the last block in order; a new block is appended when it is
   used up and the free list has none to give.
