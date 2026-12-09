@@ -629,15 +629,21 @@ fn keyed_fixture() -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn st
 /// stores, publishes and removes enough records to split, merge, run rounds,
 /// checkpoint and grow its ring; a reader of the 2x2 `AuxGrid` fixture after
 /// one cell read; and that fixture's writer after a put. Returns (keyed
-/// writer, matrix writer, matrix reader).
-fn storage_stats_after_work() -> Result<
-    (
-        varlit::StorageStats,
-        varlit::StorageStats,
-        varlit::StorageStats,
-    ),
-    Box<dyn std::error::Error>,
-> {
+/// writer, matrix writer, matrix reader). Run once for every contract.
+fn storage_stats_after_work() -> Result<StatsAfterWork, Box<dyn std::error::Error>> {
+    static WORK: std::sync::OnceLock<Result<StatsAfterWork, String>> = std::sync::OnceLock::new();
+    Ok(WORK
+        .get_or_init(|| do_storage_work().map_err(|error| error.to_string()))
+        .clone()?)
+}
+
+type StatsAfterWork = (
+    varlit::StorageStats,
+    varlit::StorageStats,
+    varlit::StorageStats,
+);
+
+fn do_storage_work() -> Result<StatsAfterWork, Box<dyn std::error::Error>> {
     let dir = private_tempdir::private_tempdir()?;
     let mut keyed = varlit::VarlitFile::create(TunedRing::spec(), dir.path().join("work"))?;
     for n in 0..3000u64 {
