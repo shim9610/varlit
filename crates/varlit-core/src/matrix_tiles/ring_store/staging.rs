@@ -77,6 +77,12 @@ impl RingStore {
         self.ring.area()
     }
 
+    /// Ring bytes the newest publication's frames took (0 before the first
+    /// publication this writer made).
+    pub(crate) const fn newest_publication_bytes(&self) -> u64 {
+        self.newest_bytes
+    }
+
     /// Ring bytes the published generations not yet in place take.
     pub(crate) fn published_ring_bytes(&self) -> u64 {
         self.ring.used(self.header.tail, self.header.head)

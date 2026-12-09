@@ -449,6 +449,8 @@ pub(crate) struct RingStore {
     settling: Option<Settling>,
     /// Where the published generations not yet in place end in the ring.
     ends: Ends,
+    /// Ring bytes the newest publication's frames took.
+    newest_bytes: u64,
     /// Checkpoint choices that read the ring because `ends` did not hold
     /// their generations (tests).
     #[cfg(test)]
@@ -648,6 +650,7 @@ impl RingStore {
             space: Space::new(),
             settling: None,
             ends: Ends::new()?,
+            newest_bytes: 0,
             #[cfg(test)]
             ends_missed: 0,
             stats: WriterStats::default(),
@@ -749,6 +752,7 @@ impl RingStore {
         }
         self.barrier(store)?;
         let mut header = self.header;
+        self.newest_bytes = self.ring.used(header.head, self.cursor);
         header.published = generation;
         header.head = self.cursor;
         self.write_header(store, header)?;

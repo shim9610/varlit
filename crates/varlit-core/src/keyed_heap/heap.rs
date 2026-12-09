@@ -368,6 +368,17 @@ impl KeyedHeap {
             ring.checkpoint_lazily(store, 0)?;
             self.stats.checkpoints += 1;
             self.raise(store, ring)?;
+        } else {
+            // Spread: past a quarter of the ring (or the newest
+            // publication, when it is larger), the oldest publications go
+            // in place after every publication, about a publication's worth
+            // of pages at a time, instead of half a ring's at once, which
+            // the barrier after it would then wait for whole. The
+            // generations kept stay readable to readers that lag behind.
+            let keep = ring.newest_publication_bytes().max(ring.ring_area() / 4);
+            if ring.published_ring_bytes() > keep {
+                ring.checkpoint_lazily(store, keep)?;
+            }
         }
         Ok(())
     }

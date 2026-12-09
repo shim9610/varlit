@@ -653,6 +653,53 @@ fn a_reader_keeps_its_generation_until_it_follows() {
     );
 }
 
+/// Past a quarter of the ring, the oldest publications go in place after
+/// every publication, a few at a time, instead of half a ring at once; the
+/// ones kept stay readable, so a reader of the newest reads on after the
+/// next publication.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn publications_go_in_place_a_few_at_a_time_and_the_newest_stays_readable() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
+    heap.ring.set_max_segments(1);
+    let (mut model, mut seed) = (Model::new(), 3u64);
+    let mut most = 0;
+    for generation in 0..60u64 {
+        for _ in 0..20 {
+            let key = random(&mut seed) % 400;
+            let bytes = value(100 + (random(&mut seed) % 2000) as usize, generation);
+            heap.put(&mut store, 1, &key.to_le_bytes(), &bytes).unwrap();
+            model.insert((1, key.to_le_bytes().to_vec()), bytes);
+        }
+        heap.publish(&mut store).unwrap();
+        most = most.max(heap.ring.published_ring_bytes());
+        let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
+        let (block_key, value) = model.iter().next_back().unwrap();
+        let key = block_key.1.clone();
+        let value = value.clone();
+        heap.put(&mut store, 1, &key, b"changed").unwrap();
+        heap.publish(&mut store).unwrap();
+        model.insert((1, key.clone()), b"changed".to_vec());
+        assert_eq!(
+            read(&mut reader, &store, &key).unwrap().as_deref(),
+            Some(&value[..]),
+            "generation {generation}"
+        );
+    }
+    // Never half a ring: the checkpoint that puts everything in place at
+    // once never fired.
+    let stats = heap.ring.stats;
+    assert!(
+        most < heap.ring.ring_area() / 2,
+        "{most} ring bytes: {stats:?}"
+    );
+    assert!(stats.lazy_checkpoints >= 20, "{stats:?}");
+    assert_eq!(stats.checkpoints, stats.lazy_checkpoints, "{stats:?}");
+    check(&heap, &store, &model);
+    consistent(&heap, &store, "after the history");
+}
+
 /// A reader whose snapshot uses pages the writer has since freed and taken
 /// again never reads the new contents as its own: it reads its own values
 /// or expires.
