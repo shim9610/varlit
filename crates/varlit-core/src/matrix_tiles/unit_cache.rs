@@ -17,9 +17,15 @@ use super::geometry::Geometry;
 use crate::{Error, Result};
 
 /// The most units the cache holds.
-pub(crate) const UNIT_CACHE_SLOTS: u64 = 4096;
-/// The most bytes the cached units take.
-pub(crate) const UNIT_CACHE_BYTES: u64 = 256 * 1024;
+pub(crate) const UNIT_CACHE_SLOTS: u64 = 16384;
+/// The most bytes the cached units take: 1 MiB, per matrix writer. A tile
+/// of 1,024 cells has a unit of 188 bytes, so this holds about 5,500 such
+/// units: every tile of a 1.8 million cell grid (1,728 tiles) with room for
+/// two places each, where 256 KiB held about 1,400 and a step writing cells
+/// across the grid read the rest from the file again (1 GB sim: steps/s
+/// 24.2 -> 26.2, staging p99 23.8 -> 19.7 ms, 3 runs each). A matrix with
+/// fewer tiles takes less: four slots per tile of its first chunks.
+pub(crate) const UNIT_CACHE_BYTES: u64 = 1024 * 1024;
 /// Slots for each tile of the first chunks, so two tiles rarely want the
 /// same pair of slots.
 const SLOTS_PER_TILE: u64 = 4;
