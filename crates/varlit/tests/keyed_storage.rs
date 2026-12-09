@@ -1018,14 +1018,23 @@ fn the_ring_fits_the_record_limit_or_the_spec_is_refused() -> varlit::Result<()>
     Ok(())
 }
 
-/// The spec of a keyed storage format with `types` keyed block types.
+/// The spec of a keyed storage format with `types` (at most 65) keyed
+/// block types. The descriptors live in a static, not a leak, so the
+/// sanitizer job sees them reachable.
 fn keyed_types_spec(types: u32) -> FormatSpec {
-    let blocks: Vec<BlockDescriptor> = (1..=types)
-        .map(|id| BlockDescriptor::new(id, "Keyed", 1, BlockKind::Variable, &[]))
-        .collect();
-    let identities: Vec<BlockIdentity> = (1..=types)
-        .map(|id| BlockIdentity::new(id, None, true, u64::from(id)))
-        .collect();
+    static TABLES: std::sync::OnceLock<(Vec<BlockDescriptor>, Vec<BlockIdentity>)> =
+        std::sync::OnceLock::new();
+    let (blocks, identities) = TABLES.get_or_init(|| {
+        (
+            (1..=65)
+                .map(|id| BlockDescriptor::new(id, "Keyed", 1, BlockKind::Variable, &[]))
+                .collect(),
+            (1..=65)
+                .map(|id| BlockIdentity::new(id, None, true, u64::from(id)))
+                .collect(),
+        )
+    });
+    let types = usize::try_from(types).unwrap();
     FormatSpec::new(
         b"KEYTYPES",
         1,
@@ -1035,9 +1044,9 @@ fn keyed_types_spec(types: u32) -> FormatSpec {
         IntegrityPolicy::None,
         RecoveryPolicy::Strict,
         ManifestPolicy::None,
-        Vec::leak(blocks),
+        &blocks[..types],
     )
-    .with_block_identities(Vec::leak(identities))
+    .with_block_identities(&identities[..types])
     .with_keyed_storage(KeyedStorage::IN_PLACE)
 }
 
