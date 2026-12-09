@@ -474,13 +474,15 @@ jobs:
       - name: cargo test
         run: cargo run --locked -p varlit-test-runner -- test --locked --workspace --all-features
 
-  # API2-05 regression guard: a downstream crate that renames the varlit
-  # dependency (`vv = { package = "varlit", … }`) must compile and run with no
-  # `extern crate` workaround. trybuild cannot express a renamed dependency
-  # (it reuses the host crate's dependency graph), so this is a standalone
-  # fixture crate outside the workspace; unit tests on the token-rewrite
-  # helper demonstrably missed the `IDENT: ::varlit::…` expansion shape that
-  # only a real downstream build exercises.
+  # API2-05 / issue #80 regression guard: a downstream crate that renames the
+  # varlit dependency (`vv = { package = "varlit", … }`) and names it to the
+  # macros with `#[varlit(crate = vv)]` and `crate: vv;` must compile and run
+  # with no `extern crate` workaround, matrix blocks declared inside a format
+  # included. trybuild cannot express a renamed dependency (it reuses the host
+  # crate's dependency graph), so this is a standalone fixture crate outside
+  # the workspace; unit tests on the token-rewrite helper demonstrably missed
+  # the `IDENT: ::varlit::…` expansion shape that only a real downstream build
+  # exercises.
   renamed-dependency:
     # CI runs on the public repository only. `varlit-dev` is private, so runner
     # minutes there are metered against the account; this guard means the

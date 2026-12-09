@@ -100,6 +100,32 @@ Besides `id` and `key = [..]`, a block declaration accepts:
 `key_index = ..` was removed; the compiler error points to its replacement,
 keyed storage.
 
+### Naming the facade: `crate`
+
+Generated code names the facade as `::varlit::…`. When your crate depends on
+it under another name (`vv = { package = "varlit", … }`) or reaches it
+through a re-export, say where it is once per declaration:
+
+```rust,ignore
+vv::varlit_format! {
+    pub format AppFormat {
+        crate: vv;
+        magic: b"APPDATA";
+        // …
+    }
+}
+
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 100, kind = "fixed", crate = vv)]
+struct Point { x: u32, y: u32 }
+```
+
+The value is a path (`vv`, `::vv`, `crate::deps::varlit`), not a string, and
+may be given once. `crate:` in a format also applies to the blocks it declares
+inline; a block derived on its own takes `#[varlit(crate = …)]`. Instead of
+either, `extern crate vv as varlit;` at the crate root makes the default
+`::varlit` resolve.
+
 ### Keyed storage
 
 ```rust

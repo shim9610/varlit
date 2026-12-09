@@ -1,5 +1,66 @@
 # API Changes
 
+## 0.14.0 (unreleased)
+
+### Facade path for the macros
+
+`#[derive(VarlitBlock)]` and `varlit_format!` no longer read the calling
+crate's `Cargo.toml` (through `proc-macro-crate`) to find out whether the
+`varlit` dependency is renamed. Generated code names the facade `::varlit`
+unless the declaration names another path. A crate that depends on `varlit`
+under its own name needs no change. A crate that renames it, or reaches it
+through a re-export, now fails to compile with E0433 ("cannot find `varlit`")
+until it says where the facade is.
+
+Before (0.13), with `vv = { package = "varlit", … }` in `Cargo.toml`:
+
+```rust,ignore
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 1, kind = "fixed")]
+struct Point { x: u32 }
+
+vv::varlit_format! {
+    pub format App {
+        magic: b"APP1";
+        version: 1;
+        blocks { fixed Cell(id = 2) { a: u32 } }
+    }
+}
+```
+
+After:
+
+```rust,ignore
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 1, kind = "fixed", crate = vv)]
+struct Point { x: u32 }
+
+vv::varlit_format! {
+    pub format App {
+        crate: vv;
+        magic: b"APP1";
+        version: 1;
+        blocks { fixed Cell(id = 2) { a: u32 } }
+    }
+}
+```
+
+The value is a path (`vv`, `::vv`, `crate::deps::varlit`), not a string, and
+a second `crate` on one declaration is a compile error. A format's `crate:`
+also applies to the blocks it declares inline, matrix blocks included; a block
+derived on its own needs its own `#[varlit(crate = …)]`.
+
+Instead of adding the setting to each declaration, a crate can make the
+default path resolve with one line at its root:
+
+```rust,ignore
+extern crate vv as varlit;
+```
+
+`varlit-macros` no longer depends on `proc-macro-crate`, which removes it and
+`toml_edit`, `toml_parser`, `toml_datetime`, `winnow`, `indexmap`, `hashbrown`
+and `equivalent` from the build of a crate that uses only varlit.
+
 ## 0.13.0
 
 Update the Cargo dependency requirement from `0.12.1` to `0.13.0`. Cargo does
