@@ -49,8 +49,23 @@ impl Parse for FormatInput {
         let mut layout_file_header = None;
         let mut layout_segments: Option<Vec<LayoutSegment>> = None;
         let mut seen_keys = Vec::new();
+        let mut crate_path: Option<syn::Path> = None;
 
         while !content.is_empty() {
+            // `crate` is a keyword, which the `Ident` key below refuses.
+            if content.peek(Token![crate]) {
+                let key: Token![crate] = content.parse()?;
+                if crate_path.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        key,
+                        "duplicate varlit_format key \"crate\"",
+                    ));
+                }
+                content.parse::<Token![:]>()?;
+                crate_path = Some(parse_facade_path(&content)?);
+                content.parse::<Token![;]>()?;
+                continue;
+            }
             let key: Ident = content.parse()?;
             if key == "limits" && content.peek(syn::token::Brace) {
                 note_format_key(&mut seen_keys, &key)?;
@@ -368,6 +383,7 @@ impl Parse for FormatInput {
             layout_file_header,
             layout_segments,
             typed_api,
+            crate_path,
         })
     }
 }

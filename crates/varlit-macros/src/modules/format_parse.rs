@@ -36,6 +36,9 @@ pub(super) struct FormatInput {
     pub(super) layout_file_header: Option<LayoutFileHeader>,
     pub(super) layout_segments: Vec<LayoutSegment>,
     pub(super) typed_api: bool,
+    /// `crate: path;`: where generated code finds the `varlit` facade;
+    /// `None` keeps the default `::varlit`.
+    pub(super) crate_path: Option<syn::Path>,
 }
 
 /// The options of `keyed_storage: in_place(...)`.

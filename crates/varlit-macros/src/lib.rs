@@ -30,10 +30,20 @@ mod finite_key;
 /// | `endian = "little" \| "big"` | per-block byte-order override; otherwise the format's byte order applies |
 /// | `durability = "immediate" \| "deferred"` | append/delete durability boundary; defaults to deferred |
 /// | `immediate_if = "path::predicate"` | pure `fn(&Self) -> bool` condition on appended values |
+/// | `crate = <path>` | path to the `varlit` facade; defaults to `::varlit` (see below) |
 ///
 /// Fields of a `variable` block take `#[varlit(field_id = <u32>)]`, which is the
 /// wire identity that lets readers skip unknown fields. `fixed` blocks are
 /// positional and take no field ids.
+///
+/// # Facade path
+///
+/// Generated code names the facade as `::varlit::…`. A crate that depends on
+/// `varlit` under another name (`vv = { package = "varlit", … }`) or reaches it
+/// through a re-export declares the path once per block with
+/// `#[varlit(crate = vv)]` (any path: `::vv`, `crate::deps::varlit`, …). The
+/// value is a path, not a string. Alternatively, `extern crate vv as varlit;`
+/// at the crate root makes the default `::varlit` resolve.
 ///
 /// ```no_run
 /// #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
@@ -75,7 +85,7 @@ mod finite_key;
 #[proc_macro_derive(VarlitBlock, attributes(varlit))]
 pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
     match expand_varlit_block(parse_macro_input!(input as DeriveInput)) {
-        Ok(tokens) => rebrand_facade(tokens).into(),
+        Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
 }
@@ -134,6 +144,7 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// | `dims`, `commit: cell_bitmap`, `aux` | tiled-matrix declarations |
 /// | `layout { … }` | custom physical layout, for non-Varlit-native byte shapes |
 /// | `blocks { … }` | `fixed` / `variable` / `matrix` block declarations |
+/// | `crate` | path to the `varlit` facade (`crate: vv;`); defaults to `::varlit` |
 ///
 /// # What is generated
 ///
@@ -144,44 +155,46 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// `write_cell`/`commit_cell`/`cell`/`cell_status` plus a key struct such as
 /// `CellKey { scan, ch }`.
 ///
-/// Generated code refers to the facade as `::varlit::…` and rewrites that path
-/// when the dependency is renamed (`vv = { package = "varlit", … }`), so no
-/// `extern crate` alias is needed downstream.
+/// Generated code refers to the facade as `::varlit::…`. A crate that depends
+/// on `varlit` under another name (`vv = { package = "varlit", … }`) or reaches
+/// it through a re-export declares the path with the `crate: vv;` setting,
+/// which also applies to the blocks the format declares inline. The value is
+/// a path (`vv`, `::vv`, `crate::deps::varlit`), not a string. Alternatively,
+/// `extern crate vv as varlit;` at the crate root makes the default resolve.
 ///
 /// See `docs/spec.md` ("Macro Contract") for the normative grammar and
 /// `docs/format-author-guide.md` for a clause-by-clause walkthrough of it.
 #[proc_macro]
 pub fn varlit_format(input: TokenStream) -> TokenStream {
     match syn::parse::<FormatInput>(input) {
-        Ok(input) => rebrand_facade(expand_format(input)).into(),
+        Ok(input) => {
+            let facade = input.crate_path.clone();
+            rebrand_facade(expand_format(input), facade.as_ref()).into()
+        }
         Err(error) => error.to_compile_error().into(),
     }
 }
 
-/// Name under which the calling crate depends on the `varlit` facade, when it
-/// differs from the literal `varlit` .
+/// Parses the value of the `crate` setting: a path to the `varlit` facade,
+/// such as `vv`, `::vv` or `crate::deps::varlit`.
 ///
-/// Generated code references the facade as `::varlit::__core::…`, which fails
-/// with E0433 when the dependency is renamed (`vv = { package = "varlit", … }`).
-/// `proc-macro-crate` resolves the rename from the calling crate's manifest.
-/// `FoundCrate::Itself` (the facade's own integration tests, where `::varlit`
-/// resolves normally) and resolution errors both fall back to the literal
-/// `varlit` name.
-fn renamed_facade_ident() -> Option<Ident> {
-    match proc_macro_crate::crate_name("varlit") {
-        Ok(proc_macro_crate::FoundCrate::Name(name)) if name != "varlit" => {
-            Some(Ident::new(&name, proc_macro2::Span::call_site()))
-        }
-        Ok(proc_macro_crate::FoundCrate::Name(_) | proc_macro_crate::FoundCrate::Itself)
-        | Err(_) => None,
+/// Only the path form is accepted. A string (`crate = "vv"`) and paths with
+/// generic arguments are refused with a message that names the expected form.
+fn parse_facade_path(input: ParseStream<'_>) -> Result<syn::Path> {
+    const EXPECTED: &str =
+        "expected a path to the varlit facade, such as `vv`, `::vv` or `crate::deps::varlit`";
+    if input.peek(LitStr) {
+        return Err(input.error(format!("{EXPECTED}; the string form is not supported")));
     }
+    syn::Path::parse_mod_style(input).map_err(|error| syn::Error::new(error.span(), EXPECTED))
 }
 
-/// Rewrites path-leading `::varlit` segments in generated tokens to the
-/// resolved facade name. No-op in the common non-renamed case.
-fn rebrand_facade(tokens: TokenStream2) -> TokenStream2 {
-    match renamed_facade_ident() {
-        Some(facade) => rebrand_facade_tokens(tokens, &facade),
+/// Rewrites path-leading `::varlit` in generated tokens to the facade path
+/// the caller declared with `crate = …`. No-op when none was declared, so the
+/// generated code names the facade as `::varlit`.
+fn rebrand_facade(tokens: TokenStream2, facade: Option<&syn::Path>) -> TokenStream2 {
+    match facade {
+        Some(path) => rebrand_facade_tokens(tokens, &quote!(#path)),
         None => tokens,
     }
 }
@@ -233,12 +246,15 @@ fn ident_can_end_path_prefix(ident: &Ident) -> bool {
         )
 }
 
-/// Replaces every ident spelled `varlit` that begins an absolute path
-/// (`::varlit`) with `facade`, recursing into groups.
+/// Replaces every absolute path root `::varlit` with the `facade` path
+/// tokens, recursing into groups. The leading `::` goes with it, so a
+/// relative facade path (`vv`, `crate::deps::varlit`) stays relative and an
+/// absolute one (`::vv`) brings its own.
 ///
 /// Only generated code produces absolute `::varlit` paths: a user crate that
-/// renamed the dependency cannot name `::varlit` in the field types or
-/// attributes the macros embed, so the rewrite never touches user tokens.
+/// declares another facade path normally cannot name `::varlit` in the field
+/// types or attributes the macros embed, and where it can, `::varlit` is the
+/// same crate the declared path names.
 /// Idents preceded by a path prefix (`crate::varlit`, `<T as Tr>::varlit`) or
 /// with no leading `::` (`self.varlit`) are left alone.
 ///
@@ -251,7 +267,7 @@ fn ident_can_end_path_prefix(ident: &Ident) -> bool {
 ///   generated shape `IDENT: ::varlit::__core::…`. `run_is_leading` is latched
 ///   at the run's first colon (the ascription colon, which follows an ident),
 ///   so this shape must be accepted by run length rather than by the latch.
-fn rebrand_facade_tokens(tokens: TokenStream2, facade: &Ident) -> TokenStream2 {
+fn rebrand_facade_tokens(tokens: TokenStream2, facade: &TokenStream2) -> TokenStream2 {
     let mut output: Vec<TokenTree> = Vec::new();
     // Consecutive `:` puncts seen immediately before the current token, and
     // whether that colon run begins a path rather than continuing one.
@@ -276,9 +292,10 @@ fn rebrand_facade_tokens(tokens: TokenStream2, facade: &Ident) -> TokenStream2 {
             TokenTree::Ident(ident) => {
                 prev_ends_path = ident_can_end_path_prefix(&ident);
                 if colon_run >= 2 && (run_is_leading || colon_run >= 3) && ident == "varlit" {
-                    let mut renamed = facade.clone();
-                    renamed.set_span(ident.span());
-                    output.push(TokenTree::Ident(renamed));
+                    // Drop the `::` that rooted `varlit`; the facade path
+                    // carries its own root, if it has one.
+                    output.truncate(output.len() - 2);
+                    output.extend(facade.clone());
                 } else {
                     output.push(TokenTree::Ident(ident));
                 }
@@ -612,7 +629,7 @@ mod tests {
     /// absolute facade paths are rewritten to the renamed dependency.
     #[test]
     fn rebrand_rewrites_absolute_facade_paths() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
+        let facade = quote!(::vv);
         let tokens = quote! {
             impl ::varlit::__core::VarlitBlock for Foo {
                 const ID: u32 = <Bar as ::varlit::__core::VarlitBlock>::ID;
@@ -632,7 +649,7 @@ mod tests {
     /// bounds, struct-literal fields) that the original fix missed.
     #[test]
     fn rebrand_rewrites_absolute_paths_after_type_ascription_colon() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
+        let facade = quote!(::vv);
         let tokens = quote! {
             const WIRE_TYPE: ::varlit::__core::WireType =
                 ::varlit::__core::WireType::Fixed;
@@ -667,7 +684,7 @@ mod tests {
     /// strings) survive the rewrite unchanged.
     #[test]
     fn rebrand_leaves_non_facade_tokens_alone() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
+        let facade = quote!(::vv);
         let tokens = quote! {
             fn probe(value: crate::varlit::Local, other: some::varlit::Path) {
                 let _ = value.varlit;
@@ -682,7 +699,7 @@ mod tests {
     /// the rewrite recurses into delimited groups.
     #[test]
     fn rebrand_recurses_into_groups() {
-        let facade = Ident::new("renamed_facade", proc_macro2::Span::call_site());
+        let facade = quote!(::renamed_facade);
         let tokens = quote! {
             fn body() -> ::varlit::__core::Result<()> {
                 ::core::result::Result::Ok(::varlit::__core::noop())
@@ -693,6 +710,181 @@ mod tests {
         assert!(rebranded.contains(":: renamed_facade :: __core :: noop"));
         assert!(rebranded.contains(":: core :: result :: Result :: Ok"));
         assert!(!rebranded.contains(":: varlit"));
+    }
+
+    /// Issue #80: a relative facade path replaces `::varlit` together with its
+    /// leading `::`, so `vv`, `crate::deps::varlit` and re-export paths stay
+    /// relative in every position, including after a type-ascription colon
+    /// and inside a qualified path.
+    #[test]
+    fn rebrand_substitutes_a_relative_facade_path() {
+        let tokens = quote! {
+            const WIRE_TYPE: ::varlit::__core::WireType = ::varlit::__core::WireType::Fixed;
+            fn probe<T: ::varlit::__core::VarlitBlock>() -> u32 {
+                <T as ::varlit::__core::VarlitBlock>::ID
+            }
+        };
+        let rebranded = rebrand_facade_tokens(tokens.clone(), &quote!(vv)).to_string();
+        assert!(!rebranded.contains("varlit"), "{rebranded}");
+        assert!(
+            rebranded.contains(
+                "WIRE_TYPE : vv :: __core :: WireType = vv :: __core :: WireType :: Fixed"
+            )
+        );
+        assert!(rebranded.contains("< T : vv :: __core :: VarlitBlock >"));
+        assert!(rebranded.contains("< T as vv :: __core :: VarlitBlock > :: ID"));
+
+        let nested_tokens = rebrand_facade_tokens(tokens, &quote!(crate::deps::facade));
+        let nested = nested_tokens.to_string();
+        assert!(!nested.contains("varlit"), "{nested}");
+        assert!(nested.contains("WIRE_TYPE : crate :: deps :: facade :: __core :: WireType"));
+        assert!(nested.contains("< T as crate :: deps :: facade :: __core :: VarlitBlock >"));
+        // The rewritten stream still parses as the items it was.
+        syn::parse2::<syn::File>(nested_tokens).expect("rebranded tokens parse");
+    }
+
+    /// Issue #80: `rebrand_facade` is a no-op without a declared path and
+    /// substitutes the declared `syn::Path` otherwise.
+    #[test]
+    fn rebrand_facade_applies_only_a_declared_path() {
+        let tokens = quote!(impl ::varlit::__core::VarlitBlock for Foo {});
+        assert_eq!(
+            rebrand_facade(tokens.clone(), None).to_string(),
+            tokens.to_string()
+        );
+        let path: syn::Path = syn::parse_quote!(::vv);
+        assert_eq!(
+            rebrand_facade(tokens, Some(&path)).to_string(),
+            quote!(impl ::vv::__core::VarlitBlock for Foo {}).to_string()
+        );
+    }
+
+    /// Issue #80: the `crate` setting takes a path; a string, a literal or a
+    /// path with generic arguments is refused with the expected form named.
+    #[test]
+    fn facade_path_accepts_paths_only() {
+        let parse = |tokens: TokenStream2| syn::parse::Parser::parse2(parse_facade_path, tokens);
+        for tokens in [
+            quote!(vv),
+            quote!(::vv),
+            quote!(crate::deps::varlit),
+            quote!(self::x),
+        ] {
+            assert!(parse(tokens.clone()).is_ok(), "{tokens}");
+        }
+        for (tokens, needle) in [
+            (quote!("vv"), "string form is not supported"),
+            (quote!(1), "expected a path to the varlit facade"),
+            (quote!(vv<u8>), "unexpected token"),
+        ] {
+            let error = parse(tokens.clone()).expect_err("refused").to_string();
+            assert!(error.contains(needle), "{tokens}: {error}");
+        }
+    }
+
+    /// Issue #80: the derive accepts `crate = path` in its helper attribute,
+    /// rewrites its output with it, and refuses a second one.
+    #[test]
+    fn derive_crate_setting_rewrites_and_rejects_duplicates() {
+        let expanded = expand_varlit_block(syn::parse_quote! {
+            #[varlit(id = 1, crate = vv)]
+            struct B { value: u64 }
+        })
+        .expect("derive with crate path expands")
+        .to_string();
+        assert!(
+            expanded.contains("impl vv :: __core :: VarlitBlock for B"),
+            "{expanded}"
+        );
+        assert!(!expanded.contains(":: varlit ::"), "{expanded}");
+
+        let default = expand_varlit_block(syn::parse_quote! {
+            #[varlit(id = 1)]
+            struct B { value: u64 }
+        })
+        .unwrap()
+        .to_string();
+        assert!(default.contains("impl :: varlit :: __core :: VarlitBlock for B"));
+
+        for tokens in [
+            quote! { #[varlit(id = 1, crate = vv, crate = ww)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, crate = vv)] #[varlit(crate = vv)] struct B { value: u64 } },
+        ] {
+            let error = expand_varlit_block(syn::parse2(tokens).unwrap()).expect_err("duplicate");
+            assert!(error.to_string().contains("duplicate varlit crate path"));
+        }
+        let error = expand_varlit_block(syn::parse_quote! {
+            #[varlit(id = 1, crate = "vv")]
+            struct B { value: u64 }
+        })
+        .expect_err("string form");
+        assert!(error.to_string().contains("string form is not supported"));
+    }
+
+    /// Issue #80: `crate: path;` in `varlit_format!` is parsed next to the
+    /// header settings, forwarded to the derive of every inline block (matrix
+    /// blocks included) and refused when given twice.
+    #[test]
+    fn format_crate_setting_reaches_inline_block_derives() {
+        let input: FormatInput = syn::parse2(quote! {
+            pub format Grid {
+                crate: crate::deps::facade;
+                magic: b"GRID";
+                version: 1;
+                dims { row: u32, col: u32, }
+                commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+                blocks {
+                    matrix Cell(id = 1, dims = [row, col], category = data) { value: u64, }
+                    fixed Point(id = 2) { x: u32 }
+                }
+            }
+        })
+        .expect("format with crate path parses");
+        let path = input.crate_path.clone().expect("crate path recorded");
+        let rendered = rebrand_facade(expand_format(input), Some(&path)).to_string();
+        assert_eq!(
+            rendered
+                .matches("# [varlit (crate = crate :: deps :: facade)]")
+                .count(),
+            2,
+            "{rendered}"
+        );
+        assert!(rendered.contains(
+            "# [derive (Clone , Debug , PartialEq , crate :: deps :: facade :: VarlitBlock)]"
+        ));
+        assert!(
+            !rendered.contains("varlit :: __core"),
+            "unrewritten facade path"
+        );
+
+        let duplicate = syn::parse2::<FormatInput>(quote! {
+            pub format Twice {
+                crate: vv;
+                magic: b"TWIC";
+                crate: vv;
+                version: 1;
+                blocks { fixed Point(id = 1) { x: u32 } }
+            }
+        });
+        let error = duplicate
+            .err()
+            .expect("duplicate crate refused")
+            .to_string();
+        assert!(
+            error.contains("duplicate varlit_format key \"crate\""),
+            "{error}"
+        );
+
+        let string = syn::parse2::<FormatInput>(quote! {
+            pub format Str {
+                crate: "vv";
+                magic: b"STRS";
+                version: 1;
+                blocks { fixed Point(id = 1) { x: u32 } }
+            }
+        });
+        let error = string.err().expect("string refused").to_string();
+        assert!(error.contains("string form is not supported"), "{error}");
     }
 
     #[test]

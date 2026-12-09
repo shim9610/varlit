@@ -970,6 +970,15 @@ ring, the matrix's, and both engines publish through it as one generation.
 - Keyed blocks support single-field and composite keys.
 - Duplicate key fields, missing key fields, duplicate block ids, and reserved block ids fail at compile time where macro input makes that possible.
 - `varlit_format!` supports the legacy registry form `pub struct Format { blocks: [A, B]; }` and the format-first form `pub format Format { blocks { fixed A(...) { ... } } }`.
+- Generated code names the facade by the absolute path `::varlit`. The
+  derive accepts `#[varlit(crate = <path>)]` and `varlit_format!` accepts
+  `crate: <path>;` to name it otherwise (a renamed dependency or a re-export).
+  `<path>` is a Rust path without generic arguments (`vv`, `::vv`,
+  `crate::deps::varlit`); a string or any other token is a compile error, and
+  so is a second `crate` setting on one declaration. Every path-leading
+  `::varlit` the macro generates, its own leading `::` included, is replaced by
+  `<path>`. A format's `crate` is forwarded to the derive of each inline block
+  as `#[varlit(crate = <path>)]`. The macros do not read `Cargo.toml`.
 - In format-first form, block structs, `VarlitBlock` implementations, typed reader/writer wrappers, and typed read/write traits are generated from the format declaration.
 - `varlit_format!` supports `magic`, `version`, optional `limits`, `endian`, optional `schema_hash`, optional `commit`, optional `integrity`, optional `index`, optional `recovery`, optional `manifest`, optional `liveness` (`none` or `footer_flags`), optional `keyed_storage` (`in_place` or `in_place(free_space = N%, change_budget = B)`, each option optional and at most once, N from 1 to 5, B from 1 MiB to 1 TiB; `change_budget` is not part of the schema hash), optional `ring_bytes` (the one write-ahead ring of new files, `FormatSpec::with_ring_bytes`: keyed storage's alone, a matrix's, or the ring they share, from `FormatSpec::MIN_RING_BYTES` to `FormatSpec::MAX_RING_BYTES`, checked at compile time; not part of the schema hash), optional `ring_growth` (`FormatSpec::with_ring_growth_percent`, 0 to 100, checked at compile time; not part of the schema hash; `ring_bytes` and `ring_growth` are refused in a format with neither matrix blocks nor keyed storage), optional `header_slots { .. }`, optional `extension`, optional `compression`, optional `preset` / `layout`, optional `dims` / `aux` for matrices, and `blocks`.
 - `limits { ... }` is an optional, partial set of operational defaults. Unknown

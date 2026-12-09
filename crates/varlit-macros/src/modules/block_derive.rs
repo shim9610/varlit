@@ -21,6 +21,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     let mut immediate_seen = false;
     let mut immediate_if: Option<syn::Path> = None;
     let mut key_fields: Vec<Ident> = Vec::new();
+    let mut facade: Option<syn::Path> = None;
 
     for attr in &input.attrs {
         if !attr.path().is_ident("varlit") {
@@ -98,6 +99,12 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             } else if meta.path.is_ident("key") {
                 let value: LitStr = meta.value()?.parse()?;
                 key_fields = parse_key_fields(&value)?;
+                Ok(())
+            } else if meta.path.is_ident("crate") {
+                if facade.is_some() {
+                    return Err(meta.error("duplicate varlit crate path"));
+                }
+                facade = Some(parse_facade_path(meta.value()?)?);
                 Ok(())
             } else {
                 Err(meta.error("unsupported varlit block attribute"))
@@ -736,7 +743,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         quote!()
     };
 
-    Ok(quote! {
+    let tokens = quote! {
         #(#codec_identity_asserts)*
 
         #view_items
@@ -809,7 +816,8 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
 
         #keyed_impl
         #replace_impl
-    })
+    };
+    Ok(rebrand_facade(tokens, facade.as_ref()))
 }
 
 pub(super) fn option_ident(name: &Ident) -> Ident {

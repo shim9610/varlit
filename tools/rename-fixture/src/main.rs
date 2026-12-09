@@ -1,7 +1,8 @@
 //! API2-05 regression fixture: the `varlit` dependency is renamed to `vv` in
 //! Cargo.toml and there is deliberately NO `extern crate vv as varlit`
-//! workaround anywhere. Every macro expansion below must reference the facade
-//! through the resolved name, otherwise this crate fails to compile with
+//! workaround anywhere. Each macro is told the facade path with
+//! `#[varlit(crate = vv)]` or `crate: vv;`, and every expansion below must
+//! reference the facade through it, otherwise this crate fails to compile with
 //! E0433 ("cannot find `varlit` in the crate root").
 //!
 //! Compiling this crate is the regression test; the `main` body additionally
@@ -14,16 +15,18 @@ use vv::{VarlitBlock, varlit_format};
 // type-ascription shape (const items, typed params) that a colon-run rewrite
 // bug once missed.
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]
-#[varlit(id = 7, version = 1, kind = "fixed")]
+#[varlit(id = 7, version = 1, kind = "fixed", crate = vv)]
 struct Point {
     x: u32,
     y: u32,
 }
 
 // Exercises the full varlit_format! expansion (spec construction, block
-// registration, generated reader/writer APIs, keyed blocks).
+// registration, generated reader/writer APIs, keyed blocks), including the
+// derive it emits for each inline block, which inherits `crate: vv;`.
 varlit_format! {
     pub format RenamedFormat {
+        crate: vv;
         magic: b"RNMD";
         version: 1;
         limits {
@@ -63,6 +66,22 @@ varlit_format! {
     }
 }
 
+// Issue #80: a matrix block declared inside a format. Its nested
+// `derive(VarlitBlock)` must receive the format's `crate: vv;` (as
+// `#[varlit(crate = vv)]`); without it the derive's own expansion names
+// `::varlit` and this crate fails to compile.
+varlit_format! {
+    pub format RenamedGrid {
+        crate: vv;
+        magic: b"RNMG";
+        version: 1;
+        endian: little;
+        dims { row: u32, col: u32, }
+        commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+        blocks { matrix GridCell(id = 3, dims = [row, col], category = data) { value: u64, } }
+    }
+}
+
 fn main() {
     let spec = RenamedFormat::spec();
     assert!(spec.computed_schema_hash() != 0);
@@ -72,6 +91,26 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("varlit-rename-fixture-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let result = std::panic::catch_unwind(|| {
+        let grid_path = dir.join("renamed-grid.varlit");
+        {
+            let mut writer = RenamedGrid::create_writer_with_dims(
+                &grid_path,
+                RenamedGridDims { row: 2, col: 2 },
+            )
+            .unwrap();
+            writer
+                .put_grid_cell(GridCellKey { row: 1, col: 0 }, &GridCell { value: 42 })
+                .unwrap();
+            writer.sync().unwrap();
+        }
+        let reader = RenamedGrid::open_reader(&grid_path).unwrap();
+        let mut cell = <GridCell as vv::VarlitEmpty>::empty();
+        reader
+            .grid_cell(GridCellKey { row: 1, col: 0 }, &mut cell)
+            .unwrap();
+        assert_eq!(cell, GridCell { value: 42 });
+        drop(reader);
+
         let path = dir.join("renamed.vrnm");
         {
             let mut file = vv::VarlitFile::create(spec, &path).unwrap();

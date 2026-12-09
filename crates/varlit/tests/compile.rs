@@ -84,6 +84,11 @@ fn macro_compile_contracts() {
     // (which resolves `VarlitEncode::WIRE_TYPE`), not by the source spelling, so
     // an alias of a supported scalar compiles.
     tests.pass("tests/ui/pass_matrix_type_alias.rs");
+    // Issue #80: the facade path is declared with `crate = …` / `crate: …;`,
+    // given at most once, and only as a path.
+    tests.pass("tests/ui/pass_crate_path.rs");
+    tests.compile_fail("tests/ui/fail_duplicate_crate_path.rs");
+    tests.compile_fail("tests/ui/fail_crate_path_not_a_path.rs");
     tests.compile_fail("tests/ui/fail_duplicate_id.rs");
     tests.compile_fail("tests/ui/fail_duplicate_field_id.rs");
     tests.compile_fail("tests/ui/fail_zero_field_id.rs");

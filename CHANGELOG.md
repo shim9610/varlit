@@ -4,6 +4,21 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## Unreleased
+
+This release has breaking API changes; see the
+[upgrade notes](docs/api-changes.md#0140-unreleased).
+
+- Changed: the macros no longer read the calling crate's `Cargo.toml` to find
+  a renamed `varlit` dependency, and `varlit-macros` no longer depends on
+  `proc-macro-crate` (nor, through it, on `toml_edit`, `toml_parser`,
+  `toml_datetime`, `winnow`, `indexmap`, `hashbrown` and `equivalent`).
+  Generated code names the facade `::varlit` unless the declaration says
+  otherwise with `#[varlit(crate = vv)]` on a derived block or `crate: vv;` in
+  `varlit_format!`; a format's setting also reaches the blocks it declares
+  inline. A crate that renames the dependency must add the setting, or
+  `extern crate vv as varlit;` at its root (issue #80).
+
 ## 0.13.0 - 2026-12-08
 
 This release has breaking API and format changes; see the
