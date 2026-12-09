@@ -23,7 +23,9 @@ predates that: its Sanitizers jobs ran as a separate workflow. See [contributor 
 CI tests default and all features on Linux, Windows and macOS, with bounded-I/O
 checks on each platform. One more job builds the workspace for
 `i686-unknown-linux-gnu` and runs the library and integration tests as 32-bit
-binaries, and another cross-builds for `s390x-unknown-linux-gnu` and runs the
+binaries; on Windows the default and all-feature tests, Clippy and the
+bounded-I/O checks also run for `i686-pc-windows-msvc`, as 32-bit binaries on
+the x64 runner. Another job cross-builds for `s390x-unknown-linux-gnu` and runs the
 library and integration tests as big-endian binaries under QEMU user mode, one
 test at a time (QEMU's user mode occasionally crashes when several threads
 unwind at once). Both are part of `ci / required`; this is emulation, not
@@ -501,7 +503,9 @@ Further required jobs guard the dependency policy and what is published:
   on an untracked file fails.
 - **bench harness** builds `tools/format-bench` on Linux, macOS and Windows
   and runs a small pass of two scenarios on each, so a platform assumption in
-  the harness fails in CI.
+  the harness fails in CI. It also builds and runs for 32-bit Windows
+  (`i686-pc-windows-msvc`); that entry may fail without failing the gate until
+  it has passed once.
 - The `fmt` job also runs `scripts/check_runtime_dependencies.py` and
   `scripts/check_repository_hygiene.py`.
 

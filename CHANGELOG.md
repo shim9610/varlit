@@ -15,6 +15,11 @@ increment the minor version.
   `varlit-adapter-input-` names in the system temporary directory and are
   removed when the last owner drops them. `tempfile` remains a
   dev-dependency (#79).
+- Changed: `varlit-core` no longer depends on `windows-sys`. The fourteen
+  kernel32 functions it calls and their types and constants are declared in
+  the crate, with layout checks for 32-bit and 64-bit targets. CI now also
+  tests, lints and runs the bounded-I/O checks for 32-bit Windows
+  (`i686-pc-windows-msvc`), and `cargo-deny` checks that target (#76).
 
 ## 0.13.0 - 2026-12-08
 

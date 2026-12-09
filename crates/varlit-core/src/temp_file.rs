@@ -34,11 +34,6 @@ const ANONYMOUS_PREFIX: &str = ".varlit-tmp-";
 /// Name prefix of the adapter toolkit's input files.
 pub(crate) const ADAPTER_INPUT_PREFIX: &str = "varlit-adapter-input-";
 
-#[cfg(windows)]
-const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
-#[cfg(windows)]
-const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-
 type Tag = [u8; TAG_LEN];
 
 /// A fresh tag. Uniqueness, not secrecy, is the goal: the process id, a
@@ -145,7 +140,7 @@ fn private_new_file() -> OpenOptions {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.attributes(FILE_ATTRIBUTE_TEMPORARY);
+        options.attributes(crate::win32::FILE_ATTRIBUTE_TEMPORARY);
     }
     options
 }
@@ -208,7 +203,7 @@ fn anonymous_fallback(directory: &Path, tags: impl FnMut() -> Tag) -> io::Result
     let mut options = private_new_file();
     options
         .share_mode(0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+        .custom_flags(crate::win32::FILE_FLAG_DELETE_ON_CLOSE);
     create_unique(directory, ANONYMOUS_PREFIX, None, &options, tags).map(|(file, _)| file)
 }
 

@@ -312,8 +312,10 @@ targets and every mounted filesystem are not covered by those jobs.
 32-bit and big-endian targets are checked in CI but not on hardware, and
 support for them is unstable:
 
-- **32-bit.** CI builds the workspace for `i686-unknown-linux-gnu` and runs
-  the library and integration tests as 32-bit binaries on an x86_64 runner.
+- **32-bit.** CI builds the workspace for `i686-unknown-linux-gnu` and
+  `i686-pc-windows-msvc` and runs the library and integration tests as 32-bit
+  binaries on x86_64 Linux and Windows runners; the Windows API declarations
+  carry layout checks for both pointer widths.
   `varlit-core` converts a file-sized `u64` to `usize` only through checked
   helpers, so a length that does not fit a 32-bit address space is refused
   with `LengthOverflow` instead of being cut short. Offsets stay `u64`, so

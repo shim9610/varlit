@@ -13,10 +13,8 @@ pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "Windows file calls for atomic replacement")]
 pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
+    use crate::win32::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
 
     let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // The handle belongs to `file`, the output points to initialized writable
@@ -382,8 +380,8 @@ pub(crate) fn replace_path_atomically(
     target: &Path,
     flush: crate::DeviceFlush,
 ) -> Result<ReplaceDurability> {
+    use crate::win32::ReplaceFileW;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
     #[cfg(feature = "__test-fault-injection")]
     take_injected_replace_indeterminate(replacement, target)?;
@@ -506,10 +504,10 @@ pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> R
 
 #[cfg(windows)]
 pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> Result<()> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
+    use crate::win32::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
+    use std::os::windows::fs::OpenOptionsExt;
 
     #[cfg(test)]
     record_parent_directory_sync();

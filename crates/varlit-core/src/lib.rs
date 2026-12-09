@@ -69,6 +69,8 @@ mod sync_marker;
 mod temp_file;
 mod traits;
 mod width;
+#[cfg(any(windows, test))]
+mod win32;
 mod writer_permit;
 
 /// Test-only window onto the crate's mechanical-enforcement types.

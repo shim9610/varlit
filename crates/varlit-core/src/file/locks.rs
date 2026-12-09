@@ -59,8 +59,8 @@ pub(super) fn open_lock_marker_without_following(path: &Path) -> Result<File> {
 
 #[cfg(windows)]
 pub(super) fn open_lock_marker_without_following(path: &Path) -> Result<File> {
+    use crate::win32::FILE_FLAG_OPEN_REPARSE_POINT;
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
     // Opening the reparse point itself rather than its target guarantees that
     // no write performed through this handle can reach the target, whatever
@@ -112,11 +112,11 @@ pub(crate) fn verify_dedicated_lock_marker(path: &Path, file: &File) -> Result<(
     reason = "operating-system calls for file identity, locks and process liveness"
 )]
 pub(crate) fn verify_dedicated_lock_marker(path: &Path, file: &File) -> Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
+    use crate::win32::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
         GetFileInformationByHandle,
     };
+    use std::os::windows::io::AsRawHandle;
 
     let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // The handle belongs to `file`, the output points to initialized writable
@@ -503,10 +503,8 @@ pub(crate) fn unlock_native_guard(file: &File) -> std::io::Result<()> {
     reason = "operating-system calls for file identity, locks and process liveness"
 )]
 pub(super) fn unlock_exclusive_range(file: &File, offset: u64) -> std::io::Result<()> {
+    use crate::win32::{HANDLE, OVERLAPPED, OVERLAPPED_0_0, UnlockFileEx};
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
-    use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0_0};
 
     let mut overlapped = OVERLAPPED::default();
     let [b0, b1, b2, b3, b4, b5, b6, b7] = offset.to_le_bytes();
@@ -534,12 +532,11 @@ pub(super) fn try_lock_exclusive_range(
     file: &File,
     offset: u64,
 ) -> std::result::Result<(), WriterGuardLockError> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, HANDLE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    use crate::win32::{
+        ERROR_LOCK_VIOLATION, HANDLE, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+        LockFileEx, OVERLAPPED, OVERLAPPED_0_0,
     };
-    use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0_0};
+    use std::os::windows::io::AsRawHandle;
 
     let mut overlapped = OVERLAPPED::default();
     let [b0, b1, b2, b3, b4, b5, b6, b7] = offset.to_le_bytes();
@@ -943,12 +940,9 @@ pub(super) fn absolute_target_path(path: &Path) -> Result<PathBuf> {
     reason = "operating-system calls for file identity, locks and process liveness"
 )]
 pub(super) fn process_is_absent(process_id: u32) -> bool {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    };
-    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    use crate::win32::{
+        CloseHandle, ERROR_INVALID_PARAMETER, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        SYNCHRONIZE, WAIT_OBJECT_0, WAIT_TIMEOUT, WaitForSingleObject,
     };
 
     if process_id == std::process::id() {
