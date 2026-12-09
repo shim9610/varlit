@@ -64,6 +64,7 @@
     "std::ffi::OsString::push",
     "std::fs::OpenOptions::truncate",
     "std::ops::RangeInclusive::contains",
+    "std::path::PathBuf::push",
     "stream::VarlitStreamWriter::checkpoint"
   ],
   "contracts": {
@@ -1837,7 +1838,7 @@
       "callers": {
         "default": [
           {
-            "caller": "adapter::<impl at crates/varlit-core/src/adapter.rs>::from_bytes(_1: &str, _2: &[u8]) -> std::result::Result<AdapterInputFile, error::Error> [body:4bb9862f4a83f4da]",
+            "caller": "adapter::<impl at crates/varlit-core/src/adapter.rs>::from_bytes(_1: &str, _2: &[u8]) -> std::result::Result<AdapterInputFile, error::Error> [body:63cb2cee9f627761]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -1924,7 +1925,7 @@
         ],
         "all": [
           {
-            "caller": "adapter::<impl at crates/varlit-core/src/adapter.rs>::from_bytes(_1: &str, _2: &[u8]) -> std::result::Result<AdapterInputFile, error::Error> [body:4bb9862f4a83f4da]",
+            "caller": "adapter::<impl at crates/varlit-core/src/adapter.rs>::from_bytes(_1: &str, _2: &[u8]) -> std::result::Result<AdapterInputFile, error::Error> [body:63cb2cee9f627761]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2547,6 +2548,11 @@
       "callers": {
         "default": [
           {
+            "caller": "api::<impl at crates/varlit-core/src/matrix_tiles/api/write.rs>::put_region::{closure#0}(_1: {closure@crates/varlit-core/src/matrix_tiles/api/write.rs}, _2: &mut TiledMatrix, _3: &mut MatrixScratch) -> std::result::Result<(), error::Error> [body:38b612990baea1e2]",
+            "target": "BlockGeom::slot_index",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::locate(_1: &BlockGeom, _2: matrix::MatrixKey) -> (TileCoord, u64) [CTFE] [body:9ac2def856355262]",
             "target": "BlockGeom::slot_index",
             "result": "model/caller-specific"
@@ -2578,6 +2584,11 @@
           }
         ],
         "all": [
+          {
+            "caller": "api::<impl at crates/varlit-core/src/matrix_tiles/api/write.rs>::put_region::{closure#0}(_1: {closure@crates/varlit-core/src/matrix_tiles/api/write.rs}, _2: &mut TiledMatrix, _3: &mut MatrixScratch) -> std::result::Result<(), error::Error> [body:38b612990baea1e2]",
+            "target": "BlockGeom::slot_index",
+            "result": "model/caller-specific"
+          },
           {
             "caller": "geometry::<impl at crates/varlit-core/src/matrix_tiles/geometry.rs>::locate(_1: &BlockGeom, _2: matrix::MatrixKey) -> (TileCoord, u64) [CTFE] [body:9ac2def856355262]",
             "target": "BlockGeom::slot_index",
@@ -2633,17 +2644,17 @@
       "callers": {
         "default": [
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put_near(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: Option<&mut LeafCursor>, _5: u32, _6: &[u8], _7: &[u8]) -> std::result::Result<(), error::Error> [body:0bfb39004bf229c0]",
             "target": "local_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put_near(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: Option<&mut LeafCursor>, _5: u32, _6: &[u8], _7: &[u8]) -> std::result::Result<(), error::Error> [body:0bfb39004bf229c0]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put_near(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: Option<&mut LeafCursor>, _5: u32, _6: &[u8], _7: &[u8]) -> std::result::Result<(), error::Error> [body:0bfb39004bf229c0]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
@@ -2695,17 +2706,17 @@
         ],
         "all": [
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put_near(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: Option<&mut LeafCursor>, _5: u32, _6: &[u8], _7: &[u8]) -> std::result::Result<(), error::Error> [body:0bfb39004bf229c0]",
             "target": "local_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put_near(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: Option<&mut LeafCursor>, _5: u32, _6: &[u8], _7: &[u8]) -> std::result::Result<(), error::Error> [body:0bfb39004bf229c0]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put_near(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: Option<&mut LeafCursor>, _5: u32, _6: &[u8], _7: &[u8]) -> std::result::Result<(), error::Error> [body:0bfb39004bf229c0]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
