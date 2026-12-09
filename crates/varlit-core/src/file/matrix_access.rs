@@ -16,7 +16,6 @@ impl VarlitFile {
         self.finish_matrix_mutation(result)
     }
 
-
     pub fn write_matrix_cell<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,
@@ -185,6 +184,76 @@ impl VarlitFile {
             }
             self.matrix_mutation(|tiles, store| {
                 tiles.put_cells_ordered(store, T::ID, keys, &mut |index, slot| {
+                    encode_matrix_slot(spec, &values[index], &mut encoded)?;
+                    slot.copy_from_slice(&encoded);
+                    Ok(())
+                })
+            })
+        })();
+        self.record_buffer = encoded;
+        result
+    }
+
+    /// Writes and commits every cell of `region` from `values`, row-major
+    /// (`values[i * width + j]` goes to row `region.row_start + i`, column
+    /// `region.col_start + j`): the same result as [`Self::put_matrix_cell`]
+    /// on each cell, visible to readers at the next publication. A row is
+    /// `MatrixRegion::row`, a column `MatrixRegion::column`.
+    ///
+    /// `values.len()` must equal the region's cell count, every cell must
+    /// be inside the matrix, and every value must encode to the slot size;
+    /// all of this is checked before any cell is staged, so a bad region or
+    /// value changes nothing. An empty region with no values does nothing.
+    ///
+    /// The region is then put tile by tile: each tile it touches is found
+    /// and its commit bitmap read once, the region's cells in each tile row
+    /// are staged as one range, and the bitmap is staged once per tile
+    /// rather than once per cell. Values pass through the handle's record
+    /// buffer and slots through the buffer the matrix reserved at open; a
+    /// region of any size streams through them (and through the write-ahead
+    /// ring, checkpointing as it fills) and nothing is allocated for it.
+    ///
+    /// A failure while staging (an I/O error) may leave some cells of the
+    /// region staged and others not, in no particular order: each cell
+    /// holds its old value or its new one.
+    pub fn put_matrix_region<T: VarlitMatrixBlock>(
+        &mut self,
+        region: MatrixRegion,
+        values: &[T],
+    ) -> Result<()> {
+        crate::matrix::ensure_matrix_block::<T>(self.spec)?;
+        self.check_write()?;
+        let cells = region.cells().ok_or(Error::MatrixSizeMismatch {
+            expected: u64::MAX,
+            actual: values.len() as u64,
+        })?;
+        if cells != values.len() as u64 {
+            return Err(Error::MatrixSizeMismatch {
+                expected: cells,
+                actual: values.len() as u64,
+            });
+        }
+        if cells == 0 {
+            return Ok(());
+        }
+        let spec = self.spec;
+        let mut encoded = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            self.matrix_mutation(|tiles, _| {
+                tiles.run_key(T::ID, region.first(), 0)?;
+                tiles
+                    .run_key(
+                        T::ID,
+                        MatrixKey::new(region.row_end - 1, region.col_end - 1),
+                        0,
+                    )
+                    .map(drop)
+            })?;
+            for value in values {
+                encode_matrix_slot(spec, value, &mut encoded)?;
+            }
+            self.matrix_mutation(|tiles, store| {
+                tiles.put_region(store, T::ID, region, &mut |index, slot| {
                     encode_matrix_slot(spec, &values[index], &mut encoded)?;
                     slot.copy_from_slice(&encoded);
                     Ok(())

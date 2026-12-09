@@ -342,6 +342,107 @@ impl TiledMatrix {
         Ok(())
     }
 
+    /// Writes and commits every cell of `region`: the same result as
+    /// [`Self::put_cell`] on each, with `fill` writing the payload of the
+    /// cell `i` places into the region, row-major, into the slice it is
+    /// given.
+    ///
+    /// The region is walked tile by tile: each tile it touches is found,
+    /// and its header and commit bitmap read, once; the region's cells in
+    /// each of the tile's rows are staged as one range (consecutive rows as
+    /// one range when the region covers the tile's full width, up to what
+    /// the slot buffer holds); the bitmap is staged once per tile, and only
+    /// when a bit changed or the tile is new. Every cell must be in the
+    /// matrix: the caller checks the region first.
+    pub(crate) fn put_region(
+        &mut self,
+        store: &mut dyn TileStore,
+        block_id: u32,
+        region: crate::MatrixRegion,
+        fill: &mut dyn FnMut(usize, &mut [u8]) -> Result<()>,
+    ) -> Result<()> {
+        if region.is_empty() {
+            return Ok(());
+        }
+        let block = self.block_index(block_id)?;
+        self.geom.check_key(block, region.first())?;
+        self.geom.check_key(
+            block,
+            MatrixKey::new(region.row_end - 1, region.col_end - 1),
+        )?;
+        let geom = self.geom.blocks[block];
+        let [tile_rows, tile_cols] = geom.tile;
+        let stride = crate::width::index(geom.stride)?;
+        let slot_len = crate::width::index(geom.slot_len())?;
+        let header = crate::width::index(geom.bitmap_at())?;
+        let unit_len = crate::width::index(geom.bitmap_unit_len())?;
+        let width = region.col_end - region.col_start;
+        self.with_scratch(|this, scratch| {
+            // Sized at open for at least a tile row of the largest block.
+            sized(&mut scratch.slots, tile_cols * geom.slot_len())?;
+            let cap = (scratch.slots.len() / slot_len) as u64;
+            for tile_row in region.row_start / tile_rows..=(region.row_end - 1) / tile_rows {
+                let rows_lo = region.row_start.max(tile_row * tile_rows);
+                let rows_hi = region.row_end.min((tile_row + 1).saturating_mul(tile_rows));
+                for tile_col in region.col_start / tile_cols..=(region.col_end - 1) / tile_cols {
+                    let cols_lo = region.col_start.max(tile_col * tile_cols);
+                    let cols_hi = region.col_end.min((tile_col + 1).saturating_mul(tile_cols));
+                    let coord = TileCoord {
+                        row: tile_row,
+                        col: tile_col,
+                    };
+                    let tile = this
+                        .writer()?
+                        .tile(store, block, coord, true)?
+                        .ok_or(Error::InvalidMatrixLayout)?;
+                    let state =
+                        this.writable_unit(store, geom, tile, Some(coord), &mut scratch.bitmap)?;
+                    let mut changed = state == TileState::New;
+                    let n = cols_hi - cols_lo;
+                    // Rows of a tile the region covers wide are adjacent.
+                    let rows_per_piece = if n == tile_cols { (cap / n).max(1) } else { 1 };
+                    let mut row = rows_lo;
+                    while row < rows_hi {
+                        let k = rows_per_piece.min(rows_hi - row);
+                        let first_slot =
+                            BlockGeom::slot_index(row % tile_rows, cols_lo % tile_cols, tile_cols);
+                        let count = crate::width::index(k * n)?;
+                        for at in 0..count {
+                            let (r, c) = (row + at as u64 / n, cols_lo + at as u64 % n);
+                            let index = crate::width::index(
+                                (r - region.row_start) * width + (c - region.col_start),
+                            )?;
+                            let bytes = &mut scratch.slots[at * slot_len..(at + 1) * slot_len];
+                            let (payload, crc) = bytes.split_at_mut(stride);
+                            fill(index, payload)?;
+                            crc.copy_from_slice(&crc32fast::hash(payload).to_le_bytes());
+                            let slot = first_slot + at as u64;
+                            let unit = &mut scratch.bitmap[header..header + unit_len];
+                            let mask = 1u8 << (slot % 8);
+                            if unit[(slot / 8) as usize] & mask == 0 {
+                                unit[(slot / 8) as usize] |= mask;
+                                changed = true;
+                            }
+                        }
+                        this.write_slots(
+                            store,
+                            tile + geom.slot_at(first_slot),
+                            state,
+                            geom,
+                            &scratch.slots[..count * slot_len],
+                        )?;
+                        row += k;
+                    }
+                    if changed {
+                        seal_bitmap(&mut scratch.bitmap[header..header + unit_len]);
+                        this.stage_unit(store, geom, (tile, state), &scratch.bitmap)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Reads `tile`'s header and commit bitmap unit into `buf` (the header
     /// first, the unit at [`BlockGeom::bitmap_at`]) and says who first wrote
     /// the tile. A tile never written (or left by a crashed session) reads

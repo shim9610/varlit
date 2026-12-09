@@ -60,6 +60,24 @@ This release has breaking API changes; see the
   4096 x 4096 matrix made 259,815 read and 390,309 write calls instead of
   346,601 and 548,330 (0.8 to 1.2 s instead of 1.3 to 1.8 s); sorted by
   tile, 112,561 and 247,172 instead of 126,594 and 434,150.
+- Added: `put_matrix_region(region, &values)` on `VarlitFile` and
+  `VarlitWriter`, and the generated `put_<block>_region`, write and commit
+  every cell of a `MatrixRegion` from values in row-major order, with the
+  result of `put_matrix_cell` on each cell. The region and every value are
+  checked before anything is staged. The region is put tile by tile: each
+  tile's commit bitmap is read and staged once, and the region's cells in
+  each tile row are staged as one range; a region of any size streams
+  through the buffers reserved at open and the call allocates nothing. On
+  Linux, with a 4096 x 4096 matrix of `u64` cells (64 x 64 tiles), a
+  1024 x 1024 region on tiles never written made 2,600 write calls in 0.09
+  to 0.13 s, against 10,254 (0.15 to 0.18 s) for the same cells by
+  `put_matrix_cells` and 2,098,391 (0.86 to 0.94 s) one at a time; a
+  256 x 256 region on published tiles whose cells were not committed made
+  75 write calls against 76 and 104,799 (three runs; see the
+  [API reference](docs/api-reference.md#matrix-api) for the other cases).
+  A failure while staging (an I/O error) may leave some cells of the region
+  staged and others not, in no particular order: each cell holds its old
+  value or its new one.
 - Changed: a batch put or remove that fails while storing (an I/O error)
   may leave some items of the batch stored and others not, in no
   particular order, where it used to leave a prefix of the batch. Each key
