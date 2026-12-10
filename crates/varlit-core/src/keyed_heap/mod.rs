@@ -79,6 +79,14 @@ pub(crate) fn next_block_pages(last: u64, pages: u64, wanted: u64) -> u64 {
         .max(wanted)
         .clamp(FIRST_BLOCK_PAGES, MAX_BLOCK_PAGES)
 }
+/// The most pages a block may hold under a record payload limit of
+/// `record_limit` bytes. A block is one record, which keeps room to start
+/// its first page on a page boundary wherever the record's header puts it
+/// (`RingStore::place_record`), so a block within this many pages is never
+/// refused for the limit, and storage keeps growing in blocks of it.
+pub(crate) const fn block_pages_within(record_limit: u64) -> u64 {
+    record_limit.saturating_sub(crate::matrix_tiles::ring_store::PAGE_ALIGN - 1) / PAGE_BYTES
+}
 /// The change budget's bounds and default.
 /// The write-ahead ring of a new file's keyed storage when the format
 /// declares none. The ring is a fixed part of the file; the writer ends a
@@ -384,5 +392,23 @@ mod block_growth {
         // A batch asks for what it needs, still within the largest block.
         assert_eq!(next_block_pages(16, 16, 3000), 3000);
         assert_eq!(next_block_pages(0, 0, 1 << 20), MAX_BLOCK_PAGES);
+    }
+
+    #[test]
+    fn a_block_fits_the_record_payload_limit() {
+        let room =
+            |pages: u64| pages * PAGE_BYTES + (crate::matrix_tiles::ring_store::PAGE_ALIGN - 1);
+        for limit in [8191, 1 << 20, (1 << 20) + 4095, 64 << 20, u64::MAX] {
+            let pages = block_pages_within(limit);
+            assert!(pages >= 1);
+            assert!(room(pages) <= limit, "{limit}");
+            assert!(
+                pages == u64::MAX / PAGE_BYTES || room(pages + 1) > limit,
+                "{limit}"
+            );
+        }
+        // 1 MiB holds 255 pages and the alignment room, not 256.
+        assert_eq!(block_pages_within(1 << 20), 255);
+        assert_eq!(block_pages_within(8190), 0);
     }
 }

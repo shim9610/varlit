@@ -238,11 +238,13 @@ impl FormatSpec {
     /// Reserves `bytes` of write-ahead ring in new files: the one ring that
     /// matrix blocks, keyed storage, or both publish through. A reader can
     /// keep a snapshot across as many publications as fit in it. A ring
-    /// past [`Self::MAX_RING_BYTES`] (or the declared record payload limit)
-    /// fails the create; one under [`Self::MIN_RING_BYTES`] is rounded up.
+    /// past [`Self::MAX_RING_BYTES`] fails the create, one past the declared
+    /// record payload limit is refused by [`Self::validate`], and one under
+    /// [`Self::MIN_RING_BYTES`] is rounded up.
     /// Unset, each kind keeps its default: with matrix blocks, room for two
     /// rewrites of every declared cell, from 256 KiB to 16 MiB (at least
-    /// 2 MiB when keyed storage shares the ring); keyed storage alone, 2 MiB.
+    /// 2 MiB when keyed storage shares the ring); keyed storage alone, 2 MiB;
+    /// either within the declared record payload limit.
     pub const fn with_ring_bytes(mut self, bytes: u64) -> Self {
         self.ring_bytes = Some(bytes);
         self

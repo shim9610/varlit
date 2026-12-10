@@ -4,6 +4,37 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## 0.13.1 - 2026-12-09
+
+A bug-fix release for keyed storage. Update the Cargo dependency requirement
+to `0.13.1`; there are no API or format changes, and files written by 0.13.0
+open with 0.13.1. Schema fingerprints are unchanged.
+
+- Fixed: the keyed storage writer bounded a value by the logical payload
+  limit, but readers hold it to the record payload limit, so a value between
+  the two (by default, from 64 MiB to 256 MiB; with a 1 MiB record limit,
+  a 3 MiB value) was stored and read back by the writer while every reader
+  refused it with `LimitExceeded`. `put_keyed` and `put_keyed_many` now
+  refuse such a value with `LimitExceeded` before anything is written. Files
+  written by 0.13.0 that hold such a value stay unreadable by readers for
+  that key (see [known limitations](docs/known-limitations.md#keyed-storage)).
+- Fixed: keyed storage stopped growing under a declared record payload
+  limit. Its page blocks grew to 256 pages, a record of 1 MiB and 4095 bytes,
+  whatever the limit, so with a 1 MiB limit puts failed after a few thousand
+  keys with `LimitExceeded` ("record payload length"). A block now holds no
+  more pages than a record within the limit can, so the limit bounds the
+  block, not the storage.
+- Fixed: a keyed storage format without a declared write-ahead ring got the
+  2 MiB default even under a smaller record payload limit, and `create`
+  failed; the default ring now fits the limit, also when keyed storage
+  shares a matrix's ring. A declared ring larger than the record payload
+  limit is refused by `FormatSpec::validate` with `InvalidFormatSpec`
+  instead of failing at `create`.
+- Fixed: a format with keyed storage and more than 64 keyed block types was
+  refused only at the first put of the 65th type. `FormatSpec::validate`
+  now refuses it with `InvalidFormatSpec`, and `varlit_format!` when the
+  crate compiles.
+
 ## 0.13.0 - 2026-12-08
 
 This release has breaking API and format changes; see the
