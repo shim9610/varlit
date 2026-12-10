@@ -286,45 +286,197 @@ pub(crate) const fn chain_pages(bytes: u64) -> u64 {
 /// after as many pages as the range has. A page holding wanted bytes is
 /// read whole, so the view checks it as it does tree pages.
 pub(crate) fn read_overflow(ctx: &mut Ctx<'_>, head: u64, from: u64, buf: &mut [u8]) -> Result<()> {
-    let end = from
-        .checked_add(buf.len() as u64)
-        .ok_or(corrupt("keyed overflow chain"))?;
-    check_record_len(ctx.source, end)?;
-    let mut page = head;
-    let mut skipped = 0u64;
-    let mut done = 0usize;
-    let mut bytes = [0u8; NODE_BYTES];
-    // Each turn passes one full page of the range: at most
-    // `chain_pages(end)` turns.
-    while done < buf.len() {
-        let at = from + done as u64;
-        let (used, next) = if at < skipped + OVERFLOW_DATA {
-            if page == NO_PAGE {
-                return Err(corrupt("keyed overflow chain"));
-            }
-            ctx.read(page, &mut bytes)?;
-            let (used, next) = overflow_fields(&bytes[16..OVERFLOW_AT])?;
-            if at < skipped + used {
-                let within = crate::width::index(at - skipped)?;
-                let n = crate::width::bounded(used - (at - skipped), buf.len() - done);
-                buf[done..done + n]
-                    .copy_from_slice(&bytes[OVERFLOW_AT + within..OVERFLOW_AT + within + n]);
-                done += n;
-            }
-            (used, next)
-        } else {
-            // Every page but the last is full: skip it by its header.
-            overflow_header(ctx, page)?
-        };
-        skipped += used;
-        if done < buf.len() {
+    let mut held = [0u8; NODE_BYTES];
+    Chain::new(head, false).read(ctx, from, buf, &mut held)
+}
+
+/// A walk along an overflow chain that keeps its place, so ranges read one
+/// after another read each page of the chain once.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Chain {
+    /// The page the walk stands on.
+    page: u64,
+    /// Chain bytes in the pages before it, all of them full.
+    skipped: u64,
+    /// Whether a page before the wanted bytes is read whole, so the view
+    /// checks it too, rather than passed by its header: a damaged link in
+    /// a page passed by its header is followed unchecked.
+    whole: bool,
+    /// Whether the caller's page buffer holds the page the walk stands on.
+    held: bool,
+}
+
+impl Chain {
+    pub(crate) const fn new(head: u64, whole: bool) -> Self {
+        Self {
+            page: head,
+            skipped: 0,
+            whole,
+            held: false,
+        }
+    }
+
+    /// Reads chain bytes `[from, from + buf.len())`, where `from` is not
+    /// before the page the walk stands on: the first read of a walk starts
+    /// anywhere, a later one at or past the end of the one before. `held`
+    /// is the walk's page buffer, the same one at every read: it keeps the
+    /// page a range ended inside for the range that follows. See
+    /// [`read_overflow`] for what is checked and what bounds the walk.
+    pub(crate) fn read(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        from: u64,
+        buf: &mut [u8],
+        held: &mut [u8; NODE_BYTES],
+    ) -> Result<()> {
+        let end = from
+            .checked_add(buf.len() as u64)
+            .ok_or(corrupt("keyed overflow chain"))?;
+        check_record_len(ctx.source, end)?;
+        if from < self.skipped {
+            return Err(corrupt("keyed overflow chain"));
+        }
+        let mut done = 0usize;
+        let bytes = held;
+        // Each turn but the last passes one full page of the range: at
+        // most `chain_pages(end)` turns, over every read of the walk.
+        while done < buf.len() {
+            let at = from + done as u64;
+            let (used, next) = if self.whole || at < self.skipped + OVERFLOW_DATA {
+                if self.page == NO_PAGE {
+                    return Err(corrupt("keyed overflow chain"));
+                }
+                if !self.held {
+                    ctx.read(self.page, bytes)?;
+                    self.held = true;
+                }
+                let (used, next) = overflow_fields(&bytes[16..OVERFLOW_AT])?;
+                if at < self.skipped + used {
+                    let within = crate::width::index(at - self.skipped)?;
+                    let n = crate::width::bounded(used - (at - self.skipped), buf.len() - done);
+                    buf[done..done + n]
+                        .copy_from_slice(&bytes[OVERFLOW_AT + within..OVERFLOW_AT + within + n]);
+                    done += n;
+                }
+                if done == buf.len() && (used != OVERFLOW_DATA || end < self.skipped + used) {
+                    // The walk stays on this page: the next range may
+                    // start inside it.
+                    return Ok(());
+                }
+                (used, next)
+            } else {
+                // Every page but the last is full: skip it by its header.
+                overflow_header(ctx, self.page)?
+            };
             if used != OVERFLOW_DATA {
                 return Err(corrupt("keyed overflow chain"));
             }
-            page = next;
+            self.skipped += used;
+            self.page = next;
+            self.held = false;
         }
+        Ok(())
+    }
+}
+
+/// What a read of a value in parts calls with each part: the value's
+/// length, the part's offset in the value and its bytes; `false` stops the
+/// read.
+pub(crate) type Part<'v> = dyn FnMut(u64, u64, &[u8]) -> Result<bool> + 'v;
+
+/// Passes the value bytes from offset `from` of the record `body` describes
+/// (a cell of the leaf held in `page` at file offset `at`) to `visit`, a
+/// part of `buf.len()` bytes at a time (the last one shorter), each read
+/// into `buf`. What the cell keeps comes from the page, the rest from its
+/// overflow chain, walked once: every page up to the last part taken is
+/// read whole, the pages before `from` too, so the view checks each link
+/// the walk follows, and no page past what `visit` takes is read. An empty
+/// `buf`, or a `from` at or past the value's end, reads nothing.
+///
+/// The record's length is held to the file's ([`check_record_len`]), which
+/// bounds the walk as it does [`read_overflow`]'s.
+pub(crate) fn value_parts(
+    ctx: &mut Ctx<'_>,
+    page: &[u8],
+    at: u64,
+    body: &Body,
+    from: u64,
+    buf: &mut [u8],
+    visit: &mut Part<'_>,
+) -> Result<()> {
+    let total = body
+        .key
+        .len
+        .checked_add(body.value_len)
+        .ok_or(corrupt("keyed tree cell"))?;
+    check_record_len(ctx.source, total)?;
+    let start = crate::width::index(body.key.at - at)?;
+    let local = crate::width::index(body.key.local.min(total))?;
+    let local = page
+        .get(start..start + local)
+        .ok_or(corrupt("keyed tree cell"))?;
+    let mut chain = Chain::new(body.key.overflow, true);
+    let mut held = [0u8; NODE_BYTES];
+    let mut offset = from;
+    while offset < body.value_len && !buf.is_empty() {
+        let n = crate::width::bounded(body.value_len - offset, buf.len());
+        let part = &mut buf[..n];
+        // Where the part starts in the record: the key comes first.
+        let record_at = body.key.len + offset;
+        let mut done = 0usize;
+        if record_at < local.len() as u64 {
+            let held = &local[crate::width::index(record_at)?..];
+            done = held.len().min(n);
+            part[..done].copy_from_slice(&held[..done]);
+        }
+        if done < n {
+            let chain_at = record_at + done as u64 - local.len() as u64;
+            chain.read(ctx, chain_at, &mut part[done..], &mut held)?;
+        }
+        if !visit(body.value_len, offset, part)? {
+            break;
+        }
+        offset += n as u64;
     }
     Ok(())
+}
+
+/// The record a read of a value in parts is for: a key of a block type,
+/// and the longest value the read accepts.
+#[derive(Clone, Copy)]
+pub(crate) struct ValueOf<'a> {
+    pub(crate) block_id: u32,
+    pub(crate) key: &'a [u8],
+    pub(crate) max_payload: u64,
+}
+
+/// Finds `of.key` in the tree with root `root` and passes its value from
+/// offset `from` to `visit` in parts through `buf` ([`value_parts`]).
+/// Returns the value's length, `None` when the key has no record. A value
+/// longer than `of.max_payload` is refused before any part is read.
+pub(crate) fn find_value_parts(
+    ctx: &mut Ctx<'_>,
+    root: (u64, u64),
+    of: ValueOf<'_>,
+    from: u64,
+    buf: &mut [u8],
+    visit: &mut Part<'_>,
+) -> Result<Option<u64>> {
+    let mut page = [0u8; NODE_BYTES];
+    let (path, found) = find(ctx, root, &KeySrc::Parts(of.key), &mut page)?;
+    let Some(body) = found else {
+        return Ok(None);
+    };
+    if body.value_len > of.max_payload {
+        return Err(crate::Error::LimitExceeded {
+            resource: "keyed record payload",
+            actual: body.value_len,
+            limit: of.max_payload,
+        });
+    }
+    // The leaf is still in `page`: what the cell keeps comes from it.
+    value_parts(ctx, &page, path.pages[0], &body, from, buf, visit)?;
+    Ok(Some(body.value_len))
 }
 
 // ---- cells ----
@@ -823,6 +975,178 @@ mod hostile {
         let mut more = vec![0u8; 101];
         assert!(read_overflow(&mut ctx, base, 0, &mut more).is_err());
         assert!(read_overflow(&mut ctx, base, 5000, &mut buf).is_err());
+    }
+
+    /// A leaf cell at `at` whose record of `value_len` bytes (no key)
+    /// keeps `local` bytes of zeroes in the page returned and the rest in
+    /// the chain from `overflow`.
+    fn held_cell(at: u64, local: usize, value_len: u64, overflow: u64) -> ([u8; NODE_BYTES], Body) {
+        let body = Body {
+            child: 0,
+            key: KeyLoc {
+                at: at + 64,
+                local: local as u64,
+                len: 0,
+                overflow,
+            },
+            value_len,
+        };
+        ([0u8; NODE_BYTES], body)
+    }
+
+    /// A value read in parts walks its chain once, whatever the parts: a
+    /// walk resumed inside a page, at a page's end and past a page.
+    #[test]
+    fn a_chain_walk_keeps_its_place_between_reads() {
+        let (mut store, base) = pages(4);
+        for index in 0..3u64 {
+            let at = base + index * PAGE;
+            let (used, next) = if index == 2 {
+                (500, NO_PAGE)
+            } else {
+                (OVERFLOW_DATA, at + PAGE)
+            };
+            put_overflow(&mut store, at, used, next);
+            let fill = [u8::try_from(index + 1).unwrap(); NODE_BYTES - OVERFLOW_AT];
+            store
+                .write_at(at + OVERFLOW_AT as u64, &fill[..used as usize])
+                .unwrap();
+            let mut page = [0u8; NODE_BYTES];
+            store.read_at(at, &mut page).unwrap();
+            seal(&mut page);
+            store.write_at(at, &page).unwrap();
+        }
+        let total = 2 * OVERFLOW_DATA + 500;
+        let expected: Vec<u8> = (0..total)
+            .map(|at| u8::try_from(at / OVERFLOW_DATA + 1).unwrap())
+            .collect();
+        let data = OVERFLOW_DATA as usize;
+        for step in [1, 7, data - 1, data, data + 1, 2 * data, 3 * data] {
+            for start in [0, 1, data - 1, data, data + 1, 2 * data + 499] {
+                let mut view = Plain;
+                let mut ctx = Ctx::new(&mut view, &store);
+                let mut chain = Chain::new(base, true);
+                let mut held = [0u8; NODE_BYTES];
+                let mut at = start;
+                let mut buf = vec![0u8; step];
+                while at < expected.len() {
+                    let n = step.min(expected.len() - at);
+                    chain
+                        .read(&mut ctx, at as u64, &mut buf[..n], &mut held)
+                        .unwrap();
+                    assert!(
+                        buf[..n] == expected[at..at + n],
+                        "{start} by {step} at {at}"
+                    );
+                    at += n;
+                }
+                // Past the chain's end, and back before the walk's place.
+                assert!(
+                    chain
+                        .read(&mut ctx, total, &mut buf[..1], &mut held)
+                        .is_err()
+                );
+                if start >= data && step >= data {
+                    assert!(chain.read(&mut ctx, 0, &mut buf[..1], &mut held).is_err());
+                }
+            }
+        }
+        // The same bytes as a value in parts, from the cell that heads it.
+        let (page, body) = held_cell(base, 0, total, base);
+        let mut view = Plain;
+        let mut ctx = Ctx::new(&mut view, &store);
+        let mut out = Vec::new();
+        let mut buf = [0u8; 1000];
+        value_parts(
+            &mut ctx,
+            &page,
+            base,
+            &body,
+            5,
+            &mut buf,
+            &mut |len, at, part| {
+                assert_eq!((len, at), (total, 5 + out.len() as u64));
+                out.extend_from_slice(part);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(out == expected[5..]);
+    }
+
+    /// A value read in parts over a chain that loops, or whose pages end
+    /// before the value does, ends in an error: after no more pages than
+    /// the value has, and also when the damage is in a page before the
+    /// part asked for.
+    #[test]
+    fn a_value_in_parts_over_a_damaged_chain_ends_in_an_error() {
+        let (mut store, base) = pages(4);
+        put_overflow(&mut store, base, OVERFLOW_DATA, base);
+        let mut buf = [0u8; 3000];
+        let mut read = |store: &MemStore, value_len: u64, from: u64| -> Result<u64> {
+            let (page, body) = held_cell(base, 0, value_len, base);
+            let mut view = Plain;
+            let mut ctx = Ctx::new(&mut view, store);
+            let mut parts = 0u64;
+            value_parts(
+                &mut ctx,
+                &page,
+                base,
+                &body,
+                from,
+                &mut buf,
+                &mut |_, _, _| {
+                    parts += 1;
+                    Ok(true)
+                },
+            )?;
+            Ok(parts)
+        };
+        // A loop is as many full pages as the value asks for, while the
+        // file could hold the value.
+        assert_eq!(read(&store, 2 * OVERFLOW_DATA, 0).unwrap(), 3);
+        assert!(read(&store, 2 << 20, 0).is_err());
+        assert!(read(&store, 2 << 20, (2 << 20) - 1).is_err());
+        assert!(read(&store, u64::MAX, u64::MAX - 1).is_err());
+        // A page that is not full before the value's end, read or passed.
+        put_overflow(&mut store, base, 100, base + PAGE);
+        put_overflow(&mut store, base + PAGE, OVERFLOW_DATA, NO_PAGE);
+        assert_eq!(read(&store, 100, 0).unwrap(), 1);
+        assert!(read(&store, 101, 0).is_err());
+        assert!(read(&store, 5000, 4500).is_err());
+        // A chain that ends before the value does.
+        put_overflow(&mut store, base, OVERFLOW_DATA, NO_PAGE);
+        assert!(read(&store, OVERFLOW_DATA + 1, 0).is_err());
+        assert!(read(&store, OVERFLOW_DATA + 1, OVERFLOW_DATA).is_err());
+        // A page before the part whose checksum does not hold is refused
+        // by a view that checks whole pages, as the handles' views do.
+        put_overflow(&mut store, base, OVERFLOW_DATA, base + PAGE);
+        let mut damaged = [0u8; 1];
+        store.read_at(base + 2000, &mut damaged).unwrap();
+        store.write_at(base + 2000, &[damaged[0] ^ 1]).unwrap();
+        struct Checked;
+        impl super::super::lookup::View for Checked {
+            fn read(&mut self, source: &dyn TileSource, at: u64, buf: &mut [u8]) -> Result<()> {
+                source.read_at(at, buf)?;
+                if buf.len() == NODE_BYTES {
+                    check(buf)?;
+                }
+                Ok(())
+            }
+        }
+        let (page, body) = held_cell(base, 0, OVERFLOW_DATA + 10, base);
+        let mut view = Checked;
+        let mut ctx = Ctx::new(&mut view, &store);
+        let last = value_parts(
+            &mut ctx,
+            &page,
+            base,
+            &body,
+            OVERFLOW_DATA,
+            &mut buf,
+            &mut |_, _, _| Ok(true),
+        );
+        assert!(last.is_err());
     }
 
     /// Interior pages that share one child make a "tree" with far more

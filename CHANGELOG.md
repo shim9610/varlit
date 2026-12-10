@@ -58,6 +58,22 @@ This release has breaking API changes; see the
   the crate, with layout checks for 32-bit and 64-bit targets. CI now also
   tests, lints and runs the bounded-I/O checks for 32-bit Windows
   (`i686-pc-windows-msvc`), and `cargo-deny` checks that target (#76).
+- Added: `read_keyed_value_parts(key, offset, buf, visit)` on `VarlitFile`,
+  `VarlitReader` and `VarlitWriter` (generated: `read_<block>_value_parts`
+  on a keyed-storage format's reader and writer) reads a keyed record's
+  encoded value in parts through a buffer of the caller's, of any size,
+  from any offset: each part is passed to `visit` as a `KeyedValuePart`
+  (the value's length, the part's offset and its bytes), and the call
+  returns the value's length, or `None` for a key with no record. The
+  bytes are the value as stored: the block's fields but its key fields,
+  what `get_keyed` decodes. A value up to the record payload limit (64 MiB
+  by default) no longer needs a buffer of its size: the overflow chain is
+  walked once, a page at a time, and nothing is allocated. The parts of
+  one call are one value (a reader's generation; a reader the ring moves
+  past gets `SnapshotExpired`). Every page from the chain's start to the
+  last part taken is read once and checked, so a damaged chain is an
+  error, never a part; pages past the part `visit` stops at are not read
+  (#91).
 - Added: `storage_stats()` on `VarlitFile`, `VarlitReader` and `VarlitWriter`
   returns `StorageStats`, cumulative counters of the write-ahead ring
   (barriers, checkpoints, frames, in-place writes, segments), the keyed

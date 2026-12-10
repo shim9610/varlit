@@ -3,9 +3,9 @@
 // Included by `format_emit.rs`, whose module it shares.
 
 /// The methods a keyed block of a keyed-storage format gets: `put_`,
-/// `put_..._many`, `put_..._batch`, `remove_`, `get_` and `range_` on the
-/// writer, `get_` and `range_` on the
-/// reader.
+/// `put_..._many`, `put_..._batch`, `remove_`, `get_`, `range_` and
+/// `read_..._value_parts` on the writer, `get_`, `range_` and
+/// `read_..._value_parts` on the reader.
 pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<TokenStream2> {
     let ty = &block.name;
     let name = singular_method_name(ty);
@@ -43,8 +43,28 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
             self.inner.range_keyed::<#ty, R>(range, out, visit)
         }
     };
+    let value_parts = format_ident!("read_{}_value_parts", name);
+    let value_parts_method = quote! {
+        /// Reads the encoded value of `key`'s record (its fields but the
+        /// key fields) from byte `offset` on, in parts through `buf`, each
+        /// passed to `visit`; `visit` returns `false` to stop. Returns the
+        /// value's length, `None` when there is no record. One call reads
+        /// one value, of any length, and allocates nothing.
+        pub fn #value_parts(
+            &self,
+            key: &<#ty as ::varlit::__core::VarlitKeyedBlock>::Key,
+            offset: u64,
+            buf: &mut [u8],
+            visit: &mut dyn FnMut(
+                ::varlit::__core::KeyedValuePart<'_>,
+            ) -> ::varlit::__core::Result<bool>,
+        ) -> ::varlit::__core::Result<::core::option::Option<u64>> {
+            self.inner
+                .read_keyed_value_parts::<#ty>(key, offset, buf, visit)
+        }
+    };
     if !writer {
-        return vec![get_method, range_method];
+        return vec![get_method, range_method, value_parts_method];
     }
     vec![
         quote! {
@@ -99,6 +119,7 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
         },
         get_method,
         range_method,
+        value_parts_method,
     ]
 }
 

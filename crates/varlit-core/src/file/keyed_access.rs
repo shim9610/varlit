@@ -115,6 +115,20 @@ pub(super) struct KeyedRead {
     adopted: u64,
 }
 
+/// One part of a keyed value read in parts (see
+/// [`VarlitFile::read_keyed_value_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KeyedValuePart<'a> {
+    /// The length of the whole encoded value.
+    pub value_len: u64,
+    /// Where this part starts in the value.
+    pub offset: u64,
+    /// The part's bytes: the value's bytes from `offset` on, in the
+    /// caller's buffer.
+    pub bytes: &'a [u8],
+}
+
 pub(super) enum KeyedEngine {
     Writer(Box<KeyedWriter>),
     Reader(Box<std::cell::RefCell<KeyedRead>>),
@@ -741,6 +755,112 @@ impl VarlitFile {
             crate::codec::KeyedPart::Value(key),
         )?;
         Ok(true)
+    }
+
+    /// Reads the encoded value of `key`'s record from byte `offset` on, in
+    /// parts through `buf`: each part fills `buf` (the last one may be
+    /// shorter) and is passed to `visit`, which returns `false` to stop.
+    /// Returns the value's length, or `None` when the key has no record.
+    ///
+    /// A value of any length is read through a buffer of any size: no more
+    /// of it is in memory than `buf` holds, and nothing is allocated. An
+    /// `offset` at or past the value's end, an empty value or an empty
+    /// `buf` reads no part: `visit` is not called, and the length still
+    /// comes back, so a call with an empty buffer asks for the length
+    /// alone. A visit that stops after its first part makes this a read
+    /// of one part at an offset, left in `buf`.
+    ///
+    /// The bytes are the value keyed storage keeps for the record, as
+    /// [`Self::put_keyed`] encoded it: the block's fields but its key
+    /// fields (the key holds those), in the block's field encoding and byte
+    /// order. They are what [`Self::get_keyed`] decodes; this call does not
+    /// decode them, and the read limits that bound a decoded value's
+    /// collections do not apply to it. A value longer than the record
+    /// payload limit is refused as [`Self::get_keyed`] refuses it.
+    ///
+    /// The parts of one call are one value: a reader reads them from the
+    /// one generation it shows, and a writer cannot change the value while
+    /// the call borrows it. A reader whose generation the writer's ring
+    /// moves past during the call gets [`Error::SnapshotExpired`]; the
+    /// parts it was given before were that generation's, and it must
+    /// `follow` and read again from the start. Two calls on a reader show
+    /// the same value unless it followed between them; to read a value in
+    /// parts that belong together, take them from one call.
+    ///
+    /// The record is found once. The bytes a leaf does not hold are in a
+    /// chain of 4 KiB pages, each found through the one before: every page
+    /// from the chain's start to the last part taken is read once and
+    /// checked like every keyed page, the pages before `offset` too, and
+    /// pages past the part `visit` stops at are not read. Reading the end
+    /// of a long value thus costs a read of each of its pages, not memory.
+    /// A damaged page or chain is an error, never a part. The key passes
+    /// through the buffer [`Self::get_keyed`] uses. `visit` must not read
+    /// this handle's keyed storage ([`Error::KeyedStorageBusy`]).
+    ///
+    /// With the method `varlit_format!` generates for a keyed block `Blob`
+    /// (the `varlit` crate's documentation has the example whole, compiled):
+    ///
+    /// ```ignore
+    /// let mut buf = [0u8; 4096];
+    /// let mut seen = 0u64;
+    /// let len = reader.read_blob_value_parts(&7, 0, &mut buf, &mut |part| {
+    ///     assert_eq!(part.offset, seen);
+    ///     seen += part.bytes.len() as u64;
+    ///     Ok(true)
+    /// })?;
+    /// assert_eq!(len, Some(seen));
+    /// ```
+    pub fn read_keyed_value_parts<T>(
+        &self,
+        key: &T::Key,
+        offset: u64,
+        buf: &mut [u8],
+        visit: &mut dyn FnMut(KeyedValuePart<'_>) -> Result<bool>,
+    ) -> Result<Option<u64>>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let () = crate::traits::KeyedBlockContract::<T>::OK;
+        self.require_keyed_storage()?;
+        crate::collections::ensure_registered_block::<T>(self.spec)?;
+        let mut scratch = self
+            .keyed_scratch
+            .try_borrow_mut()
+            .map_err(|_| Error::KeyedStorageBusy)?;
+        encode_keyed_storage_key_into::<T>(self.spec, key, &mut scratch)?;
+        let key = &scratch[KEY_ENVELOPE..];
+        let source = FileTilesRead(&self.file);
+        let mut part = |value_len: u64, offset: u64, bytes: &[u8]| {
+            visit(KeyedValuePart {
+                value_len,
+                offset,
+                bytes,
+            })
+        };
+        match self.keyed_engine()? {
+            KeyedEngine::Writer(writer) => {
+                let ring = self.keyed_writer_ring(writer)?;
+                let of = crate::keyed_heap::tree::ValueOf {
+                    block_id: T::ID,
+                    key,
+                    // The writer stored no value past the limit.
+                    max_payload: u64::MAX,
+                };
+                writer
+                    .heap
+                    .value_parts(&source, ring, of, offset, buf, &mut part)
+            }
+            KeyedEngine::Reader(reader) => {
+                let of = crate::keyed_heap::tree::ValueOf {
+                    block_id: T::ID,
+                    key,
+                    max_payload: keyed_value_limit(self.spec),
+                };
+                self.with_keyed_read(reader, |keyed, ring| {
+                    keyed.value_parts(&source, ring, of, offset, buf, &mut part)
+                })
+            }
+        }
     }
 
     /// What the keyed storage holds, as this handle sees it.

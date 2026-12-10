@@ -540,6 +540,28 @@ impl KeyedHeap {
         tree::read_value(&mut ctx, &found.body, out)
     }
 
+    /// Finds the record `of` names as this writer sees it and passes its
+    /// payload from offset `from` to `visit` a part of `buf.len()` bytes at
+    /// a time (see [`tree::find_value_parts`]).
+    pub(crate) fn value_parts(
+        &self,
+        store: &dyn TileSource,
+        ring: &RingStore,
+        of: tree::ValueOf<'_>,
+        from: u64,
+        buf: &mut [u8],
+        visit: &mut tree::Part<'_>,
+    ) -> Result<Option<u64>> {
+        let Some(slot) = self.roots.find(of.block_id) else {
+            return Ok(None);
+        };
+        super::nodes::Counters::bump(&self.nodes.counters.lookups);
+        let mut view = self.view(ring);
+        let mut ctx = self.ctx(&mut view, store);
+        let root = self.roots.slots[slot].root();
+        tree::find_value_parts(&mut ctx, root, of, from, buf, visit)
+    }
+
     /// Finds `key` through the page buffers. Returns the path and the leaf
     /// cell when found.
     fn find_path(

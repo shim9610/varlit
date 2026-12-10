@@ -197,6 +197,18 @@ impl VarlitWriter {
         self.file.get_keyed(key, out)
     }
 
+    /// See [`VarlitFile::read_keyed_value_parts`].
+    pub fn read_keyed_value_parts<T: VarlitKeyedBlock>(
+        &self,
+        key: &T::Key,
+        offset: u64,
+        buf: &mut [u8],
+        visit: &mut dyn FnMut(crate::KeyedValuePart<'_>) -> Result<bool>,
+    ) -> Result<Option<u64>> {
+        self.file
+            .read_keyed_value_parts::<T>(key, offset, buf, visit)
+    }
+
     /// See [`VarlitFile::range_keyed`].
     pub fn range_keyed<T, R>(
         &self,

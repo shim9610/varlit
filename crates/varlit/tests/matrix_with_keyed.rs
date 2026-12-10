@@ -76,8 +76,26 @@ fn one_step(reader: &varlit::VarlitReader, context: &str) -> varlit::Result<u64>
             particles(cell, at).xs,
             "{context}: cell {cell}'s list"
         );
+        // The same list as its stored bytes, read in parts.
+        let mut buf = [0u8; 16];
+        let mut value = Vec::new();
+        let len = reader.read_keyed_value_parts::<Particles>(&cell, 0, &mut buf, &mut |part| {
+            value.extend_from_slice(part.bytes);
+            Ok(true)
+        })?;
+        assert_eq!(len, Some(value.len() as u64), "{context}: cell {cell}");
+        assert!(
+            value.ends_with(&xs_bytes(&list.xs)),
+            "{context}: cell {cell}'s list in parts"
+        );
     }
     Ok(at)
+}
+
+/// A particle list's values as keyed storage keeps them at the end of the
+/// record's value.
+fn xs_bytes(xs: &[f32]) -> Vec<u8> {
+    xs.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
 #[test]
@@ -112,6 +130,14 @@ fn a_step_is_published_whole_and_readers_see_one_step() -> varlit::Result<()> {
     let mut writer = spec().open_writer(&path)?;
     assert_eq!(writer.file().keyed_storage_stats()?.keys, CELLS);
     step(&mut writer, 20)?;
+    // The writer reads what it staged, in parts too.
+    let mut buf = [0u8; 16];
+    let mut value = Vec::new();
+    writer.read_keyed_value_parts::<Particles>(&5, 0, &mut buf, &mut |part| {
+        value.extend_from_slice(part.bytes);
+        Ok(true)
+    })?;
+    assert!(value.ends_with(&xs_bytes(&particles(5, 20).xs)));
     writer.sync()?;
     drop(writer);
     let reader = spec().open_reader(&path)?;
