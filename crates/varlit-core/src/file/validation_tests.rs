@@ -91,7 +91,6 @@ fn append_frame(
 
 // This test requires integrity specifically to make every malformed header's
 // CRC valid. Native and ASan all-feature jobs exhaust the entire u16 domain.
-#[cfg(feature = "integrity")]
 #[test]
 fn every_record_flag_word_has_the_same_framing_verdict() -> Result<()> {
     let spec = spec().with_integrity_policy(IntegrityPolicy::Crc32WithHeader);
@@ -160,15 +159,11 @@ fn every_record_flag_word_has_the_same_framing_verdict() -> Result<()> {
 
 #[test]
 fn framing_routes_preserve_every_footer_field() -> Result<()> {
-    let policies = if cfg!(feature = "integrity") {
-        vec![
-            IntegrityPolicy::None,
-            IntegrityPolicy::Crc32,
-            IntegrityPolicy::Crc32WithHeader,
-        ]
-    } else {
-        vec![IntegrityPolicy::None]
-    };
+    let policies = [
+        IntegrityPolicy::None,
+        IntegrityPolicy::Crc32,
+        IntegrityPolicy::Crc32WithHeader,
+    ];
     for integrity in policies {
         for footer_enabled in [false, true] {
             for liveness in [LivenessPolicy::None, LivenessPolicy::FooterFlags] {
@@ -280,7 +275,6 @@ fn no_truncated_frame_is_returned_as_a_complete_record() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn checksummed_chain_links_must_decrease_and_stay_in_their_block() -> Result<()> {
     let spec = spec()
@@ -487,7 +481,6 @@ fn mutable_record_prefix_never_accepts_a_truncated_footer() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc_streaming_preserves_bytes_across_short_reads_and_repair() -> Result<()> {
     struct Reader {
@@ -569,7 +562,6 @@ fn crc_streaming_preserves_bytes_across_short_reads_and_repair() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn verified_copy_checks_crc_and_retries_repaired_sources_at_buffer_edges() -> Result<()> {
     for integrity in [IntegrityPolicy::Crc32, IntegrityPolicy::Crc32WithHeader] {
@@ -660,7 +652,6 @@ fn verified_copy_checks_crc_and_retries_repaired_sources_at_buffer_edges() -> Re
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn read_validation_combinations_separate_damage_detection_and_frame_io() -> Result<()> {
     use crate::{ReadLimits, ReadValidation};

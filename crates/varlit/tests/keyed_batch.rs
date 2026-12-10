@@ -3,7 +3,6 @@
 //! checks before anything is stored, and old or new values after a failure
 //! part way.
 // The test formats declare `integrity: crc32`.
-#![cfg(feature = "integrity")]
 
 use std::collections::BTreeMap;
 use varlit::*;

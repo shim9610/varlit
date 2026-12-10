@@ -50,9 +50,6 @@
 //! not happen" but never "the write half happened". The tears here are hand
 //! byte-patches, which is the only instrument in the tree that expresses it.
 
-// The fixture declares `integrity: crc32`, so without the `integrity` feature
-// it is refused at create with `IntegrityFeatureDisabled`.
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

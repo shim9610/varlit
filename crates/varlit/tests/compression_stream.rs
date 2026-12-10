@@ -1,4 +1,4 @@
-#![cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#![cfg(feature = "compression-zstd")]
 #[path = "support/pages.rs"]
 mod pages;
 

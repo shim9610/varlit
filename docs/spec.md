@@ -80,7 +80,7 @@ and compile-time schema validation.
 - Variable blocks encode fields as `field_id + wire_type + length + payload`, allowing unknown fields to be skipped.
 - Variable user blocks may be compressed after canonical field encoding and before record write. A format may set one global variable-block compression policy, or opt individual variable block ids into record-explicit compression with `BlockCompressionDescriptor`. Fixed blocks and internal records are not compressed.
 - `ChunkedBytes` is a value-level helper for caller-managed blobs. With
-  `compression-zstd` and `integrity`, it stores zstd-compressed chunks with
+  `compression-zstd`, it stores zstd-compressed chunks with
   per-chunk CRC32 validation and can be used inside variable fields or aux
   payloads.
 - `read_payload_into(&entry, &mut buf)` on an open handle, `scan()`, and mmap payload windows expose physical stored bytes. Typed reads, migrations, and merge/materialization use logical payloads and transparently decompress when needed.
@@ -873,7 +873,7 @@ ring, the matrix's, and both engines publish through it as one generation.
 - `RecoveryPolicy::TruncateTail` truncates incomplete record header/payload tails and returns a recovery report through `open_recover_with_report`.
 - Read-only open never truncates. Recovery truncation is explicit through `open_recover` or `open_recover_with_report`.
 - Read-write open for `CommitPolicy::TransactionMarker` truncates uncommitted tail after the latest valid marker so appends cannot accidentally commit stale tail data.
-- `IntegrityPolicy::Crc32` and `IntegrityPolicy::Crc32WithHeader` are feature-gated behind `integrity` and reject corrupted covered bytes.
+- `IntegrityPolicy::Crc32` and `IntegrityPolicy::Crc32WithHeader` reject corrupted covered bytes. They are compiled into every build.
 - `IndexPolicy` is a bitset-style policy with `scan_on_open`, `checkpoint_on_flush`, `block_offset_chain`, `keyed_offset_chain`, `segment_on_flush`, `open_digest_on_flush`, and `header_tails`. Offset-chain policies are written automatically in `VARVE3` footers.
 - `CommitPolicy::RecordFooter` treats valid record footers as the commit flag for each record.
 - `CommitPolicy::TransactionMarker(on_flush|explicit)` appends internal `COMMIT_BLOCK_ID` marker records. Readers expose the latest marker-covered snapshot; writer open truncates uncommitted tail after the latest marker.
@@ -1064,7 +1064,7 @@ ring, the matrix's, and both engines publish through it as one generation.
 - Header/version/endian/schema mismatch is rejected.
 - Block version mismatch is rejected on typed read.
 - Strict recovery rejects corrupt tails; recover mode truncates incomplete tails.
-- CRC integrity detects payload/footer covered-byte modification when feature-enabled.
+- CRC integrity detects payload/footer covered-byte modification.
 - `crc32_with_header` detects native record header tampering as well.
 - Variable-block compression roundtrips under record-explicit, file-explicit, and format-contract metadata modes.
 - Explicit `preset: varlit_native` produces byte-identical output to the omitted
@@ -1454,10 +1454,8 @@ contents, with what the format would write.
   padding past it is never framed and is zeroed on every write, so a removed
   block's bytes do not survive in the file.
 - The checksum is FNV-1a 32 over the payload with the checksum field itself
-  excluded. It is **not** a crc32 and is deliberately not gated on the
-  `integrity` feature: gating it would make the two verifying policies below
-  silently inert in a default build, which is the shape this project treats as a
-  defect rather than a convenience. It follows the liveness block's precedent.
+  excluded. It is **not** a crc32 and does not depend on the format's
+  `integrity` policy. It follows the liveness block's precedent.
 - The checksum is *written* under every policy and *verified* under some, so a
   format that later turns its policy up does not have to rewrite files to make
   them verifiable.
@@ -1520,7 +1518,7 @@ compute it and freeze it at a chosen point":
 | Policy | Payload coverage | Header coverage | Checkpoint behavior | Recovery interaction |
 | --- | --- | --- | --- | --- |
 | `IntegrityPolicy::None` | No checksum validation. | Record headers are structurally parsed only. | Structurally invalid checkpoints can be ignored and full scan fallback is allowed. | Recovery can truncate incomplete tails only. Complete-but-wrong payload bytes may decode as data or fail codec validation. |
-| `IntegrityPolicy::Crc32` | Per-record payload CRC32 when the `integrity` feature is enabled. For `VARVE3`, the checksum covers `payload + footer`. | Header fields are structurally parsed but not included in this CRC mode. | Checkpoint payload CRC mismatch is fatal and must not be hidden by fallback. | Recovery can truncate incomplete tails, and transaction-marker readers may ignore corrupt tail after the latest valid marker. Complete CRC mismatches in marker-covered or record-footer-visible records remain errors. |
+| `IntegrityPolicy::Crc32` | Per-record payload CRC32. For `VARVE3`, the checksum covers `payload + footer`. | Header fields are structurally parsed but not included in this CRC mode. | Checkpoint payload CRC mismatch is fatal and must not be hidden by fallback. | Recovery can truncate incomplete tails, and transaction-marker readers may ignore corrupt tail after the latest valid marker. Complete CRC mismatches in marker-covered or record-footer-visible records remain errors. |
 | `IntegrityPolicy::Crc32WithHeader` | Same payload/footer coverage as `Crc32`. | Also covers the native record header with the checksum field normalized to zero. | Same as `Crc32`. | Same as `Crc32`. |
 
 CRC integrity is a corruption-detection aid, not an authenticity or tamper-proofing mechanism.

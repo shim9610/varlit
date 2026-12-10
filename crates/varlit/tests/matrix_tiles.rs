@@ -1,6 +1,5 @@
 //! Tiled matrix storage through the public API: what the file looks like
 //! after overwrites, damage, crashes and readers that fall behind.
-#![cfg(feature = "integrity")]
 
 use std::io::{Read, Seek, SeekFrom, Write};
 

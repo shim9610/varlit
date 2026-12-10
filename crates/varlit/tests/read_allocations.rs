@@ -4,7 +4,7 @@
 //! Each case runs the read once to settle the caller's own buffers (a value's
 //! vectors, a scratch buffer) and the handle's, then counts allocator calls
 //! over further identical reads.
-#![cfg(all(feature = "integrity", feature = "compression-zstd"))]
+#![cfg(feature = "compression-zstd")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

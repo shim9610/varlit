@@ -8,7 +8,6 @@ fn readers_keep_snapshots_and_follow_across_integrity_policies() -> varlit::Resu
     {
         for integrity in [
             varlit::IntegrityPolicy::None,
-            #[cfg(feature = "integrity")]
             varlit::IntegrityPolicy::Crc32,
         ] {
             let dir = tempfile::tempdir()?;
@@ -122,7 +121,6 @@ fn dirty_overwrites_and_aux_remain_invisible_until_sync_and_follow() -> varlit::
 fn readers_keep_one_generation_across_concurrent_overwrites_and_clear() -> varlit::Result<()> {
     let policies = [
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ];
     for integrity in policies {
@@ -298,7 +296,6 @@ fn skipped_generations_update_growing_shrinking_and_reordered_bitmap_indexes() -
 {
     for integrity in [
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ] {
         let dir = tempfile::tempdir()?;
@@ -413,7 +410,6 @@ fn tiny_bitmap_budget_follows_growing_and_shrinking_indexes() -> varlit::Result<
 fn default_matrix_admission_is_independent_of_the_working_set() -> varlit::Result<()> {
     let policies = [
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ];
     for integrity in policies {
@@ -506,7 +502,6 @@ fn follow_spills_many_changed_bitmap_slots_without_publishing_dirty_state() -> v
 fn matrix_cell_mapping_charges_only_its_window_and_cow_pages() -> varlit::Result<()> {
     let policies = [
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ];
     for integrity in policies {

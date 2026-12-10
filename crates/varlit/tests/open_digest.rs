@@ -15,9 +15,6 @@
 //! every way it can fail degrades to the scan with an identical answer; and a
 //! digest open plus a `RecordMap` is a complete lazy path.
 
-// Every case here declares `integrity: crc32`, so without the `integrity`
-// feature the format is refused at create with `IntegrityFeatureDisabled`.
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

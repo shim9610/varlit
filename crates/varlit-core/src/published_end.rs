@@ -16,8 +16,8 @@
 //! bound readers, which is also what a file without the block means.
 //!
 //! The checksum is FNV-1a 32 like the other in-place header blocks: it guards
-//! against torn and stale bytes, not against an adversary, and it is not
-//! gated on the `integrity` feature.
+//! against torn and stale bytes, not against an adversary, and it does not
+//! depend on the format's integrity policy.
 //!
 //! Everything here is pure; the file code does the I/O.
 

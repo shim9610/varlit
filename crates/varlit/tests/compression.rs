@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(feature = "compression-zstd")]
 use varlit::VarlitEmpty;
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 use varlit::decode_from_slice;
 #[cfg(feature = "compression-zstd")]
 use varlit::{
@@ -623,7 +623,7 @@ fn compressed_checkpoint_and_rewrite_preserve_length_hint() -> varlit::Result<()
     Ok(())
 }
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 #[test]
 fn chunked_bytes_roundtrip_and_chunk_crc_detection() -> varlit::Result<()> {
     let payload = (0..8192)
@@ -710,7 +710,7 @@ fn chunked_bytes_default_decode_enforces_standard_logical_limit() -> varlit::Res
     Ok(())
 }
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 #[test]
 fn chunked_bytes_limited_decode_checks_logical_len_before_allocation() -> varlit::Result<()> {
     let chunked = ChunkedBytes::from_zstd_chunks(&[1, 2, 3, 4], 2, CompressionLevel::Fast)?;
@@ -724,16 +724,7 @@ fn chunked_bytes_limited_decode_checks_logical_len_before_allocation() -> varlit
     Ok(())
 }
 
-#[cfg(all(feature = "compression-zstd", not(feature = "integrity")))]
-#[test]
-fn chunked_bytes_requires_integrity_for_chunk_crc() {
-    assert!(matches!(
-        varlit::ChunkedBytes::from_zstd_chunks(&[1, 2, 3, 4], 2, varlit::CompressionLevel::Fast),
-        Err(Error::IntegrityFeatureDisabled)
-    ));
-}
-
-#[cfg(all(feature = "integrity", not(feature = "compression-zstd")))]
+#[cfg(not(feature = "compression-zstd"))]
 #[test]
 fn chunked_bytes_requires_zstd_backend_for_chunk_compression() {
     assert!(matches!(

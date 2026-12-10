@@ -12,7 +12,7 @@
 //! cost the tail rather than the file, and it must **not** wander onto a
 //! different generation when the pathname is replaced under it.
 
-#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
+#![cfg(feature = "__test-fault-injection")]
 #[path = "support/pages.rs"]
 mod pages;
 

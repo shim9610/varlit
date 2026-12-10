@@ -131,7 +131,7 @@ def main(argv=None):
     free = shutil.disk_usage(data.parent).free
     binary = "matrix_soak" if args.mode == "matrix" else "scalable_load"
     build = ["cargo", "build", "--locked", "--release", "-p", "varlit",
-             "--features", "integrity", "--example", binary]
+             "--example", binary]
     plan = {"mode": args.mode, "requested_seconds": seconds, "free_bytes": free,
             "required_free_bytes": required, "disk_ready": free >= required,
             "build": build, "output": str(output), "data_root": str(data),

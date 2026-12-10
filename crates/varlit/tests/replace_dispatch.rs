@@ -22,7 +22,6 @@
 //! footer-bearing format the chains have to survive too, so the footered cases
 //! walk the chain.
 
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

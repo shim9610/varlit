@@ -220,7 +220,6 @@ fn interleaved_scalar_and_plural_appends_stay_consistent() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc_typed_scan_decodes_all_values() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -251,7 +250,6 @@ fn crc_typed_scan_decodes_all_values() -> Result<()> {
 /// The CRC typed scan must read each decoded payload exactly once: the frame
 /// scan performs no payload checksum pre-pass, and the one payload read that
 /// feeds typed decode is the read that verifies the record checksum.
-#[cfg(feature = "integrity")]
 #[test]
 fn crc_typed_scan_skips_foreign_payloads_and_gates_decode() -> Result<()> {
     let directory = tempfile::tempdir()?;

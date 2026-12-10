@@ -225,7 +225,6 @@ pub(crate) struct Decompressor {
 }
 
 /// Streaming history belongs to zstd, never to a decoded-chunk Vec.
-#[cfg(feature = "integrity")]
 pub(crate) struct StreamDecompressor {
     #[cfg(feature = "compression-zstd")]
     context: zstd::zstd_safe::DCtx<'static>,
@@ -238,7 +237,7 @@ pub(crate) struct StreamDecompressor {
 /// v0.4/0.5 use a four-bit log plus 11; v0.6 uses plus 12. v0.7 and current
 /// frames share the window descriptor/single-segment layout (upstream legacy
 /// ZSTD*_getFrameParams and RFC 8878 section 3.1.1.1).
-#[cfg(all(feature = "integrity", feature = "compression-zstd"))]
+#[cfg(feature = "compression-zstd")]
 fn validate_stream_windows(mut bytes: &[u8], maximum: u64) -> Result<()> {
     while !bytes.is_empty() {
         let magic = u32::from_le_bytes(
@@ -285,7 +284,6 @@ fn validate_stream_windows(mut bytes: &[u8], maximum: u64) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 impl StreamDecompressor {
     pub(crate) fn new(max_window_bytes: usize) -> Result<Self> {
         #[cfg(feature = "compression-zstd")]

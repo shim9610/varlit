@@ -613,7 +613,6 @@ fn word_matrix_spec() -> FormatSpec {
     .with_read_limits(ReadLimits::finite_all(u64::MAX))
 }
 
-#[cfg(feature = "integrity")]
 fn matrix_crc_spec() -> FormatSpec {
     matrix_spec_with_integrity(varlit::IntegrityPolicy::Crc32)
 }
@@ -1326,7 +1325,6 @@ fn matrix_byte_copy_migration_scaffold_copies_compatible_committed_slot() -> var
 /// file it wraps holds: rows and columns of committed cells, the single and
 /// per-channel commit flags and the resume signal. A reader opened afterwards
 /// agrees.
-#[cfg(feature = "integrity")]
 #[test]
 fn writer_matrix_reads_and_resume_queries_forward_to_the_file() -> varlit::Result<()> {
     let path = temp_path("matrix_writer_forwarders");

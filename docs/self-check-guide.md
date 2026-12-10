@@ -328,7 +328,7 @@ caller-owned TDMS semantics. A quick rule:
 - `FormatDefinition`: the declared schema or policy is suspicious.
 - `CallerUsage`: API call, dimensions, key, block type, commit state, or sample
   setup is wrong.
-- `FeatureGate`: enable the required Cargo feature, such as `integrity` or
+- `FeatureGate`: enable the required Cargo feature, such as
   `compression-zstd`.
 - `FileData`: the bytes on disk do not match the supplied static format or
   failed integrity/decode checks.
@@ -353,7 +353,7 @@ use Python 3 and the repository's Rust toolchain:
 
 ```sh
 python3 scripts/qualify_scalable.py --profile qualification --epochs 256 --kill-cycles 128 --output /path/to/new-qualification
-cargo build --locked --release -p varlit --features integrity --example scalable_load --example matrix_soak
+cargo build --locked --release -p varlit --example scalable_load --example matrix_soak
 python3 scripts/load_scalable.py --suite large --only raw-20g --only stream-20g --only stream-r8-20g --output /path/to/new-report --data-root /path/to/new-data
 ```
 

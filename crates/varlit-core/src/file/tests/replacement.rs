@@ -125,14 +125,7 @@ fn replacement_policy_spec() -> FormatSpec {
     let spec = replace_test_spec()
         .with_index_policy(IndexPolicy::new(true, true, true, false))
         .with_commit_policy(CommitPolicy::RecordFooter);
-    #[cfg(feature = "integrity")]
-    {
-        spec.with_integrity_policy(IntegrityPolicy::Crc32WithHeader)
-    }
-    #[cfg(not(feature = "integrity"))]
-    {
-        spec
-    }
+    spec.with_integrity_policy(IntegrityPolicy::Crc32WithHeader)
 }
 
 #[test]
