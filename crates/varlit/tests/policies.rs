@@ -4,7 +4,6 @@ mod pages;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{OpenOptions, remove_file};
 use std::io::Write;
-#[cfg(feature = "integrity")]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -232,7 +231,6 @@ impl VarlitMigration<ContractBlock, ContractBlockV2> for ContractMigration {
     }
 }
 
-#[cfg(feature = "integrity")]
 varlit_format! {
     pub struct CrcFormat {
         magic: b"CRC";
@@ -701,7 +699,6 @@ fn strict_open_rejects_and_recover_truncates_partial_tail() -> varlit::Result<()
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc_integrity_detects_payload_tampering() -> varlit::Result<()> {
     let path = temp_path("crc");
@@ -1243,7 +1240,6 @@ fn append_incomplete_payload(path: &Path) -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 fn tamper_byte(path: &Path, offset: u64) -> varlit::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     file.seek(SeekFrom::Start(offset))?;

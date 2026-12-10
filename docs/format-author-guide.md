@@ -536,8 +536,8 @@ runtime override rather than changing the format's stored integrity policy.
 `integrity: none` performs structural parsing only. It does not detect payload
 bit flips unless decoding happens to fail.
 
-`integrity: crc32` validates each record payload when the `integrity` feature is
-enabled. In `VARVE3` files, the record CRC covers the stored payload plus the
+`integrity: crc32` validates each record payload; no Cargo feature is needed.
+In `VARVE3` files, the record CRC covers the stored payload plus the
 record footer, so commit/offset metadata is validated with the payload.
 
 `integrity: crc32_with_header` additionally covers the native 32-byte record
@@ -637,8 +637,9 @@ checksum is advisory, after it reads verify and writes fail with
 `rolling` is refused rather than ignored, because there is nothing there for it
 to mean.
 
-The checksum is FNV-1a 32 rather than a crc32, so it works without the
-`integrity` feature — a `rolling` region verifies in a default build.
+The checksum is FNV-1a 32 rather than a crc32, and it does not depend on the
+format's `integrity` policy: a `rolling` region verifies in a format that
+declares `integrity: none`.
 
 ### What it costs when you do not declare it
 

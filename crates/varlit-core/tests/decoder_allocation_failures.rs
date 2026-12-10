@@ -193,7 +193,7 @@ fn every_builtin_decoder_allocation_failure_returns_and_releases() {
     println!("DECODER_OOM fixtures={fixtures} refusal_points={points} all_retried=true");
 }
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 #[test]
 fn chunk_output_allocation_failure_returns_and_retries() {
     let source = vec![7; 1024 * 1024];

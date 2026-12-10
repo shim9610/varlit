@@ -23,10 +23,6 @@ publish = false
 [dependencies]
 varlit = { version = "=0.12.1", features = ["integrity"] }
 
-[features]
-default = ["integrity"]
-integrity = []
-
 [workspace]
 ```
 
@@ -46,9 +42,7 @@ fn main() -> varlit::Result<()> {
         }};
     }
     write!(plain, false);
-    #[cfg(feature = "integrity")]
     write!(txn, true);
-    #[cfg(feature = "integrity")]
     write!(header, false);
     write!(checkpoint, false);
     write!(footer, false);

@@ -52,21 +52,6 @@ pub fn diagnose_spec(spec: FormatSpec) -> FormatDiagnostics {
         );
     }
 
-    if matches!(
-        spec.integrity_policy,
-        crate::IntegrityPolicy::Crc32 | crate::IntegrityPolicy::Crc32WithHeader
-    ) && !cfg!(feature = "integrity")
-    {
-        report.push(
-            Diagnostic::error(
-                DiagnosticDomain::FeatureGate,
-                "feature.integrity.disabled",
-                "format requests crc32 integrity but the integrity feature is not enabled",
-            )
-            .with_hint("enable the varlit/integrity feature for this build"),
-        );
-    }
-
     if uses_zstd_compression(spec) && !cfg!(feature = "compression-zstd") {
         report.push(
             Diagnostic::error(
@@ -369,6 +354,8 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
             DiagnosticDomain::CallerUsage
         }
 
+        // The integrity variant is deprecated and no longer returned.
+        #[allow(deprecated)]
         Error::IntegrityFeatureDisabled | Error::CompressionFeatureDisabled => {
             DiagnosticDomain::FeatureGate
         }

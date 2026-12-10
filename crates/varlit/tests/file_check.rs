@@ -326,7 +326,6 @@ fn codec_panic_cannot_be_overwritten_by_a_later_success() -> varlit::Result<()> 
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn trusted_read_policy_does_not_disable_stored_crc_verification() -> varlit::Result<()> {
     varlit_format! {

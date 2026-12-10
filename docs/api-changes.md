@@ -2,6 +2,39 @@
 
 ## 0.14.0 (unreleased)
 
+### Integrity checking is always compiled in
+
+The CRC code behind `integrity: crc32` and `integrity: crc32_with_header`,
+the per-chunk CRCs of `ChunkedBytes`, the `header_tails` index and the
+verified copy of `defragment` is now part of every build. Until 0.13.1 it
+needed the `integrity` cargo feature, and a build without it refused these
+operations with `Error::IntegrityFeatureDisabled`: whether a format could be
+used depended on the features chosen elsewhere in the dependency graph.
+
+What to change:
+
+- Remove `integrity` from the feature list of the dependency:
+
+  ```toml
+  varlit = "0.14"
+  ```
+
+  The feature still exists on `varlit` and `varlit-core` and enables nothing,
+  so a manifest that names it keeps building. It is deprecated and will be
+  removed in a later release.
+- `Error::IntegrityFeatureDisabled` is deprecated and is no longer returned.
+  A `match` arm that names it now gets a deprecation warning; delete the arm.
+  The variant will be removed together with the feature.
+- `diagnose_spec` no longer reports the `feature.integrity.disabled`
+  diagnostic.
+- A `#[cfg(feature = "integrity")]` in a dependent crate refers to that
+  crate's own feature, not to varlit's, and is unaffected.
+
+Files are unchanged: the bytes written and the checks made for a given format
+are the ones a 0.13.1 build with the feature wrote and made. No dependency is
+added, because `crc32fast` was already compiled in every configuration for the
+matrix, keyed-storage and sync-marker checksums.
+
 ### Facade path for the macros
 
 `#[derive(VarlitBlock)]` and `varlit_format!` no longer read the calling

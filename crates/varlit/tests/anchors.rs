@@ -5,7 +5,6 @@
 //! These use an 8 KiB spacing with 256-byte anchors so that small files cross
 //! many anchors, with records both smaller and larger than the spacing.
 
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

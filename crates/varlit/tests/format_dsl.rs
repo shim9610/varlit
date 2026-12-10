@@ -2,17 +2,13 @@
 mod pages;
 
 use std::fs::{OpenOptions, metadata, remove_file};
-#[cfg(feature = "integrity")]
 use std::io::Write;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use varlit::__private::COMMIT_BLOCK_ID;
-#[cfg(feature = "integrity")]
 use varlit::Error;
 use varlit::{CommitPolicy, IndexPolicy, VarlitBlock, varlit_format};
-// Named only by the verification contracts, which are `integrity`-gated.
-#[cfg(feature = "integrity")]
 use varlit::{IntegrityVerification, ReadLimits, VarlitFile};
 
 /// Opens read-only with verification forced on at open.
@@ -22,7 +18,6 @@ use varlit::{IntegrityVerification, ReadLimits, VarlitFile};
 /// which moves the refusal from the open to the read that returns the damaged
 /// record -- so each contract below now asserts *both*: that declaring `AtOpen`
 /// still refuses at open, and that the default still refuses the record.
-#[cfg(feature = "integrity")]
 fn open_verified_at_open(
     spec: varlit::FormatSpec,
     path: &std::path::Path,
@@ -163,7 +158,6 @@ varlit_format! {
     }
 }
 
-#[cfg(feature = "integrity")]
 varlit_format! {
     pub format CrcTxnFormat {
         magic: b"CRCT";
@@ -197,7 +191,6 @@ varlit_format! {
     }
 }
 
-#[cfg(feature = "integrity")]
 varlit_format! {
     pub format CrcHeaderFormat {
         magic: b"CRCH";
@@ -493,7 +486,6 @@ fn transaction_writer_open_truncates_uncommitted_tail() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc32_covers_varlit3_record_footer() -> varlit::Result<()> {
     let path = temp_path("crc_footer");
@@ -526,7 +518,6 @@ fn crc32_covers_varlit3_record_footer() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn transaction_marker_crc_tail_after_latest_marker_is_ignored() -> varlit::Result<()> {
     let path = temp_path("crc_transaction_tail");
@@ -552,7 +543,6 @@ fn transaction_marker_crc_tail_after_latest_marker_is_ignored() -> varlit::Resul
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc_transaction_fixed_cow_preserves_old_snapshot_and_footer_chain() -> varlit::Result<()> {
     let path = temp_path("crc_transaction_cow");
@@ -594,7 +584,6 @@ fn crc_transaction_fixed_cow_preserves_old_snapshot_and_footer_chain() -> varlit
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn transaction_marker_crc_corruption_before_marker_is_fatal() -> varlit::Result<()> {
     let path = temp_path("crc_transaction_committed");
@@ -626,7 +615,6 @@ fn transaction_marker_crc_corruption_before_marker_is_fatal() -> varlit::Result<
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc32_with_header_detects_header_tampering() -> varlit::Result<()> {
     let path = temp_path("crc_header");
@@ -780,7 +768,6 @@ fn read_marker(path: &Path, magic_len: usize) -> varlit::Result<[u8; 6]> {
     Ok(marker)
 }
 
-#[cfg(feature = "integrity")]
 fn tamper_byte(path: &Path, offset: u64) -> varlit::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     file.seek(SeekFrom::Start(offset))?;

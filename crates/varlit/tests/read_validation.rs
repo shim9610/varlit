@@ -1,5 +1,4 @@
 //! Trust choices change detection and I/O, not resource or publication guards.
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

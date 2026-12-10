@@ -17,11 +17,7 @@ varlit_format! {
     }
 }
 fn policies() -> Vec<IntegrityPolicy> {
-    vec![
-        IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
-        IntegrityPolicy::Crc32,
-    ]
+    vec![IntegrityPolicy::None, IntegrityPolicy::Crc32]
 }
 fn key(i: u64, width: u64) -> MatrixKey {
     MatrixKey::new(i / width, i % width)
@@ -211,7 +207,6 @@ fn declaration_order_selects_contiguous_columns_and_generated_run_methods() -> v
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn corrupted_chunk_cell_is_not_returned_by_bulk_read() -> varlit::Result<()> {
     use std::io::{Seek, SeekFrom, Write};
