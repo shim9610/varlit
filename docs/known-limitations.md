@@ -110,8 +110,6 @@ An entry changed to point at other well-formed tiles is not detected.
   of their big-endian bytes: numeric for unsigned integer key fields, not
   for signed ones (negatives come after positives) or strings (shorter
   first). There are no secondary indexes: an application keeps its own.
-- **Not with matrices.** A format cannot declare both keyed storage and
-  matrix blocks yet: each keeps its metadata as the first record.
 - **Pages can run down to a quarter full.** A full leaf moves cells to a
   neighbour when one has room and otherwise splits in half, and a leaf under a quarter full merges with a neighbour when both
   fit one page, so a leaf may hold as little as a quarter of a page; values
