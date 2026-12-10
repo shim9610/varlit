@@ -100,7 +100,9 @@ An entry changed to point at other well-formed tiles is not detected.
 - **Placement is per block type; tuning is per format.** A keyed block type
   is in the format's one keyed storage or, with `keyed_storage = log`, in
   the append log. There is one keyed storage per format: `free_space`,
-  `change_budget` and the ring cannot differ between block types. A format
+  `change_budget` and the ring cannot differ between block types
+  ([proposal](design/keyed-heaps-per-block.md) on what per-type tuning could
+  be). A format
   with keyed storage still refuses `keyed_offset_chain`, stream handles,
   keyed merge and compaction, `defragment`, `replace_block` and
   `replace_rewrite` when some of its keyed blocks are in the log, and moving
