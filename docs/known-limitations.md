@@ -98,6 +98,11 @@ An entry changed to point at other well-formed tiles is not detected.
   block) for data whose history is the information, such as an audit trail;
   it is no longer planned for removal
   ([design](design/bounded-keyed-storage.md#implementation-order)).
+- **A kept history is not tamper-evident.** Log records carry CRC-32, which
+  detects accidental damage. Nothing in the file shows that a record was
+  changed or removed on purpose, or that the log was cut at a commit
+  boundary ([proposal](design/log-hash-chain.md) for a hash chain over log
+  records; not implemented).
 - **A block in the log of a keyed-storage format only grows.** Keyed merge
   and compaction, `defragment`, `replace_block` and `replace_rewrite` refuse
   a format with keyed storage, also for its blocks placed in the log, so
