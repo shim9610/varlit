@@ -97,6 +97,7 @@ Besides `id` and `key = [..]`, a block declaration accepts:
 | `endian = little` / `big` | the block's byte order, over the format's `endian` |
 | `durability = immediate` / `deferred` | whether appending this block forces an Immediate publication. See [Immediate policy](immediate-policy.md) |
 | `immediate_if = path` | a predicate that decides Immediate per value |
+| `keyed_storage = in_place` / `log` | where this keyed block's records live in a format that declares `keyed_storage`. See [keyed storage](#placement-per-block) |
 
 A field takes `#[varlit(field_id = N)]` to pin its wire id, and
 `#[varlit(default)]` as another spelling of `= default`. Without `field_id` a
@@ -139,6 +140,7 @@ and a string spelling, and both forms take either one.
 | byte order | `endian = big` or `endian = "big"` | the same | both |
 | durability | `durability = immediate` or `"immediate"` | the same | both; not on a matrix block |
 | Immediate predicate | `immediate_if = path` or `"path"` | the same | both; not on a matrix block |
+| keyed placement | `keyed_storage = log` or `"log"`; `in_place` or `"in_place"` | the same | both; keyed blocks only. An inline `in_place` block needs the format's `keyed_storage`, checked when the crate compiles; for a derived one `FormatSpec::validate` checks it |
 | facade path | `crate: vv;` on the format | `#[varlit(crate = vv)]` | both; an inline block takes the format's |
 | field id | `#[varlit(field_id = 3)]` on the field | the same | both; non-zero, unique, the position when not given |
 | defaulted field | `#[varlit(default)]` or `name: T = default` | `#[varlit(default)]` | both; variable blocks only. `= default` is not Rust field syntax, so a struct cannot take it |
@@ -153,7 +155,9 @@ Format settings (`magic`, `version`, `limits`, `endian`, `schema_hash`,
 `extension`, `index`, `commit`, `integrity`, `liveness`, `recovery`,
 `manifest`, `compression`, `keyed_storage`, `ring_bytes`, `ring_growth`,
 `device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
-belong to the format and have no block or derive counterpart. They are the
+belong to the format and have no block or derive counterpart (a block's
+`keyed_storage = ..` chooses a placement; the storage and its options are the
+format's). They are the
 same in `pub format` and `pub struct` declarations, except that matrix
 settings, finite keys and the generated typed API need inline blocks.
 
@@ -233,6 +237,56 @@ a format, `push_*` / `delete_*` of a keyed block fail with
 `defragment`, `replace_block` and `replace_rewrite` refuse the format. See
 [keyed storage](api-reference.md#keyed-storage) for the full API and how
 publication works.
+
+#### Placement per block
+
+`keyed_storage` on the format places every keyed block type in keyed storage.
+A keyed block overrides that for itself with `keyed_storage = log`: its
+records are then appended to the log, every version kept, like the keyed
+blocks of a format without keyed storage.
+
+```rust
+keyed_storage: in_place;
+blocks {
+    variable Balance(id = 1, key = [account]) { account: u64, note: String, }
+    variable Audit(id = 2, key = [account], keyed_storage = log) {
+        account: u64,
+        change: String,
+    }
+}
+```
+
+`Balance` gets `put_balance`, `get_balance`, `remove_balance` and the other
+keyed storage methods; `Audit` gets `push_audit`, `delete_audit` and
+`audits_by_key`, and its writer keeps the keyed tail map of a log block.
+`keyed_storage = in_place` restates the format's choice and changes nothing.
+The derive takes the same setting (`#[varlit(keyed_storage = "log")]`), and a
+manual `FormatSpec` takes it on the block's identity:
+`MyBlock::IDENTITY.with_keyed_placement(KeyedPlacement::Log)`.
+`FormatSpec::keyed_block_in_place(id)` answers where a block type lives.
+
+How the choices combine:
+
+- The tuning (`free_space`, `change_budget`, the ring) belongs to the one
+  keyed storage of the format. A block type chooses only whether it is in it.
+- Only block types in keyed storage count toward its 64 keyed block types.
+- Each block type is written the way it is placed: `put_keyed` and the other
+  keyed storage calls refuse a block placed in the log
+  (`InvalidFormatSpec`), and `push` / `delete` refuse a block in keyed storage
+  (`KeyedStorageRequiresPut`).
+- What refuses a keyed-storage format still refuses it with a block in the
+  log: `keyed_offset_chain`, stream handles, keyed merge and compaction,
+  `defragment`, `replace_block` and `replace_rewrite`.
+- A format without `keyed_storage` has every keyed block in the log.
+  `keyed_storage = log` is accepted there and changes nothing;
+  `keyed_storage = in_place` is refused, as is either value on a block
+  without a key: a compile error where the macro sees it (a block without
+  a key, an inline `in_place` block), and `InvalidFormatSpec` from
+  `FormatSpec::validate` in every case.
+- A block placed in the log changes the computed schema hash, so a build
+  that looks for its records in the other place refuses the file. A format
+  that names no placement, or only restates `in_place`, hashes as it did
+  before: files written by 0.13 open unchanged.
 
 ## Matrix Blocks
 

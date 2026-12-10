@@ -285,6 +285,19 @@ impl VarlitFile {
         Ok(())
     }
 
+    /// Refuses a keyed storage call for a block type the format keeps in
+    /// the append log: its records are appended and read as log records,
+    /// and the heap holds none of them.
+    fn require_keyed_placement<T: VarlitBlock>(&self) -> Result<()> {
+        self.require_keyed_storage()?;
+        if !self.spec.keyed_block_in_place(T::ID) {
+            return Err(Error::InvalidFormatSpec(
+                "the block is placed in the append log, not in keyed storage",
+            ));
+        }
+        Ok(())
+    }
+
     /// Runs `op` on the keyed storage writer and its ring, opening it
     /// first.
     fn with_keyed_writer<R>(
@@ -480,7 +493,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let endian = T::ENDIAN.unwrap_or(self.spec.endian);
@@ -526,7 +539,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let endian = T::ENDIAN.unwrap_or(self.spec.endian);
@@ -601,7 +614,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         batch.check_spec(self.spec)?;
@@ -632,7 +645,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
         let spec = self.spec;
         let mut buffer = std::mem::take(&mut self.record_buffer);
@@ -675,7 +688,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
         let mut buffer = std::mem::take(&mut self.record_buffer);
         let result = (|| {
@@ -710,7 +723,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         encode_keyed_storage_key_into::<T>(self.spec, key, scratch)?;
         let source = FileTilesRead(&self.file);
@@ -821,7 +834,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let mut scratch = self
             .keyed_scratch
@@ -949,7 +962,7 @@ impl VarlitFile {
     {
         use core::ops::Bound;
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let spec = self.spec;
         let source = FileTilesRead(&self.file);

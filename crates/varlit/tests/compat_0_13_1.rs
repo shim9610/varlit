@@ -1,0 +1,112 @@
+//! A keyed-storage file written by varlit 0.13.1 is read and continued by
+//! this build.
+//!
+//! `fixtures/v0.13.1/keyed.varlit` was written by the published 0.13.1 crate
+//! from the declaration in `support/compat_0_13_1.rs` (the generator is in
+//! `fixtures/v0.13.1/README.md`). The declaration names no per-block keyed
+//! placement, so this build must compute the schema hash 0.13.1 computed,
+//! find every keyed record in keyed storage, and write to the same file.
+
+#[path = "support/compat_0_13_1.rs"]
+mod formats;
+#[path = "support/pages.rs"]
+mod pages;
+
+use std::path::{Path, PathBuf};
+
+use formats::{ACCOUNTS, Account, Compat, Rate, VISITS, Visit, account, rate, removed};
+use varlit::VarlitEmpty;
+
+/// The schema hash 0.13.1 computed for the declaration (the generator
+/// prints it).
+const HASH_0_13_1: u64 = 0x5dec_76e5_7709_44d4;
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.13.1")
+        .join(format!("{}.varlit", formats::NAME))
+}
+
+fn visits() -> Vec<Visit> {
+    let mut visits = Vec::new();
+    for round in 0..2 {
+        for id in (0..ACCOUNTS).filter(|id| id % 50 == 49) {
+            visits.push(Visit {
+                at: round * 1000 + id,
+            });
+        }
+    }
+    visits.extend((0..VISITS).map(|at| Visit { at }));
+    visits
+}
+
+#[test]
+fn the_declaration_hashes_as_0_13_1_hashed_it() {
+    assert_eq!(Compat::spec().schema_hash(), HASH_0_13_1);
+    assert_eq!(Compat::spec().computed_schema_hash(), HASH_0_13_1);
+}
+
+#[test]
+fn a_keyed_storage_file_is_read_and_continued() -> varlit::Result<()> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("compat.varlit");
+    std::fs::copy(fixture(), &path).expect("copy the fixture");
+    let live = (0..ACCOUNTS).filter(|id| !removed(*id)).count() as u64;
+
+    {
+        let reader = Compat::open_reader(&path)?;
+        let mut out = Account::empty();
+        for id in 0..ACCOUNTS {
+            let found = reader.get_account(&id, &mut out)?;
+            assert_eq!(found, !removed(id), "account {id}");
+            if found {
+                assert_eq!(out, account(id, 1));
+            }
+        }
+        let mut cell = Rate::empty();
+        let mut seen = 0u64;
+        let visited = reader.range_rate(.., &mut cell, &mut |rate_read| {
+            assert_eq!(*rate_read, rate(rate_read.from, rate_read.to));
+            seen += 1;
+            Ok(true)
+        })?;
+        assert_eq!((visited, seen), (144, 144));
+        assert_eq!(reader.keyed_storage_stats()?.keys, live + 144);
+        assert_eq!(
+            crate::pages::all_blocks!(reader.inner(), Visit)?.0,
+            visits()
+        );
+    }
+
+    // This build's writer continues the 0.13.1 file.
+    {
+        let mut writer = Compat::open_writer(&path)?;
+        writer.put_account(&account(0, 2))?;
+        writer.put_account(&account(ACCOUNTS, 2))?;
+        assert!(writer.remove_account(&1)?);
+        writer.put_rate(&Rate {
+            from: 0,
+            to: 0,
+            value: 7,
+        })?;
+        writer.push_visit(&Visit { at: u64::MAX })?;
+        writer.sync()?;
+    }
+    let reader = Compat::open_reader(&path)?;
+    let mut out = Account::empty();
+    assert!(reader.get_account(&0, &mut out)?);
+    assert_eq!(out, account(0, 2));
+    assert!(reader.get_account(&ACCOUNTS, &mut out)?);
+    assert_eq!(out, account(ACCOUNTS, 2));
+    assert!(!reader.get_account(&1, &mut out)?);
+    assert!(reader.get_account(&2, &mut out)?);
+    assert_eq!(out, account(2, 1));
+    let mut cell = Rate::empty();
+    assert!(reader.get_rate(&(0, 0), &mut cell)?);
+    assert_eq!(cell.value, 7);
+    assert_eq!(reader.keyed_storage_stats()?.keys, live + 144);
+    let mut all = visits();
+    all.push(Visit { at: u64::MAX });
+    assert_eq!(crate::pages::all_blocks!(reader.inner(), Visit)?.0, all);
+    Ok(())
+}

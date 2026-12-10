@@ -334,6 +334,19 @@ impl Parse for FormatInput {
             return Err(content.error("missing blocks"));
         }
         validate_matrix_format(&dims, matrix_commit.as_ref(), &matrix_aux, &inline_blocks)?;
+        if keyed_storage.is_none()
+            && let Some((_, at)) = inline_blocks.iter().find_map(|block| {
+                block
+                    .keyed_placement
+                    .as_ref()
+                    .filter(|(placement, _)| *placement == KeyedPlacementDecl::InPlace)
+            })
+        {
+            return Err(syn::Error::new_spanned(
+                at,
+                "keyed_storage = in_place places a block in keyed storage; this format declares none: add `keyed_storage: in_place;`",
+            ));
+        }
         if let Some(value) = &ring_bytes
             && dims.is_empty()
             && keyed_storage.is_none()

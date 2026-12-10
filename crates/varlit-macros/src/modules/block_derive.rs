@@ -17,6 +17,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     let mut immediate_seen = false;
     let mut immediate_if: Option<syn::Path> = None;
     let mut key_fields: Vec<Ident> = Vec::new();
+    let mut keyed_placement: Option<(KeyedPlacementDecl, syn::Path)> = None;
     let mut facade: Option<syn::Path> = None;
     let mut seen = Vec::new();
 
@@ -58,6 +59,12 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             } else if meta.path.is_ident("key") {
                 note_block_setting(&mut seen, "key", &meta.path)?;
                 key_fields = parse_key_decl(meta.value()?, &meta.path)?;
+                Ok(())
+            } else if meta.path.is_ident("keyed_storage") {
+                note_block_setting(&mut seen, "keyed_storage", &meta.path)?;
+                let placement =
+                    parse_keyed_placement_decl(meta.value()?).map_err(|error| meta.error(error))?;
+                keyed_placement = Some((placement, meta.path.clone()));
                 Ok(())
             } else if meta.path.is_ident("crate") {
                 if facade.is_some() {
@@ -113,6 +120,21 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         ));
     }
     check_key_fields(&key_fields, "duplicate varlit key field")?;
+    if let Some((_, at)) = &keyed_placement
+        && key_fields.is_empty()
+    {
+        return Err(syn::Error::new_spanned(at, KEYED_PLACEMENT_NEEDS_KEY));
+    }
+    let keyed_placement = keyed_placement.map(|(placement, _)| {
+        let variant = match placement {
+            KeyedPlacementDecl::InPlace => quote!(InPlace),
+            KeyedPlacementDecl::Log => quote!(Log),
+        };
+        quote! {
+            const KEYED_PLACEMENT: ::varlit::__core::KeyedPlacement =
+                ::varlit::__core::KeyedPlacement::#variant;
+        }
+    });
     let fields = match input.data {
         Data::Struct(data) => match data.fields {
             Fields::Named(fields) => fields.named,
@@ -738,6 +760,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             const KIND: ::varlit::__core::BlockKind = #kind;
             const ENDIAN: ::core::option::Option<::varlit::__core::Endian> = #endian;
             const IS_KEYED: bool = #is_keyed;
+            #keyed_placement
             const IMMEDIATE: bool = #immediate;
             #immediate_method
             const SCHEMA_FINGERPRINT: u64 = #schema_fingerprint;

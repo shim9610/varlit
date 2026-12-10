@@ -39,6 +39,22 @@ This release has breaking API changes; see the
   `key = [id]`, `endian = big`, `durability = immediate`,
   `immediate_if = path`), and an inline block the string ones. The format
   author guide has the table of declarations (issue #89).
+- Added: keyed placement per block. In a format that declares
+  `keyed_storage`, a keyed block declares `keyed_storage = log` (inline or
+  `#[varlit(keyed_storage = "log")]` on the derive) to keep its records in
+  the append log, every version kept, while the format's other keyed blocks
+  stay in keyed storage; `keyed_storage = in_place` restates the format's
+  choice. Manual specs set it on the block's identity with
+  `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)`; new API:
+  `KeyedPlacement`, `BlockIdentity::with_keyed_placement` /
+  `keyed_placement`, `VarlitBlock::KEYED_PLACEMENT` and
+  `FormatSpec::keyed_block_in_place`. Only block types in keyed storage
+  count toward its 64 types. `FormatSpec::validate` refuses a placement on a
+  block without a key and `in_place` in a format without keyed storage
+  (`InvalidFormatSpec`); the keyed storage calls refuse a block placed in
+  the log. A block placed in the log changes the computed schema hash; a
+  format that declares no placement hashes as before, and a keyed-storage
+  file written by 0.13.1 is now a test fixture (#87).
 - Changed: a block setting given twice (`id`, `version`, `kind`, `key`,
   `endian`, `dims`, `category`, a field's `field_id` or `default`) is a
   compile error in both forms; the last one used to win. A derived block with

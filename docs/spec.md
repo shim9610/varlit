@@ -671,6 +671,12 @@ Regions, Publication Indexes and Snapshots And Overlay applies unchanged. All
 integers are little-endian. Its records have block id `0xFFFF_FFF3` and block
 versions 6 and 7 (see the table under Records): the metadata and blocks of
 pages. The schema hash folds `keyed-storage-v1` and the free-space ratio. A
+keyed block type whose identity places it in the log
+(`keyed_storage = log`, `KeyedPlacement::Log`) is not stored there: its
+records are ordinary records of the append log, and the schema hash folds
+`keyed-placement-log-v1` into that block's identity. Nothing else in the file
+records the placement, and a format that declares none hashes as it did
+before placement could be declared. A
 format cannot declare both keyed storage and `keyed_offset_chain`; with
 matrix blocks, see Keyed Storage With A Matrix.
 

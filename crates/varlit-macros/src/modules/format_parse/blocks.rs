@@ -67,6 +67,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
     let mut durability = None;
     let mut immediate_if = None;
     let mut endian = None;
+    let mut keyed_placement = None;
     let mut seen = Vec::new();
     while !meta.is_empty() {
         let key: Ident = meta.parse()?;
@@ -109,6 +110,10 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
             "immediate_if" => {
                 note_block_setting(&mut seen, "immediate_if", &key)?;
                 immediate_if = Some(parse_immediate_if_decl(&meta)?);
+            }
+            "keyed_storage" => {
+                note_block_setting(&mut seen, "keyed_storage", &key)?;
+                keyed_placement = Some((parse_keyed_placement_decl(&meta)?, key));
             }
             "key_index" => {
                 return Err(syn::Error::new_spanned(
@@ -159,7 +164,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
             _ => {
                 return Err(syn::Error::new_spanned(
                     key,
-                    "expected id, version, key, key_values, key_domain, endian, durability, immediate_if, dims, category, or tile",
+                    "expected id, version, key, key_values, key_domain, keyed_storage, endian, durability, immediate_if, dims, category, or tile",
                 ));
             }
         }
@@ -255,6 +260,11 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
     }
     check_field_ids(fields.iter().map(|field| (&field.name, field.field_id)))?;
     check_key_fields(&key_fields, "duplicate key field")?;
+    if let Some((_, at)) = &keyed_placement
+        && key_fields.is_empty()
+    {
+        return Err(syn::Error::new_spanned(at, KEYED_PLACEMENT_NEEDS_KEY));
+    }
     for key in &key_fields {
         if !fields.iter().any(|field| field.name == *key) {
             return Err(syn::Error::new_spanned(key, "key field does not exist"));
@@ -312,6 +322,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
         endian,
         durability,
         immediate_if,
+        keyed_placement,
         fields,
     })
 }

@@ -43,6 +43,22 @@ impl KindDecl {
     }
 }
 
+/// A keyed block's `keyed_storage = ...` placement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyedPlacementDecl {
+    InPlace,
+    Log,
+}
+
+impl KeyedPlacementDecl {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::InPlace => "in_place",
+            Self::Log => "log",
+        }
+    }
+}
+
 /// Records one block setting and refuses a second declaration of it.
 pub(super) fn note_block_setting(
     seen: &mut Vec<&'static str>,
@@ -120,6 +136,26 @@ pub(super) fn parse_durability_decl(input: ParseStream<'_>) -> Result<bool> {
         _ => Err(syn::Error::new(span, "expected immediate or deferred")),
     }
 }
+
+/// `in_place` / `log`, bare or as a string.
+pub(super) fn parse_keyed_placement_decl(input: ParseStream<'_>) -> Result<KeyedPlacementDecl> {
+    let (name, span) = if input.peek(LitStr) {
+        let value: LitStr = input.parse()?;
+        (value.value(), value.span())
+    } else {
+        let value: Ident = input.parse()?;
+        (value.to_string(), value.span())
+    };
+    match name.as_str() {
+        "in_place" => Ok(KeyedPlacementDecl::InPlace),
+        "log" => Ok(KeyedPlacementDecl::Log),
+        _ => Err(syn::Error::new(span, "expected in_place or log")),
+    }
+}
+
+/// The message for a `keyed_storage` placement on a block without a key.
+pub(super) const KEYED_PLACEMENT_NEEDS_KEY: &str =
+    "keyed_storage places a keyed block; this block declares no key";
 
 /// The predicate of `immediate_if = ...`: a path, bare or inside a string.
 pub(super) fn parse_immediate_if_decl(input: ParseStream<'_>) -> Result<syn::Path> {

@@ -97,7 +97,9 @@ impl FormatSpec {
     /// declaration order, so two blocks with the same field id/name/type set
     /// in different declaration order must hash differently), and — when
     /// [`FormatSpec::block_identities()`] is populated — the block's endian
-    /// override, keyedness, and generated codec fingerprint.
+    /// override, keyedness, and generated codec fingerprint, and a marker
+    /// for a keyed block that a keyed-storage format places in the append
+    /// log ([`KeyedPlacement::Log`]).
     ///
     /// Version 3  inherits transitive custom-codec identity: the
     /// generated fingerprints in [`FormatSpec::block_identities()`] resolve each
@@ -214,6 +216,18 @@ impl FormatSpec {
                     });
                     hash.write_u8(u8::from(identity.is_keyed()));
                     hash.write_bytes(&identity.fingerprint().to_le_bytes());
+                    // Folded only for a keyed block that a keyed-storage
+                    // format keeps in the log: its records are then log
+                    // records, and a reader looking in the heap finds none.
+                    // A block that follows its format hashes to what it
+                    // hashed to before placement could be declared, and so
+                    // does one that restates the format's choice.
+                    if identity.is_keyed()
+                        && self.keyed_storage.is_some()
+                        && matches!(identity.keyed_placement(), KeyedPlacement::Log)
+                    {
+                        hash.write_bytes(b"keyed-placement-log-v1");
+                    }
                 }
                 None => hash.write_u8(0),
             }

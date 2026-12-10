@@ -291,6 +291,10 @@ pub(super) fn inline_block_tokens(
         .immediate_if
         .as_ref()
         .map(|value| quote!(#[varlit(immediate_if = #value)]));
+    let keyed_placement_attr = block.keyed_placement.as_ref().map(|(placement, _)| {
+        let placement = placement.name();
+        quote!(#[varlit(keyed_storage = #placement)])
+    });
     let key_attr = if block.key_fields.is_empty() {
         quote!()
     } else {
@@ -349,6 +353,7 @@ pub(super) fn inline_block_tokens(
         #[varlit(id = #id, version = #version, kind = #kind)]
         #crate_attr
         #key_attr
+        #keyed_placement_attr
         #endian_attr
         #durability_attr
         #immediate_if_attr

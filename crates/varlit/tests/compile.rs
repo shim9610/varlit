@@ -139,6 +139,14 @@ fn declaration_parity_compile_contracts() {
     // Every shared setting in both forms and both value spellings, with the
     // resulting blocks compared field by field.
     tests.pass("tests/ui/pass_declaration_parity.rs");
+    // Issue #87: `keyed_storage = in_place | log` on a keyed block, inline
+    // and derived.
+    tests.pass("tests/ui/pass_keyed_storage_logged_type.rs");
+    tests.compile_fail("tests/ui/fail_inline_keyed_storage_without_key.rs");
+    tests.compile_fail("tests/ui/fail_derive_keyed_storage_without_key.rs");
+    tests.compile_fail("tests/ui/fail_inline_keyed_storage_placement.rs");
+    tests.compile_fail("tests/ui/fail_derive_keyed_storage_placement.rs");
+    tests.compile_fail("tests/ui/fail_inline_keyed_storage_undeclared.rs");
     // Field settings on an inline field: the derive's validation.
     tests.compile_fail("tests/ui/fail_inline_duplicate_field_id.rs");
     tests.compile_fail("tests/ui/fail_inline_zero_field_id.rs");

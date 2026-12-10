@@ -1,7 +1,7 @@
 //! Issue #89: a block declared inline in `varlit_format!` and the same block
 //! declared with `#[derive(VarlitBlock)]` take the same settings, in either
 //! spelling of a value, and come out as the same block.
-use varlit::{Endian, FieldPresence, VarlitBlock};
+use varlit::{Endian, FieldPresence, KeyedPlacement, VarlitBlock};
 
 fn hot<T>(_: &T) -> bool {
     true
@@ -14,6 +14,7 @@ mod inline {
             version: 1;
             endian: little;
             schema_hash: computed;
+            keyed_storage: in_place;
             blocks {
                 /// A point, stored big-endian whatever the format says.
                 fixed Point(id = 1, version = 3, endian = big) {
@@ -22,7 +23,12 @@ mod inline {
                     y: u32,
                 }
 
-                variable User(id = 2, key = [id, shard], durability = immediate) {
+                variable User(
+                    id = 2,
+                    key = [id, shard],
+                    durability = immediate,
+                    keyed_storage = log,
+                ) {
                     #[varlit(field_id = 1)]
                     id: u64,
                     #[varlit(field_id = 2)]
@@ -44,6 +50,7 @@ mod inline {
                 variable Quoted(
                     id = 4,
                     key = "id",
+                    keyed_storage = "in_place",
                     endian = "little",
                     durability = "deferred",
                     immediate_if = "super::hot",
@@ -68,7 +75,13 @@ mod derived {
     }
 
     #[derive(Clone, Debug, PartialEq, VarlitBlock)]
-    #[varlit(id = 2, kind = "variable", key = "id, shard", durability = "immediate")]
+    #[varlit(
+        id = 2,
+        kind = "variable",
+        key = "id, shard",
+        durability = "immediate",
+        keyed_storage = "log"
+    )]
     pub struct User {
         #[varlit(field_id = 1)]
         pub id: u64,
@@ -94,6 +107,7 @@ mod derived {
         id = 4,
         kind = variable,
         key = [id],
+        keyed_storage = in_place,
         endian = little,
         durability = deferred,
         immediate_if = super::hot
@@ -108,6 +122,7 @@ mod derived {
             version: 1;
             endian: little;
             schema_hash: computed;
+            keyed_storage: in_place;
             blocks: [Point, User, Event, Quoted];
         }
     }
@@ -120,6 +135,7 @@ fn same_block<A: VarlitBlock, B: VarlitBlock>() {
     assert_eq!(A::ENDIAN, B::ENDIAN);
     assert_eq!(A::IMMEDIATE, B::IMMEDIATE);
     assert_eq!(A::IS_KEYED, B::IS_KEYED);
+    assert_eq!(A::KEYED_PLACEMENT, B::KEYED_PLACEMENT);
     assert_eq!(A::SCHEMA_FINGERPRINT, B::SCHEMA_FINGERPRINT);
     assert_eq!(A::FIELDS.len(), B::FIELDS.len());
     for (a, b) in A::FIELDS.iter().zip(B::FIELDS) {
@@ -141,6 +157,20 @@ fn main() {
     assert_eq!(<inline::Quoted as VarlitBlock>::ENDIAN, Some(Endian::Little));
     assert!(<inline::User as VarlitBlock>::IMMEDIATE);
     assert!(!<inline::Quoted as VarlitBlock>::IMMEDIATE);
+    assert_eq!(
+        <inline::Point as VarlitBlock>::KEYED_PLACEMENT,
+        KeyedPlacement::Format
+    );
+    assert_eq!(
+        <inline::User as VarlitBlock>::KEYED_PLACEMENT,
+        KeyedPlacement::Log
+    );
+    assert_eq!(
+        <inline::Quoted as VarlitBlock>::KEYED_PLACEMENT,
+        KeyedPlacement::InPlace
+    );
+    assert!(!inline::InlineFormat::spec().keyed_block_in_place(2));
+    assert!(derived::DerivedFormat::spec().keyed_block_in_place(4));
     assert!(inline::Event { value: 1 }.immediate_if());
     assert!(derived::Quoted { id: 1 }.immediate_if());
 
@@ -158,5 +188,9 @@ fn main() {
     assert_eq!(
         inline::InlineFormat::spec().block_identity(1),
         derived::DerivedFormat::spec().block_identity(1),
+    );
+    assert_eq!(
+        inline::InlineFormat::spec().block_identity(2),
+        derived::DerivedFormat::spec().block_identity(2),
     );
 }

@@ -347,7 +347,7 @@ pub enum Error {
     KeyedChainNotDeclared { block_id: u32 },
 
     #[error(
-        "block {block_id} is keyed and this format stores keyed blocks in place: write it with \
+        "block {block_id} is keyed and this format stores it in keyed storage: write it with \
          put_keyed and remove it with remove_keyed, not by appending to the log"
     )]
     KeyedStorageRequiresPut { block_id: u32 },
