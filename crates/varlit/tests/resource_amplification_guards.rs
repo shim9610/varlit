@@ -1,6 +1,6 @@
 //! Bounds live Rust allocations during repeated decoding. The required Linux
 //! release job also checks process peak RSS, including native codec allocations.
-#![cfg(all(feature = "integrity", feature = "compression-zstd"))]
+#![cfg(feature = "compression-zstd")]
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use varlit::*;

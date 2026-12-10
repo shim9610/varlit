@@ -94,11 +94,68 @@ Besides `id` and `key = [..]`, a block declaration accepts:
 | --- | --- |
 | `version = N` | the block's wire version, checked on read (`BlockVersionMismatch`) |
 | `key_values = [Name = (..), ..]` / `key_domain = [field = a..b, ..]` | a finite key set; generates a key enum. See [scalable I/O](scalable-io.md) |
+| `endian = little` / `big` | the block's byte order, over the format's `endian` |
 | `durability = immediate` / `deferred` | whether appending this block forces an Immediate publication. See [Immediate policy](immediate-policy.md) |
 | `immediate_if = path` | a predicate that decides Immediate per value |
 
+A field takes `#[varlit(field_id = N)]` to pin its wire id, and
+`#[varlit(default)]` as another spelling of `= default`. Without `field_id` a
+field's id is its position in the block, counted from 1, so pin the ids of a
+variable block before you remove or reorder a field:
+
+```rust,ignore
+variable User(id = 101, key = [id], endian = big) {
+    #[varlit(field_id = 1)]
+    id: u64,
+    // Field id 2 belonged to a field that was removed.
+    #[varlit(field_id = 3)]
+    name: String,
+    #[varlit(field_id = 4, default)]
+    flags: u32,
+}
+```
+
+A block and its fields also take doc comments (`/// ...`), which are carried
+to the generated struct. Each option may be given once; a second one is a
+compile error.
+
 `key_index = ..` was removed; the compiler error points to its replacement,
 keyed storage.
+
+### The same declarations inline and derived
+
+A block can be declared inline in `varlit_format!` or as a struct with
+`#[derive(VarlitBlock)]`. The inline declaration expands to that derive, and
+both read their settings through the same parser: the names, the accepted
+values and the compile-time checks are the same. A value has a bare spelling
+and a string spelling, and both forms take either one.
+
+| Declaration | Inline block | `#[derive(VarlitBlock)]` | Support |
+| --- | --- | --- | --- |
+| block id | `Name(id = 1)` | `#[varlit(id = 1)]` | both; required, below `0xFFFF_FF00` |
+| block version | `version = 2` | `version = 2` | both; non-zero, 1 when not given |
+| kind | the leading `fixed` / `variable` / `matrix` | `kind = fixed` or `kind = "fixed"`; `fixed` when not given | both; the inline form has no `kind` key because the keyword says it |
+| key | `key = [a, b]` or `key = "a, b"` | the same | both; not empty, no field twice, every field exists. An inline matrix block is addressed by `dims` and refuses `key` |
+| byte order | `endian = big` or `endian = "big"` | the same | both |
+| durability | `durability = immediate` or `"immediate"` | the same | both; not on a matrix block |
+| Immediate predicate | `immediate_if = path` or `"path"` | the same | both; not on a matrix block |
+| facade path | `crate: vv;` on the format | `#[varlit(crate = vv)]` | both; an inline block takes the format's |
+| field id | `#[varlit(field_id = 3)]` on the field | the same | both; non-zero, unique, the position when not given |
+| defaulted field | `#[varlit(default)]` or `name: T = default` | `#[varlit(default)]` | both; variable blocks only. `= default` is not Rust field syntax, so a struct cannot take it |
+| doc comments | `///` on the block and its fields | `///` on the struct and its fields | both |
+| a setting given twice | compile error | compile error | both |
+| finite key | `key_values = [..]` / `key_domain = [..]` | none | inline only: it generates the key enum and replaces the key fields with it, which a derive cannot do to the struct it is attached to |
+| matrix placement | `dims = [..]`, `category = ..`, `tile = [r, c]` | none | inline only: they refer to the format's `dims` and `commit: cell_bitmap` and generate `VarlitMatrixBlock`. A derived `kind = "matrix"` block implements that trait by hand |
+| other attributes, other derives, field visibility | none | any | derive only: an inline block is generated with `Clone`, `Debug`, `PartialEq` and the format's visibility |
+| generic parameters, tuple structs | none | compile error | neither |
+
+Format settings (`magic`, `version`, `limits`, `endian`, `schema_hash`,
+`extension`, `index`, `commit`, `integrity`, `liveness`, `recovery`,
+`manifest`, `compression`, `keyed_storage`, `ring_bytes`, `ring_growth`,
+`device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
+belong to the format and have no block or derive counterpart. They are the
+same in `pub format` and `pub struct` declarations, except that matrix
+settings, finite keys and the generated typed API need inline blocks.
 
 ### Naming the facade: `crate`
 
@@ -265,12 +322,15 @@ Rules to keep stable:
 - Bump a block `version` for incompatible payload changes.
 - Reuse generated field positions only for the same meaning and compatible codec.
 - Use `= default` only on variable blocks, and only when the Rust default is a valid fallback.
+- Pin `#[varlit(field_id = N)]` on the fields of a variable block that will change; never reuse a retired id.
 - Use `key = [field]` or `key = [a, b]` only on fields that identify the value.
 
 ## Derive-First Form
 
 The older derive-first form remains available when block structs need to live
-outside the format declaration:
+outside the format declaration. It takes the same block and field settings as
+an inline block; see
+[the table above](#the-same-declarations-inline-and-derived).
 
 ```rust
 use varlit::{VarlitBlock, varlit_format};
@@ -477,8 +537,8 @@ runtime override rather than changing the format's stored integrity policy.
 `integrity: none` performs structural parsing only. It does not detect payload
 bit flips unless decoding happens to fail.
 
-`integrity: crc32` validates each record payload when the `integrity` feature is
-enabled. In `VARVE3` files, the record CRC covers the stored payload plus the
+`integrity: crc32` validates each record payload; no Cargo feature is needed.
+In `VARVE3` files, the record CRC covers the stored payload plus the
 record footer, so commit/offset metadata is validated with the payload.
 
 `integrity: crc32_with_header` additionally covers the native 32-byte record
@@ -578,8 +638,9 @@ checksum is advisory, after it reads verify and writes fail with
 `rolling` is refused rather than ignored, because there is nothing there for it
 to mean.
 
-The checksum is FNV-1a 32 rather than a crc32, so it works without the
-`integrity` feature — a `rolling` region verifies in a default build.
+The checksum is FNV-1a 32 rather than a crc32, and it does not depend on the
+format's `integrity` policy: a `rolling` region verifies in a format that
+declares `integrity: none`.
 
 ### What it costs when you do not declare it
 

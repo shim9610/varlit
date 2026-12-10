@@ -3,7 +3,6 @@
 //! with no commit marker that is the writer's next record, not damage: the
 //! follow stops before it and picks it up on a later call. It used to fail
 //! with `CorruptTail` as soon as a poll landed mid-record.
-#![cfg(feature = "integrity")]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

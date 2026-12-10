@@ -163,7 +163,7 @@
 //!
 //! | Feature | Adds | Stability |
 //! | --- | --- | --- |
-//! | `integrity` | record and matrix cell/commit-map CRC evidence | stable |
+//! | `integrity` | nothing: CRC checking is always compiled in since 0.14.0 | **deprecated**, kept for one release so `features = ["integrity"]` still builds |
 //! | `compression-zstd` | zstd compression of variable-block payloads and of [`ChunkedBytes`] | stable |
 //! | `mmap` | read-only memory-mapped payload and matrix windows | stable, `unsafe` entry points |
 //! | `zero-copy` | raw typed views over mapped bytes; implies `mmap` | stable, `unsafe` entry points |
@@ -171,8 +171,9 @@
 //! | `__test-fault-injection` | fault-injection counters and hooks used by the scalable-path tests | **test infrastructure**: not a production feature, and the counters it exposes are `#[doc(hidden)]` |
 //!
 //! Requesting a feature-gated operation without its feature is a typed error
-//! ([`Error::CompressionFeatureDisabled`], [`Error::IntegrityFeatureDisabled`])
-//! rather than a silent fallback.
+//! ([`Error::CompressionFeatureDisabled`]) rather than a silent fallback.
+//! Integrity checking (`integrity: crc32` and the CRCs of chunked payloads,
+//! matrices and keyed storage) needs no feature.
 //!
 //! # Guides
 //!
@@ -196,7 +197,6 @@
 //!
 //! [`ChunkedBytes`]: crate::ChunkedBytes
 //! [`Error::CompressionFeatureDisabled`]: crate::Error::CompressionFeatureDisabled
-//! [`Error::IntegrityFeatureDisabled`]: crate::Error::IntegrityFeatureDisabled
 //! [`FormatSelfTest`]: crate::FormatSelfTest
 //! [`FormatSpec`]: crate::FormatSpec
 //! [`VarlitDecode`]: crate::VarlitDecode

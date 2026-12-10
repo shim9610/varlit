@@ -22,7 +22,10 @@ all-features = true
 
 [features]
 default = []
-integrity = ["varlit-core/integrity"]
+# Deprecated since 0.14.0: integrity checking is always compiled in. The name
+# enables nothing and stays for one release so that `features = ["integrity"]`
+# in a dependent crate keeps building.
+integrity = []
 mmap = ["varlit-core/mmap"]
 zero-copy = ["mmap", "varlit-core/zero-copy"]
 compression-zstd = ["varlit-core/compression-zstd"]
@@ -46,37 +49,17 @@ trybuild.workspace = true
 zerocopy = { workspace = true, features = ["derive"] }
 
 [[example]]
-name = "mixed_load_bench"
-required-features = ["integrity"]
-
-[[example]]
-name = "scalable_load"
-required-features = ["integrity"]
-
-[[example]]
-name = "matrix_soak"
-required-features = ["integrity"]
-
-[[example]]
 name = "oom_maintenance_load"
-required-features = ["integrity", "compression-zstd"]
+required-features = ["compression-zstd"]
 
 [[example]]
 name = "matrix_mmap_load"
-required-features = ["integrity", "mmap"]
-
-[[example]]
-name = "scan_open_load"
-required-features = ["integrity"]
-
-[[example]]
-name = "record_mark_load"
-required-features = ["integrity"]
+required-features = ["mmap"]
 
 [[example]]
 name = "record_mutation_load"
-required-features = ["integrity", "__test-fault-injection"]
+required-features = ["__test-fault-injection"]
 
 [[example]]
 name = "nonresident_boundary_load"
-required-features = ["integrity", "__test-fault-injection"]
+required-features = ["__test-fault-injection"]

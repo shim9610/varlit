@@ -9,6 +9,19 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Changed: integrity checking is always compiled in. A format that declares
+  `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
+  `header_tails` index and the verified copy of `defragment` no longer need
+  the `integrity` cargo feature, so a format behaves the same whatever
+  features the rest of the dependency graph selects. Until now a build
+  without the feature refused these with `Error::IntegrityFeatureDisabled`.
+  The `integrity` feature of `varlit` and `varlit-core` is deprecated: it
+  enables nothing and stays for one release so that `features = ["integrity"]`
+  keeps building. `Error::IntegrityFeatureDisabled` is deprecated and no
+  longer returned, and `diagnose_spec` no longer reports
+  `feature.integrity.disabled`. No dependency is added: `crc32fast` was
+  already built in every configuration for the matrix, keyed-storage and
+  sync-marker checksums (#90).
 - Changed: the macros no longer read the calling crate's `Cargo.toml` to find
   a renamed `varlit` dependency, and `varlit-macros` no longer depends on
   `proc-macro-crate` (nor, through it, on `toml_edit`, `toml_parser`,
@@ -18,6 +31,19 @@ This release has breaking API changes; see the
   `varlit_format!`; a format's setting also reaches the blocks it declares
   inline. A crate that renames the dependency must add the setting, or
   `extern crate vv as varlit;` at its root (issue #80).
+- Added: an inline block of `varlit_format!` and `#[derive(VarlitBlock)]` now
+  take the same block and field settings, read by one parser. An inline block
+  gains `endian = little|big`, `#[varlit(field_id = N)]` and
+  `#[varlit(default)]` on its fields, and doc comments on the block and its
+  fields. The derive gains the bare value spellings (`kind = variable`,
+  `key = [id]`, `endian = big`, `durability = immediate`,
+  `immediate_if = path`), and an inline block the string ones. The format
+  author guide has the table of declarations (issue #89).
+- Changed: a block setting given twice (`id`, `version`, `kind`, `key`,
+  `endian`, `dims`, `category`, a field's `field_id` or `default`) is a
+  compile error in both forms; the last one used to win. A derived block with
+  `version = 0` is a compile error, as it already was inline; such a block
+  could not be registered (issue #89).
 - Changed: `varlit-core` no longer depends on `tempfile` at run time (and with
   it `fastrand`, `getrandom` and `rustix`). Scratch files and adapter input
   files are created by a small internal module on the standard library: an

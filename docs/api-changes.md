@@ -2,6 +2,39 @@
 
 ## 0.14.0 (unreleased)
 
+### Integrity checking is always compiled in
+
+The CRC code behind `integrity: crc32` and `integrity: crc32_with_header`,
+the per-chunk CRCs of `ChunkedBytes`, the `header_tails` index and the
+verified copy of `defragment` is now part of every build. Until 0.13.1 it
+needed the `integrity` cargo feature, and a build without it refused these
+operations with `Error::IntegrityFeatureDisabled`: whether a format could be
+used depended on the features chosen elsewhere in the dependency graph.
+
+What to change:
+
+- Remove `integrity` from the feature list of the dependency:
+
+  ```toml
+  varlit = "0.14"
+  ```
+
+  The feature still exists on `varlit` and `varlit-core` and enables nothing,
+  so a manifest that names it keeps building. It is deprecated and will be
+  removed in a later release.
+- `Error::IntegrityFeatureDisabled` is deprecated and is no longer returned.
+  A `match` arm that names it now gets a deprecation warning; delete the arm.
+  The variant will be removed together with the feature.
+- `diagnose_spec` no longer reports the `feature.integrity.disabled`
+  diagnostic.
+- A `#[cfg(feature = "integrity")]` in a dependent crate refers to that
+  crate's own feature, not to varlit's, and is unaffected.
+
+Files are unchanged: the bytes written and the checks made for a given format
+are the ones a 0.13.1 build with the feature wrote and made. No dependency is
+added, because `crc32fast` was already compiled in every configuration for the
+matrix, keyed-storage and sync-marker checksums.
+
 ### Facade path for the macros
 
 `#[derive(VarlitBlock)]` and `varlit_format!` no longer read the calling
@@ -60,6 +93,30 @@ extern crate vv as varlit;
 `varlit-macros` no longer depends on `proc-macro-crate`, which removes it and
 `toml_edit`, `toml_parser`, `toml_datetime`, `winnow`, `indexmap`, `hashbrown`
 and `equivalent` from the build of a crate that uses only varlit.
+
+### Block declarations checked the same inline and derived
+
+An inline block of `varlit_format!` and `#[derive(VarlitBlock)]` now read
+their settings through one parser. Two declarations that compiled before are
+refused:
+
+- A setting given twice on one block or field. `#[varlit(id = 1, id = 2)]`,
+  `fixed Point(id = 1, version = 1, version = 2)`, two `kind`, `key`,
+  `endian`, `dims` or `category` settings, and two `field_id` or `default`
+  settings on one field are compile errors ("duplicate id"). The last value
+  used to be taken. Remove the one that is not meant.
+- `#[varlit(version = 0)]` on a derived block ("block version must be
+  non-zero"). An inline block already refused it, and `FormatSpec` validation
+  refused to register such a block. Use a version from 1.
+
+Nothing else changes for existing declarations. New spellings are accepted:
+an inline block takes `endian = little|big`, `#[varlit(field_id = N)]` and
+`#[varlit(default)]` on fields, doc comments, and string values
+(`key = "id"`, `durability = "immediate"`); the derive takes bare values
+(`kind = variable`, `key = [id]`, `endian = big`, `durability = immediate`,
+`immediate_if = path`). The wire format and the schema fingerprint of an
+existing block do not change. See
+[the declaration table](format-author-guide.md#the-same-declarations-inline-and-derived).
 
 ## 0.13.1
 

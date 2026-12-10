@@ -10,7 +10,7 @@ optional compression or memory mapping.
 
 ```toml
 [dependencies]
-varlit = { version = "0.13.1", features = ["integrity"] }
+varlit = { version = "0.13.1" }
 ```
 
 0.13.0 changes the API and the matrix and stream file layouts: upgrading
@@ -211,12 +211,12 @@ the selected policy; [the durability model](https://github.com/shim9610/varlit/b
 
 | Cargo feature | Use |
 | --- | --- |
-| `integrity` | Stored CRC creation and verification |
 | `compression-zstd` | Zstandard compression and decoding |
 | `mmap` | Mapped byte views with stable backing-file requirements |
 | `zero-copy` | Typed raw views; includes `mmap` |
 | `experimental-matrix-reuse` | Explicit opt-in experimental matrix page reuse |
 | `__test-fault-injection` | Failure hooks for development and qualification |
+| `integrity` | Deprecated and empty: CRC creation and verification are always compiled in |
 
 Default features are empty. Stream APIs and finite keys are available without
 extra feature flags. The experimental page-reuse format has its own

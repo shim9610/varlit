@@ -15,7 +15,7 @@ tempfile = "3"
 [dependencies.varlit]
 path = "../crates/varlit"
 version = "0.13.1"
-features = ["integrity", "mmap", "zero-copy", "compression-zstd", "experimental-matrix-reuse", "__test-fault-injection"]
+features = ["mmap", "zero-copy", "compression-zstd", "experimental-matrix-reuse", "__test-fault-injection"]
 
 # Use independent workspace for fuzzers
 [workspace]

@@ -27,6 +27,9 @@ all-features = true
 
 [features]
 default = []
+# Deprecated since 0.14.0: integrity checking is always compiled in. The name
+# enables nothing and stays for one release so that `features = ["integrity"]`
+# in a dependent crate keeps building.
 integrity = []
 mmap = ["dep:memmap2"]
 zero-copy = ["mmap", "dep:zerocopy"]
@@ -60,4 +63,4 @@ required-features = ["compression-zstd"]
 
 [[example]]
 name = "chunk_stream_load"
-required-features = ["compression-zstd", "integrity"]
+required-features = ["compression-zstd"]

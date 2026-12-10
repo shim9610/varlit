@@ -1,0 +1,5 @@
+error: expected little or big
+ --> tests/ui/fail_inline_unsupported_endian.rs:9:40
+  |
+9 |             fixed Bad(id = 1, endian = middle) {
+  |                                        ^^^^^^

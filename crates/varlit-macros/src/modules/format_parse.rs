@@ -287,14 +287,19 @@ pub(super) enum InlineBlockKind {
 }
 
 pub(super) struct InlineBlock {
+    /// The doc comments written in front of the block.
+    pub(super) docs: Vec<syn::Attribute>,
     pub(super) kind: InlineBlockKind,
     pub(super) name: Ident,
     pub(super) id: u32,
     pub(super) version: u16,
     pub(super) key_fields: Vec<Ident>,
     pub(super) finite_key: Option<finite_key::FiniteKey>,
-    pub(super) durability: Option<LitStr>,
-    pub(super) immediate_if: Option<LitStr>,
+    /// `endian = little|big`: the block's byte order, over the format's.
+    pub(super) endian: Option<EndianDecl>,
+    /// `durability = immediate|deferred`: `true` for `immediate`.
+    pub(super) durability: Option<bool>,
+    pub(super) immediate_if: Option<syn::Path>,
     pub(super) fields: Vec<InlineField>,
 }
 
@@ -324,6 +329,8 @@ pub(super) struct MatrixBlockMeta {
 }
 
 pub(super) struct InlineField {
+    /// The doc comments written in front of the field.
+    pub(super) docs: Vec<syn::Attribute>,
     pub(super) name: Ident,
     pub(super) ty: Type,
     pub(super) field_id: u32,

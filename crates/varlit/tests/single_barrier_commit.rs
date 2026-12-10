@@ -7,7 +7,6 @@
 //! transaction damaged — and require every open route to end the file at the
 //! newest transaction known durable instead of exposing the damaged one, and a
 //! writer open to cut it off.
-#![cfg(feature = "integrity")]
 
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};

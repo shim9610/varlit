@@ -433,7 +433,6 @@ const HEADER_TAILS_KNOWN_FLAGS: u16 = HEADER_TAILS_FLAG_OVERFLOW;
 /// The block's own framing: `magic[4] | len: u32`.
 const HEADER_TAILS_BLOCK_FRAMING_LEN: usize = 4 + 4;
 const MATRIX_CREATION_NONCE_LEN: usize = 16;
-#[cfg(feature = "integrity")]
 const STREAM_BUFFER_LEN: usize = 64 * 1024;
 const WRITER_LOCK_MAX_LEN: u64 = 16 * 1024;
 const PHYSICAL_PAYLOAD_RESOURCE: &str = "payload";

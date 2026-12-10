@@ -554,7 +554,6 @@ fn stream_writer_matches_resident_native_bytes() -> Result<()> {
             IntegrityPolicy::None,
         ),
     ];
-    #[cfg(feature = "integrity")]
     policies.push((
         IndexPolicy::BlockOffsetChain,
         CommitPolicy::RecordFooter,

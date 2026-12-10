@@ -1,7 +1,7 @@
 //! New source-level interfaces need executable valid/invalid contracts.
 //! The frozen legacy inventory records the existing surface, not a claim of
 //! complete historical coverage. New entries cannot join by refreshing it.
-#![cfg(all(feature = "integrity", feature = "compression-zstd", feature = "mmap"))]
+#![cfg(all(feature = "compression-zstd", feature = "mmap"))]
 #[path = "support/pages.rs"]
 mod pages;
 
@@ -594,6 +594,113 @@ varlit::varlit_format! {
         commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
         blocks { matrix PathedCell(id = 78, dims = [row, col], category = data) { value: u64, } }
     }
+}
+
+/// Issue #89: one block declared inline and once more by derive, each with
+/// the value spellings the other form started with. Invalid declarations are
+/// compile errors, pinned by the `declaration_parity_compile_contracts`
+/// trybuild cases; the contracts here run what the accepted ones generate.
+fn parity_hot<T>(_: &T) -> bool {
+    true
+}
+
+/// The derived twin carries the inline block's name, which the computed
+/// schema hash covers, so it lives in a module of its own.
+mod parity_twin {
+    use super::parity_hot;
+
+    #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+    #[varlit(id = 96, version = 2, kind = variable, key = [id], endian = big)]
+    #[varlit(durability = immediate, immediate_if = parity_hot)]
+    pub struct ParityNote {
+        #[varlit(field_id = 1)]
+        pub id: u64,
+        #[varlit(field_id = 5)]
+        pub text: String,
+        #[varlit(field_id = 9, default)]
+        pub flags: u32,
+    }
+
+    varlit::varlit_format! {
+        pub struct ParityDerivedFormat { magic: b"VPARITY"; version: 1; endian: little; schema_hash: computed; blocks: [ParityNote]; }
+    }
+}
+use parity_twin::{ParityDerivedFormat, ParityNote as ParityDerived};
+
+varlit::varlit_format! {
+    pub format ParityInline {
+        magic: b"VPARITY"; version: 1; endian: little; schema_hash: computed;
+        blocks {
+            /// The inline twin of `ParityDerived`.
+            variable ParityNote(id = 96, version = 2, key = "id", endian = "big", durability = "immediate", immediate_if = "parity_hot") {
+                /// The key.
+                #[varlit(field_id = 1)]
+                id: u64,
+                #[varlit(field_id = 5)]
+                text: String,
+                #[varlit(field_id = 9)]
+                flags: u32 = default,
+            }
+        }
+    }
+}
+
+/// `ParityDerived` without its byte order: another schema under the same magic.
+#[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+#[varlit(id = 96, version = 2, kind = variable, key = [id], durability = immediate)]
+struct ParityLittle {
+    #[varlit(field_id = 1)]
+    id: u64,
+    #[varlit(field_id = 5)]
+    text: String,
+    #[varlit(field_id = 9, default)]
+    flags: u32,
+}
+
+varlit::varlit_format! {
+    struct ParityLittleFormat { magic: b"VPARITY"; version: 1; endian: little; schema_hash: computed; blocks: [ParityLittle]; }
+}
+
+/// Records of the parity blocks that lack one field: the defaulted one, and
+/// the required one.
+#[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+#[varlit(id = 97, kind = variable)]
+struct ParityNoFlags {
+    #[varlit(field_id = 1)]
+    id: u64,
+    #[varlit(field_id = 5)]
+    text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+#[varlit(id = 98, kind = variable)]
+struct ParityNoText {
+    #[varlit(field_id = 1)]
+    id: u64,
+    #[varlit(field_id = 9)]
+    flags: u32,
+}
+
+fn parity_note() -> ParityNote {
+    ParityNote {
+        id: 0x0102_0304_0506_0708,
+        text: String::from("seven"),
+        flags: 3,
+    }
+}
+
+fn parity_derived() -> ParityDerived {
+    ParityDerived {
+        id: 0x0102_0304_0506_0708,
+        text: String::from("seven"),
+        flags: 3,
+    }
+}
+
+fn parity_path() -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("parity.varlit");
+    Ok((directory, path))
 }
 
 /// A 2x2 `PathedGrid` whose cell (1, 0) holds 42.
@@ -1494,9 +1601,57 @@ const CONTRACTS: &[Contract] = &[
         valid { let bytes=varlit::encode_to_vec(&vec![true,false,true],varlit::Endian::Little)?; let mut out=vec![false;9]; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,[true,false,true]); Ok(()) },
         invalid { let mut bytes=varlit::encode_to_vec(&vec![true,false],varlit::Endian::Little)?; *bytes.last_mut().unwrap()=2; let mut out=Vec::<bool>::new(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@cf0c06a6519ed22e", generated "decode_value_into",
+    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@16ce9c42bfb64957", generated "decode_value_into",
         valid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,Probe{value:7}); Ok(()) },
         invalid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    ),
+    // Issue #89: the block and field settings an inline block and a derive
+    // share. A refused declaration is a compile error (the trybuild cases of
+    // `declaration_parity_compile_contracts`); these rows run what an accepted
+    // one generates, on the twin blocks `ParityNote` and `ParityDerived`.
+    contract!("macros/modules/block_decl.rs::block_decl::generator:note_block_setting@3f946eb6a3f9d3c5", generated "decode_value_into",
+        valid { assert_eq!(<ParityNote as varlit::VarlitBlock>::SCHEMA_FINGERPRINT,<ParityDerived as varlit::VarlitBlock>::SCHEMA_FINGERPRINT); let bytes=varlit::encode_to_vec(&parity_note(),varlit::Endian::Big)?; let mut out=<ParityNote as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); d.decode_value_into(&mut out)?; assert_eq!(out,parity_note()); let bytes=varlit::encode_to_vec(&parity_derived(),varlit::Endian::Big)?; let mut out=<ParityDerived as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); d.decode_value_into(&mut out)?; assert_eq!(out,parity_derived()); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&parity_derived(),varlit::Endian::Big)?; let mut out=<ParityDerived as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Big); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_version_decl@6088ae435445c403", generated "decode_value_into",
+        valid { assert_eq!(<ParityNote as varlit::VarlitBlock>::VERSION,2); assert_eq!(<ParityDerived as varlit::VarlitBlock>::VERSION,2); let bytes=varlit::encode_to_vec(&parity_derived(),varlit::Endian::Big)?; let mut out=<ParityDerived as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); d.decode_value_into(&mut out)?; assert_eq!(out,parity_derived()); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&parity_derived(),varlit::Endian::Big)?; let mut out=<ParityDerived as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Big); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_kind_decl@9090079cf84d674e", generated "decode_value_into",
+        valid { assert_eq!(<ParityDerived as varlit::VarlitBlock>::KIND,varlit::BlockKind::Variable); let bytes=varlit::encode_to_vec(&ParityNoFlags{id:7,text:String::from("seven")},varlit::Endian::Big)?; let mut out=<ParityDerived as varlit::VarlitEmpty>::empty(); out.flags=9; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); d.decode_value_into(&mut out)?; assert_eq!((out.id,out.text.as_str(),out.flags),(7,"seven",0)); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&ParityNoText{id:7,flags:3},varlit::Endian::Big)?; let mut out=<ParityDerived as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); assert!(matches!(d.decode_value_into(&mut out),Err(varlit::Error::MissingField { field_id: 5, .. }))); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_endian_decl@84c33de253c7ad59", generated "push_parity_note",
+        valid { assert_eq!(<ParityNote as varlit::VarlitBlock>::ENDIAN,Some(varlit::Endian::Big)); assert_eq!(<ParityDerived as varlit::VarlitBlock>::ENDIAN,Some(varlit::Endian::Big)); let (_directory, path)=parity_path()?; let mut writer=ParityInline::create_writer(&path)?; writer.push_parity_note(&parity_note())?; writer.sync()?; drop(writer); let bytes=std::fs::read(&path)?; assert!(bytes.windows(8).any(|window| window==[1,2,3,4,5,6,7,8])); let reader=ParityDerivedFormat::spec().open_readonly(&path)?; let mut out=[<ParityDerived as varlit::VarlitEmpty>::empty()]; let page=reader.blocks::<ParityDerived>(&mut Vec::new(),&mut out)?; assert_eq!(page.filled,1); assert_eq!(out,[parity_derived()]); Ok(()) },
+        invalid { let (_directory, path)=parity_path()?; let mut writer=ParityInline::create_writer(&path)?; writer.push_parity_note(&parity_note())?; writer.sync()?; drop(writer); assert_ne!(ParityLittleFormat::spec().schema_hash(),ParityInline::spec().schema_hash()); assert!(ParityLittleFormat::spec().open_readonly(&path).is_err()); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_durability_decl@7e65f0540b7fa662", generated "immediate_if",
+        valid { assert!(<ParityNote as varlit::VarlitBlock>::IMMEDIATE); assert!(<ParityDerived as varlit::VarlitBlock>::IMMEDIATE); assert!(varlit::VarlitBlock::immediate_if(&parity_derived())); Ok(()) },
+        invalid { assert!(!<Probe as varlit::VarlitBlock>::IMMEDIATE); assert!(!varlit::VarlitBlock::immediate_if(&Probe{value:7})); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_immediate_if_decl@528dd50f2ad3a364", generated "immediate_if",
+        valid { assert!(varlit::VarlitBlock::immediate_if(&parity_note())); assert!(varlit::VarlitBlock::immediate_if(&parity_derived())); Ok(()) },
+        invalid { assert!(!varlit::VarlitBlock::immediate_if(&ParityLittle{id:7,text:String::new(),flags:0})); assert!(<ParityLittle as varlit::VarlitBlock>::IMMEDIATE); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_key_decl@91235479c468d0ec", generated "validate_replacement",
+        valid { assert!(<ParityNote as varlit::VarlitBlock>::IS_KEYED); let mut new=parity_note(); new.text.push('!'); assert!(<ParityNote as varlit::VarlitReplaceBlock>::validate_replacement(&parity_note(),&new).is_ok()); Ok(()) },
+        invalid { let mut new=parity_note(); new.id=9; assert!(matches!(<ParityNote as varlit::VarlitReplaceBlock>::validate_replacement(&parity_note(),&new),Err(varlit::Error::ReplacementKeyMismatch))); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:check_key_fields@b67f35654a8fdd55", generated "validate_replacement",
+        valid { assert!(<ParityDerived as varlit::VarlitBlock>::IS_KEYED); let mut new=parity_derived(); new.flags=0; assert!(<ParityDerived as varlit::VarlitReplaceBlock>::validate_replacement(&parity_derived(),&new).is_ok()); Ok(()) },
+        invalid { let mut new=parity_derived(); new.id=9; assert!(matches!(<ParityDerived as varlit::VarlitReplaceBlock>::validate_replacement(&parity_derived(),&new),Err(varlit::Error::ReplacementKeyMismatch))); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_field_attr@e6d2a10b937e172a", generated "decode_value_into",
+        valid { let ids: Vec<u32>=<ParityDerived as varlit::VarlitBlock>::FIELDS.iter().map(|field| field.id).collect(); assert_eq!(ids,[1,5,9]); assert_eq!(<ParityDerived as varlit::VarlitBlock>::FIELDS[2].presence,varlit::FieldPresence::Defaulted); let bytes=varlit::encode_to_vec(&ParityNoFlags{id:7,text:String::from("seven")},varlit::Endian::Big)?; let mut out=<ParityDerived as varlit::VarlitEmpty>::empty(); out.flags=9; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); d.decode_value_into(&mut out)?; assert_eq!((out.id,out.text.as_str(),out.flags),(7,"seven",0)); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&ParityNoText{id:7,flags:3},varlit::Endian::Big)?; let mut out=<ParityDerived as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); assert!(matches!(d.decode_value_into(&mut out),Err(varlit::Error::MissingField { field_id: 5, .. }))); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:check_field_ids@85d44149a28dfefd", generated "decode_value_into",
+        valid { let ids: Vec<u32>=<ParityNote as varlit::VarlitBlock>::FIELDS.iter().map(|field| field.id).collect(); assert_eq!(ids,[1,5,9]); let bytes=varlit::encode_to_vec(&parity_note(),varlit::Endian::Big)?; let mut out=<ParityNote as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); d.decode_value_into(&mut out)?; assert_eq!(out,parity_note()); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&ParityNoText{id:7,flags:3},varlit::Endian::Big)?; let mut out=<ParityNote as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); assert!(matches!(d.decode_value_into(&mut out),Err(varlit::Error::MissingField { field_id: 5, .. }))); Ok(()) }
+    ),
+    contract!("macros/modules/format_parse.rs::format_parse::generator:split_inline_attrs@b926b65190c3b21d", generated "decode_value_into",
+        valid { let ids: Vec<u32>=<ParityNote as varlit::VarlitBlock>::FIELDS.iter().map(|field| field.id).collect(); assert_eq!(ids,[1,5,9]); assert_eq!(<ParityNote as varlit::VarlitBlock>::FIELDS[2].presence,varlit::FieldPresence::Defaulted); let bytes=varlit::encode_to_vec(&ParityNoFlags{id:7,text:String::from("seven")},varlit::Endian::Big)?; let mut out=<ParityNote as varlit::VarlitEmpty>::empty(); out.flags=9; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); d.decode_value_into(&mut out)?; assert_eq!((out.id,out.text.as_str(),out.flags),(7,"seven",0)); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&ParityNoText{id:7,flags:3},varlit::Endian::Big)?; let mut out=<ParityNote as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Big); assert!(matches!(d.decode_value_into(&mut out),Err(varlit::Error::MissingField { field_id: 5, .. }))); Ok(()) }
     ),
     // Issue #80: generated code reaches the facade through the declared
     // `crate` path (a re-export module here), for the derive, the format, and
@@ -2913,7 +3068,7 @@ const CONTRACTS: &[Contract] = &[
         valid { assert_eq!(<GridCell as varlit::VarlitMatrixBlock>::TILE, varlit::__private::matrix_default_tile(8)); Ok(()) },
         invalid { assert_ne!(<GridCell as varlit::VarlitMatrixBlock>::TILE, [0, 0]); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@32ceb5bca1866467", generated "write_grid_cell",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@a46bd77392600b2d", generated "write_grid_cell",
         valid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; writer.write_grid_cell(GridCellKey { row: 1, col: 1 }, &GridCell { value: 5 })?; writer.commit_grid_cell(GridCellKey { row: 1, col: 1 })?; assert_eq!(writer.grid_cell_status(GridCellKey { row: 1, col: 1 })?, varlit::MatrixCellStatus::Committed); Ok(()) },
         invalid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; assert!(matches!(writer.write_grid_cell(GridCellKey { row: 2, col: 0 }, &GridCell { value: 5 }), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
     ),
@@ -2929,7 +3084,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks()[0].effective_tile(), <GridCell as varlit::VarlitMatrixBlock>::TILE); spec.validate()?; Ok(()) },
         invalid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks().len(), 1); assert!(spec.with_growing_matrix_dimension("no-such-dimension", 4).validate().is_err()); Ok(()) }
     ),
-    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_inline_block@10f98627b27aed98", generated "spec",
+    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_inline_block@9a6dcdf9bf1b051a", generated "spec",
         valid { assert_eq!(GridMatrix::spec().matrix_blocks()[0].category, "data"); Ok(()) },
         invalid { assert_ne!(GridMatrix::spec().matrix_blocks()[0].tile, [0, 0]); Ok(()) }
     ),
@@ -4068,6 +4223,12 @@ const CONTRACTS: &[Contract] = &[
     contract!("feature/varlit/__test-fault-injection@3ac83889dbe23245",
         valid { let token = varlit::ScanCancellationToken::new(); assert!(!token.is_cancelled()); Ok(()) },
         invalid { let token = varlit::ScanCancellationToken::new(); token.cancel(); assert!(token.is_cancelled()); Ok(()) }
+    ),
+    // Deprecated and empty since 0.14.0: stored CRCs are created and checked
+    // in every build, so the contract is the check itself.
+    contract!("feature/varlit/integrity@09612b07b5ecb5a5",
+        valid { assert_eq!(read_policy_probe(varlit::ReadValidation::FULL, false, false)??, Probe { value: 19 }); Ok(()) },
+        invalid { assert!(matches!(read_policy_probe(varlit::ReadValidation::FULL, true, false)?, Err(varlit::Error::ChecksumMismatch { .. }))); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:compression_tokens@26705288e297f8c6", generated "spec",
         valid { let spec = CompressedVc::spec(); assert!(matches!(spec.compression_policy(), varlit::CompressionPolicy::VariableBlocks(c) if c.algorithm == varlit::CompressionAlgorithm::Zstd)); spec.validate()?; Ok(()) },

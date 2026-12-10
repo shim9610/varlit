@@ -127,6 +127,38 @@ fn macro_compile_contracts() {
     tests.compile_fail("tests/ui/fail_keyed_contradiction_merge.rs");
 }
 
+/// Issue #89: an inline block of `varlit_format!` and `#[derive(VarlitBlock)]`
+/// take the same block and field settings, validated the same way.
+#[test]
+fn declaration_parity_compile_contracts() {
+    if ui_snapshots_skipped() {
+        note_ui_snapshots_skipped("declaration_parity_compile_contracts");
+        return;
+    }
+    let tests = trybuild::TestCases::new();
+    // Every shared setting in both forms and both value spellings, with the
+    // resulting blocks compared field by field.
+    tests.pass("tests/ui/pass_declaration_parity.rs");
+    // Field settings on an inline field: the derive's validation.
+    tests.compile_fail("tests/ui/fail_inline_duplicate_field_id.rs");
+    tests.compile_fail("tests/ui/fail_inline_zero_field_id.rs");
+    tests.compile_fail("tests/ui/fail_inline_unknown_field_attribute.rs");
+    tests.compile_fail("tests/ui/fail_inline_field_attribute.rs");
+    tests.compile_fail("tests/ui/fail_inline_fixed_default_attribute.rs");
+    tests.compile_fail("tests/ui/fail_inline_duplicate_default.rs");
+    // Block settings on an inline block.
+    tests.compile_fail("tests/ui/fail_inline_unsupported_endian.rs");
+    tests.compile_fail("tests/ui/fail_inline_duplicate_setting.rs");
+    tests.compile_fail("tests/ui/fail_inline_zero_version.rs");
+    tests.compile_fail("tests/ui/fail_inline_block_attribute.rs");
+    // The inline block's validation on a derive.
+    tests.compile_fail("tests/ui/fail_zero_block_version.rs");
+    tests.compile_fail("tests/ui/fail_duplicate_block_setting.rs");
+    tests.compile_fail("tests/ui/fail_empty_key_list.rs");
+    tests.compile_fail("tests/ui/fail_unsupported_bare_endian.rs");
+    tests.compile_fail("tests/ui/fail_unsupported_bare_durability.rs");
+}
+
 #[test]
 fn high_cardinality_compile_contracts() {
     if ui_snapshots_skipped() {
