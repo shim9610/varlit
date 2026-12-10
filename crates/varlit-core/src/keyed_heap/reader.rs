@@ -172,6 +172,34 @@ impl KeyedReader {
         tree::scan(&mut ctx, cursor, &mut page, visit)
     }
 
+    /// Finds the record `of` names and passes its payload from offset
+    /// `from` to `visit` a part of `buf.len()` bytes at a time (see
+    /// [`tree::find_value_parts`]). Every read is checked against the ring,
+    /// as a scan's are: the parts are one snapshot's, and a reader the ring
+    /// moves past gets `SnapshotExpired`.
+    pub(crate) fn value_parts(
+        &mut self,
+        source: &dyn TileSource,
+        reader: &mut RingReader,
+        of: tree::ValueOf<'_>,
+        from: u64,
+        buf: &mut [u8],
+        visit: &mut tree::Part<'_>,
+    ) -> Result<Option<u64>> {
+        self.lookups += 1;
+        let Some(slot) = self.roots.find(of.block_id) else {
+            return Ok(None);
+        };
+        let mut view = Cached {
+            inner: reader,
+            cache: &mut self.cache,
+            missed: false,
+        };
+        let mut ctx = Ctx::new(&mut view, source);
+        let root = self.roots.slots[slot].root();
+        tree::find_value_parts(&mut ctx, root, of, from, buf, visit)
+    }
+
     /// Finds `key` of `block_id` and reads its payload into `buf`, checking
     /// the ring once for the whole lookup instead of on every read; runs it
     /// again (up to eight times) when the ring moved under it.

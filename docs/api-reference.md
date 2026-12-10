@@ -1223,12 +1223,13 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
 
 - **Generated methods.** For each keyed block of such a format the writer has
   `put_<block>`, `put_<block>_many`, `put_<block>_batch`, `remove_<block>`,
-  `remove_<block>_many`, `get_<block>` and `range_<block>`, the reader
-  `get_<block>` and `range_<block>`. No `push_`, `delete_` or `replace_`
+  `remove_<block>_many`, `get_<block>`, `range_<block>` and
+  `read_<block>_value_parts`, the reader `get_<block>`, `range_<block>` and
+  `read_<block>_value_parts`. No `push_`, `delete_` or `replace_`
   methods are generated for those blocks. The untyped equivalents are
   `VarlitFile::put_keyed`, `put_keyed_many`, `put_keyed_batch`,
-  `remove_keyed`, `remove_keyed_many`, `get_keyed` and `range_keyed` (also
-  on `VarlitWriter` and `VarlitReader`).
+  `remove_keyed`, `remove_keyed_many`, `get_keyed`, `range_keyed` and
+  `read_keyed_value_parts` (also on `VarlitWriter` and `VarlitReader`).
 - **Batches.** There are three ways to hand over many keys, all with the
   result of the single calls made in the batch's order:
 
@@ -1337,6 +1338,64 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   negative values after positive ones; a string, by length first). A
   reader's range is one snapshot; `visit` must not read the same handle's
   keyed storage (`Error::KeyedStorageBusy`).
+- **Values in parts.** `read_keyed_value_parts(key, offset, buf, visit)`
+  reads a record's encoded value from byte `offset` on through the caller's
+  `buf`, of any size: each part fills `buf` (the last may be shorter) and is
+  passed to `visit` as a `KeyedValuePart` (`value_len`, the whole value's
+  length; `offset`, where the part starts; `bytes`, the part, in `buf`).
+  `visit` returns `false` to stop. The call returns `Some(value_len)`, or
+  `None` when the key has no record. A value up to the record payload limit
+  is read with no more of it in memory than `buf` holds, and nothing is
+  allocated.
+
+  ```rust,ignore
+  let mut buf = [0u8; 64 * 1024];
+  let len = reader.read_blob_value_parts(&key, 0, &mut buf, &mut |part| {
+      sink.write_all(part.bytes)?;        // part.offset, part.value_len
+      Ok(true)                            // false stops after this part
+  })?;
+  ```
+
+  - *The bytes* are the value keyed storage keeps, as `put_keyed` encoded
+    it: the block's fields but its key fields (the key holds those), in the
+    block's field encoding and byte order. They are what `get_keyed`
+    decodes. A variable block stores each field as its field id and type
+    (`u32` each), its length (`u64`) and its bytes; a fixed block stores
+    the fields one after another. The call does not decode: the read limits
+    on a decoded value's collections do not apply, and a value longer than
+    the record payload limit is refused with `LimitExceeded` as `get_keyed`
+    refuses it.
+  - *No part*: an `offset` at or past the value's end, an empty value or an
+    empty `buf` reads nothing and still returns the length, so a call with
+    an empty buffer asks for the length alone. A `visit` that returns
+    `false` after its first part makes the call a read of one part at an
+    offset, left in `buf`.
+  - *One call, one value.* A reader reads every part of a call from the
+    generation it shows, and a writer cannot change the value while the
+    call borrows the handle, so the parts of one call always belong to one
+    value. A reader whose generation the writer's ring moves past during
+    the call gets `Error::SnapshotExpired`: the parts it was given were
+    that generation's, and it follows and reads again from the start. Two
+    calls on a reader show the same value unless the reader followed
+    between them; `value_len` differing between calls shows a value that
+    changed in length, not one rewritten at the same length, so parts that
+    must belong together come from one call.
+  - *Cost.* The record is found once (one page per tree level). The bytes
+    its leaf does not hold are in a chain of 4 KiB pages, each found
+    through the one before: the call reads every page from the chain's
+    start to the last part taken, once each, checking each as `get_keyed`
+    does, and reads no page past the part `visit` stops at. The first part
+    of a value of 1 MB thus costs its leaf and one or two pages; its last
+    part, or the whole value through a buffer of any size, costs its leaf
+    and each of its 247 chain pages once. A reader also reads the ring's
+    header once per page it reads from the file, as a range read does.
+  - *Damage.* A page whose checksum does not hold, a chain that ends
+    early, loops, or holds a page that is not full before its end is an
+    error, also when the page lies before `offset`; no part is made of it.
+    A walk reads at most as many pages as the value's length has. A trusted
+    handle (`ReadValidation::TRUSTED`) checks no checksum, as elsewhere.
+  - `visit` must not read the same handle's keyed storage
+    (`Error::KeyedStorageBusy`).
 - **Visibility.** A writer sees its own puts and removes at once. Readers see
   them once they are published through the file's write-ahead ring: by
   `sync`, as one generation, or earlier by a put or remove that ends a round

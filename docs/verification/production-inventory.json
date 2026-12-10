@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "351bf9098956f3f0",
-    "count": 3718
+    "catalogue": "04c25e32fbaea661",
+    "count": 3727
   },
   "schema": 1,
   "sources": {
@@ -395,7 +395,7 @@
     "crates/varlit-core/src/fallible.rs": "1196c6baece66eaa",
     "crates/varlit-core/src/fallible/memory_proofs.rs": "4eea1dc71b1748cf",
     "crates/varlit-core/src/fallible/proofs.rs": "ce2f7f38c0326c02",
-    "crates/varlit-core/src/file.rs": "832b8ede7fab834f",
+    "crates/varlit-core/src/file.rs": "26b8a3f1c5b981c5",
     "crates/varlit-core/src/file/append.rs": "962081df60622fa6",
     "crates/varlit-core/src/file/append/durability.rs": "9565f72cc0cc3dfc",
     "crates/varlit-core/src/file/append/probes.rs": "3334eba22ea7a265",
@@ -411,7 +411,7 @@
     "crates/varlit-core/src/file/header_codec/slots.rs": "93be60ef341c280b",
     "crates/varlit-core/src/file/header_slots.rs": "9d9bf42f2143300b",
     "crates/varlit-core/src/file/key_payloads.rs": "f7f9c8c2099b9539",
-    "crates/varlit-core/src/file/keyed_access.rs": "e28917f405048856",
+    "crates/varlit-core/src/file/keyed_access.rs": "0093faeb78deaa8f",
     "crates/varlit-core/src/file/keyed_batch.rs": "83a8cffbe42a050f",
     "crates/varlit-core/src/file/lifecycle.rs": "76d36dfaf32df4d1",
     "crates/varlit-core/src/file/locks.rs": "0823d9436ce9adc2",
@@ -427,7 +427,7 @@
     "crates/varlit-core/src/file/mutation/rewrite.rs": "ad50beb094d69ce2",
     "crates/varlit-core/src/file/mutation_permit.rs": "13e66425cb333247",
     "crates/varlit-core/src/file/publication.rs": "841cd9e2405911ee",
-    "crates/varlit-core/src/file/reader.rs": "455d931d034210a9",
+    "crates/varlit-core/src/file/reader.rs": "a4e26f91135348fd",
     "crates/varlit-core/src/file/record_checksum.rs": "9d899f4903f211d3",
     "crates/varlit-core/src/file/record_chunks.rs": "1d5f159225750ed0",
     "crates/varlit-core/src/file/record_fields.rs": "d407f5c1a4a782a1",
@@ -456,7 +456,7 @@
     "crates/varlit-core/src/file/tests/residency.rs": "d0a11177f14d67e6",
     "crates/varlit-core/src/file/tests/windows.rs": "125d61b50add6252",
     "crates/varlit-core/src/file/validation_tests.rs": "b70c8465eea9e364",
-    "crates/varlit-core/src/file/writer.rs": "81857609bb2a15be",
+    "crates/varlit-core/src/file/writer.rs": "b992a6a219a97882",
     "crates/varlit-core/src/format.rs": "4b2dd5b604eff168",
     "crates/varlit-core/src/format/builder.rs": "c2720ade8d14425b",
     "crates/varlit-core/src/format/descriptors.rs": "e2ac5e17d44d6575",
@@ -471,7 +471,7 @@
     "crates/varlit-core/src/format/test_mods.rs": "46277cc4f58217e9",
     "crates/varlit-core/src/immediate.rs": "3d0704a88e138324",
     "crates/varlit-core/src/keyed_heap/cache.rs": "38dc054afcf2b750",
-    "crates/varlit-core/src/keyed_heap/heap.rs": "5fb99616619337e6",
+    "crates/varlit-core/src/keyed_heap/heap.rs": "09d4ad6b982cc2a6",
     "crates/varlit-core/src/keyed_heap/heap/consistency.rs": "4eaf01c8892e9eb9",
     "crates/varlit-core/src/keyed_heap/heap/pages.rs": "8b5655f615d77122",
     "crates/varlit-core/src/keyed_heap/heap/rebalance.rs": "dd167781567e3c88",
@@ -479,9 +479,9 @@
     "crates/varlit-core/src/keyed_heap/mod.rs": "82cdb13f5438efcf",
     "crates/varlit-core/src/keyed_heap/node.rs": "3a3490eb79e07252",
     "crates/varlit-core/src/keyed_heap/nodes.rs": "8a542f38480709ab",
-    "crates/varlit-core/src/keyed_heap/reader.rs": "67bd275f7463ebdf",
-    "crates/varlit-core/src/keyed_heap/tests.rs": "6d124d5d23f476b2",
-    "crates/varlit-core/src/keyed_heap/tree.rs": "450fab69fbf8422c",
+    "crates/varlit-core/src/keyed_heap/reader.rs": "b47ea524fd99f65d",
+    "crates/varlit-core/src/keyed_heap/tests.rs": "d93e0c02d45d9ba0",
+    "crates/varlit-core/src/keyed_heap/tree.rs": "f9b606c65e93d77d",
     "crates/varlit-core/src/layout.rs": "d847bef7cbd6b1c5",
     "crates/varlit-core/src/layout/entry_points.rs": "e923324c214832a3",
     "crates/varlit-core/src/layout/fields.rs": "61ae294c3d0d97ec",
@@ -489,7 +489,7 @@
     "crates/varlit-core/src/layout/scan.rs": "85950bf74e1a94cb",
     "crates/varlit-core/src/layout/values.rs": "aa1a61ffd58046d7",
     "crates/varlit-core/src/layout/writer.rs": "8135e02a815a3e0a",
-    "crates/varlit-core/src/lib.rs": "9e7190ff5e792dd3",
+    "crates/varlit-core/src/lib.rs": "c370c2f3fea1be29",
     "crates/varlit-core/src/matrix.rs": "a3dff4e5c55ee4c6",
     "crates/varlit-core/src/matrix_bulk.rs": "56ec114b0c38ea7b",
     "crates/varlit-core/src/matrix_tiles/api.rs": "fea46ec2835ab8e7",
@@ -578,7 +578,7 @@
     "crates/varlit-macros/src/modules/block_derive.rs": "5ac0184c5359a686",
     "crates/varlit-macros/src/modules/format_emit.rs": "8f14497a2b212a67",
     "crates/varlit-macros/src/modules/format_emit/high_cardinality.rs": "5d4805550ed5649a",
-    "crates/varlit-macros/src/modules/format_emit/keyed_api.rs": "cfce88304e3f8328",
+    "crates/varlit-macros/src/modules/format_emit/keyed_api.rs": "884262715ca177f6",
     "crates/varlit-macros/src/modules/format_emit/layout.rs": "3bc3a2cdd1340828",
     "crates/varlit-macros/src/modules/format_emit/layout_api.rs": "0716f96f99a27bac",
     "crates/varlit-macros/src/modules/format_emit/matrix_api.rs": "3d0a2330eb149e90",
@@ -590,6 +590,6 @@
     "crates/varlit-macros/src/modules/format_parse/settings.rs": "18fc54b4ef6bf120",
     "crates/varlit-macros/src/modules/format_parse/validation.rs": "9109fbd7f6124219",
     "crates/varlit/Cargo.toml": "6b52564f8debffce",
-    "crates/varlit/src/lib.rs": "0d1ca9ddaf6ac919"
+    "crates/varlit/src/lib.rs": "9dd0bc1f1ce0d166"
   }
 }

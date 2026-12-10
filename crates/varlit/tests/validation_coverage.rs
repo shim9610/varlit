@@ -716,6 +716,27 @@ fn do_storage_work() -> Result<StatsAfterWork, Box<dyn std::error::Error>> {
     Ok((keyed_stats, writer.storage_stats()?, reader_stats))
 }
 
+/// The parts a read-only handle gives of `id`'s value in [`keyed_fixture`]'s
+/// file from `offset` through a buffer of `buf` bytes, each as (value
+/// length, offset, bytes), and the length the call returned. A value there
+/// is 24 bytes of field header and vector length, then the vector.
+#[allow(clippy::type_complexity)]
+fn keyed_parts(
+    path: &std::path::Path,
+    id: u64,
+    offset: u64,
+    buf: usize,
+) -> varlit::Result<(Option<u64>, Vec<(u64, u64, Vec<u8>)>)> {
+    let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), path)?;
+    let mut buf = vec![0u8; buf];
+    let mut parts = Vec::new();
+    let len = file.read_keyed_value_parts::<KeyedValue>(&id, offset, &mut buf, &mut |part| {
+        parts.push((part.value_len, part.offset, part.bytes.to_vec()));
+        Ok(true)
+    })?;
+    Ok((len, parts))
+}
+
 fn keyed_out() -> KeyedValue {
     KeyedValue {
         id: 0,
@@ -1684,6 +1705,42 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_d, path) = keyed_fixture()?; let reader = KeyedStore::open_reader(&path)?.into_inner(); let mut inner = keyed_out(); let refused = reader.range_keyed::<KeyedValue, _>(.., &mut keyed_out(), &mut |_| { reader.get_keyed::<KeyedValue>(&1, &mut inner)?; Ok(true) }); assert!(matches!(refused, Err(varlit::Error::KeyedStorageBusy))); Ok(()) },
         invalid { let (_d, path) = keyed_fixture()?; let reader = KeyedStore::open_reader(&path)?.into_inner(); let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&1, &mut out)?); assert!(!matches!(reader.range_keyed::<KeyedValue, _>(.., &mut out, &mut |_| Ok(true)), Err(varlit::Error::KeyedStorageBusy))); Ok(()) }
     ),
+    contract!("core/file.rs::file::VarlitReader::fn:read_keyed_value_parts@71021747b58a8277",
+        valid { let (_d, path) = keyed_fixture()?; let reader = KeyedStore::open_reader(&path)?.into_inner(); let mut buf = [0u8; 7]; let mut all = Vec::new(); let len = reader.read_keyed_value_parts::<KeyedValue>(&2, 0, &mut buf, &mut |part| { assert_eq!(part.offset, all.len() as u64); all.extend_from_slice(part.bytes); Ok(true) })?; assert_eq!(len, Some(44)); assert_eq!(all.len(), 44); assert_eq!(all[24..], [2u8; 20]); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let reader = KeyedStore::open_reader(&path)?.into_inner(); let mut buf = [0u8; 7]; let mut visits = 0; assert_eq!(reader.read_keyed_value_parts::<KeyedValue>(&7, 0, &mut buf, &mut |_| { visits += 1; Ok(true) })?, None); assert_eq!(visits, 0); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:read_keyed_value_parts@71021747b58a8277",
+        valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?.into_inner(); writer.put_keyed(&KeyedValue { id: 2, bytes: vec![9; 5000] })?; let mut buf = [0u8; 512]; let mut tail = Vec::new(); let len = writer.read_keyed_value_parts::<KeyedValue>(&2, 24 + 4000, &mut buf, &mut |part| { tail.extend_from_slice(part.bytes); Ok(true) })?; assert_eq!(len, Some(5024)); assert_eq!(tail, vec![9u8; 1000]); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let writer = KeyedStore::open_writer(&path)?.into_inner(); let mut buf = [0u8; 8]; assert!(matches!(writer.read_keyed_value_parts::<KeyedValue>(&3, 0, &mut buf, &mut |_| Err(varlit::Error::InvalidMatrixLayout)), Err(varlit::Error::InvalidMatrixLayout))); let mut visits = 0; assert_eq!(writer.read_keyed_value_parts::<KeyedValue>(&3, 0, &mut buf, &mut |_| { visits += 1; Ok(false) })?, Some(54)); assert_eq!(visits, 1); Ok(()) }
+    ),
+    contract!("core/file/keyed_access.rs::file::keyed_access::VarlitFile::fn:read_keyed_value_parts@01bcfbb148dbb4c3",
+        valid { let (_d, path) = keyed_fixture()?; let (len, parts) = keyed_parts(&path, 3, 24, 16)?; assert_eq!(len, Some(54)); assert_eq!(parts.iter().map(|part| part.2.len()).collect::<Vec<_>>(), vec![16, 14]); assert!(parts.iter().all(|part| part.2.iter().all(|byte| *byte == 3))); let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; assert_eq!(file.read_keyed_value_parts::<KeyedValue>(&3, 0, &mut [], &mut |_| Ok(true))?, Some(54)); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let plain = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path); let mut buf = [0u8; 8]; assert!(plain.is_err() || plain?.read_keyed_value_parts::<KeyedValue>(&1, 0, &mut buf, &mut |_| Ok(true)).is_err()); let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut inner = keyed_out(); let busy = file.read_keyed_value_parts::<KeyedValue>(&1, 0, &mut buf, &mut |_| file.get_keyed::<KeyedValue>(&1, &mut inner)); assert!(matches!(busy, Err(varlit::Error::KeyedStorageBusy))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::export:KeyedValuePart@2a6ade43edbcbb04",
+        valid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 64]; let mut seen: Option<(u64, u64, usize)> = None; file.read_keyed_value_parts::<KeyedValue>(&1, 0, &mut buf, &mut |part: varlit::KeyedValuePart<'_>| { seen = Some((part.value_len, part.offset, part.bytes.len())); Ok(true) })?; assert_eq!(seen, Some((34, 0, 34))); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 64]; let mut parts = 0; assert_eq!(file.read_keyed_value_parts::<KeyedValue>(&1, 34, &mut buf, &mut |part: varlit::KeyedValuePart<'_>| { let _ = part; parts += 1; Ok(true) })?, Some(34)); assert_eq!(parts, 0); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:KeyedValuePart@add8533a6893d757",
+        valid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 10]; let mut last: Option<(u64, u64, usize)> = None; file.read_keyed_value_parts::<KeyedValue>(&1, 0, &mut buf, &mut |part: varlit::KeyedValuePart<'_>| { last = Some((part.value_len, part.offset, part.bytes.len())); Ok(true) })?; assert_eq!(last, Some((34, 30, 4))); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 10]; let mut parts = 0; assert_eq!(file.read_keyed_value_parts::<KeyedValue>(&9, 0, &mut buf, &mut |part: varlit::KeyedValuePart<'_>| { let _ = part; parts += 1; Ok(true) })?, None); assert_eq!(parts, 0); Ok(()) }
+    ),
+    contract!("core/file/keyed_access.rs::file::keyed_access::struct:KeyedValuePart@29d14566e2f40aaf",
+        valid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 20]; let mut copies = Vec::new(); file.read_keyed_value_parts::<KeyedValue>(&2, 4, &mut buf, &mut |part: varlit::KeyedValuePart<'_>| { let copy = part; assert_eq!(copy, part); copies.push(format!("{copy:?}").contains("value_len: 44")); Ok(true) })?; assert_eq!(copies, vec![true, true]); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut parts = 0; assert_eq!(file.read_keyed_value_parts::<KeyedValue>(&2, 4, &mut [], &mut |part: varlit::KeyedValuePart<'_>| { let _ = part; parts += 1; Ok(true) })?, Some(44)); assert_eq!(parts, 0); Ok(()) }
+    ),
+    contract!("core/file/keyed_access.rs::file::keyed_access::KeyedValuePart::field:value_len@4d35d3193e8d66f2",
+        valid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 20]; let mut lens = Vec::new(); let len = file.read_keyed_value_parts::<KeyedValue>(&3, 0, &mut buf, &mut |part| { lens.push(part.value_len); Ok(true) })?; assert_eq!(len, Some(54)); assert_eq!(lens, vec![54, 54, 54]); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 20]; let mut lens = Vec::new(); let len = file.read_keyed_value_parts::<KeyedValue>(&4, 0, &mut buf, &mut |part| { lens.push(part.value_len); Ok(true) })?; assert_eq!(len, None); assert!(lens.is_empty()); Ok(()) }
+    ),
+    contract!("core/file/keyed_access.rs::file::keyed_access::KeyedValuePart::field:offset@4d35d3193e8d66f2",
+        valid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 20]; let mut offsets = Vec::new(); file.read_keyed_value_parts::<KeyedValue>(&3, 5, &mut buf, &mut |part| { offsets.push(part.offset); Ok(true) })?; assert_eq!(offsets, vec![5, 25, 45]); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 20]; let mut offsets = Vec::new(); for past in [54, 55, u64::MAX] { let len = file.read_keyed_value_parts::<KeyedValue>(&3, past, &mut buf, &mut |part| { offsets.push(part.offset); Ok(true) })?; assert_eq!(len, Some(54)); } assert!(offsets.is_empty()); Ok(()) }
+    ),
+    contract!("core/file/keyed_access.rs::file::keyed_access::KeyedValuePart::field:bytes@a5d2865850b4ff8e",
+        valid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 20]; let mut all = Vec::new(); let mut sizes = Vec::new(); file.read_keyed_value_parts::<KeyedValue>(&3, 0, &mut buf, &mut |part| { sizes.push(part.bytes.len()); all.extend_from_slice(part.bytes); Ok(true) })?; assert_eq!(sizes, vec![20, 20, 14]); assert_eq!(all[16..24], 30u64.to_le_bytes()); assert_eq!(all[24..], [3u8; 30]); Ok(()) },
+        invalid { let (_d, path) = keyed_fixture()?; let file = varlit::VarlitFile::open_readonly(KeyedStore::spec(), &path)?; let mut buf = [0u8; 20]; let mut taken = Vec::new(); let len = file.read_keyed_value_parts::<KeyedValue>(&3, 30, &mut buf, &mut |part| { taken.extend_from_slice(part.bytes); Ok(false) })?; assert_eq!(len, Some(54)); assert_eq!(taken, vec![3u8; 20]); Ok(()) }
+    ),
     contract!("core/file.rs::file::VarlitReader::fn:get_keyed@a5cb07d0c874fcd4",
         valid { let (_d, path) = keyed_fixture()?; let reader = KeyedStore::open_reader(&path)?.into_inner(); let mut out = keyed_out(); assert!(reader.get_keyed::<KeyedValue>(&2, &mut out)?); assert_eq!(out.bytes, vec![2u8; 20]); Ok(()) },
         invalid { let (_d, path) = keyed_fixture()?; let reader = KeyedStore::open_reader(&path)?.into_inner(); let mut out = keyed_out(); assert!(!reader.get_keyed::<KeyedValue>(&7, &mut out)?); assert_eq!(out, keyed_out()); Ok(()) }
@@ -1996,8 +2053,8 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 3, bytes: vec![3; 2] })?; batch.remove(&3)?; batch.push(&KeyedValue { id: 1, bytes: vec![1; 2] })?; batch.sort(); batch.sort(); assert_eq!(batch.len(), 3); file.put_keyed_batch(&mut batch)?; assert!(!file.get_keyed::<KeyedValue>(&3, &mut keyed_out())?); assert!(file.get_keyed::<KeyedValue>(&1, &mut keyed_out())?); Ok(()) },
         invalid { let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::new(), Vec::new())?; batch.sort(); assert!(batch.is_empty()); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:keyed_storage_methods@44b7584ff62be077", generated "put_keyed_value",
-        valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 5, bytes: vec![5] })?; assert!(writer.remove_keyed_value(&1)?); let mut out = keyed_out(); assert!(writer.get_keyed_value(&5, &mut out)?); assert_eq!(out.bytes, vec![5]); Ok(()) },
+    contract!("macros/modules/format_emit.rs::format_emit::generator:keyed_storage_methods@2411412b330ec25a", generated "put_keyed_value",
+        valid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 5, bytes: vec![5] })?; assert!(writer.remove_keyed_value(&1)?); let mut out = keyed_out(); assert!(writer.get_keyed_value(&5, &mut out)?); assert_eq!(out.bytes, vec![5]); let mut buf = [0u8; 7]; let mut tail = Vec::new(); let len = writer.read_keyed_value_value_parts(&3, 0, &mut buf, &mut |part| { tail.extend_from_slice(part.bytes); Ok(true) })?; assert_eq!(len, Some(tail.len() as u64)); assert!(tail.ends_with(&[3u8; 30])); writer.sync()?; let reader = KeyedStore::open_reader(&path)?; assert_eq!(reader.read_keyed_value_value_parts(&3, 0, &mut buf, &mut |_| Ok(false))?, len); Ok(()) },
         invalid { let (_d, path) = keyed_fixture()?; let mut writer = KeyedStore::open_writer(&path)?; writer.put_keyed_value(&KeyedValue { id: 6, bytes: vec![] })?; let mut out = keyed_out(); assert!(!writer.get_keyed_value(&5, &mut out)?); assert!(!writer.remove_keyed_value(&5)?); Ok(()) }
     ),
     contract!("macros/modules/format_parse.rs::format_parse::generator:parse_keyed_storage@d78200a9b61f828e", generated "spec",

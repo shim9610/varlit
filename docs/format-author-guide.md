@@ -162,8 +162,9 @@ With this declaration a format stores its keyed blocks in a B-tree inside the
 file, updated in place, instead of appending every update to the log. The file
 then follows the live data rather than the number of updates, and lookup by key
 reads only the pages on the path. Generated methods are `put_<block>`,
-`remove_<block>`, `get_<block>(&key, &mut scratch, &mut out)` and
-`range_<block>(..)`; the manual form is
+`remove_<block>`, `get_<block>(&key, &mut scratch, &mut out)`,
+`range_<block>(..)` and `read_<block>_value_parts(..)` (a value's encoded
+bytes in parts through a buffer of any size); the manual form is
 `FormatSpec::with_keyed_storage(KeyedStorage::IN_PLACE)` with
 `with_free_space_percent` and `with_change_budget`, and the ring through
 `FormatSpec::with_ring_bytes`.

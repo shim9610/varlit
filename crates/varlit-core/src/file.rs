@@ -521,6 +521,7 @@ use replacement_target::{RecordOverwrite, ReplacementTarget};
 
 #[path = "file/keyed_access.rs"]
 mod keyed_access;
+pub use keyed_access::KeyedValuePart;
 #[path = "file/keyed_batch.rs"]
 mod keyed_batch;
 pub use keyed_batch::{KeyedBatch, KeyedBatchEntry};

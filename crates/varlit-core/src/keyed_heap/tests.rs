@@ -572,6 +572,146 @@ fn read(reader: &mut KeyedReader, store: &MemStore, key: &[u8]) -> crate::Result
     Ok(found.then_some(out))
 }
 
+/// A handle's read of one key's value in parts: from an offset, through a
+/// buffer.
+type PartsRead<'a> =
+    dyn FnMut(u64, &mut [u8], &mut super::tree::Part<'_>) -> crate::Result<Option<u64>> + 'a;
+
+/// The parts a handle gives of `key`'s value from `from` through a buffer
+/// of `buf` bytes, joined, at most `most` of them, and the length it
+/// returned.
+fn parts(
+    read: &mut PartsRead<'_>,
+    from: u64,
+    buf: usize,
+    most: usize,
+) -> crate::Result<(Option<u64>, Vec<u8>)> {
+    let mut buf = vec![0u8; buf];
+    let mut out = Vec::new();
+    let mut taken = 0usize;
+    let len = read(from, &mut buf, &mut |len, at, bytes| {
+        assert_eq!(at, from + out.len() as u64);
+        assert!(at + bytes.len() as u64 <= len);
+        out.extend_from_slice(bytes);
+        taken += 1;
+        Ok(taken < most)
+    })?;
+    Ok((len, out))
+}
+
+/// A value read in parts is the value, from every offset around the bytes
+/// a leaf keeps and the pages of its chain, for a key the leaf holds whole
+/// and for one long enough that the value starts inside the chain; on the
+/// writer and on a reader. A reader refuses a value past its limit before
+/// any part.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of page reads; run natively")]
+fn a_value_is_read_in_parts_from_any_offset() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let data = super::tree::OVERFLOW_DATA as usize;
+    let long_key = vec![b'k'; 5000];
+    let cases: [(&[u8], usize); 5] = [
+        (b"none", 0),
+        (b"short", 700),
+        (b"edge", data + 256),
+        (b"long", 5 * data + 300),
+        (&long_key, 3 * data + 17),
+    ];
+    for (index, (key, len)) in cases.iter().enumerate() {
+        heap.put(&mut store, 1, key, &value(*len, index as u64))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
+    for (index, (key, len)) in cases.iter().enumerate() {
+        let expected = value(*len, index as u64);
+        let of = |max_payload| super::tree::ValueOf {
+            block_id: 1,
+            key,
+            max_payload,
+        };
+        let mut from_writer = |from: u64, buf: &mut [u8], visit: &mut super::tree::Part<'_>| {
+            heap.heap
+                .value_parts(&store, &heap.ring, of(u64::MAX), from, buf, visit)
+        };
+        let mut from_reader = |from: u64, buf: &mut [u8], visit: &mut super::tree::Part<'_>| {
+            reader
+                .keyed
+                .value_parts(&store, &mut reader.ring, of(*len as u64), from, buf, visit)
+        };
+        let reads: [&mut PartsRead<'_>; 2] = [&mut from_writer, &mut from_reader];
+        for read in reads {
+            for buf in [1, 100, data - 1, data, data + 1, 3 * data, 1 << 16] {
+                // Offsets around what a leaf keeps, each page's ends
+                // (wherever the chain starts) and the value's end.
+                let around = [0, 1, 255, 256, 257, 1023, 1024, 1025];
+                let offsets = (0..=*len + 2).filter(|from| {
+                    around.contains(from)
+                        || around.iter().any(|at| (from + at) % data < 3)
+                        || from + 3 > *len
+                });
+                // A byte at a time for two pages' worth from each offset.
+                let most = if buf == 1 { 2 * data } else { usize::MAX };
+                for from in offsets {
+                    let (seen, bytes) = parts(read, from as u64, buf, most).unwrap();
+                    assert_eq!(seen, Some(*len as u64));
+                    let start = from.min(*len);
+                    let end = (*len).min(start.saturating_add(most.saturating_mul(buf)));
+                    assert!(
+                        bytes == expected[start..end],
+                        "value of {len} bytes from {from} through {buf}"
+                    );
+                }
+                let (seen, bytes) = parts(read, 0, buf, usize::MAX).unwrap();
+                assert_eq!(seen, Some(*len as u64));
+                assert!(bytes == expected, "value of {len} bytes through {buf}");
+            }
+            // An empty buffer reads no part and still gives the length.
+            let seen = read(0, &mut [], &mut |_, _, _| panic!("no part")).unwrap();
+            assert_eq!(seen, Some(*len as u64));
+        }
+        if *len > 0 {
+            let refused = reader.keyed.value_parts(
+                &store,
+                &mut reader.ring,
+                of(*len as u64 - 1),
+                0,
+                &mut [0u8; 8],
+                &mut |_, _, _| panic!("no part of a value past the limit"),
+            );
+            assert!(
+                matches!(refused, Err(crate::Error::LimitExceeded { .. })),
+                "{refused:?}"
+            );
+        }
+    }
+    let absent = super::tree::ValueOf {
+        block_id: 1,
+        key: b"absent",
+        max_payload: u64::MAX,
+    };
+    let mut buf = [0u8; 8];
+    let mut none = |_: u64, _: u64, _: &[u8]| -> crate::Result<bool> { panic!("no record") };
+    assert_eq!(
+        heap.heap
+            .value_parts(&store, &heap.ring, absent, 0, &mut buf, &mut none)
+            .unwrap(),
+        None
+    );
+    let other = super::tree::ValueOf {
+        block_id: 9,
+        ..absent
+    };
+    assert_eq!(
+        reader
+            .keyed
+            .value_parts(&store, &mut reader.ring, other, 0, &mut buf, &mut none)
+            .unwrap(),
+        None
+    );
+}
+
 #[test]
 fn a_reader_keeps_its_generation_until_it_follows() {
     let mut store = MemStore::new();
