@@ -254,12 +254,16 @@ impl FormatSpec {
                     "keyed storage keeps one version per key: it cannot keep a keyed_offset_chain",
                 ));
             }
-            // Each keyed block type has a root in the storage's metadata,
-            // which has room for a fixed number of them.
+            // Each keyed block type stored there has a root in the
+            // storage's metadata, which has room for a fixed number of them.
+            // A type placed in the append log takes none.
             let keyed_types = self
                 .block_identities
                 .iter()
-                .filter(|identity| identity.is_keyed())
+                .filter(|identity| {
+                    identity.is_keyed()
+                        && !matches!(identity.keyed_placement(), KeyedPlacement::Log)
+                })
                 .count();
             if keyed_types > crate::keyed_heap::MAX_TYPES {
                 return Err(Error::InvalidFormatSpec(
@@ -335,6 +339,20 @@ impl FormatSpec {
                 if identity.id() == other.id() {
                     return Err(Error::InvalidFormatSpec("duplicate block identity"));
                 }
+            }
+            match identity.keyed_placement() {
+                KeyedPlacement::Format => {}
+                KeyedPlacement::InPlace | KeyedPlacement::Log if !identity.is_keyed() => {
+                    return Err(Error::InvalidFormatSpec(
+                        "keyed placement declared for a block without a key",
+                    ));
+                }
+                KeyedPlacement::InPlace if self.keyed_storage.is_none() => {
+                    return Err(Error::InvalidFormatSpec(
+                        "a block is placed in keyed storage but the format declares none",
+                    ));
+                }
+                KeyedPlacement::InPlace | KeyedPlacement::Log => {}
             }
         }
         self.validate_matrix_spec()?;

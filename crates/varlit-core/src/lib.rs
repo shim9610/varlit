@@ -151,13 +151,14 @@ pub use format::{
     CompressionLevel, CompressionPolicy, Endian, FieldDescriptor, FieldPresence,
     FileHeaderDescriptor, FooterDescriptor, FormatSpec, FormatSpecBuilder, GrowingMatrixDimension,
     HeaderSlotIntegrity, HeaderSlots, IndexPolicy, IntegrityPolicy, IntegrityVerification,
-    KeyedStorage, KeyedStorageStats, LayoutAnchor, LayoutBytesSource, LayoutFieldDescriptor,
-    LayoutFieldSource, LayoutFieldType, LayoutFinalize, LayoutPartDescriptor, LayoutPartKind,
-    LayoutPreset, LayoutSpec, LeadInDescriptor, LivenessPolicy, MATRIX_MAX_TILE_BYTES,
-    MATRIX_MAX_TILE_CELLS, ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor,
-    MatrixCommitDescriptor, MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor,
-    RawRegionDescriptor, ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits,
-    SegmentDescriptor, SegmentRepeat, StorageStats, TransactionMarkerMode, VariableCompression,
+    KeyedPlacement, KeyedStorage, KeyedStorageStats, LayoutAnchor, LayoutBytesSource,
+    LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType, LayoutFinalize,
+    LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec, LeadInDescriptor,
+    LivenessPolicy, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS, ManifestPolicy,
+    MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor, MatrixCommitKind,
+    MatrixDimensionDescriptor, MetadataDescriptor, RawRegionDescriptor, ReadLimit, ReadLimits,
+    ReadValidation, RecoveryPolicy, ResourceLimits, SegmentDescriptor, SegmentRepeat, StorageStats,
+    TransactionMarkerMode, VariableCompression,
 };
 /// Introspection of a format's resolved physical layout. Unstable: these
 /// types follow the implementation and may change in any release.

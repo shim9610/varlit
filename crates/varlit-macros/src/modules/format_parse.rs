@@ -300,6 +300,9 @@ pub(super) struct InlineBlock {
     /// `durability = immediate|deferred`: `true` for `immediate`.
     pub(super) durability: Option<bool>,
     pub(super) immediate_if: Option<syn::Path>,
+    /// `keyed_storage = in_place|log`: where this keyed block's records
+    /// live, over the format's `keyed_storage`.
+    pub(super) keyed_placement: Option<(KeyedPlacementDecl, Ident)>,
     pub(super) fields: Vec<InlineField>,
 }
 

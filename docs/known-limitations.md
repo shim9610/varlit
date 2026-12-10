@@ -97,6 +97,15 @@ An entry changed to point at other well-formed tiles is not detected.
   (`keyed_offset_chain`, `keyed_chain`, tombstones) is removed in one later
   change with a converter; until then both exist
   ([design](design/bounded-keyed-storage.md#implementation-order)).
+- **Placement is per block type; tuning is per format.** A keyed block type
+  is in the format's one keyed storage or, with `keyed_storage = log`, in
+  the append log. There is one keyed storage per format: `free_space`,
+  `change_budget` and the ring cannot differ between block types. A format
+  with keyed storage still refuses `keyed_offset_chain`, stream handles,
+  keyed merge and compaction, `defragment`, `replace_block` and
+  `replace_rewrite` when some of its keyed blocks are in the log, and moving
+  a block type between the two placements needs a new file (the schema hash
+  changes; copy the records).
 - **Range reads follow byte order.** `range_keyed` visits keys in the order
   of their big-endian bytes: numeric for unsigned integer key fields, not
   for signed ones (negatives come after positives) or strings (shorter

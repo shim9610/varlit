@@ -32,24 +32,26 @@ pub(super) fn typed_api_tokens(
         .collect();
     // With keyed storage, keyed blocks live in the record heap: they get
     // put/get/remove methods and none of the log's append, scan or tail-map
-    // machinery. Without it they are log blocks like any other.
-    let (keyed_blocks, append_blocks): (Vec<&InlineBlock>, Vec<&InlineBlock>) = if keyed_storage {
-        (
-            Vec::new(),
-            append_blocks
-                .iter()
-                .filter(|block| block.key_fields.is_empty())
-                .copied()
-                .collect(),
-        )
-    } else {
-        (stored_keyed.clone(), append_blocks)
+    // machinery. Without it, and for a block that declares
+    // `keyed_storage = log`, they are log blocks like any other.
+    let in_place = |block: &InlineBlock| {
+        keyed_storage
+            && !block.key_fields.is_empty()
+            && !matches!(&block.keyed_placement, Some((KeyedPlacementDecl::Log, _)))
     };
-    let stored_keyed = if keyed_storage {
-        stored_keyed
-    } else {
-        Vec::new()
-    };
+    let append_blocks: Vec<&InlineBlock> = append_blocks
+        .into_iter()
+        .filter(|block| !in_place(block))
+        .collect();
+    let keyed_blocks: Vec<&InlineBlock> = append_blocks
+        .iter()
+        .filter(|block| !block.key_fields.is_empty())
+        .copied()
+        .collect();
+    let stored_keyed: Vec<&InlineBlock> = stored_keyed
+        .into_iter()
+        .filter(|block| in_place(block))
+        .collect();
     let keyed_storage_writer_methods = stored_keyed
         .iter()
         .flat_map(|block| keyed_storage_methods(block, true));

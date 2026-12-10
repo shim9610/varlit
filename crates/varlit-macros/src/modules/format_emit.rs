@@ -139,13 +139,20 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         .chain(inline_block_types)
         .collect();
 
-    // Keyed storage keeps a root per keyed block type in its metadata, room
-    // for 64 (`FormatSpec::validate` refuses more at run time too): checked
-    // when the crate compiles, not at the first put of the 65th type.
+    // Keyed storage keeps a root per keyed block type stored in it in its
+    // metadata, room for 64 (`FormatSpec::validate` refuses more at run time
+    // too): checked when the crate compiles, not at the first put of the
+    // 65th type. A type placed in the log takes no root.
     let keyed_types_check = if input.keyed_storage.is_some() {
-        let keyed = blocks.iter().map(
-            |block| quote!(<#block as ::varlit::__core::VarlitBlock>::IDENTITY.is_keyed() as usize),
-        );
+        let keyed = blocks.iter().map(|block| {
+            quote!(
+                (<#block as ::varlit::__core::VarlitBlock>::IDENTITY.is_keyed()
+                    && !::core::matches!(
+                        <#block as ::varlit::__core::VarlitBlock>::IDENTITY.keyed_placement(),
+                        ::varlit::__core::KeyedPlacement::Log
+                    )) as usize
+            )
+        });
         quote!(
             const _: () = ::core::assert!(
                 0usize #(+ #keyed)* <= 64,
@@ -153,6 +160,10 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
             );
         )
     } else {
+        // A block that declares `keyed_storage = in_place` needs the format
+        // to declare keyed storage; `FormatSpec::validate` refuses it
+        // otherwise. It is not refused here: a spec may gain keyed storage
+        // after `spec()`, with `FormatSpec::with_keyed_storage`.
         quote!()
     };
 

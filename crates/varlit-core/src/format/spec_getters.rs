@@ -133,6 +133,26 @@ impl FormatSpec {
         self.keyed_storage
     }
 
+    /// Whether keyed block `id` is stored in keyed storage: the format
+    /// declares it ([`Self::keyed_storage`]) and the block's identity does
+    /// not place the block in the append log ([`KeyedPlacement::Log`]).
+    /// `false` for every block of a format without keyed storage. Keyedness
+    /// is not checked: ask it of keyed blocks.
+    pub const fn keyed_block_in_place(&self, id: u32) -> bool {
+        if self.keyed_storage.is_none() {
+            return false;
+        }
+        let mut index = 0;
+        while index < self.block_identities.len() {
+            let identity = &self.block_identities[index];
+            if identity.id() == id {
+                return !matches!(identity.keyed_placement(), KeyedPlacement::Log);
+            }
+            index += 1;
+        }
+        true
+    }
+
     /// Per-block schema identity of the implementations backing
     /// [`FormatSpec::blocks()`], as `(block_id, declared endian override,
     /// keyedness, generated schema fingerprint)` tuples.

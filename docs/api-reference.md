@@ -160,6 +160,7 @@ Generated typed methods depend on block names:
 | --- | --- | --- |
 | `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points_page(&mut payload, &mut out) -> Page`, `points_page_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
 | `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
+| `variable User(key=[id], keyed_storage = log)` in a `keyed_storage: in_place` format | as `variable User(key=[id])` without keyed storage: `push_user`, `delete_user` | `users_by_key()` |
 | `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `put_user_many(&[User])`, `put_user_batch(&mut KeyedBatch<User>)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
 | `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
 | `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux_into(offset, len, &mut out)`, `thumbnail_aux_len()` |
@@ -186,7 +187,7 @@ does:
 
 | Verb | Storage | What it does | What a reader of an older generation sees |
 | --- | --- | --- | --- |
-| `delete_<block>(&key)` | the append log (keyed blocks without `keyed_storage`) | appends a tombstone; the old records stay in the file | the history up to its generation, tombstone included once it reaches it |
+| `delete_<block>(&key)` | the append log (keyed blocks without `keyed_storage`, or placed there with `keyed_storage = log`) | appends a tombstone; the old records stay in the file | the history up to its generation, tombstone included once it reaches it |
 | `remove_<block>(&key)` | `keyed_storage: in_place` | frees the record's space for reuse; no tombstone is written | its own snapshot, until it follows past the change |
 | `clear_<cell>(key)` | matrix | resets the cell to unwritten in the next generation | the cell as its generation holds it |
 
@@ -213,7 +214,7 @@ does:
 | `with_anchors(AnchorPolicy)` | whether created files carry anchors |
 | `with_header_slots(slots)` | reserve an [editable header region](#an-editable-region-in-the-header); changes the computed schema hash |
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
-| `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)) |
+| `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)). A block's identity may keep it in the log: `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)` |
 | `with_ring_bytes(bytes)`, `ring_bytes()` | the one write-ahead ring size of new files: the matrix's, keyed storage's, or the ring they share (`ring_bytes: N;`). Unset: with matrix blocks, two rewrites of the declared cells within 256 KiB to 16 MiB (at least 2 MiB when keyed storage shares it); keyed storage alone, 2 MiB. Past `MAX_RING_BYTES` the create fails; under `MIN_RING_BYTES` it is rounded up. Not part of the schema hash |
 | `with_ring_growth_percent(percent)`, `ring_growth_percent()` | the share of the file (0 to 100, default 12) the ring may grow to (`ring_growth: P;`); `validate()` refuses a value above 100 |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |
@@ -221,7 +222,7 @@ does:
 | `with_resource_defaults(defaults)` | operational defaults (not wire-format ceilings) |
 | `with_matrix_spec(dims, commits, blocks)` | manual matrix registry |
 | `with_matrix_aux(aux)` | manual matrix aux registry |
-| `with_block_identities(identities)` | attach the per-block `BlockIdentity` table (block id, endian override, keyedness, generated codec fingerprint) hashed by `computed_schema_hash()`; generated `spec()` does this automatically. `block_identity(id)` returns one entry |
+| `with_block_identities(identities)` | attach the per-block `BlockIdentity` table (block id, endian override, keyedness, generated codec fingerprint, keyed placement) hashed by `computed_schema_hash()`; generated `spec()` does this automatically. `block_identity(id)` returns one entry |
 | `with_schema_hash(hash)` | pin the schema hash to a literal; `0` disables the open-time comparison |
 | `validate()` | check static spec consistency, including duplicate/unregistered block identities |
 | `computed_schema_hash()` | deterministic schema fingerprint (algorithm version `FormatSpec::SCHEMA_HASH_ALGORITHM_VERSION`, currently 3) |
@@ -247,6 +248,7 @@ through a getter named after it, and set through the `with_*` methods above
 | `blocks()`, `block_identities()`, `block_compression()`, `block_residency()` | the declared blocks and their per-block settings |
 | `matrix_dimensions()`, `matrix_commits()`, `matrix_blocks()`, `matrix_aux()`, `growing_matrix()` | the matrix registry |
 | `header_slots()`, `keyed_storage()`, `layout()`, `read_limits()`, `device_flush()` | the remaining settings |
+| `keyed_block_in_place(id)` | whether keyed block `id` lives in keyed storage: the format declares it and the block's identity does not place the block in the log |
 
 Three settings keep the method they already had instead of a getter of the
 field's name: `ring_bytes()` (the declared ring, `None` for the default),
@@ -270,7 +272,8 @@ are hashed in declaration order with their encoding ordinal and a field-count
 frame, and each block's endian override, keyedness, and generated codec
 fingerprint are folded in through `block_identities`. Reordering same-typed
 field declarations, changing a per-block endian, or changing a codec identity
-therefore changes the hash. Omitting `schema_hash` in a declaration stores 0
+therefore changes the hash, and so does moving a keyed block of a
+keyed-storage format to the log (`keyed_storage = log`). Omitting `schema_hash` in a declaration stores 0
 and disables the open-time comparison; use `schema_hash: computed` (or pin a
 literal derived from `computed_schema_hash()`) whenever schema locking is
 wanted.
@@ -1320,8 +1323,27 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   anything is written (since 0.13.1). The heap blocks keyed storage grows
   by stay within the record payload limit, so a declared limit never stops
   it growing. A format with keyed storage holds at most 64 keyed block
-  types: `FormatSpec::validate` refuses more with `InvalidFormatSpec`, and
-  `varlit_format!` when the crate compiles.
+  types in it: `FormatSpec::validate` refuses more with `InvalidFormatSpec`,
+  and `varlit_format!` when the crate compiles.
+- **Placement per block.** A keyed block type of such a format declares
+  `keyed_storage = log` (inline or on the derive; manually
+  `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)`) to keep its
+  records in the append log instead: it is then written with `push` /
+  `delete` and read like the keyed blocks of a format without keyed
+  storage, the generated methods are the log's (`push_<block>`,
+  `delete_<block>`, `<blocks>_by_key`), and it takes none of the 64 types.
+  The keyed storage calls refuse it with `InvalidFormatSpec`, as `push` and
+  `delete` refuse a block in keyed storage with `KeyedStorageRequiresPut`.
+  `keyed_storage = in_place` restates the format's choice;
+  `KeyedPlacement::Format`, the default, follows it. `VarlitBlock::KEYED_PLACEMENT`
+  carries a derived block's setting into `VarlitBlock::IDENTITY`, and the
+  identity in the format is what a handle follows.
+  `FormatSpec::validate` refuses a placement on a block without a key and
+  `in_place` in a format without keyed storage. The free space, change
+  budget and ring are the format's, not a block's. A block in the log
+  changes the computed schema hash; a format that declares none hashes as
+  before. See the
+  [format author guide](format-author-guide.md#placement-per-block).
 - **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
   into a buffer the handle reserved at open, then decodes into `out`; it
   allocates nothing. The buffer is sized by the declared
