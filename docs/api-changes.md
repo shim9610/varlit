@@ -61,6 +61,22 @@ extern crate vv as varlit;
 `toml_edit`, `toml_parser`, `toml_datetime`, `winnow`, `indexmap`, `hashbrown`
 and `equivalent` from the build of a crate that uses only varlit.
 
+## 0.13.1
+
+Update the Cargo dependency requirement to `0.13.1`. No public item changed.
+Calls that could already fail fail in more cases:
+
+- `put_keyed` and `put_keyed_many` (and the generated `put_<block>` and
+  `put_<block>_many`) return `LimitExceeded` for a keyed value longer than
+  the format's record payload limit, before anything is written. 0.13.0
+  stored it, and readers could not read it.
+- `FormatSpec::validate`, and so `create` and `open`, return
+  `InvalidFormatSpec` for a format with keyed storage and more than 64 keyed
+  block types, and for a format with keyed storage or matrix blocks whose
+  declared `ring_bytes` exceeds its record payload limit. `varlit_format!`
+  refuses more than 64 keyed block types in a `keyed_storage` format at
+  compile time.
+
 ## 0.13.0
 
 Update the Cargo dependency requirement from `0.12.1` to `0.13.0`. Cargo does

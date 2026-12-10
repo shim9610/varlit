@@ -502,3 +502,61 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
     );
     Ok(())
 }
+
+/// A batch holds a value to the record payload limit readers hold a keyed
+/// value to, as `put_keyed` does: a longer one is refused by `push`, the
+/// batch keeps what it held, and a reader reads every value stored.
+#[test]
+fn a_batch_refuses_a_value_its_readers_could_not_read() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("record-limit");
+    let limit = 1u64 << 20;
+    let spec = spec().with_resource_limits(ReadLimits::STANDARD.with_max_record_payload_len(limit));
+    let largest = account(2, limit as usize - 64, 2);
+    {
+        let mut file = VarlitFile::create(spec, &path)?;
+        let mut ops = batch::<Account>(spec, 8, 4 << 20);
+        ops.push(&account(1, 10, 1))?;
+        let refused = ops.push(&account(3, 3 << 20, 3));
+        assert!(
+            matches!(
+                refused,
+                Err(Error::LimitExceeded {
+                    resource: "keyed record payload",
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(ops.len(), 1);
+        ops.push(&largest)?;
+        file.put_keyed_batch(&mut ops)?;
+        file.sync()?;
+    }
+    let reader = VarlitReader::open(spec, &path)?;
+    let mut out = account(0, 0, 0);
+    assert!(reader.get_keyed::<Account>(&1, &mut out)?);
+    assert_eq!(out, account(1, 10, 1));
+    assert!(reader.get_keyed::<Account>(&2, &mut out)?);
+    assert_eq!(out, largest);
+    assert!(!reader.get_keyed::<Account>(&3, &mut out)?);
+    Ok(())
+}
+
+/// A batch made under another record payload limit is refused: its values
+/// were held to a limit the file's readers do not share.
+#[test]
+fn a_batch_for_another_record_limit_stores_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut file = VarlitFile::create(spec(), dir.path().join("other-record"))?;
+    let other =
+        spec().with_resource_limits(ReadLimits::STANDARD.with_max_record_payload_len(1 << 20));
+    let mut ops = batch::<Account>(other, 4, 4096);
+    ops.push(&account(1, 30, 1))?;
+    assert!(matches!(
+        file.put_keyed_batch(&mut ops),
+        Err(Error::InvalidFormatSpec(_))
+    ));
+    assert_eq!(file.keyed_storage_stats()?.keys, 0);
+    Ok(())
+}

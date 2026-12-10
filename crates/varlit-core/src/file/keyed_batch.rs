@@ -48,6 +48,11 @@ pub struct KeyedBatch<T> {
     /// The format's logical payload limit, which bounds each key (with its
     /// envelope) and each value.
     logical_limit: u64,
+    /// The longest value a reader of the format reads: the logical payload
+    /// limit or, when smaller, the record payload limit.
+    value_limit: u64,
+    /// The resource a value over `value_limit` is refused for.
+    value_resource: &'static str,
     /// Whether the entries are in key order.
     sorted: bool,
     block: std::marker::PhantomData<fn(&T)>,
@@ -67,6 +72,18 @@ impl<T> std::fmt::Debug for KeyedBatch<T> {
 
 /// What [`KeyedBatch::apply`] calls with a key and, for a put, its value.
 pub(super) type ApplyOp<'a> = dyn FnMut(&[u8], Option<&[u8]>) -> Result<()> + 'a;
+
+/// The longest keyed value of `spec` and the resource a longer one is
+/// refused for: the logical payload limit, or the record payload limit a
+/// reader holds a keyed value to when that is smaller (as `put_keyed` does).
+fn value_limit(spec: FormatSpec, logical_limit: u64) -> (u64, &'static str) {
+    let record_limit = super::keyed_access::keyed_value_limit(spec);
+    if record_limit < logical_limit {
+        (record_limit, "keyed record payload")
+    } else {
+        (logical_limit, ReadLimitKey::LogicalPayloadLen.resource())
+    }
+}
 
 /// The envelope in front of an encoded internal key (block id and length):
 /// the logical payload limit counts it with the key.
@@ -90,6 +107,7 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
             .read_limits
             .require(ReadLimitKey::LogicalPayloadLen)?
             .unwrap_or(u64::MAX);
+        let (value_limit, value_resource) = value_limit(spec, logical_limit);
         bytes.clear();
         entries.clear();
         Ok(Self {
@@ -97,6 +115,8 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
             entries,
             endian: T::ENDIAN.unwrap_or(spec.endian),
             logical_limit,
+            value_limit,
+            value_resource,
             sorted: true,
             block: std::marker::PhantomData,
         })
@@ -142,11 +162,17 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
                 actual: ENVELOPE,
                 limit: self.logical_limit,
             })?;
-        let key_len = self.append(Endian::Big, key_limit, |encoder| key.encode_varlit(encoder))?;
+        let key_resource = ReadLimitKey::LogicalPayloadLen.resource();
+        let key_len = self.append(Endian::Big, key_limit, key_resource, |encoder| {
+            key.encode_varlit(encoder)
+        })?;
         let value_len = match block {
-            Some(block) => self.append(self.endian, self.logical_limit, |encoder| {
-                block.__varlit_encode_value(encoder)
-            })?,
+            Some(block) => self.append(
+                self.endian,
+                self.value_limit,
+                self.value_resource,
+                |encoder| block.__varlit_encode_value(encoder),
+            )?,
             None => 0,
         };
         let seq = self.entries.len();
@@ -169,6 +195,7 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
         &mut self,
         endian: Endian,
         limit: u64,
+        resource: &'static str,
         encode: impl FnOnce(&mut crate::Encoder) -> Result<()>,
     ) -> Result<usize> {
         let start = self.bytes.len();
@@ -177,7 +204,7 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
         let mut encoder = crate::codec::Encoder::new_limited_appending(
             endian,
             limit.min(room),
-            ReadLimitKey::LogicalPayloadLen.resource(),
+            resource,
             std::mem::take(&mut self.bytes),
         );
         let encoded = encode(&mut encoder);
@@ -245,13 +272,17 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
     }
 
     /// Fails unless the batch was made for a format that encodes `T` as
-    /// `spec` does: same value byte order and logical payload limit.
+    /// `spec` does: same value byte order, logical payload limit and value
+    /// limit.
     pub(super) fn check_spec(&self, spec: FormatSpec) -> Result<()> {
         let limit = spec
             .read_limits
             .require(ReadLimitKey::LogicalPayloadLen)?
             .unwrap_or(u64::MAX);
-        if self.endian != T::ENDIAN.unwrap_or(spec.endian) || self.logical_limit != limit {
+        if self.endian != T::ENDIAN.unwrap_or(spec.endian)
+            || self.logical_limit != limit
+            || self.value_limit != value_limit(spec, limit).0
+        {
             return Err(Error::InvalidFormatSpec(
                 "the keyed batch was made for a format with another byte order or payload limit",
             ));

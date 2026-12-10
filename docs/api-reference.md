@@ -3,7 +3,7 @@
 This is a practical public API map for application authors. It is not a
 rustdoc replacement; it explains which API to reach for and what it means.
 
-This page describes Varlit 0.13.0, including read validation selection, range
+This page describes Varlit 0.13.1, including read validation selection, range
 streaming and fallible ownership. See [API changes](api-changes.md#0130).
 
 ## Read validation
@@ -1312,6 +1312,15 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   A failure while storing a `KeyedBatch` (an I/O error) may leave some of
   its operations applied and others not: each key holds its old record or
   its new one (none, for a remove).
+- **Value size.** A keyed value (the block's fields but its key) is held
+  to the logical payload limit and to the record payload limit
+  (`max_record_payload_len`), the most a reader reads: `put_keyed`,
+  `put_keyed_many` and `KeyedBatch::push` refuse a longer value with `LimitExceeded` before
+  anything is written (since 0.13.1). The heap blocks keyed storage grows
+  by stay within the record payload limit, so a declared limit never stops
+  it growing. A format with keyed storage holds at most 64 keyed block
+  types: `FormatSpec::validate` refuses more with `InvalidFormatSpec`, and
+  `varlit_format!` when the crate compiles.
 - **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
   into a buffer the handle reserved at open, then decodes into `out`; it
   allocates nothing. The buffer is sized by the declared

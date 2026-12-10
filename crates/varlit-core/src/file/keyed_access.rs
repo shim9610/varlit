@@ -140,7 +140,12 @@ impl VarlitFile {
             return Ok(());
         }
         let expected = self.keyed_meta_offset()?;
-        let ring = self.spec.ring_bytes().unwrap_or(DEFAULT_RING_BYTES);
+        // The ring is one record: the default fits the record payload limit
+        // (a declared ring past it is refused by `FormatSpec::validate`).
+        let ring = self
+            .spec
+            .ring_bytes()
+            .unwrap_or(DEFAULT_RING_BYTES.min(keyed_value_limit(self.spec) / 8 * 8));
         let tuning = self.keyed_tuning();
         let order = order_buffer(tuning.batch_order)?;
         let mut store = FileTiles::new(self);
@@ -708,10 +713,7 @@ impl VarlitFile {
                 })?;
             }
             KeyedEngine::Reader(reader) => {
-                let max_payload = match self.spec.read_limits.max_record_payload_len {
-                    crate::format::ReadLimit::Finite(limit) => limit,
-                    _ => u64::MAX,
-                };
+                let max_payload = keyed_value_limit(self.spec);
                 let spec = self.spec;
                 let found = self.with_keyed_read(reader, |keyed, ring| {
                     keyed.get(
@@ -865,10 +867,7 @@ impl VarlitFile {
             None => scratch.clear(),
         }
         let to_end = scratch.len();
-        let max_payload = match spec.read_limits.max_record_payload_len {
-            crate::format::ReadLimit::Finite(limit) => limit,
-            _ => u64::MAX,
-        };
+        let max_payload = keyed_value_limit(spec);
         let endian = T::ENDIAN.unwrap_or(spec.endian);
         let mut visited = 0u64;
         let mut each = |ctx: &mut crate::keyed_heap::lookup::Ctx<'_>,
@@ -1008,7 +1007,10 @@ impl VarlitFile {
 const KEY_ENVELOPE: usize = 12;
 
 /// Appends to `buffer` the value keyed storage keeps for `block`: its
-/// fields but the key fields, bounded like a logical payload.
+/// fields but the key fields, bounded like a logical payload and by the
+/// record payload limit a reader of the format holds a keyed value to
+/// ([`keyed_value_limit`]), so the writer stores no value its readers
+/// would refuse.
 fn encode_keyed_value_after<T: VarlitKeyedBlock>(
     spec: FormatSpec,
     block: &T,
@@ -1019,16 +1021,33 @@ fn encode_keyed_value_after<T: VarlitKeyedBlock>(
         .read_limits
         .require(ReadLimitKey::LogicalPayloadLen)?
         .unwrap_or(u64::MAX);
+    let record_limit = keyed_value_limit(spec);
+    let (limit, resource) = if record_limit < logical_limit {
+        (record_limit, "keyed record payload")
+    } else {
+        (logical_limit, ReadLimitKey::LogicalPayloadLen.resource())
+    };
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
-        logical_limit,
-        ReadLimitKey::LogicalPayloadLen.resource(),
+        limit,
+        resource,
         std::mem::take(buffer),
     );
     let encoded = block.__varlit_encode_value(&mut encoder);
     let (output, finished) = encoder.into_buffer_and_result();
     *buffer = output;
     encoded.and(finished)
+}
+
+/// The longest keyed value a reader of `spec` reads: its finite record
+/// payload limit, or no bound. Readers ([`VarlitFile::get_keyed`],
+/// [`VarlitFile::range_keyed`]) refuse a longer value, and the writer
+/// refuses to store one.
+pub(super) fn keyed_value_limit(spec: FormatSpec) -> u64 {
+    match spec.read_limits.max_record_payload_len {
+        crate::format::ReadLimit::Finite(limit) => limit,
+        _ => u64::MAX,
+    }
 }
 
 /// Room the keyed read buffer keeps for an encoded key beside a payload.

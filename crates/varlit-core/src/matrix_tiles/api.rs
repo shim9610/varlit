@@ -382,12 +382,13 @@ impl TiledMatrix {
             None => {
                 let matrix = cell_bytes
                     .saturating_mul(2)
-                    .clamp(MIN_DEFAULT_RING_BYTES, DEFAULT_RING_BYTES)
-                    .min(payload_limit);
-                match spec.keyed_storage {
+                    .clamp(MIN_DEFAULT_RING_BYTES, DEFAULT_RING_BYTES);
+                let ring = match spec.keyed_storage {
                     Some(_) => matrix.max(crate::keyed_heap::DEFAULT_RING_BYTES),
                     None => matrix,
-                }
+                };
+                // Laid out in whole words, within the limit.
+                ring.min(payload_limit / 8 * 8)
             }
         };
         if ring > super::wal::MAX_RING_BYTES {

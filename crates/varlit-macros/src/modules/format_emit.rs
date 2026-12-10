@@ -139,6 +139,23 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         .chain(inline_block_types)
         .collect();
 
+    // Keyed storage keeps a root per keyed block type in its metadata, room
+    // for 64 (`FormatSpec::validate` refuses more at run time too): checked
+    // when the crate compiles, not at the first put of the 65th type.
+    let keyed_types_check = if input.keyed_storage.is_some() {
+        let keyed = blocks.iter().map(
+            |block| quote!(<#block as ::varlit::__core::VarlitBlock>::IDENTITY.is_keyed() as usize),
+        );
+        quote!(
+            const _: () = ::core::assert!(
+                0usize #(+ #keyed)* <= 64,
+                "keyed_storage holds at most 64 keyed block types"
+            );
+        )
+    } else {
+        quote!()
+    };
+
     let descriptors = blocks.iter().map(|block| {
         quote! {
             ::varlit::__core::BlockDescriptor::new(<#block as ::varlit::__core::VarlitBlock>::ID, stringify!(#block), <#block as ::varlit::__core::VarlitBlock>::VERSION, <#block as ::varlit::__core::VarlitBlock>::KIND, <#block as ::varlit::__core::VarlitBlock>::FIELDS)
@@ -471,6 +488,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         impl #name {
             pub fn spec() -> ::varlit::__core::FormatSpec {
                 #ring_check
+                #keyed_types_check
                 const BLOCKS: &[::varlit::__core::BlockDescriptor] = &[
                     #(#descriptors,)*
                 ];
