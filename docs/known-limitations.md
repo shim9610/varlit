@@ -93,14 +93,21 @@ An entry changed to point at other well-formed tiles is not detected.
 ## Keyed storage
 
 - **Opt-in for now.** Formats keep appending keyed blocks to the log unless
-  they declare `keyed_storage: in_place`. Keyed history
-  (`keyed_offset_chain`, `keyed_chain`, tombstones) is removed in one later
-  change with a converter; until then both exist
+  they declare `keyed_storage: in_place`. Keeping a keyed block in the log,
+  every version kept, stays a supported choice (`keyed_storage = log` on the
+  block) for data whose history is the information, such as an audit trail;
+  it is no longer planned for removal
   ([design](design/bounded-keyed-storage.md#implementation-order)).
+- **A block in the log of a keyed-storage format only grows.** Keyed merge
+  and compaction, `defragment`, `replace_block` and `replace_rewrite` refuse
+  a format with keyed storage, also for its blocks placed in the log, so
+  nothing removes their old versions.
 - **Placement is per block type; tuning is per format.** A keyed block type
   is in the format's one keyed storage or, with `keyed_storage = log`, in
   the append log. There is one keyed storage per format: `free_space`,
-  `change_budget` and the ring cannot differ between block types. A format
+  `change_budget` and the ring cannot differ between block types
+  ([proposal](design/keyed-heaps-per-block.md) on what per-type tuning could
+  be). A format
   with keyed storage still refuses `keyed_offset_chain`, stream handles,
   keyed merge and compaction, `defragment`, `replace_block` and
   `replace_rewrite` when some of its keyed blocks are in the log, and moving
