@@ -1,7 +1,7 @@
 //! New source-level interfaces need executable valid/invalid contracts.
 //! The frozen legacy inventory records the existing surface, not a claim of
 //! complete historical coverage. New entries cannot join by refreshing it.
-#![cfg(all(feature = "integrity", feature = "compression-zstd", feature = "mmap"))]
+#![cfg(all(feature = "compression-zstd", feature = "mmap"))]
 #[path = "support/pages.rs"]
 mod pages;
 
@@ -4011,6 +4011,12 @@ const CONTRACTS: &[Contract] = &[
     contract!("feature/varlit/__test-fault-injection@3ac83889dbe23245",
         valid { let token = varlit::ScanCancellationToken::new(); assert!(!token.is_cancelled()); Ok(()) },
         invalid { let token = varlit::ScanCancellationToken::new(); token.cancel(); assert!(token.is_cancelled()); Ok(()) }
+    ),
+    // Deprecated and empty since 0.14.0: stored CRCs are created and checked
+    // in every build, so the contract is the check itself.
+    contract!("feature/varlit/integrity@09612b07b5ecb5a5",
+        valid { assert_eq!(read_policy_probe(varlit::ReadValidation::FULL, false, false)??, Probe { value: 19 }); Ok(()) },
+        invalid { assert!(matches!(read_policy_probe(varlit::ReadValidation::FULL, true, false)?, Err(varlit::Error::ChecksumMismatch { .. }))); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:compression_tokens@26705288e297f8c6", generated "spec",
         valid { let spec = CompressedVc::spec(); assert!(matches!(spec.compression_policy(), varlit::CompressionPolicy::VariableBlocks(c) if c.algorithm == varlit::CompressionAlgorithm::Zstd)); spec.validate()?; Ok(()) },

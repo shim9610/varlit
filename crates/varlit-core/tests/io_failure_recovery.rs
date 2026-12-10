@@ -51,11 +51,7 @@ fn spec(footer: bool) -> FormatSpec {
         } else {
             IndexPolicy::ScanOnOpen
         },
-        if cfg!(feature = "integrity") {
-            IntegrityPolicy::Crc32WithHeader
-        } else {
-            IntegrityPolicy::None
-        },
+        IntegrityPolicy::Crc32WithHeader,
         RecoveryPolicy::Strict,
         ManifestPolicy::None,
         const { &[BlockDescriptor::new(1, "Record", 1, BlockKind::Fixed, &[])] },

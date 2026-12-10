@@ -9,6 +9,19 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Changed: integrity checking is always compiled in. A format that declares
+  `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
+  `header_tails` index and the verified copy of `defragment` no longer need
+  the `integrity` cargo feature, so a format behaves the same whatever
+  features the rest of the dependency graph selects. Until now a build
+  without the feature refused these with `Error::IntegrityFeatureDisabled`.
+  The `integrity` feature of `varlit` and `varlit-core` is deprecated: it
+  enables nothing and stays for one release so that `features = ["integrity"]`
+  keeps building. `Error::IntegrityFeatureDisabled` is deprecated and no
+  longer returned, and `diagnose_spec` no longer reports
+  `feature.integrity.disabled`. No dependency is added: `crc32fast` was
+  already built in every configuration for the matrix, keyed-storage and
+  sync-marker checksums (#90).
 - Changed: the macros no longer read the calling crate's `Cargo.toml` to find
   a renamed `varlit` dependency, and `varlit-macros` no longer depends on
   `proc-macro-crate` (nor, through it, on `toml_edit`, `toml_parser`,

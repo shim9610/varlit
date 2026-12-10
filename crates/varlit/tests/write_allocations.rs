@@ -3,7 +3,6 @@
 //! allocator calls. That includes a record long enough to be stored in chunks,
 //! whose chunk table is written in front of the bytes it was encoded into
 //! instead of the payload being copied into a buffer of its own.
-#![cfg(feature = "integrity")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

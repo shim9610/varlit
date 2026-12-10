@@ -94,10 +94,11 @@ fn assert_values(reader: &VarlitFile, count: usize) -> varlit::Result<()> {
 
 #[test]
 fn successful_native_files_keep_values_across_reopen_and_read_policies() -> varlit::Result<()> {
-    let mut integrities = vec![IntegrityPolicy::None];
-    if cfg!(feature = "integrity") {
-        integrities.extend([IntegrityPolicy::Crc32, IntegrityPolicy::Crc32WithHeader]);
-    }
+    let integrities = [
+        IntegrityPolicy::None,
+        IntegrityPolicy::Crc32,
+        IntegrityPolicy::Crc32WithHeader,
+    ];
     for endian in [Endian::Little, Endian::Big] {
         for &integrity in &integrities {
             for commit in [

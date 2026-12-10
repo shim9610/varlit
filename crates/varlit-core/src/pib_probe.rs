@@ -164,19 +164,9 @@ impl Drop for CleanupGuard {
 
 static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(feature = "integrity")]
-fn require_integrity() {}
-
-#[cfg(not(feature = "integrity"))]
-fn require_integrity() {
-    panic!("sparse offset probe requires --features integrity for CRC verification");
-}
-
 #[test]
 #[ignore = "creates and probes a real sparse file with a logical offset of one PiB"]
 fn real_file_positional_io_at_one_pib() {
-    require_integrity();
-
     let required =
         env::var_os("VARLIT_REQUIRE_PIB_SPARSE").is_some_and(|value| value == OsStr::new("1"));
     match run_probe() {
@@ -204,7 +194,6 @@ fn real_file_positional_io_at_one_pib() {
 #[test]
 #[ignore = "creates and probes a real sparse file with a logical offset of one TiB"]
 fn real_file_positional_io_at_one_tib_smoke() {
-    require_integrity();
     match run_probe_at(TIB) {
         Ok(report) => eprintln!(
             "sparse offset smoke passed: os={} arch={} filesystem={} record_offset={} logical_len={} allocated_bytes={}",

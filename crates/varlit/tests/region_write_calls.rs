@@ -1,7 +1,7 @@
 //! How many reads and writes a region write asks the kernel for. One test
 //! per binary: the count comes from this process's `/proc/self/io`, which
 //! every thread shares.
-#![cfg(all(target_os = "linux", feature = "integrity"))]
+#![cfg(target_os = "linux")]
 
 use varlit::{MatrixDimensions, MatrixKey, MatrixRegion, varlit_format};
 

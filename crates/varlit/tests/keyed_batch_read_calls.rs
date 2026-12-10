@@ -1,7 +1,7 @@
 //! How many reads a `KeyedBatch` asks the kernel for. One test per binary:
 //! the count comes from this process's `/proc/self/io`, which every thread
 //! shares.
-#![cfg(all(target_os = "linux", feature = "integrity"))]
+#![cfg(target_os = "linux")]
 
 use varlit::{KeyedBatch, KeyedStorage, VarlitFile, VarlitKeyedBlock, varlit_format};
 

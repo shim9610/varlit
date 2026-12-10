@@ -352,9 +352,6 @@ fn write_staged_record(
     footer: &[u8],
     verify: Option<&RecordIndexEntry>,
 ) -> Result<Option<u32>> {
-    if cfg!(not(feature = "integrity")) && spec.integrity_policy != IntegrityPolicy::None {
-        return Ok(None);
-    }
     let header_len = crate::width::small(RECORD_HEADER_LEN);
     let payload_len = match payload {
         RewritePayload::Bytes(bytes) => bytes.len(),
@@ -652,7 +649,6 @@ fn rewrite_replacement_record_streaming(
 /// Validate the copied source and checksum the replacement in one payload pass.
 /// Snapshot copies keep the header fields intact. Forking the CRC state before
 /// the changed footer avoids a second read or hash of the payload.
-#[cfg(feature = "integrity")]
 fn copy_verified_snapshot_record(
     spec: FormatSpec,
     snapshot: &SnapshotFile,
@@ -721,7 +717,6 @@ fn copy_verified_snapshot_record(
 // Keeping each sized array in its own call frame avoids reserving the wide
 // frame when a small record is copied. Source CRC and footer validation remain
 // in the caller and still precede publication.
-#[cfg(feature = "integrity")]
 #[inline(never)]
 fn copy_snapshot_payload_crc<const BUFFER: usize>(
     payload: &mut crc32fast::Hasher,
@@ -749,18 +744,6 @@ fn copy_snapshot_payload_crc<const BUFFER: usize>(
             })?;
     }
     Ok(())
-}
-
-#[cfg(not(feature = "integrity"))]
-fn copy_verified_snapshot_record(
-    _spec: FormatSpec,
-    _snapshot: &SnapshotFile,
-    _output: &mut PrimaryFile,
-    _source: &RecordIndexEntry,
-    _offset: u64,
-    _len: u64,
-) -> Result<crc32fast::Hasher> {
-    Err(Error::IntegrityFeatureDisabled)
 }
 
 fn validate_replacement_predecessors(

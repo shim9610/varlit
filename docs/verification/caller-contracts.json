@@ -760,9 +760,19 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "chunks::<impl at crates/varlit-core/src/chunks.rs>::stream_range(_1: &ChunkedBytes, _2: std::ops::Range<u64>, _3: &mut [u8], _4: usize, _5: impl FnMut(u64, &[u8]) -> Result<()>) -> std::result::Result<(), error::Error> [body:8003511a21c86889]",
+            "caller": "chunks::<impl at crates/varlit-core/src/chunks.rs>::stream_range(_1: &ChunkedBytes, _2: std::ops::Range<u64>, _3: &mut [u8], _4: usize, _5: impl FnMut(u64, &[u8]) -> Result<()>) -> std::result::Result<(), error::Error> [body:e0603f2c0d2f938d]",
+            "target": "parse_entry",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "chunks::<impl at crates/varlit-core/src/chunks.rs>::stream_range(_1: &ChunkedBytes, _2: std::ops::Range<u64>, _3: &mut [u8], _4: usize, _5: impl FnMut(u64, &[u8]) -> Result<()>) -> std::result::Result<(), error::Error> [body:e0603f2c0d2f938d]",
             "target": "parse_header",
             "result": "model/caller-specific"
+          },
+          {
+            "caller": "chunks::<impl at crates/varlit-core/src/chunks.rs>::stream_range(_1: &ChunkedBytes, _2: std::ops::Range<u64>, _3: &mut [u8], _4: usize, _5: impl FnMut(u64, &[u8]) -> Result<()>) -> std::result::Result<(), error::Error> [body:e0603f2c0d2f938d]",
+            "target": "table_extent",
+            "result": "checked"
           },
           {
             "caller": "validate_chunked_bytes(_1: &[u8], _2: bool) -> std::result::Result<bool, error::Error> [body:4b7249ab015f2011]",
@@ -2919,6 +2929,13 @@
       },
       {
         "caller": "validate_chunked_bytes(_1:",
+        "guard": "table_extent",
+        "effects": [
+          "parse_entry"
+        ]
+      },
+      {
+        "caller": ">::stream_range(_1: &ChunkedBytes",
         "guard": "table_extent",
         "effects": [
           "parse_entry"

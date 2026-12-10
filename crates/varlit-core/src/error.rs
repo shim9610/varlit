@@ -238,6 +238,13 @@ pub enum Error {
     #[error("replacement changed the block key")]
     ReplacementKeyMismatch,
 
+    /// No longer returned: integrity checking is always compiled in since
+    /// 0.14.0. The variant stays for one release so that code matching on it
+    /// keeps building, and is removed together with the `integrity` feature.
+    #[deprecated(
+        since = "0.14.0",
+        note = "integrity checking is always compiled in; this error is no longer returned"
+    )]
     #[error("checksum requested, but the integrity feature is not enabled")]
     IntegrityFeatureDisabled,
 

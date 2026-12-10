@@ -36,7 +36,7 @@ For stream handles, set `StreamOptions::limits` to that same `limits` value.
 `tighten` keeps an existing declaration. `effective_read_validation(integrity)`
 resolves record-payload checks; backend admission also distinguishes the unset
 compatibility case. An explicit CRC-on selection rejects a checksum-free format
-with `InvalidFormatSpec`; reading stored CRCs requires the `integrity` feature.
+with `InvalidFormatSpec`; reading stored CRCs requires no Cargo feature.
 
 Every mode retains extent/overflow checks, resource and decoder limits, finite
 traversal and committed-publication guards. Protocol/generation checksums remain.
@@ -1035,8 +1035,8 @@ region; a caller who could unseal would have gained nothing over `rolling`.
 because `none` has no checksum to freeze and `rolling` recomputes on every
 write.
 
-The checksum is FNV-1a 32 and works without the `integrity` feature. Gating it
-would have made `rolling` and `sealed` silently do nothing in a default build.
+The checksum is FNV-1a 32, not a crc32, and does not depend on the format's
+`integrity` policy.
 
 Undeclared, the region costs nothing: the header bytes and
 `computed_schema_hash()` are the ones the format produced before it existed. It
@@ -2030,8 +2030,8 @@ reads instead of mmap.
 | `ChunkedBytes::decode_into(writer, limit)` | write the whole payload one verified chunk at a time; see [verified decoding](chunk-streaming.md#writing-the-whole-payload-verified-chunk-by-chunk) |
 
 Compression requires the `compression-zstd` feature when records are actually
-compressed or decompressed. `ChunkedBytes` additionally requires `integrity` for
-per-chunk CRC creation/verification.
+compressed or decompressed. `ChunkedBytes` creates and verifies a CRC per chunk;
+that needs no feature.
 
 Whole-output decoding checks frame/chunk hints against complete encoded-block
 output bounds before reserving output. The decoded-output limit is separate from
@@ -2137,14 +2137,17 @@ survives.
 
 | Feature | Enables | Stability |
 | --- | --- | --- |
-| `integrity` | record and matrix cell/commit-map CRC checks | stable |
 | `compression-zstd` | zstd record compression | stable |
 | `mmap` | mmap payload/matrix views | stable, `unsafe` entry points |
 | `zero-copy` | raw mmap views; implies `mmap` | stable, `unsafe` entry points |
 | `experimental-matrix-reuse` | the `experimental_matrix` module: explicit opt-in matrix page reuse | **experimental**: own format and compatibility rules, see [experimental matrix reuse](experimental-matrix-reuse.md) |
 | `__test-fault-injection` | fault-injection counters and hooks for the scalable-path tests | **test infrastructure**: not a production feature; the counters it exposes are `#[doc(hidden)]` |
+| `integrity` | nothing | **deprecated** since 0.14.0: kept for one release so that `features = ["integrity"]` still builds; delete it from dependency feature lists |
 
-Sync-marker and published-end checksums remain active in every build.
+Record, chunk, matrix and keyed-storage CRC checks, and the sync-marker and
+published-end checksums, are compiled into every build. Until 0.13.1 the CRC
+checks needed the `integrity` feature, and a build without it refused a format
+that declared `integrity: crc32` with `IntegrityFeatureDisabled`.
 All optional features are off by default. Resident, matrix, stream and
 scan-control APIs require no Cargo feature, even when using
 `default-features = false`. `high-cardinality-dev` was removed in 0.10.0;
@@ -2161,7 +2164,7 @@ minor-version policy as the rest of the library.
 | `SchemaHashMismatch` | reader spec does not match writer spec; also raised for files pinned with a computed hash from a previous hash-algorithm version |
 | `BlockVersionMismatch` | block version changed without migration |
 | `CompressionFeatureDisabled` | enable `compression-zstd` or disable compression |
-| `IntegrityFeatureDisabled` | enable `integrity` or disable CRC policy |
+| `IntegrityFeatureDisabled` | deprecated and no longer returned since 0.14.0; CRC checking is always compiled in |
 | `MatrixDimensionsRequired` | matrix file creation needs runtime dimensions |
 | `MatrixNotCommitted` | slot bytes exist but commit bit is clear |
 | `SnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
