@@ -1,0 +1,5 @@
+error: key list must not be empty
+ --> tests/ui/fail_empty_key_list.rs:4:39
+  |
+4 | #[varlit(id = 422, kind = "variable", key = [])]
+  |                                       ^^^

@@ -31,6 +31,19 @@ This release has breaking API changes; see the
   `varlit_format!`; a format's setting also reaches the blocks it declares
   inline. A crate that renames the dependency must add the setting, or
   `extern crate vv as varlit;` at its root (issue #80).
+- Added: an inline block of `varlit_format!` and `#[derive(VarlitBlock)]` now
+  take the same block and field settings, read by one parser. An inline block
+  gains `endian = little|big`, `#[varlit(field_id = N)]` and
+  `#[varlit(default)]` on its fields, and doc comments on the block and its
+  fields. The derive gains the bare value spellings (`kind = variable`,
+  `key = [id]`, `endian = big`, `durability = immediate`,
+  `immediate_if = path`), and an inline block the string ones. The format
+  author guide has the table of declarations (issue #89).
+- Changed: a block setting given twice (`id`, `version`, `kind`, `key`,
+  `endian`, `dims`, `category`, a field's `field_id` or `default`) is a
+  compile error in both forms; the last one used to win. A derived block with
+  `version = 0` is a compile error, as it already was inline; such a block
+  could not be registered (issue #89).
 - Changed: `varlit-core` no longer depends on `tempfile` at run time (and with
   it `fastrand`, `getrandom` and `rustix`). Scratch files and adapter input
   files are created by a small internal module on the standard library: an

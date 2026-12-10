@@ -24,17 +24,25 @@ mod finite_key;
 /// | Key | Meaning |
 /// | --- | --- |
 /// | `id = <u32>` | block id, below `0xFFFF_FF00` (ids at or above that are reserved for internal records) |
-/// | `version = <u16>` | block version; defaults to `1` |
-/// | `kind = "fixed" \| "variable" \| "matrix"` | encoding shape |
-/// | `key = "<field>"` | marks the block keyed and names the key field |
+/// | `version = <u16>` | block version, non-zero; defaults to `1` |
+/// | `kind = "fixed" \| "variable" \| "matrix"` | encoding shape; defaults to `fixed` |
+/// | `key = "<field>, .."` | marks the block keyed and names the key fields |
 /// | `endian = "little" \| "big"` | per-block byte-order override; otherwise the format's byte order applies |
 /// | `durability = "immediate" \| "deferred"` | append/delete durability boundary; defaults to deferred |
 /// | `immediate_if = "path::predicate"` | pure `fn(&Self) -> bool` condition on appended values |
 /// | `crate = <path>` | path to the `varlit` facade; defaults to `::varlit` (see below) |
 ///
+/// Each key may be given once. The values also have the bare spellings an
+/// inline block of `varlit_format!` uses: `kind = variable`, `key = [id]`,
+/// `endian = big`, `durability = immediate`, `immediate_if = path::predicate`.
+/// An inline block takes these same settings, with the same checks; see "The
+/// same declarations inline and derived" in `docs/format-author-guide.md`.
+///
 /// Fields of a `variable` block take `#[varlit(field_id = <u32>)]`, which is the
-/// wire identity that lets readers skip unknown fields. `fixed` blocks are
-/// positional and take no field ids.
+/// wire identity that lets readers skip unknown fields, and
+/// `#[varlit(default)]`, which fills a field missing from a record with its
+/// `Default`. A field id is non-zero and unique in its block; a field without
+/// one takes its position, counted from 1. `fixed` blocks are positional.
 ///
 /// # Facade path
 ///
@@ -143,7 +151,7 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// | `device_flush` | whether durable syncs flush the drive cache (`full`, the default) or stop at the OS (`os`); runtime policy, not stored in the file |
 /// | `dims`, `commit: cell_bitmap`, `aux` | tiled-matrix declarations |
 /// | `layout { … }` | custom physical layout, for non-Varlit-native byte shapes |
-/// | `blocks { … }` | `fixed` / `variable` / `matrix` block declarations |
+/// | `blocks { … }` | `fixed` / `variable` / `matrix` block declarations, with the block and field settings of `#[derive(VarlitBlock)]` |
 /// | `crate` | path to the `varlit` facade (`crate: vv;`); defaults to `::varlit` |
 ///
 /// # What is generated
@@ -394,6 +402,79 @@ mod tests {
             quote! { #[varlit(id = 1, kind = "matrix", durability = "immediate")] struct B { value: u64 } },
         ] {
             assert!(expand_varlit_block(syn::parse2(tokens).unwrap()).is_err());
+        }
+    }
+
+    /// Issue #89: one parser reads a block setting for both macros, so each
+    /// takes the other's spelling and refuses what the other refuses.
+    #[test]
+    fn inline_blocks_and_derives_take_the_same_settings() {
+        let inline = parse_inline_test_block(quote! {
+            /// Documented.
+            variable B(id = 1, version = 2, key = "id", endian = big, durability = "immediate") {
+                #[varlit(field_id = 4)]
+                id: u64,
+                /// Documented.
+                #[varlit(field_id = 9, default)]
+                flags: u32,
+                tail: u8 = default,
+            }
+        })
+        .expect("inline block parses");
+        assert_eq!(inline.docs.len(), 1);
+        assert_eq!(inline.version, 2);
+        assert_eq!(inline.key_fields.len(), 1);
+        assert!(matches!(inline.endian, Some(EndianDecl::Big)));
+        assert_eq!(inline.durability, Some(true));
+        let ids: Vec<u32> = inline.fields.iter().map(|field| field.field_id).collect();
+        assert_eq!(ids, [4, 9, 3]);
+        assert!(!inline.fields[0].default);
+        assert!(inline.fields[1].default && inline.fields[2].default);
+        assert_eq!(inline.fields[1].docs.len(), 1);
+
+        expand_varlit_block(
+            syn::parse2(quote! {
+                #[varlit(id = 1, kind = variable, key = [id], endian = big)]
+                #[varlit(durability = immediate, immediate_if = hot)]
+                struct B { id: u64 }
+            })
+            .unwrap(),
+        )
+        .expect("bare values on a derive");
+
+        for tokens in [
+            quote! { fixed B(id = 1, id = 2) { value: u64 } },
+            quote! { fixed B(id = 1, version = 0) { value: u64 } },
+            quote! { fixed B(id = 1, endian = middle) { value: u64 } },
+            quote! { fixed B(id = 1, endian = big, endian = big) { value: u64 } },
+            quote! { variable B(id = 1, key = [id], key = [id]) { id: u64 } },
+            quote! { variable B(id = 1) { #[varlit(field_id = 0)] value: u64 } },
+            quote! { variable B(id = 1) { #[varlit(field_id = 2)] a: u64, b: u64 } },
+            quote! { variable B(id = 1) { #[varlit(default)] a: u64 = default } },
+            quote! { variable B(id = 1) { #[varlit(skip)] a: u64 } },
+            quote! { variable B(id = 1) { #[serde(skip)] a: u64 } },
+            quote! { fixed B(id = 1) { #[varlit(default)] a: u64 } },
+            quote! { #[varlit(endian = "big")] fixed B(id = 1) { a: u64 } },
+            quote! { #[derive(Hash)] fixed B(id = 1) { a: u64 } },
+        ] {
+            assert!(parse_inline_test_block(tokens.clone()).is_err(), "{tokens}");
+        }
+        for tokens in [
+            quote! { #[varlit(id = 1, id = 2)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, version = 0)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, kind = stream)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, kind = "fixed", kind = "fixed")] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, endian = middle)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, key = [])] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, key = [value, value])] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, key = "value")] #[varlit(key = "value")] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, kind = variable)] struct B { #[varlit(field_id = 1, field_id = 2)] value: u64 } },
+            quote! { #[varlit(id = 1, kind = variable)] struct B { #[varlit(default, default)] value: u64 } },
+        ] {
+            assert!(
+                expand_varlit_block(syn::parse2(tokens.clone()).unwrap()).is_err(),
+                "{tokens}"
+            );
         }
     }
 
@@ -983,6 +1064,10 @@ mod tests {
         ));
     }
 }
+
+#[path = "modules/block_decl.rs"]
+mod block_decl;
+use block_decl::*;
 
 #[path = "modules/block_derive.rs"]
 mod block_derive;

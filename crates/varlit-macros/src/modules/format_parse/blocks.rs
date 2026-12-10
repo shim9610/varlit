@@ -2,7 +2,41 @@
 
 // Included by `format_parse.rs`, whose module it shares.
 
+/// The doc comments in front of an inline block or one of its fields, and
+/// the `#[varlit(...)]` attributes among them.
+///
+/// Nothing else is passed on to the generated struct: the struct's derives and
+/// visibility are chosen by the format declaration.
+fn split_inline_attrs(
+    attrs: Vec<syn::Attribute>,
+    other: &str,
+) -> Result<(Vec<syn::Attribute>, Vec<syn::Attribute>)> {
+    let mut docs = Vec::new();
+    let mut settings = Vec::new();
+    for attr in attrs {
+        if attr.path().is_ident("doc") {
+            docs.push(attr);
+        } else if attr.path().is_ident("varlit") {
+            settings.push(attr);
+        } else {
+            return Err(syn::Error::new_spanned(attr, other));
+        }
+    }
+    Ok((docs, settings))
+}
+
 pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> {
+    let (docs, settings) = split_inline_attrs(
+        input.call(syn::Attribute::parse_outer)?,
+        "only doc comments are supported on an inline block",
+    )?;
+    if let Some(attr) = settings.first() {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "an inline block takes its settings in the parentheses after its name: \
+             `fixed Name(id = 1, ...)`",
+        ));
+    }
     let kind_ident: Ident = input.parse()?;
     let kind_name = kind_ident.to_string();
     let mut matrix_dims = Vec::new();
@@ -32,26 +66,28 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
     let mut finite_key_decl = None;
     let mut durability = None;
     let mut immediate_if = None;
+    let mut endian = None;
+    let mut seen = Vec::new();
     while !meta.is_empty() {
         let key: Ident = meta.parse()?;
         meta.parse::<Token![=]>()?;
         match key.to_string().as_str() {
             "id" => {
+                note_block_setting(&mut seen, "id", &key)?;
                 let value: LitInt = meta.parse()?;
                 id = Some(value.base10_parse::<u32>()?);
             }
             "version" => {
-                let value: LitInt = meta.parse()?;
-                version = value.base10_parse::<u16>()?;
+                note_block_setting(&mut seen, "version", &key)?;
+                version = parse_version_decl(&meta)?;
             }
             "key" => {
-                let inner;
-                bracketed!(inner in meta);
-                let parsed = Punctuated::<Ident, Token![,]>::parse_terminated(&inner)?;
-                if parsed.is_empty() {
-                    return Err(syn::Error::new_spanned(key, "key list must not be empty"));
-                }
-                key_fields = parsed.into_iter().collect();
+                note_block_setting(&mut seen, "key", &key)?;
+                key_fields = parse_key_decl(&meta, &key)?;
+            }
+            "endian" => {
+                note_block_setting(&mut seen, "endian", &key)?;
+                endian = Some(parse_endian_decl(&meta)?);
             }
             "key_values" | "key_domain" => {
                 if finite_key_decl.is_some() {
@@ -67,24 +103,12 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
                 });
             }
             "durability" => {
-                if durability.is_some() {
-                    return Err(syn::Error::new_spanned(key, "duplicate durability"));
-                }
-                let value: Ident = meta.parse()?;
-                if value != "immediate" && value != "deferred" {
-                    return Err(syn::Error::new_spanned(
-                        value,
-                        "expected immediate or deferred",
-                    ));
-                }
-                durability = Some(LitStr::new(&value.to_string(), value.span()));
+                note_block_setting(&mut seen, "durability", &key)?;
+                durability = Some(parse_durability_decl(&meta)?);
             }
             "immediate_if" => {
-                if immediate_if.is_some() {
-                    return Err(syn::Error::new_spanned(key, "duplicate immediate_if"));
-                }
-                let value: syn::Path = meta.parse()?;
-                immediate_if = Some(LitStr::new(&quote!(#value).to_string(), key.span()));
+                note_block_setting(&mut seen, "immediate_if", &key)?;
+                immediate_if = Some(parse_immediate_if_decl(&meta)?);
             }
             "key_index" => {
                 return Err(syn::Error::new_spanned(
@@ -94,6 +118,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
                 ));
             }
             "dims" => {
+                note_block_setting(&mut seen, "dims", &key)?;
                 let inner;
                 bracketed!(inner in meta);
                 let parsed = Punctuated::<Ident, Token![,]>::parse_terminated(&inner)?;
@@ -103,6 +128,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
                 matrix_dims = parsed.into_iter().collect();
             }
             "category" => {
+                note_block_setting(&mut seen, "category", &key)?;
                 matrix_category = Some(meta.parse()?);
             }
             "tile" => {
@@ -133,7 +159,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
             _ => {
                 return Err(syn::Error::new_spanned(
                     key,
-                    "expected id, version, key, key_values, key_domain, durability, immediate_if, dims, category, or tile",
+                    "expected id, version, key, key_values, key_domain, endian, durability, immediate_if, dims, category, or tile",
                 ));
             }
         }
@@ -179,15 +205,26 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
     braced!(body in input);
     let mut fields = Vec::new();
     while !body.is_empty() {
+        let (docs, settings) = split_inline_attrs(
+            body.call(syn::Attribute::parse_outer)?,
+            "only doc comments and #[varlit(...)] are supported on an inline field",
+        )?;
+        let mut decl = FieldDecl::default();
+        for attr in &settings {
+            parse_field_attr(attr, &mut decl)?;
+        }
         let name: Ident = body.parse()?;
         body.parse::<Token![:]>()?;
         let ty: Type = body.parse()?;
-        let mut default = false;
+        let mut default = decl.default;
         if body.peek(Token![=]) {
             body.parse::<Token![=]>()?;
             let value: Ident = body.parse()?;
             if value != "default" {
                 return Err(syn::Error::new_spanned(value, "expected default"));
+            }
+            if default {
+                return Err(syn::Error::new_spanned(value, "duplicate default"));
             }
             default = true;
         }
@@ -197,8 +234,9 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
                 "field defaults are only supported on variable blocks",
             ));
         }
-        let field_id = fields.len() as u32 + 1;
+        let field_id = decl.field_id.unwrap_or(fields.len() as u32 + 1);
         fields.push(InlineField {
+            docs,
             name,
             ty,
             field_id,
@@ -215,16 +253,9 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
             "varlit block id is reserved; use an id below 0xFFFF_FF00",
         ));
     }
-    if version == 0 {
-        return Err(syn::Error::new_spanned(
-            &name,
-            "block version must be non-zero",
-        ));
-    }
-    for (index, key) in key_fields.iter().enumerate() {
-        if key_fields[(index + 1)..].iter().any(|other| other == key) {
-            return Err(syn::Error::new_spanned(key, "duplicate key field"));
-        }
+    check_field_ids(fields.iter().map(|field| (&field.name, field.field_id)))?;
+    check_key_fields(&key_fields, "duplicate key field")?;
+    for key in &key_fields {
         if !fields.iter().any(|field| field.name == *key) {
             return Err(syn::Error::new_spanned(key, "key field does not exist"));
         }
@@ -258,6 +289,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
         fields.insert(
             position,
             InlineField {
+                docs: Vec::new(),
                 name: key_name.clone(),
                 ty: syn::parse_quote!(#enum_name),
                 field_id,
@@ -270,12 +302,14 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
         None
     };
     Ok(InlineBlock {
+        docs,
         kind,
         name,
         id,
         version,
         key_fields,
         finite_key,
+        endian,
         durability,
         immediate_if,
         fields,

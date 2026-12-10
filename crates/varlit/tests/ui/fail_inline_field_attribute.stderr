@@ -1,0 +1,5 @@
+error: only doc comments and #[varlit(...)] are supported on an inline field
+  --> tests/ui/fail_inline_field_attribute.rs:10:17
+   |
+10 |                 #[serde(skip)]
+   |                 ^^^^^^^^^^^^^^

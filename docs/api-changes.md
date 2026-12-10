@@ -94,6 +94,30 @@ extern crate vv as varlit;
 `toml_edit`, `toml_parser`, `toml_datetime`, `winnow`, `indexmap`, `hashbrown`
 and `equivalent` from the build of a crate that uses only varlit.
 
+### Block declarations checked the same inline and derived
+
+An inline block of `varlit_format!` and `#[derive(VarlitBlock)]` now read
+their settings through one parser. Two declarations that compiled before are
+refused:
+
+- A setting given twice on one block or field. `#[varlit(id = 1, id = 2)]`,
+  `fixed Point(id = 1, version = 1, version = 2)`, two `kind`, `key`,
+  `endian`, `dims` or `category` settings, and two `field_id` or `default`
+  settings on one field are compile errors ("duplicate id"). The last value
+  used to be taken. Remove the one that is not meant.
+- `#[varlit(version = 0)]` on a derived block ("block version must be
+  non-zero"). An inline block already refused it, and `FormatSpec` validation
+  refused to register such a block. Use a version from 1.
+
+Nothing else changes for existing declarations. New spellings are accepted:
+an inline block takes `endian = little|big`, `#[varlit(field_id = N)]` and
+`#[varlit(default)]` on fields, doc comments, and string values
+(`key = "id"`, `durability = "immediate"`); the derive takes bare values
+(`kind = variable`, `key = [id]`, `endian = big`, `durability = immediate`,
+`immediate_if = path`). The wire format and the schema fingerprint of an
+existing block do not change. See
+[the declaration table](format-author-guide.md#the-same-declarations-inline-and-derived).
+
 ## 0.13.1
 
 Update the Cargo dependency requirement to `0.13.1`. No public item changed.
