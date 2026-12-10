@@ -1,0 +1,5 @@
+error: block version must be non-zero
+ --> tests/ui/fail_zero_block_version.rs:4:30
+  |
+4 | #[varlit(id = 420, version = 0, kind = "fixed")]
+  |                              ^

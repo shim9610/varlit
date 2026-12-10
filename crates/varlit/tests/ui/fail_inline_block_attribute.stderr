@@ -1,0 +1,5 @@
+error: an inline block takes its settings in the parentheses after its name: `fixed Name(id = 1, ...)`
+ --> tests/ui/fail_inline_block_attribute.rs:9:13
+  |
+9 |             #[varlit(endian = "big")]
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^
