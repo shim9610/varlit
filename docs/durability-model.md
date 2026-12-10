@@ -567,6 +567,9 @@ The durable append-log order is:
 
 Then readers may adopt the marker, and any staged matrix or keyed-storage
 changes are published as their own generation, with their own barriers.
+A writer that changes both can therefore be seen half-done, by a follower and
+after a crash; [one publication over the ring and the log](design/one-publication.md)
+lists where, and proposes a single publication for both.
 
 ### Single-barrier commit
 
