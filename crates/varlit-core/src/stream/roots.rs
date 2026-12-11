@@ -250,6 +250,13 @@ impl StreamPosition {
         }
     }
 
+    /// Holds the count of records seen so far, the ones an anchor's summary
+    /// stands for included, to `max_records`.
+    fn check_record_limit(&self, spec: FormatSpec) -> Result<()> {
+        spec.read_limits
+            .check(crate::format::ReadLimitKey::Records, self.record_count)
+    }
+
     /// Takes the stream summary of the newest intact anchor before `root`
     /// and returns where framing resumes: that anchor's spanning record, or
     /// the header when no anchor before `root` carries one. Looks at a few
@@ -366,6 +373,19 @@ fn frame_until(
             Ok(Some(entry)) => entry,
             Ok(None) => break,
             Err(Error::Io(error)) => return Err(Error::Io(error)),
+            // The record count is the caller's limit, not a property of the
+            // bytes: passing it is not where the records end.
+            Err(Error::LimitExceeded {
+                resource,
+                actual,
+                limit,
+            }) if resource == crate::format::ReadLimitKey::Records.resource() => {
+                return Err(Error::LimitExceeded {
+                    resource,
+                    actual,
+                    limit,
+                });
+            }
             Err(_) => break,
         };
         track.see(&entry)?;

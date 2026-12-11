@@ -34,6 +34,15 @@ increment the minor version.
   spans it and uses the count and offsets of create; flags and aux bytes
   that a reopened 0.13.0 or 0.13.1 handle wrote at the other offsets of
   such a file are not found.
+- Fixed: `max_records` was not applied to the records before the anchor an
+  open started from, so a file with more records than the limit opened
+  through an anchor while an open that walked it from the header refused
+  it. The count an anchor's summary carries is now added to the records the
+  open frames and held to the limit, for native handles (reader, writer,
+  lazy writer) and for a stream writer; the open returns `LimitExceeded`
+  for "record count". A stream writer's open also reported a record count
+  over the limit as a corrupt tail, and a stream reader took it for the end
+  of the records; both now return `LimitExceeded`.
 
 ## 0.13.1 - 2026-12-09
 

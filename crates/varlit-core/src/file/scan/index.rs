@@ -246,8 +246,20 @@ impl ScannedIndex {
     /// Orders the collected tails exactly once.
     /// Starts this scan's state from an anchor's summary: the tails, the
     /// sequence high-water mark and the record count of everything before
-    /// it. Those records were not framed by this open.
+    /// it. Those records were not framed by this open, and they count toward
+    /// `max_records` all the same: the walk continues the count from theirs,
+    /// so the limit is met or passed as it would be from the header.
     fn seed_from_anchor(&mut self, summary: &crate::anchor::AnchorSummary) -> Result<()> {
+        if let Some(limit) = self.record_limit
+            && summary.records_before > limit
+        {
+            return Err(Error::LimitExceeded {
+                resource: ReadLimitKey::Records.resource(),
+                actual: summary.records_before,
+                limit,
+            });
+        }
+        self.records = summary.records_before;
         for &(id, offset) in &summary.tails {
             self.newest.insert(
                 id,

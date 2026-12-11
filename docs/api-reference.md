@@ -496,6 +496,11 @@ input you did not produce.
 `max_file_len` is accepted and inert — nothing enforces a file-length ceiling;
 see [Known Limitations](known-limitations.md).
 
+`max_records` counts every record of the file, whichever way a handle is
+opened: an open that starts from an anchor adds the records the anchor's
+summary counts to the ones it frames, and refuses the file as an open that
+walked it from the header would.
+
 For bounded-directory workloads, use [Scalable Stream
 Handles](#scalable-stream-handles) below, available by default. `VarlitReader` is a snapshot as of its own open: records
 another handle appends afterwards are not visible until it advances with

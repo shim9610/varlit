@@ -227,6 +227,9 @@ impl VarlitStreamWriter {
         let start = match published {
             StreamRoot::Published(end) => {
                 let from = position.resume_from_anchor(&file, header_len, end)?;
+                // The records an anchor's summary counts were not framed
+                // here; they are part of the file's count all the same.
+                position.check_record_limit(spec)?;
                 // Durable: a record before it that does not frame is damage,
                 // not a torn tail.
                 let reached = frame_until(spec, &physical, from, end, &mut position)?;
@@ -246,6 +249,7 @@ impl VarlitStreamWriter {
         if reached != kept {
             return Err(Error::CorruptTail { offset: reached });
         }
+        position.check_record_limit(spec)?;
         crate::publication_protocol::restore(
             &mut file,
             |file| -> Result<()> {

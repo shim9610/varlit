@@ -393,7 +393,7 @@ impl VarlitFile {
             index: ResidentIndex::none_retained_opened(
                 snapshot.clone(),
                 spec,
-                base_records + index.record_count(),
+                opened_record_count(spec, base_records, index.record_count())?,
                 frames_verified,
                 boundaries,
             ),
@@ -566,7 +566,7 @@ impl VarlitFile {
                 DirectoryRetention::None => ResidentIndex::none_retained_opened(
                     snapshot.clone(),
                     spec,
-                    base_records + index.record_count(),
+                    opened_record_count(spec, base_records, index.record_count())?,
                     frames_verified,
                     boundaries,
                 ),
@@ -1049,7 +1049,7 @@ impl VarlitFile {
             index: ResidentIndex::none_retained_opened(
                 snapshot.clone(),
                 spec,
-                base_records + index.record_count(),
+                opened_record_count(spec, base_records, index.record_count())?,
                 frames_verified,
                 boundaries,
             ),

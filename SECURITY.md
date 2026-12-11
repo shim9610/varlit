@@ -114,6 +114,8 @@ consume space. Genuine filesystem-full and partial-write errors still propagate.
 
 This policy does not cap database size or require spills beside the database.
 `ReadLimits::STANDARD` sets total file length and scan bytes to `u64::MAX`.
+`max_records` counts the whole file whether or not the open started from an
+anchor.
 A hostile but admissible file can therefore consume substantial CPU, I/O and
 temporary storage even while working buffers stay bounded. Applications accepting
 untrusted files should select work limits, concurrent-job budgets and aggregate

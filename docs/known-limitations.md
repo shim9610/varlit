@@ -267,6 +267,14 @@ own frame). A reader verifies and decodes it a chunk at a time, so it never
 holds more than one chunk of the stored record; the decoded value it fills is
 still the whole value.
 
+`max_records` on an open that starts from an anchor is the anchor's count of
+the records before it plus the records framed after it. For a format with
+non-resident blocks the anchor counts resident records only, so such an open
+can admit a file that a walk from the header, which counts every record,
+would refuse. Lazy opens that read a digest and no anchor count no records.
+The bytes of the records before the anchor are not read and are not charged
+to `max_scan_bytes`.
+
 The `max_matrix_*` limits are checked at open against the extents the file
 stores, which are those of its create. Rows a growing dimension gained later
 are not held to `max_matrix_dimension` or `max_matrix_cells`, at write or at
