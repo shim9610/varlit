@@ -334,6 +334,7 @@ impl VarlitFile {
     /// Opens the generation now at this handle's path, with the anchors its
     /// header records from this file's append log start.
     fn open_primary_generation(&self) -> Result<PrimaryFile> {
+        publication_window("replace.published", &self.path);
         let mut file = PrimaryFile::new(
             crate::primary_file::open_data_file(
                 OpenOptions::new().read(true).write(true),

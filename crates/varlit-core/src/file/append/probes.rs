@@ -49,6 +49,18 @@ impl VarlitFile {
         INJECTED_REWRITE_TEMP_PREPARATION_FAILURES.with(|armed| armed.set(count));
     }
 
+    /// Sets, or with `None` clears, this thread's publication-window hook.
+    ///
+    /// Fault-testing hook only: the function is called with a point name and a
+    /// pathname where a publication moves from one use of that pathname to the
+    /// next (`"rewrite_temp.created"`, `"replace.published"`), so a test can
+    /// change the directory entry at that exact point. Thread-local.
+    #[cfg(feature = "__test-fault-injection")]
+    #[doc(hidden)]
+    pub fn set_publication_window_hook(hook: Option<fn(&'static str, &Path)>) {
+        PUBLICATION_WINDOW_HOOK.with(|armed| armed.set(hook));
+    }
+
     /// Arms `count` injected generic keyed-tail reservation failures.
     ///
     /// Fault-testing hook only: each armed failure makes the next generic

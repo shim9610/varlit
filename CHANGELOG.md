@@ -4,6 +4,19 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## Unreleased
+
+- Fixed: `merge_keyed_files`, `compact_keyed_files`, their
+  `_with_key_limit` forms and `compact_keyed_file` created the temporary
+  file for their output, closed it, and opened the same name again to write
+  it. If the name had been replaced in between by a symbolic link, the file
+  the link pointed at was emptied and written with the merged records, and
+  the link was renamed over the output. The output is now written through
+  the handle that created the temporary file, and the name is compared with
+  that file before it is renamed over the output. If it names anything else
+  the call fails with an `Io` error of kind `NotFound`, the output stays as
+  it was and nothing is written through the name.
+
 ## 0.13.1 - 2026-12-09
 
 A bug-fix release for keyed storage. Update the Cargo dependency requirement
