@@ -31,6 +31,22 @@ This release has breaking API changes; see the
   `varlit_format!`; a format's setting also reaches the blocks it declares
   inline. A crate that renames the dependency must add the setting, or
   `extern crate vv as varlit;` at its root (issue #80).
+- Added: a batch push on the native writer. `VarlitWriter::push_batch`
+  (generated `push_<blocks>_in(values, &mut [u8])`) stages records in a
+  buffer the caller passes and writes each full buffer with one positional
+  write instead of one per record. The file and the writer end up exactly as
+  after the same single pushes: same bytes, sequences, block offset chain,
+  anchors and anchor summaries, commit accounting and immediate syncs. The
+  writer allocates no staging buffer and a batch push allocates nothing. No
+  buffer size refuses anything: a longer batch streams through the buffer, a
+  record that does not fit is written on its own, an empty buffer gives one
+  write per record. `lend_batch_buffer(Vec<u8>)` / `take_batch_buffer()` lend
+  the writer a caller-allocated buffer, which it never allocates, grows or
+  shrinks and returns as the same allocation; `push_iter` (generated
+  `push_<blocks>(values, BatchOptions)`) stages in it and returns the new
+  `Error::BatchBufferNotLent` when none is lent. Results are the existing
+  `BatchAppendInfo` / `BatchAppendError`. Keyed blocks are refused as a
+  single push refuses them. No on-disk change (issue #101).
 - Added: an inline block of `varlit_format!` and `#[derive(VarlitBlock)]` now
   take the same block and field settings, read by one parser. An inline block
   gains `endian = little|big`, `#[varlit(field_id = N)]` and

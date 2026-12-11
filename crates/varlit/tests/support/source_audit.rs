@@ -59,6 +59,12 @@ pub(crate) const RAW_SITES: &[(&str, &str, &str)] = &[
         "decode_record_footer",
         "decode_native_record_footer",
     ),
+    // `file/append_batch.rs`, not a read of file input: a batch push walks the records it has just
+    // framed itself in the caller's staging buffer, before and after the one
+    // write that puts them in the file. Every limit and refusal was applied
+    // when each record was staged; the header is re-read only for its length
+    // and the fields the directory row and the anchor summary repeat.
+    ("file.rs", "staged_record", "read_native_record_header"),
 ];
 pub(crate) const REQUIRED_EDGES: &[(&str, &str, &str)] = &[
     (

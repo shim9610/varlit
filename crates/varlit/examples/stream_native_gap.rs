@@ -3,14 +3,15 @@
 //!
 //! ```text
 //! stream_native_gap open   <stream|native> <dir> <target_bytes> <payload_bytes>
-//! stream_native_gap append <stream|native> <single|batch> <dir> <total_bytes> <payload_bytes> <sync_every_records>
+//! stream_native_gap append <stream|native> <single|batch> <dir> <total_bytes> <payload_bytes> <sync_every_records> [native_batch_buffer_bytes]
 //! ```
 //!
 //! `open` builds one file with the named handle's writer, then measures, on
 //! that file: reader and writer open (page cache evicted, then warm), the
 //! live heap and resident set a handle holds, a full sequential read, and a
 //! reader following the writer. `append` writes one fresh file and reports
-//! the throughput. Each prints one JSON object on a line. Linux only for the
+//! the throughput; a native batch stages in a caller-owned buffer of
+//! `native_batch_buffer_bytes` (4 MiB when not given). Each prints one JSON object on a line. Linux only for the
 //! I/O and memory counters; they read zero elsewhere.
 //!
 //! Both handles get the same format, the same checksum setting, the same
@@ -253,9 +254,10 @@ impl Writer {
         }
         Ok(())
     }
-    /// `count` copies of `record`: the stream batch push, or, on the native
-    /// handle, which has none, `count` single pushes.
-    fn push_many(&mut self, record: &Rec, count: usize) -> AnyResult<()> {
+    /// `count` copies of `record` in one batch push. The stream writer stages
+    /// in its own buffer; the native writer stages in `buffer`, which the
+    /// caller owns.
+    fn push_many(&mut self, record: &Rec, count: usize, buffer: &mut [u8]) -> AnyResult<()> {
         match self {
             Self::Stream(writer) => {
                 writer
@@ -263,9 +265,9 @@ impl Writer {
                     .map_err(|error| error.source)?;
             }
             Self::Native(writer) => {
-                for _ in 0..count {
-                    writer.push_rec(record)?;
-                }
+                writer
+                    .push_recs_in(std::iter::repeat_n(record, count), buffer)
+                    .map_err(|error| error.source)?;
             }
         }
         Ok(())
@@ -334,9 +336,10 @@ fn build_sync_every(payload: usize) -> usize {
 fn build(handle: Handle, path: &Path, target: u64, record: &Rec) -> AnyResult<u64> {
     let every = build_sync_every(record.payload.len());
     let mut writer = Writer::create(handle, path)?;
+    let mut buffer = vec![0u8; 4 << 20];
     let mut records = 0u64;
     while std::fs::metadata(path)?.len() < target {
-        writer.push_many(record, every)?;
+        writer.push_many(record, every, &mut buffer)?;
         writer.sync()?;
         records += every as u64;
     }
@@ -349,7 +352,7 @@ fn build(handle: Handle, path: &Path, target: u64, record: &Rec) -> AnyResult<u6
         if (SPACING / 2..SPACING / 2 + 256 * 1024).contains(&past) {
             break;
         }
-        writer.push_many(record, step)?;
+        writer.push_many(record, step, &mut buffer)?;
         records += step as u64;
     }
     writer.sync()?;
@@ -525,6 +528,10 @@ fn append_command(args: &[String]) -> AnyResult<()> {
         .get(5)
         .ok_or("sync every records; 0 = at the end")?
         .parse()?;
+    let batch_buffer: usize = match args.get(6) {
+        Some(text) => text.parse()?,
+        None => 4 << 20,
+    };
     let path = dir.join(format!("gap-append-{}.varlit", handle.name()));
     let _ = std::fs::remove_file(&path);
     let record = Rec {
@@ -535,6 +542,16 @@ fn append_command(args: &[String]) -> AnyResult<()> {
     let records = (total / (payload as u64 + 80)) as usize;
     let step = if sync_every == 0 { records } else { sync_every };
     let mut writer = Writer::create(handle, &path)?;
+    // The native batch push stages in a buffer its caller owns. It is
+    // allocated before the counters are read, as the stream writer's is.
+    let mut buffer = vec![
+        0u8;
+        if batch && handle == Handle::Native {
+            batch_buffer
+        } else {
+            0
+        }
+    ];
     reset_peaks();
     let live = LIVE.load(Relaxed);
     let calls = CALLS.load(Relaxed);
@@ -545,7 +562,7 @@ fn append_command(args: &[String]) -> AnyResult<()> {
     while written < records {
         let now = step.min(records - written);
         if batch {
-            writer.push_many(&record, now)?;
+            writer.push_many(&record, now, &mut buffer)?;
         } else {
             for _ in 0..now {
                 writer.push(&record)?;

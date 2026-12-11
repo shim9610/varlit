@@ -200,6 +200,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
             matrix_commit.as_ref(),
             &matrix_aux,
             input.keyed_storage.is_some(),
+            keyed_offset_chain,
         )
     } else {
         quote!()

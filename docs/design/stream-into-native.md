@@ -324,6 +324,16 @@ reader has no root and frames the file from the header, one read per record.
 
 ### Gap 1: batch append
 
+Status: closed after this note was written, without the staging buffer the
+closer below asks for. The native writer got `push_batch`, which stages in a
+buffer the caller passes, and `push_iter`, which stages in a buffer the
+caller lends (`file/append_batch.rs`); the writer allocates none. Measured
+with the same example, 512 MiB per run, one sync at the end, 4 MiB buffer,
+median of 5 runs (range), thousand records per second: at 100 B, native
+single 1,166 (1,133-1,299), native batch 2,641 (2,531-2,773), stream batch
+3,121 (2,705-3,225); at 4.1 KB, 182 (174-209), 300 (286-341) and 323
+(255-360). The rest of this section is the study as written.
+
 Cause: one positional write per record on the native side against one per
 chunk on the stream side.
 

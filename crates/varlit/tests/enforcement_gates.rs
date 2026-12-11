@@ -488,8 +488,19 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
     }
     // The gate above forbids a bypass; it does not notice a *new gated method*,
     // and adding one is exactly how the module's guarantee widens without
-    // anyone deciding to widen it. So count them: five today, and a sixth has
-    // to be argued for here before it can exist.
+    // anyone deciding to widen it. So count them: six today, and a seventh
+    // has to be argued for here before it can exist.
+    //
+    // The sixth is `append_records_at_end`, the batch form of
+    // `append_record_at_end` and no wider than it: it appends at the end of
+    // file the caller budgeted, and nowhere else, bytes that are whole framed
+    // records. Where the single append demands a `ReservedIndexSlot`, it
+    // demands a `ReservedIndexRows`, the proof that every record in the
+    // write has its directory row reserved, so the fallible half still
+    // cannot be moved below the write. It exists because the single append
+    // describes exactly one record to an anchor it reaches; a write of many
+    // records has to say which of them spans the anchor, and takes the
+    // anchor source that reads that from the staged bytes.
     //
     // The fifth is `overwrite_matrix_bytes`. Matrix storage records (tile
     // regions, the metadata record and the write-ahead ring)
@@ -516,6 +527,7 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
             matches!(
                 *name,
                 "append_record_at_end"
+                    | "append_records_at_end"
                     | "overwrite_indexed_record"
                     | "overwrite_header_region"
                     | "overwrite_record_mutable_flags"
@@ -525,8 +537,8 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
         .collect();
     assert_eq!(
         gated.len(),
-        5,
-        "`mod record_file` must expose exactly the five writes this gate names, and no other: \
+        6,
+        "`mod record_file` must expose exactly the six writes this gate names, and no other: \
          found {gated:?}"
     );
     // Comment-stripped, because the fields carry doc comments and a gate that
@@ -866,6 +878,22 @@ fn the_resident_record_index_cannot_be_grown_or_outrun() {
     assert!(
         source.contains("self.index.install(index_slot, &entry);"),
         "the single post-append directory install must stay routed through the token"
+    );
+    // The batch append is the same shape with a counted token: a row per
+    // record reserved before the one write, installed after it.
+    assert!(
+        source.contains("            _reserved: &ReservedIndexRows,"),
+        "`RecordFile::append_records_at_end` must demand the rows reserved for its records"
+    );
+    assert!(
+        directory.contains("pub(crate) struct ReservedIndexRows {\n    /// Records reserved")
+            && !directory.contains("pub records: usize")
+            && !directory.contains("pub rows: usize"),
+        "the counted reservation's fields must stay private to the directory"
+    );
+    assert!(
+        source.contains("self.index.install_row(&mut reserved, resident, &entry);"),
+        "the batch's post-append installs must stay routed through the rows it reserved"
     );
     // Carried over from the round-12 gate this supersedes: the spelling that
     // grew the mirror directly must not come back, even though the type now

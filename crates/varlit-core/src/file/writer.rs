@@ -443,6 +443,52 @@ impl VarlitWriter {
         self.file.push_info(block)
     }
 
+    /// Appends every value of `values`, staging the records in the caller's
+    /// `buffer` and writing a full buffer with one write. The file and the
+    /// writer end up as after the same values pushed one by one. See
+    /// [`VarlitFile::push_batch`].
+    pub fn push_batch<T, I>(
+        &mut self,
+        values: I,
+        buffer: &mut [u8],
+    ) -> std::result::Result<crate::BatchAppendInfo, crate::BatchAppendError>
+    where
+        T: VarlitBlock,
+        I: IntoIterator,
+        I::Item: std::borrow::Borrow<T>,
+    {
+        self.file.push_batch::<T, I>(values, buffer)
+    }
+
+    /// Lends the writer a staging buffer for [`Self::push_iter`]; returns
+    /// the one lent before. The writer never allocates or grows it. See
+    /// [`VarlitFile::lend_batch_buffer`].
+    pub fn lend_batch_buffer(&mut self, buffer: Vec<u8>) -> Option<Vec<u8>> {
+        self.file.lend_batch_buffer(buffer)
+    }
+
+    /// Takes back the lent staging buffer: the same allocation. See
+    /// [`VarlitFile::take_batch_buffer`].
+    pub fn take_batch_buffer(&mut self) -> Option<Vec<u8>> {
+        self.file.take_batch_buffer()
+    }
+
+    /// [`Self::push_batch`] through the lent buffer;
+    /// [`Error::BatchBufferNotLent`] when none is lent. See
+    /// [`VarlitFile::push_iter`].
+    pub fn push_iter<T, I>(
+        &mut self,
+        values: I,
+        options: crate::BatchOptions,
+    ) -> std::result::Result<crate::BatchAppendInfo, crate::BatchAppendError>
+    where
+        T: VarlitBlock,
+        I: IntoIterator,
+        I::Item: std::borrow::Borrow<T>,
+    {
+        self.file.push_iter::<T, I>(values, options)
+    }
+
     /// Appends a keyed block through the generic API while maintaining the
     /// keyed predecessor chain. See [`VarlitFile::push_keyed`].
     pub fn push_keyed<T>(&mut self, block: &T) -> Result<u64>
