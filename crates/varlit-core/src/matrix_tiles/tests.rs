@@ -2367,3 +2367,366 @@ fn runs_past_the_read_back_bound_pay_the_barrier() {
         f.assert_checks_hold();
     }
 }
+
+// ---- a publication a recovery rejected stays rejected ----
+
+impl RunFile {
+    /// The ring engine of the writer that opens `crashed`.
+    fn reopened(&self, crashed: &MemStore) -> super::ring_store::RingStore {
+        super::ring_store::RingStore::open(&mut crashed.clone(), self.ring(), 0).unwrap()
+    }
+}
+
+/// A publication that wrote a page in place (as keyed storage does) and
+/// crashed before its barrier, the page's bytes lost and its frames kept:
+/// the writer that opens the file rejects it. That writer then writes the
+/// same page again and stops before publishing. The next recovery must not
+/// find the first publication's frames and adopt them: no writer published
+/// what they hold.
+#[test]
+fn a_rejected_publication_of_a_page_is_not_adopted_when_the_page_is_written_again() {
+    let mut f = run_file(1 << 16, 40);
+    let published = f.w.engine.published();
+    let page = f.page + 16;
+    let lost = f.store.writes_since_sync();
+    assert!(
+        f.w.engine
+            .write_unreferenced(&mut f.store.clone(), page, &[0xAB; 4080])
+            .unwrap()
+    );
+    // What points at the page, staged through the ring.
+    f.set_end(77);
+    f.publish_into_a_crash();
+    assert_eq!(f.w.engine.stats.checked_publications, 1);
+    let crashed = f.store.crashed_keeping(&|i| i != lost);
+    let mut next = f.reopened(&crashed);
+    assert_eq!(next.published(), published, "the page did not arrive");
+    assert!(
+        next.write_unreferenced(&mut crashed.clone(), page, &[0xAB; 4080])
+            .unwrap()
+    );
+    let again = crashed.crashed_keeping(&|_| true);
+    let seen = f.recovered(&again, 0);
+    assert_eq!(
+        (seen.generation, seen.end),
+        (published, 0),
+        "a publication no writer made was adopted"
+    );
+    // The writer after publishes its own.
+    let mut last = f.reopened(&again);
+    last.write_unreferenced(&mut again.clone(), page, &[0xCD; 4080])
+        .unwrap();
+    last.stage(&mut again.clone(), f.region, &78u64.to_le_bytes())
+        .unwrap();
+    last.publish(&mut again.clone()).unwrap();
+    let seen = f.recovered(&again, 0);
+    assert_eq!((seen.generation, seen.end), (published + 1, 78));
+    assert!(seen.page == [0xCD; 4080]);
+}
+
+/// The same with a range the rejected publication staged through the ring
+/// beside a run and a page: once the run's bytes are written again, that
+/// range must not appear either.
+#[test]
+fn a_rejected_publication_does_not_show_the_ranges_it_staged_when_its_run_is_written_again() {
+    let data = run_bytes(3000);
+    let mut f = run_file(1 << 16, 41);
+    let published = f.w.engine.published();
+    let (side, page) = (f.region + 8, f.page + 16);
+    f.append(0, &data[..1000]);
+    let lost = f.store.writes_since_sync();
+    f.append(1000, &data[1000..]);
+    f.w.engine
+        .stage(&mut f.store.clone(), side, &[2; 8])
+        .unwrap();
+    assert!(
+        f.w.engine
+            .write_unreferenced(&mut f.store.clone(), page, &[0xAB; 4080])
+            .unwrap()
+    );
+    f.set_end(3000);
+    f.publish_into_a_crash();
+    assert_eq!(f.w.engine.stats.checked_publications, 1);
+    let crashed = f.store.crashed_keeping(&|i| i != lost);
+    let mut next = f.reopened(&crashed);
+    assert_eq!(next.published(), published, "a piece did not arrive");
+    // The same records again, at the same end.
+    next.append_run(&mut crashed.clone(), f.log(0), &data)
+        .unwrap();
+    let again = crashed.crashed_keeping(&|_| true);
+    let seen = f.recovered(&again, 3000);
+    assert_eq!(seen.generation, published, "the rejected publication");
+    assert_eq!((seen.end, seen.side), (0, [0; 8]), "its staged ranges");
+}
+
+/// Where a [`RunFile`] publication of [`rejected_publication`] stages its
+/// ranges through the ring: past the log bytes its run takes.
+const STAGED_AT: u64 = 8192;
+
+/// Stages six ranges of 3000 bytes of `value` through the ring: more than
+/// one frame of the smallest ring holds.
+fn stage_wide(f: &mut RunFile, value: u8) {
+    for place in 0..6u64 {
+        let target = f.region + STAGED_AT + place * 4096;
+        f.w.engine
+            .stage(&mut f.store.clone(), target, &[value; 3000])
+            .unwrap();
+    }
+}
+
+/// A publication of a run of `data`, ranges staged beside it and the
+/// region's end, crashed at its barrier with every write kept but one piece
+/// of the run: its frames are whole and its checks do not hold. Returns the
+/// file the crash left, or `None` when no crash leaves that: the
+/// publication records no checks (the ring took a segment for it, so it
+/// pays the barrier before its commit frame), or the piece was durable
+/// before the crash (a checkpoint that made ring room for the publication
+/// paid a barrier after it).
+fn rejected_publication(f: &mut RunFile, data: &[u8]) -> Option<MemStore> {
+    f.append(0, &data[..1000]);
+    f.append(1000, &data[1000..]);
+    stage_wide(f, 0xEE);
+    f.set_end(data.len() as u64);
+    let checked = f.w.engine.stats.checked_publications;
+    f.publish_into_a_crash();
+    if f.w.engine.stats.checked_publications == checked {
+        return None;
+    }
+    let piece = f.log(1000);
+    let lost = f
+        .store
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .position(|(at, _)| *at == piece)?;
+    Some(f.store.crashed_keeping(&|i| i != lost))
+}
+
+/// What a read-only handle shows of `store`: its generation and the first
+/// range [`stage_wide`] stages. It reads through a source it cannot write.
+fn reader_sees(f: &RunFile, store: &MemStore) -> (u64, u8) {
+    let pending = store.writes_since_sync();
+    let mut reader = super::view::RingReader::open(store, f.ring()).unwrap();
+    let mut byte = [0u8; 1];
+    reader.read(store, f.region + STAGED_AT, &mut byte).unwrap();
+    assert_eq!(store.writes_since_sync(), pending);
+    (reader.snapshot(), byte[0])
+}
+
+/// A writer that rejects a publication pays one barrier for it when it
+/// opens. An open that finds nothing to reject pays none: not after a clean
+/// close, and not after a crash whose publication it adopts.
+#[test]
+fn only_an_open_that_rejects_a_publication_pays_a_barrier() {
+    let data = run_bytes(3000);
+    let opened = |f: &RunFile, store: &MemStore| {
+        let engine = f.reopened(store);
+        assert_eq!(engine.stats.barriers, store.0.borrow().syncs);
+        (engine.published(), engine.stats.barriers)
+    };
+    // A clean file: every publication passed its barrier.
+    let mut f = run_file(1 << 16, 42);
+    f.append(0, &data);
+    stage_wide(&mut f, 1);
+    f.set_end(3000);
+    assert_eq!(f.publish(), 1);
+    let published = f.w.engine.published();
+    let clean = f.store.crashed_keeping(&|_| true);
+    assert_eq!(opened(&f, &clean), (published, 0), "a clean open");
+    let durable = f.store.crashed_keeping(&|_| false);
+    assert_eq!(opened(&f, &durable), (published, 0), "the header lost");
+    // A crash at the barrier that kept every write: adopted.
+    let mut f = run_file(1 << 16, 42);
+    let published = f.w.engine.published();
+    f.append(0, &data);
+    stage_wide(&mut f, 1);
+    f.set_end(3000);
+    f.publish_into_a_crash();
+    let whole = f.store.crashed_keeping(&|_| true);
+    assert_eq!(opened(&f, &whole), (published + 1, 0), "adopted");
+    assert_eq!(opened(&f, &whole), (published + 1, 0), "opened again");
+    // A crash that kept nothing of it, and one that tore its commit frame:
+    // nothing to reject.
+    let none = f.store.crashed_keeping(&|_| false);
+    assert_eq!(opened(&f, &none), (published, 0), "nothing arrived");
+    let last = f.store.writes_since_sync() - 1;
+    let torn = f.store.crashed(last, 7);
+    assert_eq!(opened(&f, &torn), (published, 0), "a torn commit frame");
+    // A crash that lost a piece of the run: rejected, one barrier, once.
+    let mut f = run_file(1 << 16, 42);
+    let published = f.w.engine.published();
+    let crashed = rejected_publication(&mut f, &data).unwrap();
+    assert_eq!(opened(&f, &crashed), (published, 1), "rejected");
+    assert_eq!(crashed.writes_since_sync(), 0, "and durably so");
+    let engine = f.reopened(&crashed);
+    assert_eq!(
+        (engine.published(), engine.stats.barriers),
+        (published, 0),
+        "the open after finds nothing to reject"
+    );
+    assert_eq!(crashed.0.borrow().syncs, 1);
+}
+
+/// The open that rejects a publication crashes at its barrier, and the
+/// crash keeps any subset of what it wrote. If any of the frames it retired
+/// stays retired, the publication is never adopted, whatever reaches the
+/// file afterwards; if none does, the file is as that open found it, and
+/// the next writer's open rejects the publication again before it writes
+/// anything. Either way a writer that then writes the run's bytes again
+/// and stops does not bring the publication back, and a reader never shows
+/// it.
+#[test]
+fn a_crash_while_a_rejection_is_made_durable_leaves_it_rejected() {
+    let data = run_bytes(3000);
+    let mut f = run_file(1 << 16, 43);
+    let published = f.w.engine.published();
+    let crashed = rejected_publication(&mut f, &data).unwrap();
+    assert_eq!(reader_sees(&f, &crashed), (published, 0));
+    crashed.fail_sync_in(1);
+    assert!(super::ring_store::RingStore::open(&mut crashed.clone(), f.ring(), 0).is_err());
+    let pending = crashed.writes_since_sync();
+    // The writes that retire a frame are four bytes; the header is not.
+    let retires: Vec<bool> = crashed
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .map(|(_, bytes)| bytes.len() == 4)
+        .collect();
+    let frames = retires.iter().filter(|&&retire| retire).count();
+    assert!(
+        frames >= 3,
+        "{frames} frames: several of entries, checks, commit"
+    );
+    assert!(pending <= frames + 1, "{pending} writes pending");
+    let check = |cut: MemStore, retired: bool, what: &str| {
+        assert_eq!(reader_sees(&f, &cut), (published, 0), "{what}");
+        // Not something a writer can do: the run's bytes reach the file
+        // with no writer having opened it.
+        let poked = cut.crashed_keeping(&|_| true);
+        let at = f.log(0) as usize;
+        poked.0.borrow_mut().bytes[at..at + data.len()].copy_from_slice(&data);
+        let adopted = f.reopened(&poked).published() == published + 1;
+        assert_eq!(adopted, !retired, "{what}: one retired frame is enough");
+        // What a writer does: it opens, then writes in place.
+        let mut next = f.reopened(&cut);
+        assert_eq!(next.published(), published, "{what}");
+        assert_eq!(next.stats.barriers, u64::from(!retired), "{what}");
+        next.append_run(&mut cut.clone(), f.log(0), &data).unwrap();
+        let again = cut.crashed_keeping(&|_| true);
+        assert_eq!(reader_sees(&f, &again), (published, 0), "{what}");
+        let seen = f.recovered(&again, 0);
+        assert_eq!((seen.generation, seen.end), (published, 0), "{what}");
+        assert_eq!(reader_sees(&f, &again), (published, 0), "{what}");
+    };
+    for mask in 0u32..1 << pending {
+        let cut = crashed.crashed_keeping(&|i| mask >> i & 1 == 1);
+        let retired = (0..pending).any(|i| mask >> i & 1 == 1 && retires[i]);
+        check(cut, retired, &format!("subset {mask:b}"));
+    }
+    // A write cut short: any byte of a frame's magic written over retires it.
+    for keep in 0..pending {
+        for torn in 0..=4usize {
+            let cut = crashed.crashed(keep, torn);
+            let retired = retires[..keep].contains(&true) || (retires[keep] && torn > 0);
+            check(cut, retired, &format!("{keep} writes and {torn} bytes"));
+        }
+    }
+}
+
+/// A rejected publication is retired wherever its frames lie: at the start
+/// of the ring, across its end, after checkpoints have moved the tail, and
+/// in the later segments of a ring that grew. After a number of
+/// publications that moves the ring along, a publication of several frames
+/// is rejected; a writer writes its bytes again and stops; the next
+/// recovery does not adopt it, and the writer after publishes its own.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
+    let data = run_bytes(3000);
+    for segments in [1usize, 4] {
+        let mut wrapped = 0usize;
+        let mut grown = 0u64;
+        let mut rejected = 0usize;
+        // Rejected publications whose frames go on from the ring's end to
+        // an earlier offset, and ones with frames in a later segment.
+        let (mut across, mut later) = (0usize, 0usize);
+        for before in 0..36usize {
+            let mut f = run_file(1 << 16, 44);
+            f.w.engine.set_max_segments(segments);
+            let ring = f.w.engine.ring;
+            let mut head = ring.read_header(&f.store).unwrap().head;
+            for round in 0..before {
+                stage_wide(&mut f, round as u8 + 1);
+                f.set_end(0);
+                f.publish();
+                // Pending still; the writer's own copy says where it ends.
+                let now = f.w.engine.ring.read_header(&f.store).unwrap().head;
+                wrapped += usize::from(now < head);
+                head = now;
+            }
+            grown += f.w.engine.stats.segments;
+            let shown = before as u8;
+            let published = f.w.engine.published();
+            let Some(crashed) = rejected_publication(&mut f, &data) else {
+                continue;
+            };
+            rejected += 1;
+            // Where the rejected frames were written, in the order written.
+            let ring = f.w.engine.ring;
+            let segment = |at: u64| {
+                (0..ring.count as u64).find(|&index| {
+                    let start = ring.at(index * ring.seg_area());
+                    (start..start + ring.seg_area()).contains(&at)
+                })
+            };
+            let frames: Vec<(u64, u64)> = f
+                .store
+                .0
+                .borrow()
+                .since_sync
+                .iter()
+                .filter_map(|(at, _)| segment(*at).map(|index| (index, *at)))
+                .collect();
+            across += usize::from(frames.windows(2).any(|pair| pair[1] < pair[0]));
+            later += usize::from(frames.iter().any(|(index, _)| *index > 0));
+            let mut next = f.reopened(&crashed);
+            assert_eq!(next.published(), published, "after {before}");
+            assert_eq!(next.stats.barriers, 1, "after {before}");
+            next.append_run(&mut crashed.clone(), f.log(0), &data)
+                .unwrap();
+            let again = crashed.crashed_keeping(&|_| true);
+            assert_eq!(reader_sees(&f, &again), (published, shown));
+            let mut last = f.reopened(&again);
+            assert_eq!(last.published(), published, "after {before}");
+            assert_eq!(last.stats.barriers, 0, "after {before}");
+            let mut byte = [0u8; 1];
+            last.read(&again, f.region + STAGED_AT, &mut byte).unwrap();
+            assert_eq!(byte[0], shown, "after {before}: a staged range");
+            // Its own publication, over the retired frames.
+            for place in 0..6u64 {
+                last.stage(
+                    &mut again.clone(),
+                    f.region + STAGED_AT + place * 4096,
+                    &[0x77; 3000],
+                )
+                .unwrap();
+            }
+            last.stage(&mut again.clone(), f.region, &9u64.to_le_bytes())
+                .unwrap();
+            last.publish(&mut again.clone()).unwrap();
+            let seen = f.recovered(&again, 0);
+            assert_eq!((seen.generation, seen.end), (published + 1, 9));
+            assert_eq!(reader_sees(&f, &again), (published + 1, 0x77));
+        }
+        assert!(rejected >= 12, "{rejected} publications rejected");
+        if segments == 1 {
+            assert!(wrapped >= 2, "the ring wrapped {wrapped} times");
+            assert!(across >= 1, "no rejected publication crossed the end");
+        } else {
+            assert!(grown > 0, "the ring never grew");
+            assert!(later >= 1, "no rejected frame in a later segment");
+        }
+    }
+}

@@ -1033,17 +1033,49 @@ single damaged bytes; and a publication of log records, a range staged
 through the ring and a page written in place, every subset of its 10; the
 next writer continues after each kind of outcome.
 
-One case found while testing, which is not new with step 5 (keyed pages
-have it too) but is more likely for a log (open question 17): when
-recovery rejects a publication because a run does not match, the frames of
-that publication stay in the ring until the next publication overwrites
-them. If the next writer writes the same bytes at the same place (the same
-records replayed) and stops before its own publication, a later recovery
-finds the old frames, finds that the bytes now match, and adopts the old
-publication. What is then shown is that whole publication, never a torn
-one, and nothing acknowledged is lost; but a publication a writer saw
-rejected becomes visible without a `sync` of the writer that completed its
-bytes.
+One case found while testing, which was not new with step 5 (keyed pages
+had it too) but was more likely for a log, is closed (open question 17).
+When recovery rejects a publication because a run does not match, the
+frames of that publication are whole and would stay in the ring until the
+next publication writes over them. If the next writer wrote the same bytes
+at the same place (the same records replayed) and stopped before its own
+publication, a later recovery found the old frames, found that the bytes
+now matched, and adopted the old publication, with the ranges it staged
+through the ring: a publication a writer saw rejected became visible
+without a `sync` of the writer that completed its bytes.
+
+A writer's recovery that rejects a publication now retires it before the
+writer opens (`RingStore::retire_rejected`): it writes zeros over the frame
+magic of every frame of the publication and pays one barrier. A scan ends
+at a frame without the magic as it ends at ring space never written, so
+the format is unchanged and a reader of any version sees the ring end
+after the publication before.
+
+- **A crash during it** keeps any subset of those writes. With none, the
+  file is as the recovery found it and nothing was written in place since
+  (the open had not returned), so the next recovery rejects the publication
+  again by the same mismatch. With any one, whole or cut short, a frame of
+  the publication is no longer a frame and no scan reaches its commit
+  frame.
+- **Order.** The engine is handed to the writer after the barrier, and
+  bytes are written in place only through it: none can reach the disk
+  before the rejection is durable. A failed barrier fails the open.
+- **Readers.** A read-only open writes nothing. It shows no generation past
+  the one the ring header names, and a header names a generation only after
+  that generation's barrier or after a writer's recovery adopted it, so a
+  reader never shows a rejected publication.
+- **Cost.** One barrier and a 4-byte write for each frame, on an open that
+  rejected a publication. A clean open, and an open after a crash whose
+  publication is adopted, write no frame and pay no barrier.
+
+Tested on the store that keeps any subset of the pending writes
+(`matrix_tiles/tests.rs`, `matrix_tiles/log_io_tests.rs`): records replayed
+after a rejection, a page written again, a range the rejected publication
+staged; every subset and every cut of the writes of a retirement that
+crashed; rejected publications at the ring's start, across its end and in
+the later segments of a ring that grew; and the barriers of each kind of
+open. On a file (`crates/varlit/tests/rejected_publication.rs`): the same
+through `open_writer` and `open_recover_writer`.
 
 **The guard on each append.** `append_run` asks, for each piece, whether
 a range staged since the last checkpoint covers it (`covers`), unless the
@@ -1105,8 +1137,8 @@ unconfirmed run of 32 MiB on a real disk.
     (described under step 5), so that a format with a small record payload
     limit does not run out of checks? The alternative is to leave such
     formats at two barriers for large publications.
-17. Should recovery make the frames of a publication it rejected
-    unreadable (for example by writing over the first of them, with a
-    barrier), so that the publication cannot be adopted later if the same
-    bytes are written again? It costs a write and a barrier on a recovery
-    that rejected something.
+17. Resolved: recovery makes the frames of a publication it rejected
+    unreadable. A writer's open that rejects one writes zeros over the
+    magic of each of its frames and pays one barrier before it returns
+    (described under step 5, crash behaviour); the format is unchanged, and
+    no other open pays for it.

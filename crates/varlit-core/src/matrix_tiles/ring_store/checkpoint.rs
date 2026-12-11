@@ -290,7 +290,9 @@ impl RingStore {
     /// last checkpoint becomes this writer's overlay, as a reader's would be.
     /// Nothing is written in place, so a reader's snapshot stays readable
     /// across a writer reopen; frames of a publication that never committed
-    /// are simply overwritten by the next one.
+    /// are simply overwritten by the next one. The frames of a publication
+    /// rejected here are made unreadable first, with a barrier
+    /// ([`Self::retire_rejected`]).
     fn recover(&mut self, store: &mut dyn TileStore) -> Result<()> {
         let header = self.header;
         let mut end = self.adopt_published(store, u64::MAX)?;
@@ -298,9 +300,11 @@ impl RingStore {
         // cut short by the crash: bytes it wrote straight to the file are
         // checked against the CRCs its frames recorded, and a publication
         // whose bytes did not all arrive never happened.
+        let mut rejected = None;
         if end.published > header.published.max(header.checkpointed)
             && !self.checks_hold(store, end.start, end.published)?
         {
+            rejected = Some((end.published, end.head));
             end = self.adopt_published(store, end.published - 1)?;
         }
         // The frames are the authority on what was published; a header
@@ -316,7 +320,100 @@ impl RingStore {
         if found != header {
             self.write_header(store, found)?;
         }
+        if let Some((generation, until)) = rejected {
+            self.retire_rejected(store, found.head, until, generation)?;
+        }
         Ok(())
+    }
+
+    /// Makes the frames of `generation`, a publication this recovery
+    /// rejected, unreadable: the frames from ring offset `from`, where the
+    /// publication before it ends, up to `until`, where its commit frame
+    /// ends. Pays one barrier, and returns only once it is passed.
+    ///
+    /// Why: the publication was rejected because bytes it wrote in place do
+    /// not match the checks its frames record. Its frames are whole, and
+    /// stay in the ring until the next publication writes over them. A
+    /// writer that wrote the same bytes at the same places (a log replayed
+    /// from the same end, a page written again) and stopped before its own
+    /// publication would leave the checks matching, and the recovery after
+    /// it would adopt the rejected publication, the ranges it staged
+    /// through the ring included, though no writer published it.
+    ///
+    /// How: the first four bytes of each of its frames, the frame magic,
+    /// are zeroed. A scan ends at a frame without the magic as it ends at
+    /// ring space never written, so no scan reaches the commit frame, and
+    /// nothing of the format changes: readers of every version see the ring
+    /// end after the publication before. Every frame is retired, not only
+    /// the first, so that no later frame of the rejected publication can
+    /// follow frames a later writer leaves where the first ones were.
+    ///
+    /// Crash safety. The writes here are pending together until the
+    /// barrier, and a crash keeps any of them, each whole or cut short:
+    /// - none: the file is as this recovery found it, but for the ring
+    ///   header it may have written, which names the publication before.
+    ///   No handle wrote in place since (this open has not returned, and
+    ///   only an open writer writes in place), so the next recovery reads
+    ///   the same bytes against the same checks and rejects the publication
+    ///   again;
+    /// - any one, in whole or in part: the magic has no zero byte, so a
+    ///   frame whose magic was written over in any part is not a frame, the
+    ///   scan ends there or before, and the publication cannot be adopted
+    ///   whatever is written in place later.
+    ///
+    /// Order. The engine is handed to its owner only after the barrier, and
+    /// in-place writes are made through it, so none can reach the disk
+    /// before the rejection is durable. If the barrier fails the open
+    /// fails, and nothing was written in place.
+    ///
+    /// A reader never comes here and writes nothing: it shows no generation
+    /// past the one the ring header names, and a header names a generation
+    /// only after the barrier of its publication, or after a writer's
+    /// recovery adopted it. So a reader cannot show a rejected publication
+    /// unless a writer's recovery adopts it, which this prevents.
+    fn retire_rejected(
+        &mut self,
+        store: &mut dyn TileStore,
+        from: u64,
+        until: u64,
+        generation: u64,
+    ) -> Result<()> {
+        let ring = self.ring;
+        let bad = || Error::InvalidMatrixLayout;
+        let magic = wal::FRAME_MAGIC.len();
+        let mut at = from;
+        // The frames were checked by the scan that found them: this walk
+        // reads only their headers. Each takes at least `FRAME_MIN` bytes,
+        // and the walk passes the end of each segment at most once, which
+        // bounds the steps.
+        let mut steps = ring.area() / FRAME_MIN + wal::MAX_SEGMENTS as u64 + 2;
+        loop {
+            steps -= 1;
+            if steps == 0 {
+                return Err(bad());
+            }
+            let Some(header_at) = ring.frame_at(at) else {
+                // Too little room for a frame: the ring went on after it.
+                at = ring.next_start(at);
+                continue;
+            };
+            let mut header = [0u8; crate::width::small(FRAME_HEADER)];
+            store.read_at(header_at, &mut header)?;
+            let flags = u32::from_le_bytes(header[4..8].try_into().expect("four"));
+            let found = u64::from_le_bytes(header[8..16].try_into().expect("eight"));
+            let len = u64::from(u32::from_le_bytes(header[16..20].try_into().expect("four")));
+            if &header[..magic] != wal::FRAME_MAGIC || found != generation {
+                return Err(bad());
+            }
+            store.write_at(header_at, &ZEROS[..magic])?;
+            at = ring
+                .after_retired(at, flags & FRAME_WRAP != 0, len)
+                .ok_or_else(bad)?;
+            if at == until {
+                break;
+            }
+        }
+        self.barrier(store)
     }
 
     /// Scans the ring from the header's tail into this writer's overlay,
