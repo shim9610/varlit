@@ -11,6 +11,8 @@
 mod formats;
 #[path = "support/pages.rs"]
 mod pages;
+#[path = "support/ring_frames.rs"]
+mod ring_frames;
 
 use std::path::{Path, PathBuf};
 
@@ -108,5 +110,129 @@ fn a_keyed_storage_file_is_read_and_continued() -> varlit::Result<()> {
     let mut all = visits();
     all.push(Visit { at: u64::MAX });
     assert_eq!(crate::pages::all_blocks!(reader.inner(), Visit)?.0, all);
+    Ok(())
+}
+
+/// The bytes the declaration gives the ring (`ring_bytes`).
+const RING_BYTES: usize = 131_072;
+
+/// Puts every account again with the values of `round`, in one
+/// publication: more pages than one frame of the ring holds.
+fn put_round(writer: &mut formats::CompatWriter, round: u64) -> varlit::Result<()> {
+    for id in 0..ACCOUNTS {
+        writer.put_account(&account(id, round))?;
+    }
+    writer.sync()
+}
+
+fn accounts_of(path: &Path) -> varlit::Result<Vec<Option<Account>>> {
+    let reader = Compat::open_reader(path)?;
+    let mut out = Account::empty();
+    (0..ACCOUNTS)
+        .map(|id| Ok(reader.get_account(&id, &mut out)?.then(|| out.clone())))
+        .collect()
+}
+
+/// The ring of a 0.13.1 file has header version 2: every frame is checked
+/// alone. This build keeps the file that way when it writes to it, so that
+/// 0.13.1 still reads it: every header it writes says version 2 and every
+/// frame stores the CRC32 of its own bytes, no session number and no chain.
+/// A publication whose header did not reach the disk is recovered from
+/// those frames, by the rule of version 2. Such a ring stays exposed to
+/// frames of two writers passing for one publication (issue #111,
+/// `docs/known-limitations.md`); a file this build creates from the same
+/// declaration has a ring of version 3, which 0.13.1 refuses.
+#[test]
+fn the_ring_of_a_0_13_1_file_keeps_its_version_and_its_rule() -> varlit::Result<()> {
+    use ring_frames::{FRAME_COMMIT, Ring, VERSION_CHAINED, VERSION_SEPARATE};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("compat.varlit");
+    std::fs::copy(fixture(), &path).expect("copy the fixture");
+    let before = std::fs::read(&path)?;
+    let ring = Ring::find(&before, RING_BYTES);
+    let old = ring.header(&before);
+    assert!(
+        ring.slots(&before)
+            .iter()
+            .all(|slot| slot.version == VERSION_SEPARATE)
+    );
+
+    let mut writer = Compat::open_writer(&path)?;
+    put_round(&mut writer, 3)?;
+    let after = std::fs::read(&path)?;
+    drop(writer);
+    for file in [&after, &std::fs::read(&path)?] {
+        let slots = ring.slots(file);
+        assert!(slots.iter().all(|slot| slot.version == VERSION_SEPARATE));
+        assert!(ring.believed_by_0_13(file));
+    }
+    let new = ring.header(&after);
+    assert_eq!(new.published, old.published + 1);
+    // The publication's frames: several, each checked alone.
+    let frames = ring.frames(&after, old.head, new.published);
+    assert!(frames.len() >= 2, "{frames:?}");
+    assert!(frames.last().unwrap().flags & FRAME_COMMIT != 0);
+    for frame in &frames {
+        assert_eq!(
+            frame.stored_crc(&after),
+            frame.crc_alone(&after),
+            "{frame:?}"
+        );
+    }
+    let expected: Vec<Option<Account>> = (0..ACCOUNTS).map(|id| Some(account(id, 3))).collect();
+    assert_eq!(accounts_of(&path)?, expected);
+
+    // The file a crash after the publication's barrier leaves: its frames
+    // are whole and the header that names it did not arrive. A reader shows
+    // the publication before; the writer that opens the file and writes recovers
+    // the publication from its frames, by the rule of version 2.
+    let mut crashed = after.clone();
+    let slots = ring.base..ring.base + 256;
+    crashed[slots.clone()].copy_from_slice(&before[slots]);
+    let unconfirmed = dir.path().join("unconfirmed.varlit");
+    std::fs::write(&unconfirmed, &crashed)?;
+    let shown = accounts_of(&unconfirmed)?;
+    for id in (0..ACCOUNTS).filter(|id| !removed(*id)) {
+        assert_eq!(shown[id as usize], Some(account(id, 1)), "account {id}");
+    }
+    let mut writer = Compat::open_writer(&unconfirmed)?;
+    writer.put_account(&account(0, 4))?;
+    writer.sync()?;
+    drop(writer);
+    let found = accounts_of(&unconfirmed)?;
+    assert_eq!(found[0], Some(account(0, 4)));
+    for id in 1..ACCOUNTS {
+        assert_eq!(found[id as usize], Some(account(id, 3)), "account {id}");
+    }
+    let recovered = std::fs::read(&unconfirmed)?;
+    assert!(
+        ring.slots(&recovered)
+            .iter()
+            .all(|slot| slot.version == VERSION_SEPARATE)
+    );
+
+    // The same declaration and the same writes in a file this build
+    // creates: a ring of version 3, whose frames are chained.
+    let created = dir.path().join("created.varlit");
+    formats::write(&created)?;
+    let before = std::fs::read(&created)?;
+    let ring = Ring::find(&before, RING_BYTES);
+    let old = ring.header(&before);
+    let mut writer = Compat::open_writer(&created)?;
+    put_round(&mut writer, 3)?;
+    let after = std::fs::read(&created)?;
+    drop(writer);
+    for file in [&before, &after] {
+        let slots = ring.slots(file);
+        assert!(slots.iter().all(|slot| slot.version == VERSION_CHAINED));
+        assert!(!ring.believed_by_0_13(file));
+    }
+    let frames = ring.frames(&after, old.head, old.published + 1);
+    assert!(frames.len() >= 2, "{frames:?}");
+    assert_eq!(frames[0].stored_crc(&after), frames[0].crc_alone(&after));
+    for pair in frames.windows(2) {
+        let link = pair[0].stored_crc(&after);
+        assert_eq!(pair[1].stored_crc(&after), pair[1].crc_after(&after, link));
+    }
     Ok(())
 }

@@ -19,6 +19,7 @@ impl RingStore {
         wal::scan_commits(
             store,
             ring,
+            header.rule,
             header.tail,
             header.checkpointed + 1,
             header.published,
@@ -130,6 +131,7 @@ impl RingStore {
         wal::scan_commits(
             store,
             ring,
+            header.rule,
             header.tail,
             header.checkpointed + 1,
             header.published,
@@ -250,6 +252,7 @@ impl RingStore {
                 wal::scan(
                     store,
                     ring,
+                    header.rule,
                     header.tail,
                     header.checkpointed + 1,
                     target,
@@ -425,6 +428,7 @@ impl RingStore {
         wal::scan(
             store,
             self.ring,
+            header.rule,
             header.tail,
             header.checkpointed + 1,
             max_gen,
@@ -468,6 +472,7 @@ impl RingStore {
         wal::scan(
             store,
             self.ring,
+            self.header.rule,
             start,
             generation,
             generation,
@@ -562,6 +567,8 @@ impl RingStore {
             settling.stage = Settle::Written;
         }
         header.seq = self.header.seq + 1;
+        // A ring keeps the rule it was created with.
+        debug_assert_eq!(header.rule, self.header.rule);
         store.write_at(self.ring.slot_for(header.seq), &header.encode())?;
         self.header = header;
         Ok(())

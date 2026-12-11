@@ -320,7 +320,11 @@ generation. A publication:
 1. syncs the file first if it appended tiles or directory pages, so they are
    durable before a frame points at them;
 2. writes the staged byte ranges to the ring as one or more frames, each with a
-   CRC32, the last one marked as the commit frame;
+   CRC32, the last one marked as the commit frame. In a ring created by 0.14
+   or later the frames of a publication are chained: the first holds the
+   writer's session number and each later one's CRC32 covers the CRC32 of the
+   frame before it, so the commit frame is accepted only after the frames it
+   was written after;
 3. syncs the file (`sync_data`);
 4. writes a ring header naming the new generation into one of two alternating
    checksummed header slots.
@@ -333,6 +337,20 @@ publication's sync as the file's barrier, so records appended before it become
 durable through the same sync. The header write in step 4 is not synced on its
 own: on reopen the frames, not the header, decide which generations were
 published.
+
+A crash between steps 2 and 3 can keep any of the frames and lose the others.
+A publication is adopted on reopen only when all its frames are read in
+order up to the commit frame. In a ring created by 0.14 or later that also
+holds when another writer's unpublished frames lie where lost ones were:
+the chain breaks at the first frame that follows a frame of another
+sequence. A file created by an earlier release keeps its ring as it is
+(header version 1 or 2, each frame checked alone), stays readable and
+writable by 0.13, and stays exposed to that case: if one writer's crash
+keeps its commit frame and loses an earlier frame, and a second writer
+crashes after leaving a frame of the same generation and length in that
+place, the next open adopts a publication made of both writers' ranges. A
+file is moved to the new ring by writing its contents into a file created
+by this build.
 
 Under a transaction-marker commit policy, a publication that appended matrix
 records first writes a commit marker when the log has records after the last

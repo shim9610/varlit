@@ -1018,6 +1018,8 @@ fn operations_a_log_region_does_not_support_are_refused() -> varlit::Result<()> 
 
 #[path = "support/log_region_fixture.rs"]
 mod fixture;
+#[path = "support/ring_frames.rs"]
+mod ring_frames;
 
 fn fixture_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1131,6 +1133,67 @@ fn the_fixture_is_a_region_file_earlier_releases_refuse() -> varlit::Result<()> 
     for cell in 0..CELLS {
         reader.read_matrix_cell(MatrixKey::new(cell, 0), &mut field)?;
         assert_eq!(field.rho, cell as f64);
+    }
+    Ok(())
+}
+
+/// The committed fixture was written before ring frames were chained: its
+/// ring has header version 2. This build reads it, continues it and keeps
+/// its ring at version 2, each frame checked alone, so the file stays one
+/// the build that wrote it reads; the same writes in a file this build
+/// creates go to a ring of version 3.
+#[test]
+fn the_fixture_keeps_the_ring_version_it_was_written_with() -> varlit::Result<()> {
+    use fixture::{CELLS, EVENTS, RegionFixture};
+    use ring_frames::{Ring, VERSION_CHAINED, VERSION_SEPARATE};
+    const RING_BYTES: usize = 69_632;
+    let dir = tempfile::tempdir()?;
+    let continued = dir.path().join("continued.varlit");
+    std::fs::copy(fixture_path(), &continued)?;
+    let created = dir.path().join("created.varlit");
+    fixture::write(&created)?;
+    for (path, version) in [(&continued, VERSION_SEPARATE), (&created, VERSION_CHAINED)] {
+        let before = std::fs::read(path)?;
+        let ring = Ring::find(&before, RING_BYTES);
+        let old = ring.header(&before);
+        let spec = RegionFixture::spec();
+        let mut writer = spec.open_writer(path)?;
+        for cell in 0..CELLS {
+            writer.put_matrix_cell(
+                MatrixKey::new(cell, 0),
+                &fixture::Field {
+                    rho: -(cell as f64),
+                },
+            )?;
+        }
+        writer.push(&fixture::event(EVENTS))?;
+        writer.sync()?;
+        drop(writer);
+        let after = std::fs::read(path)?;
+        for file in [&before, &after] {
+            assert!(ring.slots(file).iter().all(|slot| slot.version == version));
+            assert_eq!(ring.believed_by_0_13(file), version == VERSION_SEPARATE);
+        }
+        let new = ring.header(&after);
+        assert!(new.published > old.published, "{old:?} {new:?}");
+        let frames = ring.frames(&after, old.head, new.published);
+        assert!(!frames.is_empty());
+        let mut link = None;
+        for frame in &frames {
+            let expected = match link {
+                Some(link) if version == VERSION_CHAINED => frame.crc_after(&after, link),
+                _ => frame.crc_alone(&after),
+            };
+            assert_eq!(frame.stored_crc(&after), expected, "{frame:?}");
+            link = Some(frame.stored_crc(&after));
+        }
+        let reader = spec.open_reader(path)?;
+        assert_eq!(reader.record_count()?, EVENTS as usize + 1);
+        let mut field = fixture::Field::empty();
+        for cell in 0..CELLS {
+            reader.read_matrix_cell(MatrixKey::new(cell, 0), &mut field)?;
+            assert_eq!(field.rho, -(cell as f64));
+        }
     }
     Ok(())
 }

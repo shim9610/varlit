@@ -77,6 +77,27 @@ This release has breaking API changes; see the
 - Added: a fuzz target, `log_region_damage`, for files with a shared log
   region whose area, tail entry, chunk offsets, records or ring are
   damaged.
+- Fixed: ring frames of two writers could be adopted as one publication.
+  A publication larger than one frame writes several frames, and a crash
+  before its barrier can keep the commit frame and lose an earlier one. If
+  the next writer then wrote a frame of the same generation and length in
+  the lost frame's place and crashed before its own commit frame was
+  durable, the following open found a first frame and a commit frame that
+  each checked out and showed a publication holding ranges of both writers,
+  which no `sync` had published. Nothing acknowledged was lost. The frames
+  of a publication are now chained: the first holds a session number drawn
+  when the writer handle opens, and the CRC32 of every later frame covers
+  the CRC32 of the frame before it, so a commit frame is accepted only
+  after the frames it was written after. Publishing pays the same barriers
+  as before. **Format:** files created by this release have ring header
+  version 3; 0.13.1 and earlier refuse them with `InvalidMatrixLayout` on
+  every open and leave them unchanged. Files created by earlier releases
+  keep their ring version (1 or 2): they open, read and write as before,
+  the ring stays one 0.13 reads after this release wrote to it, and they stay
+  exposed to the case above
+  ([limitations](docs/known-limitations.md#concurrency-and-publication),
+  [ring format](docs/spec.md#write-ahead-ring)). The ring bytes of two
+  runs that write the same data now differ by the session number.
 - Fixed: a publication that a writer's recovery had rejected could be
   adopted by a later recovery. A `sync` whose pages or log records are
   written into space the file already held pays one barrier, and a crash
