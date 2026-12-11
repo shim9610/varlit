@@ -345,11 +345,19 @@ as before.
 That applies to the path the caller names. The temporary files Varlit creates
 beside it are handled by file object, not by name. Keyed merge and compaction
 write their output through the handle that created the temporary file and
-compare its name with that file before renaming it over the output. The rename
-itself takes names, so this check does not make a directory safe to share with
-a party that can rename entries in it: that party can still replace the output
-with a file of its own. What the check prevents is Varlit writing to a file it
-did not create.
+compare its name with that file before renaming it over the output. A writer
+that publishes a replacement (`replace`, `replace_block`, `replace_rewrite`,
+`replace_fixed`, `defragment`) compares the file it reopens at its path with
+the one it published, and refuses to continue on any other: the call returns
+`PublishedButRebindFailed` and the writer is poisoned. The rename itself takes
+names, so these checks do not make a directory safe to share with a party that
+can rename entries in it: that party can still replace the output or the
+writer's file with one of its own. What the checks prevent is Varlit writing
+to, or locking, a file it did not create or open under the caller's path.
+On Windows the comparison after a replacement uses the volume serial number
+and file index without holding the file open across the replacement.
+The tests that swap a path are Unix-only, so on Windows that comparison has
+not been executed against a swapped file.
 
 Once a regular file is open, every read, write, `fsync` and lock is an ordinary
 blocking system call. Varlit assumes each call eventually returns, and does not

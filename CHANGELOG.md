@@ -160,6 +160,20 @@ This release has breaking API changes; see the
   that file before it is renamed over the output. If it names anything else
   the call fails with an `Io` error of kind `NotFound`, the output stays as
   it was and nothing is written through the name.
+- Fixed: after `replace`, `replace_block`, `replace_rewrite`,
+  `replace_fixed` or `defragment` renamed the new generation over the
+  writer's path, the writer reopened the path and accepted whatever file of
+  the same format it found there: it moved its writer lock to that file and,
+  on the `replace_block` and `defragment` routes, wrote header state to it
+  at once. The writer now compares the reopened file with the one it
+  published before it locks or writes. If they differ the call returns
+  `PublishedButRebindFailed`, the writer is poisoned and nothing is written
+  to the file found at the path. On Unix the published file is held open
+  across the rename, so the comparison cannot be satisfied by a reused inode
+  number; on Windows the file is closed before the replacement, as before,
+  and the comparison uses the volume serial number and file index.
+  The tests that swap the path are Unix-only: the Windows comparison is
+  compiled there and has not been executed against a swapped file.
 - Changed: an open of a file with a shared log region refuses a chunk that
   overlaps the write-ahead ring's records, the first chunk of a tile region
   or the keyed block in use, besides the metadata record.

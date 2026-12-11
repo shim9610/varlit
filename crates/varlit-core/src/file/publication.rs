@@ -162,6 +162,63 @@ fn is_symlink_refusal(_error: &std::io::Error) -> bool {
     false
 }
 
+/// The replacement a publication renames over its target, kept so the writer
+/// can tell it from anything else that turns up under the target's name.
+///
+/// A replacement is written and validated through one handle, then renamed
+/// over the writer's path, and the writer reopens the path. The reopen is by
+/// name, and between the rename and the reopen the name can come to refer to
+/// another file. The identity read here, from the handle the replacement was
+/// written through, is what the reopened handle is compared with.
+///
+/// On Unix a duplicate of that handle is held for as long as this value lives,
+/// so the inode number cannot be given to a new file in between and equal
+/// identity bytes mean the same object. On Windows the replacement has to be
+/// closed before `ReplaceFileW` (this code has always closed it, and whether
+/// the call tolerates another open handle was not established), so there is no
+/// pin: the comparison relies on the volume serial and file index alone. NTFS
+/// puts a reuse sequence number in the file index, which is what keeps a
+/// recycled record from comparing equal there.
+pub(super) struct PublishedObject {
+    identity: [u8; 16],
+    #[cfg(unix)]
+    _pin: File,
+}
+
+impl PublishedObject {
+    fn capture(replacement: &File) -> Result<Self> {
+        Ok(Self {
+            identity: opened_file_identity_array(replacement)?,
+            #[cfg(unix)]
+            _pin: replacement.try_clone()?,
+        })
+    }
+
+    /// Refuses unless `reopened` is a handle on the replacement itself.
+    pub(super) fn ensure_is(&self, reopened: &File) -> Result<()> {
+        if opened_file_identity_array(reopened)? == self.identity {
+            Ok(())
+        } else {
+            Err(path_object_mismatch())
+        }
+    }
+}
+
+/// Closes a finished replacement temp ahead of its publication and returns
+/// what the rebind needs to recognise it afterwards. If that cannot be read
+/// the temp is removed: nothing was published.
+pub(super) fn seal_replacement_temp(
+    temp_file: crate::primary_file::PrimaryFile,
+    temp_path: &Path,
+) -> Result<PublishedObject> {
+    let published = PublishedObject::capture(temp_file.raw());
+    drop(temp_file);
+    if published.is_err() {
+        let _ = remove_file(temp_path);
+    }
+    published
+}
+
 /// Opens the handle a [`PinnedObject`] holds: read-only, and on Unix without
 /// following a symlink at the final component, so a pin can never end up
 /// holding a file the name merely points at.
