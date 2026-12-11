@@ -59,6 +59,26 @@ This release has breaking API changes; see the
   ("keyed storage metadata is missing: the file's creation did not
   finish"), which is still the answer for a record that is missing or
   damaged.
+- Changed: keyed storage pages carry an identity, and pages whose checksums
+  hold but that are not the pages their parents named are refused as
+  `InvalidCanonicalEncoding` instead of trusted. A tree page's first 16
+  bytes (zero while in use until now) hold the generation in which it was
+  last written and the one in which it was taken, and a page taken after
+  the page that names it was written is refused, as is an overflow page
+  stamped after the cell that heads its chain: a parent left stale by a
+  lost write, or put back by a recovery, that names a page freed and taken
+  again no longer leads a lookup to another record's bytes, nor the writer
+  to free or change a page through it. Every page's checksum also covers
+  its file offset (and a tree page's checksum its link), so a page written
+  at another page's offset is refused when data checksums are verified.
+  The stamps change only with pages already written: pages staged and ring
+  bytes per publication, barriers and the tree's fan-out are unchanged.
+  Keyed storage created by this build carries metadata version 9 (10 with
+  a log region area), which earlier builds refuse (`StorageVersionMismatch`
+  from earlier 0.14 builds); a file of version 7 or 8 keeps its version and
+  its pages' layout when written, and is not checked
+  ([spec](docs/spec.md#page-identity),
+  [limits](docs/known-limitations.md#keyed-storage)).
 - Changed: `diagnose_file` knows a file with a shared log region. It reports
   the region (`file.log_region.area`), walks the region's records in place
   of the append log, holds the region's tail entry to the records it finds,

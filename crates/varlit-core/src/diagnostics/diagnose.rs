@@ -446,8 +446,16 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
     // The metadata record that holds the region's area carries a layout
     // version of its own: the matrix's, or keyed storage's in a format
     // without a matrix.
-    use crate::keyed_heap::{LOG_META_VERSION, META_VERSION};
     use crate::matrix_tiles::geometry::{LAYOUT_VERSION, LOG_LAYOUT_VERSION};
+    // A keyed storage version mismatch between a layout with a log region
+    // area and the same layout without one (pages with an identity or
+    // not): `Some(true)` when the file has the area and the format does
+    // not declare it, `Some(false)` for the other way round.
+    let keyed_area = |expected: u16, actual: u16| {
+        let expected = crate::keyed_heap::Fixed::layout_of(expected)?;
+        let actual = crate::keyed_heap::Fixed::layout_of(actual)?;
+        (expected.1 == actual.1 && expected.0 != actual.0).then_some(actual.0)
+    };
     if matches!(spec.log_storage(), LogStorage::Region) {
         if push_log_region_refusal(report, error) {
             return;
@@ -475,11 +483,12 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
                 expected: LOG_LAYOUT_VERSION,
                 actual: LAYOUT_VERSION,
             }
-            | Error::StorageVersionMismatch {
+            => true,
+            Error::StorageVersionMismatch {
                 storage: "keyed storage",
-                expected: LOG_META_VERSION,
-                actual: META_VERSION,
-            } => true,
+                expected,
+                actual,
+            } => keyed_area(*expected, *actual) == Some(false),
             // The hash this format computes without the declaration.
             Error::SchemaHashMismatch { actual, .. } => {
                 *actual
@@ -507,11 +516,12 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
             expected: LAYOUT_VERSION,
             actual: LOG_LAYOUT_VERSION,
         }
-        | Error::StorageVersionMismatch {
+        => true,
+        Error::StorageVersionMismatch {
             storage: "keyed storage",
-            expected: META_VERSION,
-            actual: LOG_META_VERSION,
-        } => true,
+            expected,
+            actual,
+        } => keyed_area(*expected, *actual) == Some(true),
         // The hash the file carries is the one this format computes once it
         // declares a log region.
         Error::SchemaHashMismatch { actual, .. } => {

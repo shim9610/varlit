@@ -8,6 +8,7 @@
 //! overflow pages. An interior cell holds a child and a separator, whose
 //! bytes past [`SEP_LOCAL`] are in an overflow chain too.
 
+use super::identity::{self, UNCHECKED};
 use super::lookup::Ctx;
 use super::node::{self, NODE_BYTES};
 use super::{NO_PAGE, corrupt};
@@ -47,34 +48,46 @@ fn crc_at(page: &[u8]) -> Option<usize> {
     }
 }
 
-/// The CRC32 of a page's bytes past its link, its checksum field read as
-/// zero. The link is left out: it changes when the page is freed, and a
-/// free page is never read as a tree or overflow page.
-fn page_crc(page: &[u8], at: usize) -> u32 {
+/// The CRC32 of a page at file offset `offset`, its checksum field (at
+/// `at`) read as zero. Without page identities (`identity` false) it covers
+/// the bytes past the link: the link changes when the page is freed, and a
+/// free page is never read as a tree or overflow page. With them it covers
+/// the page's offset first, so a page written at another offset than its
+/// own fails it, and a tree page's link too ([`identity`]); an overflow
+/// page's link is still left out, as it may be written in place without it.
+fn page_crc(page: &[u8], at: usize, offset: u64, identity: bool) -> u32 {
     let mut crc = crc32fast::Hasher::new();
-    crc.update(&page[16..at]);
+    let mut from = identity::LINK_BYTES;
+    if identity {
+        crc.update(&offset.to_le_bytes());
+        if at == TREE_CRC_AT {
+            from = 0;
+        }
+    }
+    crc.update(&page[from..at]);
     crc.update(&[0; 4]);
     crc.update(&page[at + 4..]);
     crc.finalize()
 }
 
-/// Stores a tree or overflow page's checksum, before it is written.
-pub(crate) fn seal(page: &mut [u8]) {
+/// Stores the checksum of a tree or overflow page to be written at file
+/// offset `offset`, in storage whose pages carry an identity or not.
+pub(crate) fn seal(page: &mut [u8], offset: u64, identity: bool) {
     if let Some(at) = crc_at(page) {
-        let crc = page_crc(page, at);
+        let crc = page_crc(page, at, offset, identity);
         page[at..at + 4].copy_from_slice(&crc.to_le_bytes());
     }
 }
 
-/// Checks a whole page read from the file: a tree or overflow page whose
-/// checksum holds.
-pub(crate) fn check(page: &[u8]) -> Result<()> {
+/// Checks a whole page read from the file at offset `offset`: a tree or
+/// overflow page whose checksum holds.
+pub(crate) fn check(page: &[u8], offset: u64, identity: bool) -> Result<()> {
     if page.len() != NODE_BYTES {
         return Err(corrupt("keyed page length"));
     }
     let at = crc_at(page).ok_or(corrupt("keyed page kind"))?;
     let stored = u32::from_le_bytes(page[at..at + 4].try_into().expect("four"));
-    if stored != page_crc(page, at) {
+    if stored != page_crc(page, at, offset, identity) {
         return Err(corrupt("keyed page checksum"));
     }
     Ok(())
@@ -98,13 +111,16 @@ pub(crate) const fn sep_local_len(len: u64) -> u64 {
 }
 
 /// Where a key's bytes are: the cell's `local` record bytes at file offset
-/// `at`, then the overflow chain from `overflow`.
+/// `at`, then the overflow chain from `overflow`, whose pages' stamps are
+/// held to `bound`, the bound of the page the cell is in
+/// ([`identity::bound`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KeyLoc {
     pub at: u64,
     pub local: u64,
     pub len: u64,
     pub overflow: u64,
+    pub bound: u64,
 }
 
 /// A key to compare: key bytes in memory, where a cell
@@ -117,6 +133,7 @@ pub(crate) enum KeySrc<'a> {
         local: &'a [u8],
         len: u64,
         overflow: u64,
+        bound: u64,
     },
 }
 
@@ -140,9 +157,12 @@ impl KeySrc<'_> {
                 buf.copy_from_slice(&key[start..start + buf.len()]);
                 Ok(())
             }
-            Self::Loc(loc) => read_record(ctx, loc.at, loc.local, loc.overflow, from, buf),
+            Self::Loc(loc) => read_record(ctx, loc, from, buf),
             Self::Held {
-                local, overflow, ..
+                local,
+                overflow,
+                bound,
+                ..
             } => {
                 let start = crate::width::index(from)?;
                 let n = local.len().saturating_sub(start).min(buf.len());
@@ -151,7 +171,7 @@ impl KeySrc<'_> {
                 }
                 if n < buf.len() {
                     let at = (start + n - local.len()) as u64;
-                    read_overflow(ctx, *overflow, at, &mut buf[n..])?;
+                    read_overflow(ctx, *overflow, *bound, at, &mut buf[n..])?;
                 }
                 Ok(())
             }
@@ -217,39 +237,37 @@ pub(crate) fn common_prefix(ctx: &mut Ctx<'_>, a: &KeySrc<'_>, b: &KeySrc<'_>) -
     Ok(at)
 }
 
-/// Reads record bytes `[from, from + buf.len())` of a cell whose `local`
-/// bytes are at `at` and whose rest is the overflow chain from `overflow`.
+/// Reads record bytes `[from, from + buf.len())` of the cell `loc`
+/// describes: its `local` bytes, then its overflow chain.
 pub(crate) fn read_record(
     ctx: &mut Ctx<'_>,
-    at: u64,
-    local: u64,
-    overflow: u64,
+    loc: &KeyLoc,
     from: u64,
     buf: &mut [u8],
 ) -> Result<()> {
     let mut done = 0usize;
-    if from < local {
-        let n = crate::width::bounded(local - from, buf.len());
-        ctx.read(at + from, &mut buf[..n])?;
+    if from < loc.local {
+        let n = crate::width::bounded(loc.local - from, buf.len());
+        ctx.read(loc.at + from, &mut buf[..n])?;
         done = n;
     }
     if done < buf.len() {
-        read_overflow(ctx, overflow, from + done as u64 - local, &mut buf[done..])?;
+        let at = from + done as u64 - loc.local;
+        read_overflow(ctx, loc.overflow, loc.bound, at, &mut buf[done..])?;
     }
     Ok(())
 }
 
-/// An overflow page's header: its used bytes and the next page.
-fn overflow_header(ctx: &mut Ctx<'_>, page: u64) -> Result<(u64, u64)> {
+/// An overflow page's header, read with its link in one read: its used
+/// bytes and the next page, once its stamp is checked against `bound`.
+fn overflow_header(ctx: &mut Ctx<'_>, page: u64, bound: u64) -> Result<(u64, u64)> {
     if page == NO_PAGE {
         return Err(corrupt("keyed overflow chain"));
     }
-    let mut header = [0u8; OVERFLOW_AT - 16];
-    let at = page
-        .checked_add(16)
-        .ok_or(corrupt("keyed overflow chain"))?;
-    ctx.read(at, &mut header)?;
-    overflow_fields(&header)
+    let mut header = [0u8; OVERFLOW_AT];
+    ctx.read(page, &mut header)?;
+    identity::check_stamp(&header, bound)?;
+    overflow_fields(&header[16..])
 }
 
 /// An overflow page's used bytes and next page, from its header (the
@@ -284,13 +302,20 @@ pub(crate) const fn chain_pages(bytes: u64) -> u64 {
 }
 
 /// Reads bytes `[from, from + buf.len())` of the overflow chain from
-/// `head`. Every page but the last is full, which is checked: with the
-/// range held to the file's length, a chain that loops ends in an error
-/// after as many pages as the range has. A page holding wanted bytes is
-/// read whole, so the view checks it as it does tree pages.
-pub(crate) fn read_overflow(ctx: &mut Ctx<'_>, head: u64, from: u64, buf: &mut [u8]) -> Result<()> {
+/// `head`, whose pages' stamps are held to `bound`. Every page but the last
+/// is full, which is checked: with the range held to the file's length, a
+/// chain that loops ends in an error after as many pages as the range has.
+/// A page holding wanted bytes is read whole, so the view checks it as it
+/// does tree pages.
+pub(crate) fn read_overflow(
+    ctx: &mut Ctx<'_>,
+    head: u64,
+    bound: u64,
+    from: u64,
+    buf: &mut [u8],
+) -> Result<()> {
     let mut held = [0u8; NODE_BYTES];
-    Chain::new(head, false).read(ctx, from, buf, &mut held)
+    Chain::new(head, bound, false).read(ctx, from, buf, &mut held)
 }
 
 /// A walk along an overflow chain that keeps its place, so ranges read one
@@ -301,6 +326,9 @@ pub(crate) struct Chain {
     page: u64,
     /// Chain bytes in the pages before it, all of them full.
     skipped: u64,
+    /// What every page's stamp is held to: the bound of the page whose
+    /// cell heads the chain.
+    bound: u64,
     /// Whether a page before the wanted bytes is read whole, so the view
     /// checks it too, rather than passed by its header: a damaged link in
     /// a page passed by its header is followed unchecked.
@@ -310,10 +338,11 @@ pub(crate) struct Chain {
 }
 
 impl Chain {
-    pub(crate) const fn new(head: u64, whole: bool) -> Self {
+    pub(crate) const fn new(head: u64, bound: u64, whole: bool) -> Self {
         Self {
             page: head,
             skipped: 0,
+            bound,
             whole,
             held: false,
         }
@@ -351,6 +380,7 @@ impl Chain {
                 }
                 if !self.held {
                     ctx.read(self.page, bytes)?;
+                    identity::check_stamp(&bytes[..], self.bound)?;
                     self.held = true;
                 }
                 let (used, next) = overflow_fields(&bytes[16..OVERFLOW_AT])?;
@@ -369,7 +399,7 @@ impl Chain {
                 (used, next)
             } else {
                 // Every page but the last is full: skip it by its header.
-                overflow_header(ctx, self.page)?
+                overflow_header(ctx, self.page, self.bound)?
             };
             if used != OVERFLOW_DATA {
                 return Err(corrupt("keyed overflow chain"));
@@ -418,7 +448,7 @@ pub(crate) fn value_parts(
     let local = page
         .get(start..start + local)
         .ok_or(corrupt("keyed tree cell"))?;
-    let mut chain = Chain::new(body.key.overflow, true);
+    let mut chain = Chain::new(body.key.overflow, body.key.bound, true);
     let mut held = [0u8; NODE_BYTES];
     let mut offset = from;
     while offset < body.value_len && !buf.is_empty() {
@@ -499,8 +529,9 @@ impl Body {
     }
 }
 
-/// Parses a cell of `len` bytes at file offset `at` whose bytes are `cell`.
-pub(crate) fn parse(cell: &[u8], at: u64, interior: bool) -> Result<Body> {
+/// Parses a cell of `len` bytes at file offset `at` whose bytes are `cell`,
+/// in a page whose bound is `bound` ([`identity::bound`]).
+pub(crate) fn parse(cell: &[u8], at: u64, bound: u64, interior: bool) -> Result<Body> {
     let bad = || corrupt("keyed tree cell");
     let len = cell.len();
     let mut pos = 0usize;
@@ -550,6 +581,7 @@ pub(crate) fn parse(cell: &[u8], at: u64, interior: bool) -> Result<Body> {
             local,
             len: key_len,
             overflow,
+            bound,
         },
         value_len,
     })
@@ -558,7 +590,13 @@ pub(crate) fn parse(cell: &[u8], at: u64, interior: bool) -> Result<Body> {
 /// Cell `index` of a page held in memory at file offset `at`.
 pub(crate) fn held_body(page: &[u8], at: u64, index: usize, interior: bool) -> Result<Body> {
     let (offset, len) = node::entry(page, index)?;
-    parse(&page[offset..offset + len], at + offset as u64, interior)
+    let bound = identity::bound(&page[..identity::LINK_BYTES]);
+    parse(
+        &page[offset..offset + len],
+        at + offset as u64,
+        bound,
+        interior,
+    )
 }
 
 /// The key of cell `index` of a page held in memory, when the cell keeps
@@ -609,6 +647,7 @@ pub(crate) fn search_held(
             local: &page[start..start + local],
             len: body.key.len,
             overflow: body.key.overflow,
+            bound: body.key.bound,
         };
         compare(ctx, &held, key)
     })
@@ -618,7 +657,9 @@ pub(crate) fn search_held(
 
 /// The pages from the root to a key's leaf: `pages[level]`, the entry taken
 /// at each interior level, and `index[0]`, the key's entry or insertion
-/// point in the leaf.
+/// point in the leaf. `bound` is what the identity of the next page entered
+/// is held to: the bound of the last interior page entered
+/// ([`identity::check_tree`]), [`UNCHECKED`] before the root.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Path {
     pub pages: [u64; MAX_HEIGHT],
@@ -626,6 +667,7 @@ pub(crate) struct Path {
     pub counts: [usize; MAX_HEIGHT],
     pub height: usize,
     pub found: bool,
+    pub bound: u64,
 }
 
 impl Path {
@@ -636,6 +678,7 @@ impl Path {
             counts: [0; MAX_HEIGHT],
             height,
             found: false,
+            bound: UNCHECKED,
         }
     }
 }
@@ -670,8 +713,9 @@ pub(crate) fn find(
 }
 
 /// One level of a search: checks the page held in `page` (at file offset
-/// `at`, at `level` of `path`), records it, and returns the leaf cell found
-/// (level 0), or puts the child to follow in `path.pages[level - 1]`.
+/// `at`, at `level` of `path`; its identity against `path.bound`), records
+/// it, and returns the leaf cell found (level 0), or puts the child to
+/// follow in `path.pages[level - 1]` and the page's bound in `path.bound`.
 pub(crate) fn step(
     ctx: &mut Ctx<'_>,
     page: &[u8],
@@ -686,6 +730,7 @@ pub(crate) fn step(
     if (kind == node::Kind::Interior) != interior || (interior && count == 0) {
         return Err(corrupt("keyed tree page"));
     }
+    let bound = identity::check_tree(page, path.bound, ctx.identity)?;
     path.pages[level] = at;
     path.counts[level] = count;
     let (index, found) = search_held(ctx, page, at, key, interior)?;
@@ -697,6 +742,7 @@ pub(crate) fn step(
             return Err(corrupt("keyed tree child"));
         }
         path.pages[level - 1] = next;
+        path.bound = bound;
         return Ok(None);
     }
     path.index[0] = index;
@@ -713,14 +759,7 @@ pub(crate) fn read_value(ctx: &mut Ctx<'_>, body: &Body, out: &mut [u8]) -> Resu
     if out.len() as u64 != body.value_len {
         return Err(corrupt("keyed record length"));
     }
-    read_record(
-        ctx,
-        body.key.at,
-        body.key.local,
-        body.key.overflow,
-        body.key.len,
-        out,
-    )
+    read_record(ctx, &body.key, body.key.len, out)
 }
 
 // ---- range scans ----
@@ -758,7 +797,7 @@ pub(crate) fn seek(
             Some((key, _)) => {
                 step(ctx, page, at, &KeySrc::Parts(key), level, &mut path)?;
             }
-            None => leftmost(page, at, level, &mut path)?,
+            None => leftmost(page, at, level, &mut path, ctx.identity)?,
         }
         if level == 0 {
             break;
@@ -773,15 +812,16 @@ pub(crate) fn seek(
     Ok(Cursor { path })
 }
 
-/// Records the page held in `page` at `level` of `path` and takes its first
-/// entry.
-fn leftmost(page: &[u8], at: u64, level: usize, path: &mut Path) -> Result<()> {
+/// Records the page held in `page` at `level` of `path`, its identity
+/// checked against `path.bound` as [`step`] does, and takes its first entry.
+fn leftmost(page: &[u8], at: u64, level: usize, path: &mut Path, identity: bool) -> Result<()> {
     let kind = node::kind(page)?;
     let interior = level > 0;
     let count = node::count(page);
     if (kind == node::Kind::Interior) != interior || (interior && count == 0) {
         return Err(corrupt("keyed tree page"));
     }
+    let bound = identity::check_tree(page, path.bound, identity)?;
     path.pages[level] = at;
     path.counts[level] = count;
     path.index[level] = 0;
@@ -791,6 +831,7 @@ fn leftmost(page: &[u8], at: u64, level: usize, path: &mut Path) -> Result<()> {
             return Err(corrupt("keyed tree child"));
         }
         path.pages[level - 1] = child;
+        path.bound = bound;
     }
     Ok(())
 }
@@ -814,7 +855,7 @@ pub(crate) fn scan(
     // pages that point at themselves or at each other end here.
     let mut fuel = scan_fuel(ctx.source.len()?);
     ctx.read(at, page)?;
-    leaf_check(page, path)?;
+    leaf_check(page, path, ctx.identity)?;
     loop {
         take_leaf(&mut fuel).ok_or(corrupt("keyed tree page"))?;
         while path.index[0] < node::count(page) {
@@ -838,19 +879,22 @@ pub(crate) fn scan(
             {
                 return Err(corrupt("keyed tree page"));
             }
+            // The parent was checked when the scan entered it: its bound
+            // holds the child.
+            path.bound = identity::check_tree(page, UNCHECKED, ctx.identity)?;
             let child = held_body(page, parent, path.index[level], true)?.child;
             if child == NO_PAGE {
                 return Err(corrupt("keyed tree child"));
             }
             level -= 1;
             ctx.read(child, page)?;
-            leftmost(page, child, level, path)?;
+            leftmost(page, child, level, path, ctx.identity)?;
             if level == 0 {
                 break;
             }
         }
         at = path.pages[0];
-        leaf_check(page, path)?;
+        leaf_check(page, path, ctx.identity)?;
     }
 }
 
@@ -866,10 +910,11 @@ pub(crate) fn take_leaf(fuel: &mut u64) -> Option<()> {
     Some(())
 }
 
-fn leaf_check(page: &[u8], path: &Path) -> Result<()> {
+fn leaf_check(page: &[u8], path: &Path, identity: bool) -> Result<()> {
     if node::kind(page)? != node::Kind::Leaf || path.index[0] > node::count(page) {
         return Err(corrupt("keyed tree page"));
     }
+    identity::check_tree(page, path.bound, identity)?;
     Ok(())
 }
 
@@ -892,6 +937,7 @@ pub(crate) fn read_held(
             .ok_or(corrupt("keyed tree cell"))?,
         len: body.key.len + body.value_len,
         overflow: body.key.overflow,
+        bound: body.key.bound,
     };
     held.read(ctx, from, buf)
 }
@@ -931,7 +977,7 @@ mod hostile {
         page[16..20].copy_from_slice(OVERFLOW_MAGIC);
         page[20..22].copy_from_slice(&u16::try_from(used).unwrap().to_le_bytes());
         page[24..32].copy_from_slice(&next.to_le_bytes());
-        seal(&mut page);
+        seal(&mut page, at, false);
         store.write_at(at, &page).unwrap();
     }
 
@@ -947,7 +993,7 @@ mod hostile {
             cell[10] = u8::try_from(index).unwrap();
             assert!(node::insert(&mut page, index, &cell, &mut scratch).unwrap());
         }
-        seal(&mut page);
+        seal(&mut page, at, false);
         store.write_at(at, &page).unwrap();
     }
 
@@ -956,15 +1002,15 @@ mod hostile {
         let (mut store, base) = pages(4);
         put_overflow(&mut store, base, OVERFLOW_DATA, base);
         let mut view = Plain;
-        let mut ctx = Ctx::new(&mut view, &store);
+        let mut ctx = Ctx::new(&mut view, &store, false);
         // A range the file holds is read, round the loop, and ends.
         let mut short = vec![0u8; 3 * NODE_BYTES];
-        read_overflow(&mut ctx, base, 0, &mut short).unwrap();
+        read_overflow(&mut ctx, base, UNCHECKED, 0, &mut short).unwrap();
         // A range longer than the file is refused before a page is read.
         let mut long = vec![0u8; 2 << 20];
-        assert!(read_overflow(&mut ctx, base, 0, &mut long).is_err());
-        assert!(read_overflow(&mut ctx, base, u64::MAX - 8, &mut short).is_err());
-        assert!(read_overflow(&mut ctx, base, 1 << 40, &mut short[..16]).is_err());
+        assert!(read_overflow(&mut ctx, base, UNCHECKED, 0, &mut long).is_err());
+        assert!(read_overflow(&mut ctx, base, UNCHECKED, u64::MAX - 8, &mut short).is_err());
+        assert!(read_overflow(&mut ctx, base, UNCHECKED, 1 << 40, &mut short[..16]).is_err());
     }
 
     #[test]
@@ -972,12 +1018,12 @@ mod hostile {
         let (mut store, base) = pages(4);
         put_overflow(&mut store, base, 100, base);
         let mut view = Plain;
-        let mut ctx = Ctx::new(&mut view, &store);
+        let mut ctx = Ctx::new(&mut view, &store, false);
         let mut buf = vec![0u8; 100];
-        read_overflow(&mut ctx, base, 0, &mut buf).unwrap();
+        read_overflow(&mut ctx, base, UNCHECKED, 0, &mut buf).unwrap();
         let mut more = vec![0u8; 101];
-        assert!(read_overflow(&mut ctx, base, 0, &mut more).is_err());
-        assert!(read_overflow(&mut ctx, base, 5000, &mut buf).is_err());
+        assert!(read_overflow(&mut ctx, base, UNCHECKED, 0, &mut more).is_err());
+        assert!(read_overflow(&mut ctx, base, UNCHECKED, 5000, &mut buf).is_err());
     }
 
     /// A leaf cell at `at` whose record of `value_len` bytes (no key)
@@ -991,6 +1037,7 @@ mod hostile {
                 local: local as u64,
                 len: 0,
                 overflow,
+                bound: UNCHECKED,
             },
             value_len,
         };
@@ -1016,7 +1063,7 @@ mod hostile {
                 .unwrap();
             let mut page = [0u8; NODE_BYTES];
             store.read_at(at, &mut page).unwrap();
-            seal(&mut page);
+            seal(&mut page, at, false);
             store.write_at(at, &page).unwrap();
         }
         let total = 2 * OVERFLOW_DATA + 500;
@@ -1027,8 +1074,8 @@ mod hostile {
         for step in [1, 7, data - 1, data, data + 1, 2 * data, 3 * data] {
             for start in [0, 1, data - 1, data, data + 1, 2 * data + 499] {
                 let mut view = Plain;
-                let mut ctx = Ctx::new(&mut view, &store);
-                let mut chain = Chain::new(base, true);
+                let mut ctx = Ctx::new(&mut view, &store, false);
+                let mut chain = Chain::new(base, UNCHECKED, true);
                 let mut held = [0u8; NODE_BYTES];
                 let mut at = start;
                 let mut buf = vec![0u8; step];
@@ -1057,7 +1104,7 @@ mod hostile {
         // The same bytes as a value in parts, from the cell that heads it.
         let (page, body) = held_cell(base, 0, total, base);
         let mut view = Plain;
-        let mut ctx = Ctx::new(&mut view, &store);
+        let mut ctx = Ctx::new(&mut view, &store, false);
         let mut out = Vec::new();
         let mut buf = [0u8; 1000];
         value_parts(
@@ -1089,7 +1136,7 @@ mod hostile {
         let mut read = |store: &MemStore, value_len: u64, from: u64| -> Result<u64> {
             let (page, body) = held_cell(base, 0, value_len, base);
             let mut view = Plain;
-            let mut ctx = Ctx::new(&mut view, store);
+            let mut ctx = Ctx::new(&mut view, store, false);
             let mut parts = 0u64;
             value_parts(
                 &mut ctx,
@@ -1132,14 +1179,14 @@ mod hostile {
             fn read(&mut self, source: &dyn TileSource, at: u64, buf: &mut [u8]) -> Result<()> {
                 source.read_at(at, buf)?;
                 if buf.len() == NODE_BYTES {
-                    check(buf)?;
+                    check(buf, at, false)?;
                 }
                 Ok(())
             }
         }
         let (page, body) = held_cell(base, 0, OVERFLOW_DATA + 10, base);
         let mut view = Checked;
-        let mut ctx = Ctx::new(&mut view, &store);
+        let mut ctx = Ctx::new(&mut view, &store, false);
         let last = value_parts(
             &mut ctx,
             &page,
@@ -1165,7 +1212,7 @@ mod hostile {
         put_node(&mut store, leaf, node::Kind::Leaf, 0, 0);
         {
             let mut view = Plain;
-            let mut ctx = Ctx::new(&mut view, &store);
+            let mut ctx = Ctx::new(&mut view, &store, false);
             let mut page = [0u8; NODE_BYTES];
             let cursor = seek(&mut ctx, (root, 3), None, &mut page).unwrap();
             scan(&mut ctx, cursor, &mut page, &mut |_, _, _, _| Ok(true)).unwrap();
@@ -1174,7 +1221,7 @@ mod hostile {
         put_node(&mut store, inner, node::Kind::Interior, 100, leaf);
         put_node(&mut store, leaf, node::Kind::Leaf, 0, 0);
         let mut view = Plain;
-        let mut ctx = Ctx::new(&mut view, &store);
+        let mut ctx = Ctx::new(&mut view, &store, false);
         let mut page = [0u8; NODE_BYTES];
         let cursor = seek(&mut ctx, (root, 3), None, &mut page).unwrap();
         let mut entered = 0u64;
@@ -1192,7 +1239,7 @@ mod hostile {
         let (mut store, base) = pages(2);
         put_node(&mut store, base, node::Kind::Interior, 100, base);
         let mut view = Plain;
-        let mut ctx = Ctx::new(&mut view, &store);
+        let mut ctx = Ctx::new(&mut view, &store, false);
         let mut page = [0u8; NODE_BYTES];
         assert!(seek(&mut ctx, (base, MAX_HEIGHT as u64), None, &mut page).is_err());
     }
