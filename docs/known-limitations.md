@@ -342,6 +342,15 @@ not on the path. Opening a FIFO for writing with no reader can instead fail
 with `ENXIO`. A symbolic link to a regular file is followed for the data file,
 as before.
 
+That applies to the path the caller names. The temporary files Varlit creates
+beside it are handled by file object, not by name. Keyed merge and compaction
+write their output through the handle that created the temporary file and
+compare its name with that file before renaming it over the output. The rename
+itself takes names, so this check does not make a directory safe to share with
+a party that can rename entries in it: that party can still replace the output
+with a file of its own. What the check prevents is Varlit writing to a file it
+did not create.
+
 Once a regular file is open, every read, write, `fsync` and lock is an ordinary
 blocking system call. Varlit assumes each call eventually returns, and does not
 time it out. A hung network mount, a stalled FUSE server or a failing disk can

@@ -150,6 +150,16 @@ This release has breaking API changes; see the
   Those are checked, and an open refuses root pages, free-list ends and a
   current block that are off a 4096-byte boundary or outside the file, and
   two block types sharing a root page.
+- Fixed: `merge_keyed_files`, `compact_keyed_files`, their
+  `_with_key_limit` forms and `compact_keyed_file` created the temporary
+  file for their output, closed it, and opened the same name again to write
+  it. If the name had been replaced in between by a symbolic link, the file
+  the link pointed at was emptied and written with the merged records, and
+  the link was renamed over the output. The output is now written through
+  the handle that created the temporary file, and the name is compared with
+  that file before it is renamed over the output. If it names anything else
+  the call fails with an `Io` error of kind `NotFound`, the output stays as
+  it was and nothing is written through the name.
 - Changed: an open of a file with a shared log region refuses a chunk that
   overlaps the write-ahead ring's records, the first chunk of a tile region
   or the keyed block in use, besides the metadata record.

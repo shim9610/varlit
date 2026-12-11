@@ -103,10 +103,7 @@ impl PinnedObject {
     pub(crate) fn open_verified(path: &Path, expected: &[u8]) -> Result<Self> {
         let pinned = Self::open(path)?;
         if pinned.identity() != expected {
-            return Err(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "the pathname stopped naming the expected file object",
-            )));
+            return Err(path_object_mismatch());
         }
         Ok(pinned)
     }
@@ -116,6 +113,53 @@ impl PinnedObject {
     pub(crate) fn identity(&self) -> &[u8] {
         &self.identity
     }
+}
+
+/// Refuses unless `path` still names the file object `identity` was read from.
+///
+/// Sound only while the caller holds that object open, which is what keeps the
+/// identity bytes from being handed to another object. The path is opened the
+/// way a pin is: read-only, and on Unix without following a symbolic link at
+/// the final component, so a link left under the name is a mismatch whatever
+/// it points at.
+///
+/// This narrows the window before a rename, which takes a name; it cannot
+/// close it. What it guarantees together with writing through the creating
+/// handle is that this process writes nothing through a name it did not just
+/// verify, and does not publish a name it saw naming something else.
+pub(super) fn ensure_path_names_object(path: &Path, identity: &[u8; 16]) -> Result<()> {
+    let current = match open_pin_handle(path) {
+        Ok(handle) => Some(opened_file_identity_array(&handle)?),
+        Err(Error::Io(error)) if is_symlink_refusal(&error) => None,
+        Err(error) => return Err(error),
+    };
+    if current.as_ref() == Some(identity) {
+        Ok(())
+    } else {
+        Err(path_object_mismatch())
+    }
+}
+
+/// The error for a pathname that no longer names the object it was expected to.
+pub(super) fn path_object_mismatch() -> Error {
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "the pathname stopped naming the expected file object",
+    ))
+}
+
+/// Whether an open failed because `O_NOFOLLOW` met a symbolic link: `ELOOP` on
+/// Linux, `EMLINK` on some BSDs.
+#[cfg(unix)]
+fn is_symlink_refusal(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ELOOP) | Some(libc::EMLINK))
+}
+
+/// Windows opens through a reparse point, so there is no such refusal: the
+/// target's identity is compared instead.
+#[cfg(windows)]
+fn is_symlink_refusal(_error: &std::io::Error) -> bool {
+    false
 }
 
 /// Opens the handle a [`PinnedObject`] holds: read-only, and on Unix without
@@ -163,8 +207,9 @@ pub(super) fn open_pin_handle(path: &Path) -> Result<File> {
 /// temp is gone.
 pub(super) struct RewriteTemp {
     pub(super) path: PathBuf,
-    /// Closed by [`RewriteTemp::close`] before publication; Windows cannot
-    /// rename or delete a file through a live handle.
+    /// Handed to the writer by [`RewriteTemp::take_file`]; the writer is
+    /// dropped before publication, because Windows cannot replace a file
+    /// through a live handle.
     pub(super) file: Option<crate::primary_file::PrimaryFile>,
     pub(super) armed: bool,
 }
@@ -183,18 +228,23 @@ impl RewriteTemp {
         &self.path
     }
 
-    /// The open handle. Panics only if called after [`RewriteTemp::close`],
+    /// The open handle. Panics only if called after [`RewriteTemp::take_file`],
     /// which is a caller bug rather than a runtime condition.
     pub(super) fn file(&self) -> &File {
         self.file
             .as_ref()
-            .expect("rewrite temp handle used after close")
+            .expect("rewrite temp handle used after it was taken")
             .raw()
     }
 
-    /// Releases the handle while keeping the file and the cleanup obligation.
-    pub(super) fn close(&mut self) {
-        self.file = None;
+    /// Hands over the handle that created the temp, keeping the file and the
+    /// cleanup obligation here. The temp is written through this handle and
+    /// not through a second open of its name. Panics only if called twice,
+    /// which is a caller bug rather than a runtime condition.
+    pub(super) fn take_file(&mut self) -> crate::primary_file::PrimaryFile {
+        self.file
+            .take()
+            .expect("rewrite temp handle taken more than once")
     }
 
     /// Closes and deletes the temp now, and gives up the obligation.
@@ -252,6 +302,42 @@ pub(super) fn take_injected_rewrite_temp_preparation_failure() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A publication-window test hook: the point's name and the pathname that
+/// point is about to rely on.
+#[cfg(feature = "__test-fault-injection")]
+pub(super) type PublicationWindowHook = fn(&'static str, &Path);
+
+#[cfg(feature = "__test-fault-injection")]
+std::thread_local! {
+    /// Test hook run at the named points of a publication, on this thread.
+    /// A plain function pointer, so arming it allocates nothing.
+    pub(super) static PUBLICATION_WINDOW_HOOK: std::cell::Cell<Option<PublicationWindowHook>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs the armed publication-window hook, if any, with the point's name and
+/// the pathname that point is about to rely on.
+///
+/// The points sit where a publication goes from one use of a pathname to the
+/// next, so a test can change the directory entry exactly there instead of
+/// racing the operation:
+///
+/// - `"rewrite_temp.created"`: a keyed merge or compaction has created its
+///   rewrite temp and has not yet written to it; `path` is the temp.
+/// - `"replace.published"`: a replacement was renamed over the writer's path
+///   and the writer has not yet reopened it; `path` is the writer's path.
+///
+/// Inert without the `__test-fault-injection` feature.
+#[inline]
+pub(super) fn publication_window(point: &'static str, path: &Path) {
+    #[cfg(feature = "__test-fault-injection")]
+    if let Some(hook) = PUBLICATION_WINDOW_HOOK.with(std::cell::Cell::get) {
+        hook(point, path);
+    }
+    #[cfg(not(feature = "__test-fault-injection"))]
+    let _ = (point, path);
 }
 
 pub(crate) fn create_rewrite_temp_file(

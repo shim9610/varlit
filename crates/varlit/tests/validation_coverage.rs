@@ -1392,6 +1392,38 @@ fn dup_block_spec(blocks: &'static [varlit::BlockDescriptor]) -> varlit::FormatS
     )
 }
 
+#[cfg(feature = "__test-fault-injection")]
+thread_local! {
+    static PUBLISHED_WINDOWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A publication-window hook that counts the replacements published on this
+/// thread.
+#[cfg(feature = "__test-fault-injection")]
+fn count_published_windows(point: &'static str, _path: &Path) {
+    if point == "replace.published" {
+        PUBLISHED_WINDOWS.set(PUBLISHED_WINDOWS.get() + 1);
+    }
+}
+
+/// Publishes one replacement on this thread and returns how many times the
+/// counting hook ran for it.
+#[cfg(feature = "__test-fault-injection")]
+fn published_windows_of_one_replacement() -> Result<usize, Box<dyn std::error::Error>> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("window.varlit");
+    {
+        let mut writer = ProbeFormat::spec().create_writer(&path)?;
+        writer.push(&Probe { value: 1 })?;
+        writer.flush()?;
+        writer.sync()?;
+    }
+    let mut writer = ProbeFormat::spec().open_writer(&path)?;
+    PUBLISHED_WINDOWS.set(0);
+    writer.replace(0, &Probe { value: 2 })?;
+    Ok(PUBLISHED_WINDOWS.get())
+}
+
 const CONTRACTS: &[Contract] = &[
     contract!("core/codec.rs::codec::VarlitDecode::const:__VARLIT_BULK@0849371dcc74d2a2",
         valid { let (_d, path) = walk_fixture()?; let h = WalkFmt::spec().open_reader(&path)?; let mut entries = Vec::new(); h.block_entries_into::<WalkRow>(&mut entries)?; let mut scratch = Vec::new(); let mut row = <WalkRow as varlit::VarlitEmpty>::empty(); h.decode_block_into(&entries[0], &mut scratch, &mut row)?; assert_eq!(row, walk_row()); assert!(scratch.capacity() < 4096); let bulk: Option<varlit::__core::__private::BulkCodec<Vec<u32>>> = <Vec<u32> as varlit::VarlitDecode>::__VARLIT_BULK; assert!(bulk.is_some()); let unfilled: Option<fn(&mut varlit::__core::__private::BulkField<'_>)> = None; assert!(unfilled.is_none()); let codec: Option<varlit::__core::__private::FieldsCodec<WalkRow>> = <WalkRow as varlit::VarlitBlock>::__VARLIT_FIELDS; assert!(codec.is_some()); let walked = walk_with(&path, |out: &mut WalkRow, fields: &mut varlit::__core::__private::RecordFields<'_>| { let mut seen = 0; while let Some(field) = fields.next()? { let field: varlit::__core::__private::RecordField = field; seen += 1; assert_eq!(field.id(), seen); match field.id() { 1 => { assert_eq!(field.wire_type(), <u64 as varlit::VarlitDecode>::WIRE_TYPE); fields.decode_into(&field, &mut out.id)? } 2 => fields.decode_into(&field, &mut out.samples)?, 3 => fields.decode_into(&field, &mut out.text)?, _ => fields.decode_into(&field, &mut out.flags)?, } } assert_eq!(seen, 4); Ok(()) })?; assert_eq!(walked, walk_row()); Ok(()) },
@@ -4593,6 +4625,57 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/matrix.rs::matrix::MatrixKey::fn:col@d26868a557d37bad",
         valid { assert_eq!(varlit::MatrixKey::new(3, 5).col(), 5); Ok(()) },
         invalid { let (_directory, path) = grid_fixture()?; let reader = GridMatrix::spec().open_readonly(&path)?; let outside = varlit::MatrixKey::new(0, 1 << 20); assert_eq!(outside.col(), 1 << 20); assert!(reader.matrix_cell_status::<GridCell>(outside).is_err()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:set_publication_window_hook@45ea102606b16fb0",
+        valid {
+            #[cfg(feature = "__test-fault-injection")]
+            {
+                varlit::VarlitFile::set_publication_window_hook(Some(count_published_windows));
+                let seen = published_windows_of_one_replacement();
+                varlit::VarlitFile::set_publication_window_hook(None);
+                assert_eq!(seen?, 1, "an armed hook runs once per published replacement");
+            }
+            #[cfg(not(feature = "__test-fault-injection"))]
+            assert!(true);
+            Ok(())
+        },
+        invalid {
+            #[cfg(feature = "__test-fault-injection")]
+            {
+                varlit::VarlitFile::set_publication_window_hook(Some(count_published_windows));
+                varlit::VarlitFile::set_publication_window_hook(None);
+                assert_eq!(published_windows_of_one_replacement()?, 0, "a cleared hook does not run");
+            }
+            #[cfg(not(feature = "__test-fault-injection"))]
+            assert!(true);
+            Ok(())
+        }
+    ),
+    contract!("core/file/publication.rs::file::publication::macro:thread_local@14235427f07224ac", generated "set_publication_window_hook",
+        valid {
+            #[cfg(feature = "__test-fault-injection")]
+            {
+                varlit::VarlitFile::set_publication_window_hook(Some(count_published_windows));
+                let seen = published_windows_of_one_replacement();
+                varlit::VarlitFile::set_publication_window_hook(None);
+                assert_eq!(seen?, 1, "the hook armed on this thread runs on this thread");
+            }
+            #[cfg(not(feature = "__test-fault-injection"))]
+            assert!(true);
+            Ok(())
+        },
+        invalid {
+            #[cfg(feature = "__test-fault-injection")]
+            {
+                varlit::VarlitFile::set_publication_window_hook(Some(count_published_windows));
+                let elsewhere = std::thread::spawn(|| published_windows_of_one_replacement().map_err(|error| error.to_string())).join();
+                varlit::VarlitFile::set_publication_window_hook(None);
+                assert_eq!(elsewhere.expect("the other thread ran")?, 0, "a hook armed on one thread does not run on another");
+            }
+            #[cfg(not(feature = "__test-fault-injection"))]
+            assert!(true);
+            Ok(())
+        }
     ),
 ];
 
