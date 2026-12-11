@@ -957,3 +957,129 @@ fn any_frames_two_crashed_writers_leave_are_one_publication_or_none() {
     assert!(outcomes.iter().all(|&count| count > 0), "{outcomes:?}");
     assert!(markers >= 2, "{markers} wrap markers");
 }
+
+// ---- an entry aimed past the end of the file ----
+
+/// A copy of `store` in which the first entry of the first frame of
+/// entries of the newest generation is aimed at `target`, and the CRC32 of
+/// that frame and of every frame after it in the generation is the one a
+/// writer that wrote those bytes stores: what a frame no writer wrote looks
+/// like when everything else about the generation is right, by the rule of
+/// the ring.
+fn with_first_target(store: &MemStore, ring: (u64, u64), target: u64) -> MemStore {
+    let (ring, frames) = newest_frames(store, ring);
+    let rule = ring.read_header(store).unwrap().rule;
+    let crafted = store.crashed_keeping(&|_| true);
+    let first = frames
+        .iter()
+        .position(|frame| frame.flags & (FRAME_WRAP | FRAME_INDEX | FRAME_CHECKS) == 0)
+        .expect("a frame of entries");
+    let mut link = first
+        .checked_sub(1)
+        .and_then(|before| rule.link(frames[before].stored_crc(store, ring)));
+    for (index, frame) in frames.iter().enumerate().skip(first) {
+        let mut bytes = frame.bytes(store, ring);
+        if index == first {
+            let entry = FRAME_HEADER as usize;
+            let staged = u32::from_le_bytes(bytes[entry + 8..entry + 12].try_into().unwrap());
+            assert_eq!(staged, 3000, "the entry stage_wide staged first");
+            bytes[entry..entry + 8].copy_from_slice(&target.to_le_bytes());
+        }
+        let crc = crc_after(link, &bytes);
+        let end = bytes.len();
+        bytes[end - 4..].copy_from_slice(&crc.to_le_bytes());
+        let at = ring.at(frame.at) as usize;
+        crafted.0.borrow_mut().bytes[at..at + end].copy_from_slice(&bytes);
+        link = rule.link(crc);
+    }
+    let bytes = crafted.0.borrow().bytes.clone();
+    crafted.0.borrow_mut().durable = bytes;
+    crafted
+}
+
+/// What the writer that opens `store` shows: its generation and the first
+/// range [`stage_wide`] stages.
+fn writer_sees(f: &RunFile, store: &MemStore) -> (u64, u8) {
+    let engine = f.reopened(store);
+    let mut byte = [0u8; 1];
+    engine.read(store, f.region + STAGED_AT, &mut byte).unwrap();
+    (engine.published(), byte[0])
+}
+
+/// A frame whose entry is aimed past the end of the file is not a frame,
+/// whatever its checksum says and whichever rule the ring checks its frames
+/// by: no writer stages a range there (a range staged through the ring
+/// rewrites bytes the file already held), and a checkpoint that put the
+/// entry in place would write past the end of the file. The generation it
+/// belongs to is not adopted, by a writer or a reader; the same frames with
+/// the entry aimed inside the file are.
+#[test]
+fn a_frame_entry_aimed_past_the_file_is_not_adopted() {
+    for rule in [FrameRule::Chained, FrameRule::Separate] {
+        let file = || {
+            let mut f = run_file(1 << 16, 58);
+            if rule == FrameRule::Separate {
+                as_created_by_an_earlier_build(&mut f);
+            }
+            f
+        };
+        let mut f = file();
+        let published = f.w.engine.published();
+        let staged_at = f.region + STAGED_AT;
+        stage_wide(&mut f, 0xE7);
+        f.publish_into_a_crash();
+        let crashed = f.store.crashed_keeping(&|_| true);
+        let len = crashed.len();
+        assert!(newest_frames(&crashed, f.ring()).1.len() > 1, "{rule:?}");
+        // The frames as written, and the same with the entry where it was
+        // put and the checksums made again: the generation is whole.
+        assert_eq!(writer_sees(&f, &crashed), (published + 1, 0xE7), "{rule:?}");
+        let same = with_first_target(&crashed, f.ring(), staged_at);
+        assert_eq!(writer_sees(&f, &same), (published + 1, 0xE7), "{rule:?}");
+        // The last range that fits is adopted too.
+        let last = with_first_target(&crashed, f.ring(), len - 3000);
+        assert_eq!(f.reopened(&last).published(), published + 1, "{rule:?}");
+        for target in [
+            len - 2999,
+            len,
+            len + 1,
+            u64::MAX - 3000,
+            u64::MAX - 2999,
+            u64::MAX,
+        ] {
+            let crafted = with_first_target(&crashed, f.ring(), target);
+            let mut engine = f.reopened(&crafted);
+            assert_eq!(engine.published(), published, "{rule:?}, target {target}");
+            // The writer goes on: what it publishes and checkpoints stays
+            // inside the file.
+            for place in 0..6u64 {
+                engine
+                    .stage(
+                        &mut crafted.clone(),
+                        staged_at + place * 4096,
+                        &[0xC4; 3000],
+                    )
+                    .unwrap();
+            }
+            engine.publish(&mut crafted.clone()).unwrap();
+            engine.checkpoint_all(&mut crafted.clone()).unwrap();
+            assert_eq!(crafted.len(), len, "{rule:?}, target {target}");
+            assert_eq!(
+                writer_sees(&f, &crafted),
+                (published + 1, 0xC4),
+                "{rule:?}, target {target}"
+            );
+        }
+        // The same in a generation the ring header names: a reader and a
+        // writer show the publication before, as for any damaged frame.
+        let mut f = file();
+        stage_wide(&mut f, 0xE7);
+        f.publish();
+        assert_eq!(reader_sees(&f, &f.store), (published + 1, 0xE7), "{rule:?}");
+        let same = with_first_target(&f.store, f.ring(), staged_at);
+        assert_eq!(reader_sees(&f, &same), (published + 1, 0xE7), "{rule:?}");
+        let crafted = with_first_target(&f.store, f.ring(), f.store.len());
+        assert_eq!(reader_sees(&f, &crafted), (published, 0), "{rule:?}");
+        assert_eq!(writer_sees(&f, &crafted), (published, 0), "{rule:?}");
+    }
+}

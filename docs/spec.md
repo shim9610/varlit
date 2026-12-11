@@ -592,8 +592,9 @@ the first record. Frames are written circularly through the segments.
   magic, unknown flags, a `requires` past the file's current length, a length
   under 36, not a multiple of 8 or past the end of the ring, a generation
   other than the expected next one, a CRC32 mismatch (by the rule of the
-  ring's version), entries that overrun the
-  frame, a check whose range lies past the file's length, or an index frame
+  ring's version), entries that overrun the frame, an entry or a check whose
+  range lies past the file's length
+  (`a_frame_entry_aimed_past_the_file_is_not_adopted`), or an index frame
   whose length, count or descriptor is wrong. A writer's recovery then reads
   back the checks of the newest generation the ring header does not name as
   published: if any range no longer matches its CRC32, or the generation
@@ -711,8 +712,8 @@ the first record. Frames are written circularly through the segments.
   are restaged whole, so no entry before that leaf reaches into the range.
   A page whose magic, kind, count or CRC32 does not check out, a page in a
   leaf chain that is not a leaf, a child or next-leaf offset outside the
-  file, or a leaf entry whose bytes end past the file's length or whose
-  target range has no `u64` end is `InvalidMatrixLayout`.
+  file, or a leaf entry whose bytes or whose target range end past the
+  file's length is `InvalidMatrixLayout`.
 - A leaf chain names each leaf once, and leaves are distinct pages of the
   file: a walk loads at most as many leaves as the file has whole 4096-byte
   pages, and one that would load more (a chain with a loop in it) is

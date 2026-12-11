@@ -174,6 +174,16 @@ This release has breaking API changes; see the
   and the comparison uses the volume serial number and file index.
   The tests that swap the path are Unix-only: the Windows comparison is
   compiled there and has not been executed against a swapped file.
+- Fixed: a ring frame or an overflow index entry whose target range ended
+  past the end of the file was accepted when its checksum matched. No
+  writer stages such an entry (a range staged through the ring rewrites
+  bytes the file already held), but a damaged or crafted file could hold
+  one, and a checkpoint that put it in place wrote past the end of the
+  file. A scan now takes such a frame for no frame, as it does one whose
+  check lies past the file, and an index walk reports
+  `InvalidMatrixLayout`, as it does for an entry whose staged bytes lie
+  outside the file. The offset arithmetic of the checkpoint's copies is
+  checked.
 - Changed: an open of a file with a shared log region refuses a chunk that
   overlaps the write-ahead ring's records, the first chunk of a tile region
   or the keyed block in use, besides the metadata record.

@@ -335,15 +335,17 @@ impl Coalescer<'_> {
     fn copy(&mut self, store: &mut dyn TileStore, target: u64, from: u64, len: u64) -> Result<()> {
         let mut done = 0u64;
         while done < len {
-            if self.len > 0 && self.at + self.len as u64 != target + done {
+            let at = target.checked_add(done).ok_or(Error::InvalidMatrixLayout)?;
+            let source = from.checked_add(done).ok_or(Error::InvalidMatrixLayout)?;
+            if self.len > 0 && self.end() != Some(at) {
                 self.flush(store)?;
             }
             if self.len == 0 {
-                self.at = target + done;
+                self.at = at;
             }
             let room = self.buf.len() - self.len;
             let n = crate::width::bounded(len - done, room);
-            store.read_at(from + done, &mut self.buf[self.len..self.len + n])?;
+            store.read_at(source, &mut self.buf[self.len..self.len + n])?;
             self.len += n;
             done += n as u64;
             if self.len == self.buf.len() {
@@ -357,8 +359,10 @@ impl Coalescer<'_> {
     fn write(&mut self, store: &mut dyn TileStore, target: u64, bytes: &[u8]) -> Result<()> {
         let mut done = 0usize;
         while done < bytes.len() {
-            let at = target + done as u64;
-            if self.len > 0 && self.at + self.len as u64 != at {
+            let at = target
+                .checked_add(done as u64)
+                .ok_or(Error::InvalidMatrixLayout)?;
+            if self.len > 0 && self.end() != Some(at) {
                 self.flush(store)?;
             }
             if self.len == 0 {
@@ -375,11 +379,18 @@ impl Coalescer<'_> {
         Ok(())
     }
 
+    /// Where what is buffered ends in the file: `None` past the last
+    /// offset there is.
+    fn end(&self) -> Option<u64> {
+        self.at.checked_add(self.len as u64)
+    }
+
     fn flush(&mut self, store: &mut dyn TileStore) -> Result<()> {
         if self.len > 0 {
+            let end = self.end().ok_or(Error::InvalidMatrixLayout)?;
             store.write_at(self.at, &self.buf[..self.len])?;
             self.writes += 1;
-            self.at += self.len as u64;
+            self.at = end;
             self.len = 0;
         }
         Ok(())
