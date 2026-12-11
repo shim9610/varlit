@@ -1922,4 +1922,95 @@ fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
     }
 }
 
+/// The file `store` holds with the first entry of the first frame of
+/// `generation` aimed at `target`, and the frame's CRC32 made to match again: what a
+/// frame no writer wrote looks like when everything else about it is right.
+fn with_first_target(f: &PageFile, store: &MemStore, generation: u64, target: u64) -> MemStore {
+    use super::wal::{ENTRY_HEADER, FRAME_HEADER, FRAME_MAGIC, FRAMES_AT};
+    let crafted = store.crashed_keeping(&|_| true);
+    {
+        let mut shared = crafted.0.borrow_mut();
+        let frames = crate::width::small(f.ring().0 + FRAMES_AT);
+        let at = (frames..crate::width::small(f.ring().0 + f.ring().1))
+            .step_by(8)
+            .find(|at| {
+                shared.bytes[*at..].starts_with(FRAME_MAGIC)
+                    && shared.bytes[*at + 4..*at + 8] == [0; 4]
+                    && u64::from_le_bytes(shared.bytes[*at + 8..*at + 16].try_into().unwrap())
+                        == generation
+            })
+            .expect("a frame of entries of the generation");
+        let len = u32::from_le_bytes(shared.bytes[at + 16..at + 20].try_into().unwrap()) as usize;
+        let entry = at + crate::width::small(FRAME_HEADER);
+        let staged = u32::from_le_bytes(
+            shared.bytes[entry + 8..entry + crate::width::small(ENTRY_HEADER)]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(staged, 3000, "the entry stage_wide staged first");
+        shared.bytes[entry..entry + 8].copy_from_slice(&target.to_le_bytes());
+        let crc = crc32fast::hash(&shared.bytes[at..at + len - 4]);
+        shared.bytes[at + len - 4..at + len].copy_from_slice(&crc.to_le_bytes());
+        shared.durable = shared.bytes.clone();
+    }
+    crafted
+}
+
+/// A frame whose entry is aimed past the end of the file is not a frame,
+/// whatever its checksum says: no writer stages a range there (a range
+/// staged through the ring rewrites bytes the file already held), and a
+/// checkpoint that put the entry in place would write past the end of the
+/// file. The generation it belongs to is not adopted, by a writer or a
+/// reader; the same frame aimed inside the file is.
+#[test]
+fn a_frame_entry_aimed_past_the_file_is_not_adopted() {
+    let mut f = page_file(super::wal::MIN_RING);
+    let published = f.engine.published();
+    let mut engine = f.reopened(&f.store);
+    stage_wide(&mut engine, &f.store, &f, 0xE7);
+    f.engine = engine;
+    f.publish_into_a_crash();
+    let crashed = f.store.crashed_keeping(&|_| true);
+    let len = crashed.len();
+    // The frames as written, and the same with the entry where it was put
+    // and the checksum made again: the generation is whole.
+    assert_eq!(writer_sees(&f, &crashed), (published + 1, 0xE7));
+    let same = with_first_target(&f, &crashed, published + 1, f.staged_at(0));
+    assert_eq!(writer_sees(&f, &same), (published + 1, 0xE7));
+    // The last range that fits is adopted too.
+    let last = with_first_target(&f, &crashed, published + 1, len - 3000);
+    assert_eq!(f.reopened(&last).published(), published + 1);
+    for target in [
+        len - 2999,
+        len,
+        len + 1,
+        u64::MAX - 3000,
+        u64::MAX - 2999,
+        u64::MAX,
+    ] {
+        let crafted = with_first_target(&f, &crashed, published + 1, target);
+        let mut engine = f.reopened(&crafted);
+        assert_eq!(engine.published(), published, "target {target}");
+        // The writer goes on: what it publishes and checkpoints stays
+        // inside the file.
+        stage_wide(&mut engine, &crafted, &f, 0xC4);
+        engine.publish(&mut crafted.clone()).unwrap();
+        engine.checkpoint_all(&mut crafted.clone()).unwrap();
+        assert_eq!(crafted.len(), len, "target {target}");
+        assert_eq!(writer_sees(&f, &crafted), (published + 1, 0xC4));
+    }
+    // The same in a generation the ring header names: a reader and a
+    // writer show the publication before, as for any damaged frame.
+    let f = page_file(super::wal::MIN_RING);
+    let mut engine = f.reopened(&f.store);
+    stage_wide(&mut engine, &f.store, &f, 0xE7);
+    engine.publish(&mut f.store.clone()).unwrap();
+    assert_eq!(reader_sees(&f, &f.store), (published + 1, 0xE7));
+    let same = with_first_target(&f, &f.store, published + 1, f.staged_at(0));
+    assert_eq!(reader_sees(&f, &same), (published + 1, 0xE7));
+    let crafted = with_first_target(&f, &f.store, published + 1, f.store.len());
+    assert_eq!(reader_sees(&f, &crafted), (published, 0));
+    assert_eq!(writer_sees(&f, &crafted), (published, 0));
+}
+
 mod leftovers;

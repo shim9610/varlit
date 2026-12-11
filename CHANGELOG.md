@@ -40,6 +40,16 @@ increment the minor version.
   writes nothing, and the file format is unchanged. Not covered: pieces of
   a frame larger than 64 KiB whose header never reached the file carry
   nothing to find; see `docs/known-limitations.md` (#111).
+- Fixed: a ring frame or an overflow index entry whose target range ended
+  past the end of the file was accepted when its checksum matched. No
+  writer stages such an entry (a range staged through the ring rewrites
+  bytes the file already held), but a damaged or crafted file could hold
+  one, and a checkpoint that put it in place wrote past the end of the
+  file. A scan now takes such a frame for no frame, as it does one whose
+  check lies past the file, and an index walk reports
+  `InvalidMatrixLayout`, as it does for an entry whose staged bytes lie
+  outside the file. The offset arithmetic of the checkpoint's copies is
+  checked.
 
 ## 0.13.1 - 2026-12-09
 
