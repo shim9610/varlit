@@ -95,7 +95,7 @@ struct KeyedReader {
 
 impl KeyedReader {
     fn open(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
-        let (keyed, ring) = super::reader::KeyedReader::open(store, meta)?;
+        let (keyed, ring) = super::reader::KeyedReader::open(store, meta, false)?;
         Ok(Self { keyed, ring })
     }
     fn trusted(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
@@ -1370,7 +1370,32 @@ fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
     fixed.creation = [0; 16];
     assert_eq!(super::Fixed::decode(&fixed.encode()).unwrap(), fixed);
 
-    let other = super::META_VERSION + 1;
+    // A record that ends in a log region area carries the next version: the
+    // same fixed part, and a record of either layout is refused by its
+    // version where the format declares the other.
+    assert_eq!(super::LOG_META_VERSION, super::META_VERSION + 1);
+    assert_eq!(super::LOG_META_LEN, super::META_LEN + 624);
+    assert_eq!(bytes[4..6], super::META_VERSION.to_le_bytes());
+    let mut with_area = fixed;
+    with_area.log = true;
+    let mut area_bytes = with_area.encode();
+    assert_eq!(area_bytes[4..6], super::LOG_META_VERSION.to_le_bytes());
+    assert_eq!(super::Fixed::decode(&area_bytes).unwrap(), with_area);
+    // The version is the only difference, and it is under the checksum.
+    area_bytes[4..6].copy_from_slice(&super::META_VERSION.to_le_bytes());
+    assert!(super::Fixed::decode(&area_bytes).is_err());
+    assert_eq!(area_bytes[6..56], fixed.encode()[6..56]);
+    for (record, declared) in [(with_area, false), (fixed, true)] {
+        assert!(matches!(
+            record.require_log(declared),
+            Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", expected, actual })
+                if expected == super::Fixed::version_for(declared)
+                    && actual == super::Fixed::version_for(record.log)
+        ));
+        assert_eq!(record.require_log(record.log).unwrap(), record);
+    }
+
+    let other = super::LOG_META_VERSION + 1;
     bytes[4..6].copy_from_slice(&other.to_le_bytes());
     assert!(matches!(
         super::Fixed::decode(&bytes),
@@ -1383,4 +1408,146 @@ fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
         Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", actual, .. })
             if actual == other
     ));
+}
+
+/// The memory store with records framed as a file frames them (32 bytes
+/// besides the payload), which a log region's chunks need.
+struct Framed(MemStore);
+
+impl TileSource for Framed {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> crate::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn len(&self) -> crate::Result<u64> {
+        TileSource::len(&self.0)
+    }
+}
+
+impl TileStore for Framed {
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> crate::Result<()> {
+        self.0.write_at(offset, bytes)
+    }
+    fn append_zeroed(
+        &mut self,
+        kind: crate::matrix_tiles::RecordKind,
+        prefix: &[u8],
+        len: u64,
+    ) -> crate::Result<u64> {
+        self.0.append_zeroed(kind, prefix, len)
+    }
+    fn append_hole(
+        &mut self,
+        kind: crate::matrix_tiles::RecordKind,
+        len: u64,
+    ) -> crate::Result<(u64, u64)> {
+        // The memory store's 16-byte header, then 16 more bytes of framing.
+        let at = self.0.append_zeroed(kind, &[], len + 16)?;
+        Ok((at + 16, 32))
+    }
+    fn record_limit(&self) -> u64 {
+        1 << 20
+    }
+    fn sync(&mut self) -> crate::Result<()> {
+        self.0.sync()
+    }
+}
+
+/// Keyed storage that holds its file's log region area: the metadata record
+/// is longer by the area and carries the next version, the region is laid
+/// out with it, no round publishes by itself, and one publication of the
+/// ring carries the region's tail entry and the keyed changes. A record of
+/// either layout is refused where the other is declared.
+#[test]
+fn storage_with_a_log_region_area_publishes_with_the_region() {
+    use crate::matrix_tiles::log_io::LogWriter;
+    const WITH_AREA: Tuning = Tuning {
+        log_region: true,
+        ..Tuning::DEFAULT
+    };
+    let mut store = Framed(MemStore::new());
+    let mut heap = KeyedHeap::create(&mut store, RING, 50, MIN_BUDGET, WITH_AREA).unwrap();
+    let meta = heap.meta;
+    let mut fixed = [0u8; 64];
+    store.read_at(meta, &mut fixed).unwrap();
+    assert_eq!(fixed[4..6], super::LOG_META_VERSION.to_le_bytes());
+    let area = meta + super::META_LOG_AREA_AT;
+    let taken = [(meta - 16, meta + super::LOG_META_LEN)];
+    let mut log = LogWriter::open(&heap.ring, &store, area, &taken).unwrap();
+    assert_eq!(log.region().tail.records, 0);
+    assert_ne!(log.region().chunk(0), 0, "chunk 0 is laid out at create");
+    assert!(log.region().chunk(0) >= meta + super::LOG_META_LEN);
+
+    // More keyed changes than the budget of a round, and a log record.
+    let generation = heap.ring.published();
+    for key in 0..40_000u64 {
+        heap.put(&mut store, 1, &key.to_be_bytes(), &value(44, key))
+            .unwrap();
+    }
+    assert_eq!(heap.stats.rounds, 0, "{:?}", heap.stats);
+    assert_eq!(heap.ring.published(), generation);
+    let record = [7u8; 100];
+    log.write(&mut heap.ring, &mut store, 0, &record).unwrap();
+    log.note_appended(100, 1, 0, 5).unwrap();
+    log.stage_tail(&mut heap.ring, &mut store, 6).unwrap();
+    heap.publish(&mut store).unwrap();
+    assert_eq!(heap.ring.published(), generation + 1);
+
+    // Both are there for the next writer and for a reader.
+    let heap = KeyedHeap::open(&mut store, meta, WITH_AREA).unwrap();
+    let log = LogWriter::open(&heap.ring, &store, area, &taken).unwrap();
+    assert_eq!((log.region().tail.end, log.region().tail.records), (100, 1));
+    assert_eq!(log.region().next_sequence, 6);
+    assert_eq!(
+        heap.find(&store, 1, &39_999u64.to_be_bytes())
+            .unwrap()
+            .map(|found| found.payload_len()),
+        Some(value(44, 39_999).len() as u64)
+    );
+    let (reader, mut ring) = super::reader::KeyedReader::open(&store, meta, true).unwrap();
+    assert_eq!(reader.state().keys, 40_000);
+    let region = crate::matrix_tiles::log_region::read_log_region(
+        area,
+        &mut |at, buf| ring.read(&store, at, buf),
+        &crate::matrix_tiles::log_region::LogBounds {
+            file_len: TileSource::len(&store).unwrap(),
+            taken: &taken,
+        },
+    )
+    .unwrap();
+    assert_eq!(region.tail, log.region().tail);
+
+    // The record is refused where no area is declared, and a record
+    // without one where it is.
+    let mismatch = |result: crate::Result<()>, expected: u16, actual: u16| {
+        assert!(
+            matches!(
+                result,
+                Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", expected: e, actual: a })
+                    if e == expected && a == actual
+            ),
+            "{result:?}"
+        );
+    };
+    mismatch(
+        KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).map(drop),
+        7,
+        8,
+    );
+    mismatch(
+        super::reader::KeyedReader::open(&store, meta, false).map(drop),
+        7,
+        8,
+    );
+    let mut plain = MemStore::new();
+    let without = create(&mut plain, BUDGET, Tuning::DEFAULT).meta;
+    mismatch(
+        KeyedHeap::open(&mut plain, without, WITH_AREA).map(drop),
+        8,
+        7,
+    );
+    mismatch(
+        super::reader::KeyedReader::open(&plain, without, true).map(drop),
+        8,
+        7,
+    );
 }

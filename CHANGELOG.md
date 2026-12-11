@@ -35,6 +35,30 @@ This release has breaking API changes; see the
   A format that does not declare it keeps its schema hash and its files
   unchanged
   ([design](docs/design/log-as-matrix.md#what-step-4-writes-and-reads)).
+- Added (experimental): `log_storage: region;` is accepted for a format
+  with keyed storage and no matrix blocks, which was refused ("a log region
+  needs matrix blocks in this build"). The region is published through
+  keyed storage's ring, so one `sync` publishes log records and keyed
+  values together, with the same barrier counts as in a file with a
+  matrix. In such a file keyed storage publishes at `sync` only, never by
+  a round that filled the change budget or the ring. The region's area is
+  the end of the keyed storage metadata record, which is then 624 bytes
+  longer and carries version 8; a file without a region, and a file with a
+  matrix, keep version 7 and their bytes. A file whose metadata version
+  does not match what the format declares is refused with
+  `StorageVersionMismatch` (`storage: "keyed storage"`), and
+  `diagnose_file` names it `file.log_region.undeclared` or
+  `file.log_region.absent`. Earlier builds refuse a version 8 file: with
+  `SchemaHashMismatch` when the format pins its hash, otherwise with an
+  `InvalidCanonicalEncoding` that words it as an unfinished create. A
+  format with neither matrix blocks nor keyed storage is still refused
+  ([design](docs/design/log-as-matrix.md#keyed-storage-without-a-matrix)).
+- Changed: opening a file whose keyed storage metadata record is intact and
+  of a version this build does not read answers `StorageVersionMismatch`
+  (`storage: "keyed storage"`); it answered `InvalidCanonicalEncoding`
+  ("keyed storage metadata is missing: the file's creation did not
+  finish"), which is still the answer for a record that is missing or
+  damaged.
 - Changed: `diagnose_file` knows a file with a shared log region. It reports
   the region (`file.log_region.area`), walks the region's records in place
   of the append log, holds the region's tail entry to the records it finds,

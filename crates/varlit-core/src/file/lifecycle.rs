@@ -127,6 +127,11 @@ impl VarlitFile {
         // Keyed storage's metadata is the first record of the log, where an
         // open looks for it.
         file.create_keyed_storage()?;
+        // A log region of a format without a matrix was laid out with keyed
+        // storage: from here on the handle's records are the region's.
+        if file.log_region_in_keyed_meta() {
+            file.attach_log_region()?;
+        }
         file.write_embedded_manifest_if_needed()?;
         file.mark_writer_open()?;
         file.open_published_end()?;
@@ -436,10 +441,12 @@ impl VarlitFile {
         }
         // Keyed storage on the matrix's ring reads through the matrix
         // writer's ring: both open now.
-        // So does a log region: its end is what the matrix's ring published.
-        if (opened.spec.keyed_storage.is_some()
+        // So does a log region: its end is what the matrix's ring published,
+        // or keyed storage's own ring in a file without a matrix.
+        if ((opened.spec.keyed_storage.is_some()
             || matches!(opened.spec.log_storage(), crate::LogStorage::Region))
-            && opened.spec.has_matrix_blocks()
+            && opened.spec.has_matrix_blocks())
+            || opened.log_region_in_keyed_meta()
         {
             opened.open_tiles_now()?;
         }

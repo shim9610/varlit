@@ -77,12 +77,12 @@
       "callers": {
         "default": [
           {
-            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ccd0c1088252ea9c]",
+            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:653315b24a1e75d6]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ccd0c1088252ea9c]",
+            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:653315b24a1e75d6]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -269,12 +269,12 @@
         ],
         "all": [
           {
-            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ccd0c1088252ea9c]",
+            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:653315b24a1e75d6]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ccd0c1088252ea9c]",
+            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:653315b24a1e75d6]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -1908,7 +1908,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:0f98ef40f8e4fde0]",
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:4a33324c7f383c5f]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2050,7 +2050,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:0f98ef40f8e4fde0]",
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:4a33324c7f383c5f]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2431,12 +2431,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:a562b58f62c6e325]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:19663af8b380e66d]",
             "target": "Ring::after_retired",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:a562b58f62c6e325]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:19663af8b380e66d]",
             "target": "Ring::frame_at",
             "result": "model/caller-specific"
           },
@@ -2543,12 +2543,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:718e341245e56912]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:19663af8b380e66d]",
             "target": "Ring::after_retired",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:718e341245e56912]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:19663af8b380e66d]",
             "target": "Ring::frame_at",
             "result": "model/caller-specific"
           },

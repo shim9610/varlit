@@ -215,7 +215,7 @@ does:
 | `with_header_slots(slots)` | reserve an [editable header region](#an-editable-region-in-the-header); changes the computed schema hash |
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
 | `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)). A block's identity may keep it in the log: `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)` |
-| `with_log_storage(LogStorage)`, `log_storage()` | experimental: `LogStorage::Region` declares that the log goes into a shared region published through the ring (`log_storage: region;`). It changes the computed schema hash. With matrix blocks, the format's log records are written to and read from the region, published by `sync` together with matrix and keyed changes, and their offsets are positions in the region; without matrix blocks, and with the policies a region does not hold, `validate()` refuses it ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). `LogStorage::Linear`, the default, is the append log |
+| `with_log_storage(LogStorage)`, `log_storage()` | experimental: `LogStorage::Region` declares that the log goes into a shared region published through the ring (`log_storage: region;`). It changes the computed schema hash. With a write-ahead ring (matrix blocks, or keyed storage without a matrix), the format's log records are written to and read from the region, published by `sync` together with matrix and keyed changes, and their offsets are positions in the region; without a ring, and with the policies a region does not hold, `validate()` refuses it. In a format with keyed storage and no matrix, keyed changes are then published by `sync` alone, never by a round that filled the change budget or the ring ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). `LogStorage::Linear`, the default, is the append log |
 | `with_ring_bytes(bytes)`, `ring_bytes()` | the one write-ahead ring size of new files: the matrix's, keyed storage's, or the ring they share (`ring_bytes: N;`). Unset: with matrix blocks, two rewrites of the declared cells within 256 KiB to 16 MiB (at least 2 MiB when keyed storage shares it); keyed storage alone, 2 MiB. Past `MAX_RING_BYTES` the create fails; under `MIN_RING_BYTES` it is rounded up. Not part of the schema hash |
 | `with_ring_growth_percent(percent)`, `ring_growth_percent()` | the share of the file (0 to 100, default 12) the ring may grow to (`ring_growth: P;`); `validate()` refuses a value above 100 |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |
@@ -2375,12 +2375,13 @@ record by its position in the region.
 | `file.log_region.chunks_invalid` | `FileData` | a chunk offset is damaged, or the published end is past the chunks in the file |
 | `file.log_region.tail_mismatch` | `FileData` | the file opened, and the tail entry does not describe the records below its end |
 | `file.log_region.record_invalid` | `FileData` | the region's stream does not frame as a record below the published end |
-| `file.log_region.undeclared` | `FormatDefinition` | the file has a region and the supplied format does not declare one; the file is not damaged by this |
-| `file.log_region.absent` | `FormatDefinition` | the supplied format declares a region and the file keeps its records in the append log |
+| `file.log_region.undeclared` | `FormatDefinition` | the file has a region and the supplied format does not declare one (the matrix metadata carries layout version 4, the keyed storage metadata of a file without a matrix version 8, or the schema hash is the one the format computes with a region); the file is not damaged by this |
+| `file.log_region.absent` | `FormatDefinition` | the supplied format declares a region and the file keeps its records in the append log (layout version 3, keyed storage metadata version 7, or the hash of the format without the declaration) |
 | `file.log_region.chained_unsupported` | `FeatureGate` | the area declares a hash chain, which this build does not read |
 
 The first four and the last three follow `file.open_readonly.failed`, which
 carries the error itself. `check_file` runs its structure, integrity and
 typed payload checks over the region's records; its `file.published_extent`
 check stays `Unverified` and carries no offset, since a record's end in a
-region is not a file offset.
+region is not a file offset. All of this holds for a region file with a
+matrix and for one with keyed storage alone.

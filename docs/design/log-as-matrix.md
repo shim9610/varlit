@@ -4,9 +4,10 @@ Status: proposal for review (0.14.0 milestone; issues #85, #99, #101).
 Nothing here is implemented and no library code was changed. Written
 2026-12-11 against the 0.14 integration branch at `1df03ba`.
 
-Since the study: the maintainer decided four of its questions
-([Decisions](#decisions)), and steps 2 to 5 of the [staged
-plan](#staged-plan) are implemented; each step's status is noted there.
+Since the study: the maintainer decided five of its questions
+([Decisions](#decisions)), and steps 2 to 6 of the [staged
+plan](#staged-plan) are implemented, with keyed storage without a matrix
+added after them; each step's status is noted there.
 The rest of the note is the study as written.
 
 How to read the evidence in this note:
@@ -44,6 +45,13 @@ first half), 7 and 13 below; the text of the study is left as written.
    the entry, so the published end and the head covering it can never
    disagree. A file without the chain keeps the 32-byte entry
    (`end u64 | records u64 | newest record start u64 | newest sequence u64`).
+
+5. **Keyed storage without a matrix holds the area in its own metadata
+   record.** The area is the end of the keyed storage metadata record,
+   which is then longer by it and carries version 8; every other file
+   keeps version 7 and its bytes
+   ([Keyed storage without a matrix](#keyed-storage-without-a-matrix)).
+   This settles open question 11 for such a file.
 
 What is implemented of them is listed under the
 [staged plan](#staged-plan); the bytes are in
@@ -611,10 +619,12 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
 4. **A shared log region for formats with a ring**, behind an opt-in
    declaration and marked experimental. Two barriers per publication at
    first. Everything listed under Compatibility refused.
-   *Status: implemented for formats with matrix blocks, experimental; see
-   [What step 4 writes and reads](#what-step-4-writes-and-reads). A format
-   with keyed storage and no matrix is still refused (the area has no
-   record to live in there; open question 11). Reader follow, which the
+   *Status: implemented, experimental; see
+   [What step 4 writes and reads](#what-step-4-writes-and-reads) for
+   formats with matrix blocks and
+   [Keyed storage without a matrix](#keyed-storage-without-a-matrix) for
+   formats with keyed storage alone, which were refused until the keyed
+   storage metadata record could hold the area. Reader follow, which the
    plan lists under step 6, is included: the region's end is part of the
    matrix generation a reader already follows.*
 5. **One barrier**, through the running check, with the read-back bound.
@@ -659,8 +669,7 @@ A format-level key of `varlit_format!`, `FormatSpec::with_log_storage` and
 `FormatSpec::log_storage()` in code (`LogStorage::Linear | Region`). The
 macro and `FormatSpec::validate` require a ring (matrix blocks or
 `keyed_storage`) and a pinned schema hash (`schema_hash: computed` in the
-macro). `validate` also requires matrix blocks ("a log region needs matrix
-blocks in this build") and refuses, by name, every declaration a region
+macro). `validate` refuses, by name, every declaration a region
 does not hold (see [What step 4 writes and
 reads](#what-step-4-writes-and-reads)). Every create and open validates its
 spec, so a refused format has no file.
@@ -687,13 +696,14 @@ not a sufficient refusal:
   what a file without a region carries, bit for bit as before). Every 0.13
   reader answers version 4 with `StorageVersionMismatch` whatever it pins.
   This build reads both and requires the version to match the declaration;
-- for keyed storage without a matrix nothing is decided, and such a format
-  is refused when it declares a region. The keyed metadata record (`VKMT`)
-  has a version a 0.13 reader checks the same way, but the record has a
-  fixed length with no room for the area. The choices are a new version of
-  that record with the area in a record of its own that it points to, a
-  longer keyed metadata record for new files, or the container-level
-  mechanism of the hash-chain note (open question 11);
+- for keyed storage without a matrix, the writer of a region file stores
+  keyed metadata version 8 (`LOG_META_VERSION`; `META_VERSION` stays 7 and
+  is what every other file carries, bit for bit as before) in a record
+  that is longer by the area. A 0.13 reader checks that version before it
+  reads anything else of keyed storage, and refuses; its answer is worded
+  as an unfinished create (see
+  [Keyed storage without a matrix](#keyed-storage-without-a-matrix)). This
+  build reads both and requires the version to match the declaration;
 - record kind version 8 is refused by 0.13 when framed, but an open does
   not frame every record, so it is not a refusal to rely on.
 
@@ -739,8 +749,10 @@ with `InvalidCanonicalEncoding` naming what is wrong.
 Where the area sits: in a matrix file, in the metadata record's extra area,
 last, on a 256-byte page boundary after the keyed storage pointer (`plan`
 in `matrix_tiles/api.rs`). 624 bytes are reserved, so a chained tail entry
-fits without moving anything. For keyed storage without a matrix there is
-no metadata record with room, and the choice is open (see above). The
+fits without moving anything. In a file with keyed storage and no matrix,
+it is at offset 1224 of the payload of the keyed storage metadata record
+of version 8, with the same 624 bytes reserved
+([Keyed storage without a matrix](#keyed-storage-without-a-matrix)). The
 decoder takes the area's offset from its caller.
 
 ### The tail entry
@@ -902,7 +914,7 @@ after open.
 
 | What | Where | Answer |
 | --- | --- | --- |
-| a region without matrix blocks | `validate` | `InvalidFormatSpec`: a log region needs matrix blocks in this build |
+| a region without a ring (neither matrix blocks nor keyed storage) | `validate` | `InvalidFormatSpec`: a log region needs a write-ahead ring |
 | transaction-marker commit policies | `validate` | `InvalidFormatSpec` |
 | `checkpoint_on_flush`, `segment_on_flush`, `open_digest_on_flush`, `header_tails` | `validate` | `InvalidFormatSpec` |
 | `block_offset_chain`, `keyed_offset_chain` | `validate` | `InvalidFormatSpec` |
@@ -921,7 +933,7 @@ works.
 
 **Not done in this step:** `diagnose_file` and the conformance checks for
 regions (done in step 6); a region per block (step 7); keyed storage
-without a matrix; the hash chain.
+without a matrix (done since, below); the hash chain.
 
 ### What step 5 changes: one barrier
 
@@ -1228,6 +1240,138 @@ and mutations of it are seeds. Each file goes through a reader (count,
 record and a cell, a publication). Every call must end, every walk within
 a bound, and an event a read returns must be one that was written.
 
+### Keyed storage without a matrix
+
+For a format that declares `keyed_storage` and `log_storage: region` and
+has no matrix block. Experimental, like the rest. The region's bytes, its
+area, its rules and its decoder are the ones above; what differs is where
+the area is and whose ring publishes it.
+
+**Layout.** The keyed storage metadata record (`VKMT`, the first record of
+the file) is 1848 bytes in place of 1224:
+
+| Payload bytes | Content |
+| ---: | --- |
+| 0 to 64 | the fixed part, as in version 7 but for the version field: `VKMT`, version **8**, ratio, creation identity, ring, budget, CRC32 of bytes 0 to 56 |
+| 64 to 72 | the ring's overflow list head |
+| 72 to 200 | the state, through the ring |
+| 200 to 1224 | the type roots, through the ring |
+| 1224 to 1848 | room for the log region area (`VLGR`; 592 bytes used, 624 reserved): its fixed part of 40 bytes under its own CRC32, then the next sequence, the tail entry and 64 chunk offsets, through the ring |
+
+624 bytes are reserved, as in the matrix's record, so a chained tail entry
+fits without another version of the record.
+Create appends the record, then the ring, publishes the empty keyed
+storage, then appends chunk 0 of the region and writes the area's fixed
+part and chunk 0's offset in place, and syncs before the handle is handed
+out. A create that stops before that leaves a record whose area has no
+magic, which every open refuses.
+
+**The version rule.** Version 8 is written exactly when the format has
+keyed storage, no matrix block and a region (`Tuning::log_region`,
+`Fixed::log`). A file without a region carries version 7 and 1224 bytes;
+so does a file with a matrix, whose area stays in the matrix's metadata
+record with layout version 4. This build accepts both versions when it
+decodes the fixed part and then requires the one the format declares
+(`Fixed::require_log`): a region file opened without the declaration
+answers `StorageVersionMismatch { storage: "keyed storage", expected: 7,
+actual: 8 }`, the reverse `expected: 8, actual: 7`, at the open, before
+any ring is read and with the file unchanged. `diagnose_file` names them
+`file.log_region.undeclared` and `file.log_region.absent`.
+
+A build that knows only version 7 refuses a version 8 record at every
+open, reader and writer: its check that the create finished
+(`check_keyed_storage_created`) decodes the fixed part first and fails on
+the version. *Read in the code, not run against 0.13.1:* that check
+reports any record it cannot decode as `InvalidCanonicalEncoding("keyed
+storage metadata is missing: the file's creation did not finish; create it
+again")`, so the refusal is certain and its wording is wrong for this
+case. A format that pins its schema hash is refused before that with
+`SchemaHashMismatch`, since the declaration changes the hash. This build
+now answers a record of a version it does not read with
+`StorageVersionMismatch` there.
+
+**The ring.** `file/log_region_io.rs` works from three things: where the
+area is, the ring, and a read of the file as the handle's generation shows
+it (`log_region_place`, `with_log_ring`, `read_log_generation`). In a file
+with a matrix they come from the matrix handle, as before; here from keyed
+storage: the area is at the metadata record's payload offset plus 1224,
+the ring is the keyed writer's own, and a reader's view is read through
+the keyed reader's ring reader, so the region's end and the keyed state
+are of one generation. A handle of such a file opens keyed storage with
+the file (the writer replays the ring then; without a region keyed storage
+opens at its first use), and reads the area after that. `LogWriter` takes
+the region it resumes at from that read (`LogWriter::resume`) and needs
+nothing else of the engine that owns the ring.
+
+**One publication, and no rounds.** `sync` stages the tail entry and the
+next sequence into the ring's open generation and then publishes keyed
+storage, which publishes the ring: one generation carries both. Keyed
+storage with its own ring otherwise also publishes by itself, when a round
+of changes fills the change budget or the ring. In a region file it does
+not (`KeyedHeap::after_change`): such a publication would carry keyed
+changes and not the log records written with them, since the tail is
+staged by `sync` only. A change larger than the ring streams into overflow
+space at `sync`, as it does on a matrix's ring. This follows what a file
+with a matrix does and is **a decision to review**: the alternative keeps
+rounds and gives up "all of a step or none" for readers between two
+syncs. The declared change budget has no effect in such a file.
+
+**The storage a chunk may not overlap** (`taken`) is the metadata record
+with its header, as in a file with a matrix. The ring is not in the list
+in either case.
+
+**Recovery order.** Nothing new: the open frames the file's storage
+records as for any keyed storage file, the keyed writer's open replays the
+ring (and retires a rejected publication), and the region is read through
+the ring after that. The file's next sequence is the larger of what the
+storage records reached and what the area published.
+
+**Barriers per publication**, counted by `StorageStats::barriers` across a
+`sync` (`crates/varlit/tests/log_region_keyed.rs`,
+`a_publication_of_log_records_into_held_chunks_pays_one_barrier`; default
+limits):
+
+| Publication | Barriers |
+| --- | ---: |
+| the first after create, which appends keyed pages | 2 |
+| a keyed value alone | 1 |
+| nothing written (`sync` syncs the file; the ring pays none) | 0 |
+| log records into chunks the file held | 1 |
+| the same with keyed values | 1 |
+| a batch push whose reserved room reaches a chunk not yet in the file | 2 |
+| a batch push into chunks the file held | 1 |
+| a record across two chunks, both held | 1 |
+| a record for which a chunk is appended | 2 |
+| log records after it | 1 |
+| log records and a keyed value, the first publication after a reopen | 1 |
+
+These are the counts of a file with a matrix for the same cases.
+
+**A refused writer's open.** A writer's open of a file whose area is
+damaged has replayed the ring before it reads the area, as every writer's
+open does, and may have written the ring's header by then (it raises the
+ring's mark). The area, the chunks and the diagnosis are unchanged; a
+reader's open and `diagnose_file` write nothing. A declaration that does
+not match the file is refused before the ring is opened.
+
+**Tests.** `log_region_keyed.rs`: the round trip through reader and
+writer, one `sync` for both and nothing before it, no round before `sync`
+where the same writes end rounds in a file of the append log, a reopened
+writer across chunk boundaries with a following reader, the bytes of the
+metadata record in the three kinds of file, the refusals of a declaration
+that does not match, the barrier counts, `diagnose_file` on a healthy file
+and on thirteen kinds of damage, `check_file` and the self-test.
+`log_region_keyed_crash.rs`: a writer process killed 16 times, and a step
+whose `n`th in-place write fails for every `n`. `log_region_keyed_allocations.rs`:
+no allocator call in settled pushes, syncs, a follow and reads.
+`keyed_heap/tests.rs`: the record's version and length, the region laid
+out at create, no round, one publication, and the version refusals, on the
+memory store. The crash tests on a store that keeps any subset of the
+pending writes are those of the ring (`matrix_tiles/log_io_tests.rs`),
+which is the same engine whichever storage owns it; they were not repeated
+with keyed storage as the owner. The fuzz target `log_region_damage` still
+damages files with a matrix only.
+
 ## Open questions for the maintainer
 
 1. Global order: a region per block (A), one shared region (B), or shared by
@@ -1255,7 +1399,10 @@ a bound, and an event a read returns must be one that was written.
 10. Chunk 0 size: declared per format, per block, or a constant; and is
     doubling without a cap acceptable for apparent file size?
 11. The refusal by 0.13 readers: one container-level mechanism for #85, #87
-    and #99?
+    and #99? (For a region file each case now has a record version of its
+    own: matrix layout version 4, keyed metadata version 8. The question
+    stays for #87 and #99, and for the wording of what a 0.13 reader
+    answers a version 8 record with.)
 12. Existing files: rebuilt only, or is the hybrid form (linear prefix, new
     appends in regions) wanted later?
 13. Hash chain: with regions, per-block chains under one publication head,

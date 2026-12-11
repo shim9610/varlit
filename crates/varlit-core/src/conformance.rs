@@ -433,7 +433,13 @@ pub fn check_file<P: AsRef<Path>>(
         }
     }
     if region {
-        report.checks[7].message = "the log region's records were inspected up to its published end; the bytes of its chunks past that end and the matrix region remain unverified";
+        // The other storage of the file: a matrix, or keyed storage alone
+        // in a format without one.
+        report.checks[7].message = if spec.has_matrix_blocks() {
+            "the log region's records were inspected up to its published end; the bytes of its chunks past that end and the matrix region remain unverified"
+        } else {
+            "the log region's records were inspected up to its published end; the bytes of its chunks past that end and keyed storage remain unverified"
+        };
     } else if !spec.has_matrix_blocks() && inspected_end == physical_len {
         report.checks[7].pass();
     } else {

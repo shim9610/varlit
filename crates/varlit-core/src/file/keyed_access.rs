@@ -8,13 +8,21 @@
 //! to itself at once and to readers once it is published: by
 //! [`VarlitFile::sync`], or earlier by a put or remove that ends a round
 //! (one that filled the change budget or the ring), which publishes
-//! everything staged up to and including it.
+//! everything staged up to and including it. A file with a shared log
+//! region ends no round: the ring also publishes the region's records,
+//! which only `sync` stages, so `sync` alone publishes.
 //!
 //! In a format that also declares matrix blocks, the heap's metadata follows
 //! the matrix's (the matrix metadata records its offset) and the heap uses
 //! the matrix's ring: its writer borrows the matrix writer's ring, its reader
 //! the matrix reader's ring reader, and only `sync` publishes, both engines
 //! in one generation.
+//!
+//! In a format with keyed storage, no matrix and a shared log region
+//! (`log_storage: region`), the heap's metadata record ends in the region's
+//! area and the region is published through the heap's own ring
+//! (`log_region_io.rs`): the keyed writer, or a reader of the generation
+//! published then, opens with the handle.
 
 use super::matrix_tiles_io::{FileTiles, FileTilesRead};
 use super::*;
@@ -224,6 +232,85 @@ impl VarlitFile {
         self.spec.keyed_storage.is_some() && self.spec.has_matrix_blocks()
     }
 
+    /// Whether the file's log region area is in the keyed storage metadata
+    /// record: a format with keyed storage, no matrix and
+    /// `log_storage: region`. The region is then published through keyed
+    /// storage's own ring.
+    pub(super) fn log_region_in_keyed_meta(&self) -> bool {
+        self.spec.keyed_storage.is_some()
+            && !self.spec.has_matrix_blocks()
+            && matches!(self.spec.log_storage(), crate::LogStorage::Region)
+    }
+
+    /// The file offset of the log region area in the keyed storage metadata
+    /// record, and the record itself as `[start, end)` file offsets with
+    /// its record header: storage no log region chunk may share a byte
+    /// with.
+    pub(super) fn keyed_log_area(&self) -> Result<(u64, (u64, u64))> {
+        let meta = self.keyed_meta_offset()?;
+        Ok((
+            meta + crate::keyed_heap::META_LOG_AREA_AT,
+            (
+                meta.saturating_sub(RECORD_HEADER_LEN),
+                meta.saturating_add(crate::keyed_heap::LOG_META_LEN),
+            ),
+        ))
+    }
+
+    /// Opens keyed storage that has its own ring now: its writer, replaying
+    /// the ring, on a writable handle, and on a read-only one a reader of
+    /// the generation published at this moment. For a file whose log region
+    /// is published through that ring.
+    pub(super) fn open_keyed_now(&mut self) -> Result<()> {
+        if self.mode == OpenMode::ReadWrite {
+            if !matches!(self.keyed.get(), Some(KeyedEngine::Writer(_))) {
+                let meta = self.keyed_meta_offset()?;
+                let writer = self.open_keyed_writer(meta)?;
+                let _ = self.keyed.take();
+                let _ = self.keyed.set(KeyedEngine::Writer(Box::new(writer)));
+            }
+            Ok(())
+        } else {
+            self.keyed_engine().map(drop)
+        }
+    }
+
+    /// Runs `op` on the ring keyed storage owns, with this file as its
+    /// store: what a log region in a file without a matrix is written
+    /// through. The keyed writer is open (see [`Self::open_keyed_now`]).
+    pub(super) fn with_keyed_ring<R>(
+        &mut self,
+        op: impl FnOnce(&mut RingStore, &mut FileTiles<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let Some(KeyedEngine::Writer(mut writer)) = self.keyed.take() else {
+            return Err(Error::InvalidCanonicalEncoding(
+                "keyed storage is not open for writing",
+            ));
+        };
+        let result = match writer.ring.as_mut() {
+            Some(ring) => op(ring, &mut FileTiles::new(self)),
+            None => Err(Error::MatrixLayoutMissing),
+        };
+        let _ = self.keyed.set(KeyedEngine::Writer(writer));
+        result
+    }
+
+    /// Reads `buf.len()` bytes at `at` as this handle's keyed storage
+    /// generation shows them: the writer's own view, or the reader's
+    /// snapshot. Keyed storage is open and has its own ring.
+    pub(super) fn read_keyed_generation(&self, at: u64, buf: &mut [u8]) -> Result<()> {
+        let source = FileTilesRead(&self.file);
+        match self.keyed.get() {
+            Some(KeyedEngine::Writer(writer)) => {
+                self.keyed_writer_ring(writer)?.read(&source, at, buf)
+            }
+            Some(KeyedEngine::Reader(read)) => {
+                self.with_keyed_read(read, |_, ring| ring.read(&source, at, buf))
+            }
+            None => Err(Error::InvalidCanonicalEncoding("keyed storage is not open")),
+        }
+    }
+
     /// The payload offset of the keyed storage metadata: the first record,
     /// or, in a file with a matrix, the offset the matrix's metadata keeps.
     fn keyed_meta_offset(&self) -> Result<u64> {
@@ -256,17 +343,26 @@ impl VarlitFile {
         // holds: a create that stopped wrote the record but not the ring.
         let len = self.file.len()?;
         let mut fixed = [0u8; crate::width::small(crate::keyed_heap::META_FIXED_LEN)];
-        let present = at
+        let read = at
             .checked_add(fixed.len() as u64)
             .is_some_and(|end| end <= len)
-            && self.file.read_logical_exact(at, &mut fixed).is_ok()
-            && crate::keyed_heap::Fixed::decode(&fixed).is_ok_and(|fixed| {
-                fixed
-                    .ring
-                    .0
-                    .checked_add(fixed.ring.1)
-                    .is_some_and(|end| end <= len)
-            });
+            && self.file.read_logical_exact(at, &mut fixed).is_ok();
+        let decoded = read.then(|| crate::keyed_heap::Fixed::decode(&fixed));
+        // An intact record of another layout is not an unfinished create:
+        // one of a version this build does not read, or one with a log
+        // region area where the format declares none (or the reverse).
+        let decoded = match decoded {
+            Some(Err(error @ Error::StorageVersionMismatch { .. })) => return Err(error),
+            Some(Ok(fixed)) => Some(fixed.require_log(self.log_region_in_keyed_meta())?),
+            _ => None,
+        };
+        let present = decoded.is_some_and(|fixed| {
+            fixed
+                .ring
+                .0
+                .checked_add(fixed.ring.1)
+                .is_some_and(|end| end <= len)
+        });
         if present {
             Ok(())
         } else {
@@ -361,6 +457,7 @@ impl VarlitFile {
                 .spec
                 .keyed_storage
                 .map_or(0, |keyed| keyed.batch_order() as usize),
+            log_region: self.log_region_in_keyed_meta(),
             ..Tuning::DEFAULT
         }
     }
@@ -448,7 +545,8 @@ impl VarlitFile {
                     adopted,
                 }
             } else {
-                let (mut keyed, ring) = KeyedReader::open(&source, meta)?;
+                let (mut keyed, ring) =
+                    KeyedReader::open(&source, meta, self.log_region_in_keyed_meta())?;
                 keyed.set_verify(verify);
                 let adopted = ring.snapshot();
                 KeyedRead {

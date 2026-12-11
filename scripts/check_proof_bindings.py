@@ -20,6 +20,10 @@ CONTRACTS = ROOT / 'docs/verification/caller-contracts.json'
 def normalize(text):
     text = re.sub(r'(?:[A-Za-z]:)?/[^\s{}<>]*?/crates/', 'crates/', text)
     text = re.sub(r'(\.rs):\d+:\d+(?:: \d+:\d+)?', r'\1', text)
+    # A static is printed with the compiler's definition number and crate
+    # disambiguator, which move when an unrelated item is added to the crate.
+    # Its path stays in the text and names it.
+    text = re.sub(r'DefId\(\d+:\d+ ~ (\w+)\[[0-9a-f]+\]', r'DefId(\1', text)
     return ' '.join(text.split())
 
 

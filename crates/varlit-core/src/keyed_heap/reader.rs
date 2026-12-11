@@ -29,11 +29,17 @@ pub(crate) struct KeyedReader {
 
 impl KeyedReader {
     /// Opens the newest published generation of the keyed storage whose
-    /// metadata payload is at `meta`, and a ring reader of its ring.
-    pub(crate) fn open(source: &dyn TileSource, meta: u64) -> Result<(Self, RingReader)> {
-        let fixed = Self::fixed(source, meta)?;
+    /// metadata payload is at `meta`, and a ring reader of its ring. `log`
+    /// says whether the format keeps a log region area in the record: a
+    /// record of the other layout is refused by its version.
+    pub(crate) fn open(
+        source: &dyn TileSource,
+        meta: u64,
+        log: bool,
+    ) -> Result<(Self, RingReader)> {
+        let fixed = Self::fixed(source, meta)?.require_log(log)?;
         let mut ring = RingReader::open(source, fixed.ring)?;
-        let reader = Self::open_on(source, &mut ring, meta)?;
+        let reader = Self::open_with(source, &mut ring, meta, fixed)?;
         Ok((reader, ring))
     }
 
@@ -44,7 +50,18 @@ impl KeyedReader {
         reader: &mut RingReader,
         meta: u64,
     ) -> Result<Self> {
-        let fixed = Self::fixed(source, meta)?;
+        // In a file with a matrix the log region area is in the matrix's
+        // metadata record, never here.
+        let fixed = Self::fixed(source, meta)?.require_log(false)?;
+        Self::open_with(source, reader, meta, fixed)
+    }
+
+    fn open_with(
+        source: &dyn TileSource,
+        reader: &mut RingReader,
+        meta: u64,
+        fixed: Fixed,
+    ) -> Result<Self> {
         if fixed.ring != (reader.ring.base, reader.ring.len) {
             return Err(Error::InvalidCanonicalEncoding(
                 "keyed storage names another ring than the matrix",

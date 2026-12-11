@@ -2017,31 +2017,33 @@ const CONTRACTS: &[Contract] = &[
         invalid { let spec = KeyedStore::spec().with_ring_growth_percent(101); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("ring growth")), "a share past the file is refused, not capped"); let dir = private_tempdir::private_tempdir()?; assert!(varlit::VarlitFile::create(spec, dir.path().join("over")).is_err()); Ok(()) }
     ),
     // Log regions: an experimental declaration, carried in the spec and its
-    // schema hash. With matrix blocks a file keeps its log in a region
-    // (`log_region.rs`); without them it is refused at create and open.
+    // schema hash. With a write-ahead ring a file keeps its log in a region:
+    // with matrix blocks (`log_region.rs`) and with keyed storage alone
+    // (`log_region_keyed.rs`); without a ring it is refused at create and
+    // open.
     contract!("core/format.rs::format::enum:LogStorage@cbf29ce484222325",
         valid { assert_eq!(varlit::LogStorage::default(), varlit::LogStorage::Linear); assert_eq!(PlacedStore::spec().log_storage(), varlit::LogStorage::Linear); PlacedStore::spec().validate()?; Ok(()) },
-        invalid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("a log region needs matrix blocks in this build"))); Ok(()) }
+        invalid { let spec = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("a log region needs a write-ahead ring"))); Ok(()) }
     ),
     contract!("core/lib.rs::::export:LogStorage@7704dafac773c443",
         valid { use varlit::LogStorage; assert_ne!(LogStorage::Linear, LogStorage::Region); assert_eq!(ProbeFormat::spec().log_storage(), LogStorage::Linear); Ok(()) },
-        invalid { use varlit::LogStorage; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let spec = PlacedStore::spec().with_log_storage(LogStorage::Region).with_computed_schema_hash(); assert!(varlit::VarlitFile::create(spec, &path).is_err()); assert!(!path.exists(), "a refused create leaves no file"); Ok(()) }
+        invalid { use varlit::LogStorage; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let spec = ProbeFormat::spec().with_log_storage(LogStorage::Region).with_computed_schema_hash(); assert!(varlit::VarlitFile::create(spec, &path).is_err()); assert!(!path.exists(), "a refused create leaves no file"); Ok(()) }
     ),
     contract!("core/format.rs::format::LogStorage::variant:Linear@e7a532063ef7b740",
         valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Linear); spec.validate()?; assert_eq!(spec.computed_schema_hash(), PlacedStore::spec().computed_schema_hash()); assert!(!spec.schema_debug_dump().contains("log_storage")); Ok(()) },
         invalid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region); assert_ne!(spec.log_storage(), varlit::LogStorage::Linear); assert_ne!(spec.computed_schema_hash(), PlacedStore::spec().computed_schema_hash()); Ok(()) }
     ),
     contract!("core/format.rs::format::LogStorage::variant:Region@b51270e19988f9bd",
-        valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert_eq!(spec.log_storage(), varlit::LogStorage::Region); assert_eq!(spec.schema_hash(), spec.computed_schema_hash()); assert!(spec.schema_debug_dump().contains("log_storage: Region")); GridMatrix::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash().validate()?; Ok(()) },
+        valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert_eq!(spec.log_storage(), varlit::LogStorage::Region); assert_eq!(spec.schema_hash(), spec.computed_schema_hash()); assert!(spec.schema_debug_dump().contains("log_storage: Region")); GridMatrix::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash().validate()?; spec.validate()?; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let mut file = varlit::VarlitFile::create(spec, &path)?; file.push(&logged_value(1, 7))?; file.sync()?; assert_eq!(varlit::VarlitFile::open_readonly(spec, &path)?.record_count()?, 1); Ok(()) },
         invalid { let no_ring = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert!(matches!(no_ring.validate(), Err(varlit::Error::InvalidFormatSpec("a log region needs a write-ahead ring: matrix blocks or keyed storage")))); let unpinned = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert!(matches!(unpinned.validate(), Err(varlit::Error::InvalidFormatSpec("a log region requires a pinned schema hash")))); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:log_storage@8679109341be7b95",
         valid { assert_eq!(PlacedStore::spec().log_storage(), varlit::LogStorage::Linear); assert_eq!(GridMatrix::spec().log_storage(), varlit::LogStorage::Linear); Ok(()) },
-        invalid { let declared = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region); assert_eq!(declared.log_storage(), varlit::LogStorage::Region); assert!(declared.validate().is_err()); Ok(()) }
+        invalid { let declared = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert_eq!(declared.log_storage(), varlit::LogStorage::Region); assert!(declared.validate().is_err(), "a region needs a pinned schema hash"); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_log_storage@5317f2432f6857ed",
         valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_log_storage(varlit::LogStorage::Linear); assert_eq!(spec.log_storage(), varlit::LogStorage::Linear); let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(spec, dir.path().join("linear"))?; file.sync()?; Ok(()) },
-        invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert!(matches!(varlit::VarlitFile::create(spec, &path), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("a log region needs matrix blocks in this build"))); assert!(!path.exists()); let (_d, placed, writer) = placed_writer()?; drop(writer); assert!(varlit::VarlitFile::open(spec, &placed).is_err()); Ok(()) }
+        invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let no_ring = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert!(matches!(varlit::VarlitFile::create(no_ring, &path), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("a log region needs a write-ahead ring"))); assert!(!path.exists()); let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); let (_d, placed, writer) = placed_writer()?; drop(writer); assert!(matches!(varlit::VarlitFile::open(spec, &placed), Err(varlit::Error::SchemaHashMismatch { .. })), "a file of the append log is not opened as a region file"); assert!(matches!(varlit::VarlitFile::open(spec.with_schema_hash(PlacedStore::spec().schema_hash()), &placed), Err(varlit::Error::StorageVersionMismatch { storage: "keyed storage", expected: 8, actual: 7 }))); Ok(()) }
     ),
     // Issue #87: keyed placement per block.
     contract!("core/format.rs::format::enum:KeyedPlacement@cbf29ce484222325",

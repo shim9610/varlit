@@ -240,7 +240,8 @@ impl VarlitFile {
         // Keyed storage likewise: its generation is adopted where its ring
         // is, and a keyed-only publication answers `0`.
         self.follow_keyed()?;
-        // A log region's records are published with the matrix's ring: the
+        // A log region's records are published with the file's ring (the
+        // matrix's, or keyed storage's own in a file without a matrix): the
         // generation just adopted names their end, and the file's length
         // says nothing about them.
         if self.has_log_region() {
