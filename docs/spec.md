@@ -214,8 +214,11 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   ([design](design/log-as-matrix.md#the-format-of-a-shared-log-region)):
   a hole that log records are written into. Experimental: only a file of a
   format that declares `log_storage: region` (which folds `log-region-v1`
-  into its schema hash) holds one, and that file's `VMTA` record carries
-  layout version 4 in place of the version below.
+  into its schema hash) holds one. The metadata record that holds the
+  region's area then carries a version of its own: the `VMTA` record layout
+  version 4 in place of the version below, or, in a file with keyed storage
+  and no matrix, the `VKMT` record version 8 (see Keyed Storage Wire
+  Contract).
 
 - Each record is appended once and its payload is then rewritten in place. For
   a record with `RECORD_FLAG_IN_PLACE` the record checksum leaves the payload
@@ -731,12 +734,12 @@ ring, the matrix's, and both engines publish through it as one generation.
 ### Metadata Record (`VKMT`)
 
 - The first record of the log, appended at create; its payload is read at
-  `append_log_start + 32`. 1224 bytes:
+  `append_log_start + 32`. 1224 bytes (1816 in a file of version 8, below):
 
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VKMT"` |
-  | 4..6 | version, 7 |
+  | 4..6 | version, 7; 8 in a file whose record ends in a log region area |
   | 6..8 | free-space ratio in thousandths of the record bytes, 10 to 50 |
   | 8..24 | 16-byte creation identity, unique per create (not secret); zero when the storage shares a matrix's ring, whose metadata carries the identity |
   | 24..40 | ring payload offset and length |
@@ -747,6 +750,30 @@ ring, the matrix's, and both engines publish through it as one generation.
   | 64..72 | overflow region list head (as the matrix metadata's bytes 72..80) |
   | 72..200 | the state: 16 `u64` fields, changed through the ring |
   | 200..1224 | the first branch: 64 type roots of 16 bytes, changed through the ring |
+  | 1224..1816 | version 8 only: the log region area (`VLGR`, 592 bytes) |
+
+- **Version 8** (`LOG_META_VERSION` in `keyed_heap/mod.rs`; experimental) is
+  what a file with keyed storage, no matrix and a shared log region
+  (`log_storage: region`) carries, and only such a file. The record is
+  longer by the
+  [log region area](design/log-as-matrix.md#the-log-region-area), which is
+  its last 592 bytes; bytes 0..1224 are laid out as in version 7, and the
+  version is the only difference in them. The area's fixed part (its first
+  40 bytes, under a CRC32 of its own) is written once at create; its next
+  sequence, tail entry and chunk offsets change through the ring, as the
+  state and the first branch do. The region's chunks are records of block
+  version 8, appended after the ring. A file without a region, and a file
+  with a matrix (whose `VMTA` record holds the area), carry version 7 and
+  1224 bytes, bit for bit as before. A build that reads only version 7
+  refuses a version 8 record: 0.13.x and earlier 0.14 builds answer the
+  open of such a file with `InvalidCanonicalEncoding("keyed storage
+  metadata is missing: the file's creation did not finish; create it
+  again")`, which is wrong in its wording and right in refusing (their
+  check that a create finished treats any record it cannot decode as
+  missing); a format that pins its schema hash is refused before that with
+  `SchemaHashMismatch`. This build answers a record of either version with
+  `StorageVersionMismatch { storage: "keyed storage", .. }` when the format
+  declares the other, and a record of any other version the same way.
 
 - The state fields, in order: two zeros; live keys; the bytes of their keys and values; pages carved;
   the free page list's head, tail and length; the block pages are carved

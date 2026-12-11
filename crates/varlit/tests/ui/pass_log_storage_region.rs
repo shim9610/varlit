@@ -2,8 +2,9 @@ use varlit::varlit_format;
 
 // Experimental: a format declares that its log goes into a shared region.
 // The declaration reaches the spec and the schema hash. This format has keyed
-// storage and no matrix block, a combination this build refuses: the region
-// area lives in the matrix metadata record.
+// storage and no matrix block: the region is published through keyed
+// storage's ring, and its area is the end of the keyed storage metadata
+// record.
 varlit_format! {
     pub format Regional {
         magic: b"REGIONAL";
@@ -34,11 +35,7 @@ fn main() {
     let spec = Regional::spec();
     assert_eq!(spec.log_storage(), varlit::LogStorage::Region);
     assert_eq!(spec.schema_hash(), spec.computed_schema_hash());
-    assert!(matches!(
-        spec.validate(),
-        Err(varlit::Error::InvalidFormatSpec(message))
-            if message.contains("a log region needs matrix blocks in this build")
-    ));
+    spec.validate().expect("keyed storage gives the region its ring");
     assert_eq!(Linear::spec().log_storage(), varlit::LogStorage::Linear);
     Linear::spec().validate().expect("the append log is the default");
 }

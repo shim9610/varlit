@@ -443,6 +443,10 @@ fn push_log_region_refusal(report: &mut FormatDiagnostics, error: &Error) -> boo
 /// append log, nor a file of the append log like a damaged region file.
 fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec, error: &Error) {
     use crate::LogStorage;
+    // The metadata record that holds the region's area carries a layout
+    // version of its own: the matrix's, or keyed storage's in a format
+    // without a matrix.
+    use crate::keyed_heap::{LOG_META_VERSION, META_VERSION};
     use crate::matrix_tiles::geometry::{LAYOUT_VERSION, LOG_LAYOUT_VERSION};
     if matches!(spec.log_storage(), LogStorage::Region) {
         if push_log_region_refusal(report, error) {
@@ -470,6 +474,11 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
                 storage: "matrix",
                 expected: LOG_LAYOUT_VERSION,
                 actual: LAYOUT_VERSION,
+            }
+            | Error::StorageVersionMismatch {
+                storage: "keyed storage",
+                expected: LOG_META_VERSION,
+                actual: META_VERSION,
             } => true,
             // The hash this format computes without the declaration.
             Error::SchemaHashMismatch { actual, .. } => {
@@ -497,11 +506,16 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
             storage: "matrix",
             expected: LAYOUT_VERSION,
             actual: LOG_LAYOUT_VERSION,
+        }
+        | Error::StorageVersionMismatch {
+            storage: "keyed storage",
+            expected: META_VERSION,
+            actual: LOG_META_VERSION,
         } => true,
         // The hash the file carries is the one this format computes once it
         // declares a log region.
         Error::SchemaHashMismatch { actual, .. } => {
-            spec.has_matrix_blocks()
+            (spec.has_matrix_blocks() || spec.keyed_storage.is_some())
                 && *actual
                     == spec
                         .with_log_storage(LogStorage::Region)

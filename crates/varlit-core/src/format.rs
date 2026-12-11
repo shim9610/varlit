@@ -1050,11 +1050,11 @@ pub struct FormatSpec {
 /// Where a format's log records go.
 ///
 /// **Experimental.** [`LogStorage::Region`] is part of the schema hash. A
-/// format with matrix blocks that declares it keeps its log records in a
-/// shared log region published through the matrix's ring;
-/// [`FormatSpec::validate`] refuses the declaration without matrix blocks
-/// and with the policies a region does not hold
-/// (`docs/design/log-as-matrix.md`).
+/// format with a write-ahead ring that declares it keeps its log records in
+/// a shared log region published through that ring: the matrix's, or keyed
+/// storage's in a format without matrix blocks.
+/// [`FormatSpec::validate`] refuses the declaration without a ring and with
+/// the policies a region does not hold (`docs/design/log-as-matrix.md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LogStorage {

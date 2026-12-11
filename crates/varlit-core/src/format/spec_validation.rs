@@ -603,7 +603,7 @@ impl FormatSpec {
 
     /// A declared log region: what it needs of the format, and what this
     /// build does not offer with one. A region file's log records are
-    /// published by the matrix's ring and found through the region's tail
+    /// published by the file's write-ahead ring and found through the region's tail
     /// entry, so every setting that describes or publishes the append log
     /// another way is refused by name rather than ignored.
     fn validate_log_storage(self) -> Result<()> {
@@ -624,14 +624,11 @@ impl FormatSpec {
                         "a log region requires a pinned schema hash",
                     ));
                 }
-                // The region's area lives in the matrix metadata record,
-                // whose layout version tells earlier builds to refuse the
-                // file. Keyed storage alone has no such record with room.
-                if !self.has_matrix_blocks() {
-                    return Err(Error::InvalidFormatSpec(
-                        "a log region needs matrix blocks in this build: keyed storage without a matrix is not supported yet",
-                    ));
-                }
+                // The region's area lives in the metadata record of the
+                // engine that owns the ring: the matrix's, or keyed
+                // storage's in a format without a matrix. Either record
+                // then carries a layout version of its own, which tells
+                // earlier builds to refuse the file.
                 let refusals = [
                     (
                         self.commit_policy.is_transaction_marker(),

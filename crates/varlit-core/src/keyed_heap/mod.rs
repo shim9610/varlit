@@ -38,6 +38,12 @@ use crate::{Error, Result};
 
 pub(crate) const META_MAGIC: &[u8; 4] = b"VKMT";
 pub(crate) const META_VERSION: u16 = 7;
+/// The version of a metadata record that ends in a log region area
+/// ([`META_LOG_AREA_AT`]): what a file with keyed storage, no matrix and
+/// `log_storage: region` carries, so that a build that reads only
+/// [`META_VERSION`] refuses it. Every other file keeps [`META_VERSION`],
+/// bit for bit.
+pub(crate) const LOG_META_VERSION: u16 = 8;
 /// The fixed, checksummed part of the metadata record.
 pub(crate) const META_FIXED_LEN: u64 = 64;
 /// Where the ring keeps its overflow list head: the first mutable field.
@@ -50,6 +56,14 @@ pub(crate) const META_STATE_LEN: u64 = State::FIELDS as u64 * 8;
 pub(crate) const META_ROOTS_AT: u64 = META_STATE_AT + META_STATE_LEN;
 pub(crate) const META_ROOTS_LEN: u64 = MAX_TYPES as u64 * ROOT_BYTES as u64;
 pub(crate) const META_LEN: u64 = META_ROOTS_AT + META_ROOTS_LEN;
+/// Where a metadata record of [`LOG_META_VERSION`] keeps the file's log
+/// region area (`matrix_tiles/log_region.rs`): after everything a record of
+/// [`META_VERSION`] holds, so every other offset is the same in both.
+pub(crate) const META_LOG_AREA_AT: u64 = META_LEN;
+/// The length of a metadata record of [`LOG_META_VERSION`]: longer by the
+/// log region area.
+pub(crate) const LOG_META_LEN: u64 =
+    META_LOG_AREA_AT + crate::matrix_tiles::log_region::LOG_AREA_LEN;
 /// Keyed block types one file holds, and the bytes of each one's root.
 pub(crate) const MAX_TYPES: usize = 64;
 const ROOT_BYTES: usize = 16;
@@ -117,6 +131,9 @@ pub(crate) struct Fixed {
     /// file object: written once at create, all zero when the storage
     /// shares a matrix's ring (the matrix's metadata carries the identity).
     pub creation: [u8; 16],
+    /// Whether the record ends in a log region area: it then carries
+    /// [`LOG_META_VERSION`] and is [`LOG_META_LEN`] bytes long.
+    pub log: bool,
 }
 
 /// Where in the metadata record the creation identity is.
@@ -140,13 +157,40 @@ impl Fixed {
             ring: (0, 0),
             budget,
             creation: [0; 16],
+            log: false,
         })
+    }
+
+    /// The layout version a metadata record carries: [`LOG_META_VERSION`]
+    /// when it ends in a log region area, else [`META_VERSION`].
+    pub(crate) const fn version_for(log: bool) -> u16 {
+        if log { LOG_META_VERSION } else { META_VERSION }
+    }
+
+    /// The payload length of a metadata record with (`log`) or without a
+    /// log region area.
+    pub(crate) const fn len_for(log: bool) -> u64 {
+        if log { LOG_META_LEN } else { META_LEN }
+    }
+
+    /// Refuses a record whose layout is not the one the format declares:
+    /// with a log region area exactly when `log`. Both are intact records,
+    /// so the answer is the version mismatch, not damage.
+    pub(crate) fn require_log(self, log: bool) -> Result<Self> {
+        if self.log != log {
+            return Err(crate::Error::StorageVersionMismatch {
+                storage: "keyed storage",
+                expected: Self::version_for(log),
+                actual: Self::version_for(self.log),
+            });
+        }
+        Ok(self)
     }
 
     pub(crate) fn encode(&self) -> [u8; crate::width::small(META_FIXED_LEN)] {
         let mut out = [0u8; crate::width::small(META_FIXED_LEN)];
         out[0..4].copy_from_slice(META_MAGIC);
-        out[4..6].copy_from_slice(&META_VERSION.to_le_bytes());
+        out[4..6].copy_from_slice(&Self::version_for(self.log).to_le_bytes());
         out[6..8].copy_from_slice(&self.ratio_permille.to_le_bytes());
         out[8..24].copy_from_slice(&self.creation);
         out[24..32].copy_from_slice(&self.ring.0.to_le_bytes());
@@ -166,14 +210,21 @@ impl Fixed {
             return Err(corrupt("keyed storage metadata"));
         }
         // An intact record of another layout version is not damage.
+        // Both versions this build reads have the same fixed part; which of
+        // them a file must carry is its format's declaration
+        // ([`Self::require_log`]).
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != META_VERSION {
-            return Err(crate::Error::StorageVersionMismatch {
-                storage: "keyed storage",
-                expected: META_VERSION,
-                actual: version,
-            });
-        }
+        let log = match version {
+            META_VERSION => false,
+            LOG_META_VERSION => true,
+            _ => {
+                return Err(crate::Error::StorageVersionMismatch {
+                    storage: "keyed storage",
+                    expected: META_VERSION,
+                    actual: version,
+                });
+            }
+        };
         let ratio_permille = u16::from_le_bytes([bytes[6], bytes[7]]);
         let ring = (word(24), word(32));
         let budget = word(40);
@@ -189,6 +240,7 @@ impl Fixed {
             ring,
             budget,
             creation: bytes[8..24].try_into().expect("sixteen"),
+            log,
         })
     }
 }

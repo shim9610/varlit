@@ -148,7 +148,7 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// | `schema_hash` | `computed` (derived from the declaration) or a pinned literal |
 /// | `index`, `commit`, `manifest`, `integrity`, `compression` | policies |
 /// | `keyed_storage` | keep keyed blocks once per key in an in-file B-tree, updated in place; a keyed block opts out with `keyed_storage = log` |
-/// | `log_storage` | `linear` (the default: records are appended to the log) or `region` (experimental: the log goes into a shared region published through the write-ahead ring; needs matrix blocks or `keyed_storage`, and `schema_hash: computed`). No build writes or reads a log region yet: a format that declares one is refused when a file is created or opened |
+/// | `log_storage` | `linear` (the default: records are appended to the log) or `region` (experimental: the log goes into a shared region published through the write-ahead ring; needs matrix blocks or `keyed_storage`, and `schema_hash: computed`). A file of such a format keeps its log records in the region, and `sync` publishes them together with matrix and keyed changes; the policies and calls a region does not hold are refused (`docs/design/log-as-matrix.md`) |
 /// | `device_flush` | whether durable syncs flush the drive cache (`full`, the default) or stop at the OS (`os`); runtime policy, not stored in the file |
 /// | `dims`, `commit: cell_bitmap`, `aux` | tiled-matrix declarations |
 /// | `layout { … }` | custom physical layout, for non-Varlit-native byte shapes |

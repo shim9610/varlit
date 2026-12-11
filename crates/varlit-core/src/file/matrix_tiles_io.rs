@@ -193,6 +193,13 @@ impl VarlitFile {
     pub(super) fn open_tiles_now(&mut self) -> Result<()> {
         self.check_keyed_storage_created()?;
         if !self.spec.has_matrix_blocks() {
+            // Without a matrix a log region is published through keyed
+            // storage's ring: that opens now, and the region is read as
+            // its generation shows it.
+            if self.log_region_in_keyed_meta() {
+                self.open_keyed_now()?;
+                return self.attach_log_region();
+            }
             return Ok(());
         }
         if self.mode == OpenMode::ReadWrite {

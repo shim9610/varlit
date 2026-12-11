@@ -92,12 +92,26 @@ An entry changed to point at other well-formed tiles is not detected.
 
 ## Shared log region (experimental)
 
-- **`log_storage: region` is experimental and for formats with matrix
-  blocks.** Its file layout may still change, and a file written before
-  such a change would not be read after it. A format with keyed storage
-  and no matrix that declares it is refused: the region's description has
-  no record to live in there yet
+- **`log_storage: region` is experimental and for formats with a
+  write-ahead ring**: matrix blocks, or keyed storage without a matrix. Its
+  file layout may still change, and a file written before such a change
+  would not be read after it. A format with neither is refused: nothing
+  would publish the region's end
   ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)).
+- **With keyed storage and no matrix, a region file publishes keyed changes
+  at `sync` only.** Without a region, keyed storage also publishes by
+  itself when a round of changes fills the change budget or the ring; in a
+  region file that would show readers keyed values without the log records
+  written with them, so a change larger than the ring streams past it at
+  `sync`, as it does in a file with a matrix. The declared change budget
+  has no effect in such a file
+  ([design](design/log-as-matrix.md#keyed-storage-without-a-matrix)).
+- **An earlier build refuses a region file of keyed storage without a
+  matrix with a misleading message** when its format does not pin the
+  schema hash: "keyed storage metadata is missing: the file's creation did
+  not finish; create it again". The file is intact; that build does not
+  read the metadata record's version 8. A format that pins its hash gets
+  `SchemaHashMismatch`.
 - **A record is visible to readers from the next `sync`.** `flush` does not
   publish it. Records pushed and not synced before the writer closes or
   crashes are not in the file for anyone afterwards.
@@ -107,7 +121,8 @@ An entry changed to point at other well-formed tiles is not detected.
   manifest and liveness flags are refused, at validation or by the call.
   `seek_sequence` and the mmap record views are refused; `anchor` answers
   `None`. `replace_block`, `replace_rewrite`, `defragment` and stream
-  handles refuse the format as they refuse any matrix format.
+  handles refuse the format as they refuse any format with a matrix or
+  keyed storage.
 - **Record offsets are positions in the region**, not file offsets, in
   `AppendInfo`, `RecordIndexEntry` and the cursors of paged reads.
 - **One barrier for a publication whose log records went into chunks the

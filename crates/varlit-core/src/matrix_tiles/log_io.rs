@@ -24,11 +24,13 @@
 
 use super::RecordKind;
 use super::log_region::{
-    LOG_CHUNKS, LOG_NEXT_SEQUENCE_AT, LOG_TAIL_AT, LogBounds, LogGeom, LogLayout, LogPlace,
-    LogRegion, TAIL_ENTRY_LEN, TailEntry, read_log_region,
+    LOG_CHUNKS, LOG_NEXT_SEQUENCE_AT, LOG_TAIL_AT, LogGeom, LogLayout, LogPlace, LogRegion,
+    TAIL_ENTRY_LEN, TailEntry,
 };
 use super::ring_store::RingStore;
-use super::store::{TileSource, TileStore};
+#[cfg(test)]
+use super::store::TileSource;
+use super::store::TileStore;
 use crate::{Error, Result};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -159,18 +161,30 @@ pub(crate) struct LogWriter {
 impl LogWriter {
     /// Opens the region whose area is at `area` as the ring's writer shows
     /// it after its recovery: the last published tail entry and chunk
-    /// offsets. Appending continues at that end.
+    /// offsets. Appending continues at that end. A file handle reads the
+    /// region itself, through whichever engine owns the ring, and calls
+    /// [`Self::resume`].
+    #[cfg(test)]
     pub(crate) fn open(
         engine: &RingStore,
         store: &dyn TileSource,
         area: u64,
         taken: &[(u64, u64)],
     ) -> Result<Self> {
+        use super::log_region::{LogBounds, read_log_region};
         let bounds = LogBounds {
             file_len: store.len()?,
             taken,
         };
         let region = read_log_region(area, &mut |at, buf| engine.read(store, at, buf), &bounds)?;
+        Self::resume(area, region)
+    }
+
+    /// The writer of the region `region`, read from the area at `area` as
+    /// the ring's writer shows it after its recovery. Whichever engine owns
+    /// the ring (the matrix, or keyed storage in a file without one), the
+    /// writer needs no more of it than that read.
+    pub(crate) fn resume(area: u64, region: LogRegion) -> Result<Self> {
         if region.layout.chained {
             return Err(Error::InvalidFormatSpec(
                 "the file's log region carries a hash chain, which this build does not write",

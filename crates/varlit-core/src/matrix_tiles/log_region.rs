@@ -53,6 +53,9 @@ pub(crate) const LOG_STAGED_MAX: usize =
 /// The most bytes a log region area takes: its fixed part and
 /// [`LOG_STAGED_MAX`] bytes after it.
 pub(crate) const LOG_AREA_MAX_LEN: u64 = LOG_FIXED_LEN + LOG_STAGED_MAX as u64;
+/// The bytes a log region area without a hash chain head takes: what the
+/// keyed storage metadata record of a file without a matrix is longer by.
+pub(crate) const LOG_AREA_LEN: u64 = LOG_AREA_MAX_LEN - TAIL_HEAD_LEN;
 /// The fewest stream bytes chunk 0 holds. Provisional: how a format or a
 /// writer chooses chunk 0's size is not decided; a reader takes the size
 /// from the file and refuses one below this.

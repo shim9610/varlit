@@ -3,8 +3,13 @@
 //! `docs/design/log-as-matrix.md`).
 //!
 //! In such a file every log record is written into the region, a byte
-//! stream published through the matrix's ring, instead of at the end of the
-//! file. The handle's record snapshot is then a **view of the stream**
+//! stream published through the file's write-ahead ring, instead of at the
+//! end of the file. The ring is the matrix's in a format with matrix
+//! blocks, whose metadata record holds the region's area; in a format with
+//! keyed storage and no matrix it is keyed storage's own ring, and the area
+//! is the end of the keyed storage metadata record. Everything here works
+//! from three things either gives: where the area is, the ring, and a read
+//! of the file as the handle's generation shows it. The handle's record snapshot is then a **view of the stream**
 //! ([`SnapshotFile::stream_view`]): record offsets are stream positions,
 //! the snapshot's length is the region's end, and a read is split at region
 //! record and chunk boundaries below every record read path, which stay as
@@ -26,6 +31,7 @@ use super::matrix_tiles_io::{FileTiles, FileTilesRead};
 use super::*;
 use crate::matrix_tiles::log_io::{LogWriter, StreamMap};
 use crate::matrix_tiles::log_region::{LogBounds, LogRegion, read_log_region};
+use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::TileSource;
 use crate::snapshot::WrittenThrough;
 
@@ -78,37 +84,86 @@ impl VarlitFile {
             .map_or(self.snapshot.len(), |log| log.linear.len())
     }
 
-    /// Attaches the file's log region once its matrix is open: reads the
-    /// region area as this handle's generation shows it and turns the
-    /// record snapshot into a view of the region's stream. A writer
+    /// Where the file's log region area is, and the metadata record that
+    /// holds it as `[start, end)` file offsets with its record header:
+    /// storage no chunk of the region may share a byte with. The matrix's
+    /// metadata record in a format with matrix blocks, else keyed
+    /// storage's.
+    fn log_region_place(&self) -> Result<(u64, (u64, u64))> {
+        if self.log_region_in_keyed_meta() {
+            return self.keyed_log_area();
+        }
+        let tiles = self.tiles.get().ok_or(Error::MatrixLayoutMissing)?;
+        let area = tiles.log_area().ok_or(Error::InvalidMatrixLayout)?;
+        Ok((area, tiles.meta_extent()))
+    }
+
+    /// Reads `buf.len()` bytes at `at` as the generation of the ring that
+    /// publishes the region shows them: this handle's writer's own view,
+    /// or its reader's snapshot.
+    fn read_log_generation(&self, at: u64, buf: &mut [u8]) -> Result<()> {
+        if self.log_region_in_keyed_meta() {
+            return self.read_keyed_generation(at, buf);
+        }
+        let tiles = self.tiles.get().ok_or(Error::MatrixLayoutMissing)?;
+        tiles.read_generation(&FileTilesRead(&self.file), at, buf)
+    }
+
+    /// Runs `op` on the ring that publishes the region, with this file as
+    /// its store: the matrix writer's ring, or keyed storage's own.
+    fn with_log_ring<R>(
+        &mut self,
+        op: impl FnOnce(&mut RingStore, &mut FileTiles<'_>) -> Result<R>,
+    ) -> Result<R> {
+        if self.log_region_in_keyed_meta() {
+            return self.with_keyed_ring(op);
+        }
+        let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
+        let result = match tiles.ring_mut() {
+            Ok(ring) => op(ring, &mut FileTiles::new(self)),
+            Err(error) => Err(error),
+        };
+        let _ = self.tiles.set(tiles);
+        result
+    }
+
+    /// The file's log region as this handle's generation shows it, read
+    /// from the region area: what an open attaches, a follow adopts and
+    /// `diagnose_file` reports. Two reads into buffers on the stack.
+    fn read_log_region_now(&self) -> Result<LogRegion> {
+        let (area, extent) = self.log_region_place()?;
+        let taken = [extent];
+        let bounds = LogBounds {
+            file_len: FileTilesRead(&self.file).len()?,
+            taken: &taken,
+        };
+        read_log_region(
+            area,
+            &mut |at, buf| self.read_log_generation(at, buf),
+            &bounds,
+        )
+    }
+
+    /// Attaches the file's log region once the engine whose ring publishes
+    /// it is open (the matrix, or keyed storage in a file without one):
+    /// reads the region area as this handle's generation shows it and turns
+    /// the record snapshot into a view of the region's stream. A writer
     /// continues at the published end; a reader sees up to it.
     pub(super) fn attach_log_region(&mut self) -> Result<()> {
         if !matches!(self.spec.log_storage(), crate::LogStorage::Region) || self.log.is_some() {
             return Ok(());
         }
-        let tiles = self.tiles.get().ok_or(Error::MatrixLayoutMissing)?;
-        let area = tiles.log_area().ok_or(Error::InvalidMatrixLayout)?;
-        let taken = [tiles.meta_extent()];
-        let source = FileTilesRead(&self.file);
-        let (region, writer) = if self.mode == OpenMode::ReadWrite {
-            let writer = LogWriter::open(tiles.ring()?, &source, area, &taken)?;
-            (*writer.region(), Some(writer))
+        let (area, _) = self.log_region_place()?;
+        let region = self.read_log_region_now()?;
+        let writer = if self.mode == OpenMode::ReadWrite {
+            Some(LogWriter::resume(area, region)?)
         } else {
-            let bounds = LogBounds {
-                file_len: source.len()?,
-                taken: &taken,
-            };
-            let region = read_log_region(
-                area,
-                &mut |at, buf| tiles.read_generation(&source, at, buf),
-                &bounds,
-            )?;
             if region.layout.chained {
                 return Err(log_region_refusal(
                     "the file's log region carries a hash chain, which this build does not read",
                 ));
             }
-            (region, None)
+            None
         };
         let map = crate::fallible::try_arc(StreamMap::new(&region))?;
         let linear = self.snapshot.clone();
@@ -142,17 +197,13 @@ impl VarlitFile {
         self.last_resident_block_id = None;
     }
 
-    /// Runs `op` on the region's writer with the matrix's ring and this
-    /// file as its store. The writer is held inline and copied out for the
+    /// Runs `op` on the region's writer with the ring that publishes it and
+    /// this file as its store. The writer is held inline and copied out for the
     /// call, so the handle still knows its file has a region while a chunk
     /// is appended.
     fn with_log_writer<R>(
         &mut self,
-        op: impl FnOnce(
-            &mut LogWriter,
-            &mut crate::matrix_tiles::ring_store::RingStore,
-            &mut FileTiles<'_>,
-        ) -> Result<R>,
+        op: impl FnOnce(&mut LogWriter, &mut RingStore, &mut FileTiles<'_>) -> Result<R>,
     ) -> Result<R> {
         let mut writer = self
             .log
@@ -166,12 +217,7 @@ impl VarlitFile {
                     "file was opened read-only",
                 ))
             })?;
-        let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
-        let result = match tiles.ring_mut() {
-            Ok(ring) => op(&mut writer, ring, &mut FileTiles::new(self)),
-            Err(error) => Err(error),
-        };
-        let _ = self.tiles.set(tiles);
+        let result = self.with_log_ring(|ring, store| op(&mut writer, ring, store));
         if let Some(log) = self.log.as_mut() {
             // A chunk the call appended is one the handle's reads may reach.
             log.map.adopt(writer.region());
@@ -200,25 +246,6 @@ impl VarlitFile {
         self.with_log_writer(|writer, ring, store| writer.stage_tail(ring, store, next_sequence))
     }
 
-    /// The file's log region as this handle's generation shows it, read
-    /// again from the region area: what a follow adopts and what
-    /// `diagnose_file` reports. Two reads into buffers on the stack.
-    fn read_log_region_now(&self) -> Result<LogRegion> {
-        let tiles = self.tiles.get().ok_or(Error::MatrixLayoutMissing)?;
-        let area = tiles.log_area().ok_or(Error::InvalidMatrixLayout)?;
-        let taken = [tiles.meta_extent()];
-        let source = FileTilesRead(&self.file);
-        let bounds = LogBounds {
-            file_len: source.len()?,
-            taken: &taken,
-        };
-        read_log_region(
-            area,
-            &mut |at, buf| tiles.read_generation(&source, at, buf),
-            &bounds,
-        )
-    }
-
     /// The log region of this handle's file, `None` when the file has none:
     /// the region as last published for a reader, and with the chunks staged
     /// since for the writer. For reports; nothing is kept.
@@ -232,8 +259,8 @@ impl VarlitFile {
         }
     }
 
-    /// Moves a reader's view of the region to its matrix's generation, after
-    /// that followed a publication. Returns the stream bytes the view grew
+    /// Moves a reader's view of the region to the generation of the ring
+    /// that publishes it, after that followed a publication. Returns the stream bytes the view grew
     /// by.
     pub(super) fn follow_log_region(&mut self) -> Result<u64> {
         let Some(log) = self.log.as_ref() else {

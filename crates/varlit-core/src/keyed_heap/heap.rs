@@ -33,9 +33,9 @@ use super::node;
 use super::nodes::{HeapView, Nodes};
 use super::tree::{self, Body, KeyLoc, KeySrc, Path};
 use super::{
-    Fixed, MAX_TYPES, META_FIXED_LEN, META_LEN, META_OVERFLOW_HEAD_AT, META_ROOTS_AT,
-    META_STATE_AT, NO_PAGE, PAGE_BYTES, RESERVED_BLOCK, Roots, State, TypeRoot, corrupt,
-    next_block_pages,
+    Fixed, MAX_TYPES, META_FIXED_LEN, META_LEN, META_LOG_AREA_AT, META_OVERFLOW_HEAD_AT,
+    META_ROOTS_AT, META_STATE_AT, NO_PAGE, PAGE_BYTES, RESERVED_BLOCK, Roots, State, TypeRoot,
+    corrupt, next_block_pages,
 };
 use crate::matrix_tiles::RecordKind;
 use crate::matrix_tiles::ring_store::RingStore;
@@ -80,6 +80,11 @@ pub(crate) struct Tuning {
     /// Entries of the order a batch put or remove is sorted through
     /// (`KeyedStorage::batch_order`); 0 keeps a batch's order.
     pub batch_order: usize,
+    /// Whether the metadata record ends in the file's log region area: a
+    /// format with keyed storage, no matrix and `log_storage: region`. The
+    /// record then carries [`super::LOG_META_VERSION`], and the file's
+    /// `sync` alone publishes (see [`KeyedHeap::after_change`]).
+    pub log_region: bool,
 }
 
 impl Tuning {
@@ -87,6 +92,7 @@ impl Tuning {
         node_bytes: node::CAPACITY,
         verify: true,
         batch_order: crate::KeyedStorage::DEFAULT_BATCH_ORDER as usize,
+        log_region: false,
     };
 }
 
@@ -133,6 +139,11 @@ impl KeyedHeap {
     /// `ring_len` bytes, published. A block type gets its tree when it
     /// stores its first key. `creation` tells this storage from any other
     /// created in the same file object. Returns the storage and its ring.
+    ///
+    /// With `tuning.log_region` the metadata record ends in a log region
+    /// area, laid out here with the region's chunk 0 and durable before the
+    /// storage is handed out. A create that stops before that leaves a
+    /// record without the area's fixed part, which every open refuses.
     pub(crate) fn create(
         store: &mut dyn TileStore,
         ring_len: u64,
@@ -143,9 +154,18 @@ impl KeyedHeap {
     ) -> Result<(Self, RingStore)> {
         let mut fixed = Fixed::new(ratio_permille, budget)?;
         fixed.creation = creation;
-        let meta = store.append_zeroed(RecordKind::KeyedMeta, &fixed.encode(), META_LEN)?;
+        fixed.log = tuning.log_region;
+        let meta = store.append_zeroed(
+            RecordKind::KeyedMeta,
+            &fixed.encode(),
+            Fixed::len_for(fixed.log),
+        )?;
         let mut ring = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
         let heap = Self::lay_out(store, &mut ring, meta, fixed, tuning)?;
+        if fixed.log {
+            crate::matrix_tiles::log_io::lay_out(&mut ring, store, meta + META_LOG_AREA_AT)?;
+            store.sync()?;
+        }
         Ok((heap, ring))
     }
 
@@ -188,7 +208,7 @@ impl KeyedHeap {
         meta: u64,
         tuning: Tuning,
     ) -> Result<(Self, RingStore)> {
-        let fixed = Self::read_fixed(store, meta)?;
+        let fixed = Self::read_fixed(store, meta)?.require_log(tuning.log_region)?;
         let mut ring = RingStore::open(store, fixed.ring, meta + META_OVERFLOW_HEAD_AT)?;
         let heap = Self::open_parts(store, &mut ring, meta, fixed, tuning)?;
         Ok((heap, ring))
@@ -203,7 +223,9 @@ impl KeyedHeap {
         meta: u64,
         tuning: Tuning,
     ) -> Result<Self> {
-        let fixed = Self::read_fixed(store, meta)?;
+        // In a file with a matrix the log region area is in the matrix's
+        // metadata record, never here.
+        let fixed = Self::read_fixed(store, meta)?.require_log(false)?;
         if fixed.ring != (ring.ring.base, ring.ring.len) {
             return Err(corrupt("keyed storage names another ring than the matrix"));
         }
@@ -433,9 +455,14 @@ impl KeyedHeap {
     /// the reserve. On a shared ring no round ends here: a publication
     /// would publish the other engine's open changes too, so changes are
     /// published by `sync` alone and a large one streams past the ring.
+    /// The same holds for a file with a log region: its ring also publishes
+    /// the region's records, which only `sync` stages, and a round would
+    /// show readers keyed changes without the log records written with
+    /// them.
     fn after_change(&mut self, store: &mut dyn TileStore, ring: &mut RingStore) -> Result<()> {
         self.round_bytes += self.nodes.take_written();
         if !self.shared
+            && !self.fixed.log
             && (self.round_bytes >= self.fixed.budget
                 || ring.ring_room() < Self::ring_reserve(ring))
         {
