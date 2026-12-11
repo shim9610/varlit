@@ -1,0 +1,959 @@
+//! Frames of one generation left by two writers must never be adopted as
+//! one publication (issue #111): a recovery adopts a generation only when
+//! every frame it scans was written as part of one sequence.
+
+use super::*;
+use crate::matrix_tiles::ring_store::RingStore;
+
+/// Where the publications of these tests stage their ranges, and how far
+/// apart.
+const WIDE_AT: u64 = 8192;
+const WIDE_STEP: u64 = 16_384;
+
+/// Stages `count` ranges of `len` bytes of `value` through the ring.
+fn stage_ranges(engine: &mut RingStore, store: &MemStore, region: u64, len: usize, value: &[u8]) {
+    for (place, byte) in value.iter().enumerate() {
+        engine
+            .stage(
+                &mut store.clone(),
+                region + WIDE_AT + place as u64 * WIDE_STEP,
+                &vec![*byte; len],
+            )
+            .unwrap();
+    }
+}
+
+/// The pending writes that are whole ring frames, in the order written:
+/// `(index among the pending writes, offset, length)`.
+fn pending_frames(store: &MemStore) -> Vec<(usize, u64, usize)> {
+    store
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, bytes))| bytes.starts_with(crate::matrix_tiles::wal::FRAME_MAGIC))
+        .map(|(index, (at, bytes))| (index, *at, bytes.len()))
+        .collect()
+}
+
+/// What the writer that opens `store` shows: its generation, the region's
+/// end, and the first byte of each of `places` staged ranges.
+fn shown(f: &RunFile, store: &MemStore, places: usize) -> (u64, u64, Vec<u8>) {
+    let engine = f.reopened(store);
+    let mut end = [0u8; 8];
+    engine.read(store, f.region, &mut end).unwrap();
+    let bytes = (0..places as u64)
+        .map(|place| {
+            let mut byte = [0u8; 1];
+            engine
+                .read(store, f.region + WIDE_AT + place * WIDE_STEP, &mut byte)
+                .unwrap();
+            byte[0]
+        })
+        .collect();
+    (engine.published(), u64::from_le_bytes(end), bytes)
+}
+
+/// Issue #111. Writer 1's publication of generation G is two frames. The
+/// crash loses the first and keeps the commit frame: the recovery finds no
+/// whole publication, and nothing is rejected or retired. Writer 2 starts
+/// generation G again, writes a first frame of the same length at the same
+/// ring offset, and stops before its later frames. The next recovery reads
+/// writer 2's first frame followed by writer 1's commit frame: it must not
+/// adopt them, no writer published what they hold together.
+#[test]
+fn a_commit_frame_is_not_adopted_after_another_writers_first_frame() {
+    let mut f = run_file(1 << 17, 50);
+    let published = f.w.engine.published();
+    // Six ranges of 3000 bytes: five fill the first frame of the smallest
+    // ring, the sixth and the region's end are the commit frame.
+    stage_ranges(&mut f.w.engine, &f.store, f.region, 3000, &[0xE1; 6]);
+    f.set_end(111);
+    f.publish_into_a_crash();
+    let frames = pending_frames(&f.store);
+    assert_eq!(
+        frames.len(),
+        2,
+        "{frames:?}: a first frame and a commit frame"
+    );
+    let (first, first_at, first_len) = frames[0];
+    // The crash keeps the commit frame and loses the first frame.
+    let crashed = f.store.crashed_keeping(&|index| index != first);
+    assert_eq!(shown(&f, &crashed, 6), (published, 0, vec![0; 6]));
+    let mut second = f.reopened(&crashed);
+    assert_eq!(second.published(), published);
+    assert_eq!(second.stats.barriers, 0, "nothing to reject or retire");
+    // Writer 2: the same generation again, a first frame of the same length
+    // at the same place, and nothing after it.
+    stage_ranges(&mut second, &crashed, f.region, 3000, &[0xB2; 6]);
+    let frames = pending_frames(&crashed);
+    assert_eq!(
+        frames.len(),
+        1,
+        "{frames:?}: only its first frame is written"
+    );
+    assert_eq!((frames[0].1, frames[0].2), (first_at, first_len));
+    drop(second);
+    let again = crashed.crashed_keeping(&|_| true);
+    assert_eq!(
+        shown(&f, &again, 6),
+        (published, 0, vec![0; 6]),
+        "frames of two writers were adopted as one publication"
+    );
+    // The writer after publishes its own generation G over them.
+    let mut third = f.reopened(&again);
+    stage_ranges(&mut third, &again, f.region, 3000, &[0xC3; 6]);
+    third
+        .stage(&mut again.clone(), f.region, &113u64.to_le_bytes())
+        .unwrap();
+    third.publish(&mut again.clone()).unwrap();
+    drop(third);
+    assert_eq!(shown(&f, &again, 6), (published + 1, 113, vec![0xC3; 6]));
+}
+
+/// The same with three frames, the middle one from another writer: writer
+/// 1's crash loses its middle frame, and writer 2 leaves either its own
+/// middle frame alone there (its first frame lost) or its first two
+/// frames. Neither is a publication.
+#[test]
+fn a_middle_frame_of_another_writer_is_not_adopted() {
+    for keep_first_of_second in [false, true] {
+        let mut f = run_file(1 << 17, 51);
+        let published = f.w.engine.published();
+        // Three ranges of 8200 bytes: one to a frame of the smallest ring.
+        stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[0xE1; 3]);
+        f.set_end(111);
+        f.publish_into_a_crash();
+        let frames = pending_frames(&f.store);
+        assert_eq!(frames.len(), 3, "{frames:?}");
+        let (middle, middle_at, middle_len) = frames[1];
+        let crashed = f.store.crashed_keeping(&|index| index != middle);
+        assert_eq!(shown(&f, &crashed, 3), (published, 0, vec![0; 3]));
+        let mut second = f.reopened(&crashed);
+        assert_eq!(second.stats.barriers, 0);
+        stage_ranges(&mut second, &crashed, f.region, 8200, &[0xB2; 3]);
+        let frames = pending_frames(&crashed);
+        assert_eq!(
+            frames.len(),
+            2,
+            "{frames:?}: its third frame is not written"
+        );
+        assert_eq!((frames[1].1, frames[1].2), (middle_at, middle_len));
+        let first = frames[0].0;
+        drop(second);
+        let again = crashed.crashed_keeping(&|index| keep_first_of_second || index != first);
+        assert_eq!(
+            shown(&f, &again, 3),
+            (published, 0, vec![0; 3]),
+            "frames of two writers were adopted as one publication \
+             (writer 2's first frame kept: {keep_first_of_second})"
+        );
+    }
+}
+
+// ---- what the chain is, byte by byte ----
+
+use crate::matrix_tiles::wal::{
+    self, FRAME_CHECKS, FRAME_COMMIT, FRAME_HEADER, FRAME_INDEX, FRAME_MIN, FRAME_WRAP, FrameRule,
+    Ring, RingHeader,
+};
+
+/// A frame found in the ring: its ring offset and what its header says.
+#[derive(Clone, Copy, Debug)]
+struct Found {
+    at: u64,
+    len: u64,
+    flags: u32,
+}
+
+impl Found {
+    fn is_marker(&self) -> bool {
+        self.flags & FRAME_WRAP != 0
+    }
+    fn bytes(&self, store: &MemStore, ring: Ring) -> Vec<u8> {
+        let mut bytes = vec![0u8; self.len as usize];
+        store.read_at(ring.at(self.at), &mut bytes).unwrap();
+        bytes
+    }
+    fn stored_crc(&self, store: &MemStore, ring: Ring) -> u32 {
+        let bytes = self.bytes(store, ring);
+        u32::from_le_bytes(bytes[bytes.len() - 4..].try_into().unwrap())
+    }
+}
+
+/// The frames of the newest generation the ring of `store` holds whole, in
+/// ring order, wrap markers included.
+fn newest_frames(store: &MemStore, ring: (u64, u64)) -> (Ring, Vec<Found>) {
+    let ring = Ring::within(ring.0, ring.1, store).unwrap();
+    let header = ring.read_header(store).unwrap();
+    let mut scratch = vec![0u8; 64 * 1024];
+    let end = wal::scan_commits(
+        &mut store.clone(),
+        ring,
+        header.rule,
+        header.tail,
+        header.checkpointed + 1,
+        u64::MAX,
+        &mut scratch,
+        &mut |_, _| Ok(()),
+    )
+    .unwrap();
+    assert!(end.published > header.checkpointed, "no generation is kept");
+    let mut found = Vec::new();
+    let mut at = end.start;
+    while at != end.head {
+        if ring.seg_end(at) - at < FRAME_MIN {
+            at = ring.next_start(at);
+            continue;
+        }
+        let mut head = [0u8; FRAME_HEADER as usize];
+        store.read_at(ring.at(at), &mut head).unwrap();
+        assert_eq!(&head[..4], wal::FRAME_MAGIC);
+        let flags = u32::from_le_bytes(head[4..8].try_into().unwrap());
+        let len = u64::from(u32::from_le_bytes(head[16..20].try_into().unwrap()));
+        found.push(Found { at, len, flags });
+        at = if flags & FRAME_WRAP != 0 {
+            ring.next_start(at)
+        } else {
+            ring.after_frame(at, len).unwrap()
+        };
+    }
+    (ring, found)
+}
+
+/// The CRC32 a frame of `bytes` stores when it follows `link`.
+fn crc_after(link: Option<u32>, bytes: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new();
+    if let Some(before) = link {
+        hasher.update(&before.to_le_bytes());
+    }
+    hasher.update(&bytes[..bytes.len() - 4]);
+    hasher.finalize()
+}
+
+/// Asserts the frames of one generation are chained as the format says:
+/// the first stores the CRC32 of its own bytes, each later one, wrap
+/// markers included, the CRC32 of the stored CRC32 of the frame before it
+/// and its own bytes. Returns the session number the first frame holds.
+fn assert_chained(store: &MemStore, ring: Ring, frames: &[Found]) -> u32 {
+    let mut link = None;
+    for (index, frame) in frames.iter().enumerate() {
+        let bytes = frame.bytes(store, ring);
+        let stored = frame.stored_crc(store, ring);
+        assert_eq!(
+            stored,
+            crc_after(link, &bytes),
+            "frame {index} of {frames:?}"
+        );
+        link = Some(stored);
+    }
+    let first = frames[0].bytes(store, ring);
+    u32::from_le_bytes(first[first.len() - 8..first.len() - 4].try_into().unwrap())
+}
+
+/// A base publication, then one of several frames: ranges through the
+/// ring, a run and a page write (a frame of checks), the region's end.
+fn published_in_frames(f: &mut RunFile, value: u8) -> u64 {
+    stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[0xA0; 3]);
+    f.set_end(1);
+    f.publish();
+    f.append(0, &run_bytes(500));
+    stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[value; 3]);
+    f.set_end(2);
+    assert_eq!(f.publish(), 1, "its direct writes are checked");
+    f.w.engine.published()
+}
+
+/// Makes the ring of `f` one of header version 2, as a file created by an
+/// earlier build has: its frames are checked one by one.
+fn as_created_by_an_earlier_build(f: &mut RunFile) {
+    f.w.engine
+        .set_frame_rule(&mut f.store.clone(), FrameRule::Separate)
+        .unwrap();
+}
+
+/// What a build that knows header versions 1 and 2 answers for a header
+/// slot: whether it believes it (the check of `RingHeader::decode` as
+/// 0.13.1 has it).
+fn believed_by_0_13(slot: &[u8]) -> bool {
+    &slot[..4] == wal::RING_MAGIC
+        && (1..=2u16).contains(&u16::from_le_bytes([slot[4], slot[5]]))
+        && crc32fast::hash(&slot[..72]) == u32::from_le_bytes(slot[72..76].try_into().unwrap())
+}
+
+fn header_slots(store: &MemStore, ring: (u64, u64)) -> [Vec<u8>; 2] {
+    let mut slots = vec![0u8; 256];
+    store.read_at(ring.0, &mut slots).unwrap();
+    [slots[..128].to_vec(), slots[128..].to_vec()]
+}
+
+/// In a ring this build creates, every frame after the first of its
+/// generation stores the CRC32 of the stored CRC32 of the frame before it
+/// (four little-endian bytes) followed by its own bytes; the first frame's
+/// CRC32 is of its own bytes. The commit frame so depends on every frame
+/// of the publication.
+#[test]
+fn each_frame_after_the_first_checks_the_frame_before_it() {
+    let mut f = run_file(1 << 17, 52);
+    let generation = published_in_frames(&mut f, 0xE1);
+    let (ring, frames) = newest_frames(&f.store, f.ring());
+    assert_eq!(
+        frames.len(),
+        5,
+        "{frames:?}: three of entries, checks, commit"
+    );
+    assert!(frames[3].flags == FRAME_CHECKS && frames[4].flags == FRAME_COMMIT);
+    // The first frame holds the session number of its writer.
+    assert_eq!(assert_chained(&f.store, ring, &frames), 0x5E55_0000 | 52);
+    for (index, frame) in frames.iter().enumerate() {
+        let bytes = frame.bytes(&f.store, ring);
+        assert_eq!(
+            frame.stored_crc(&f.store, ring) == crc32fast::hash(&bytes[..bytes.len() - 4]),
+            index == 0,
+            "frame {index}: only the first is checked alone"
+        );
+    }
+    // Read by the rule of an earlier build, the generation is not whole:
+    // the scan ends at its second frame.
+    let header = ring.read_header(&f.store).unwrap();
+    assert_eq!(header.rule, FrameRule::Chained);
+    let scanned = |rule| {
+        wal::scan_commits(
+            &mut f.store.clone(),
+            ring,
+            rule,
+            header.tail,
+            header.checkpointed + 1,
+            u64::MAX,
+            &mut vec![0u8; 64 * 1024],
+            &mut |_, _| Ok(()),
+        )
+        .unwrap()
+        .published
+    };
+    assert_eq!(scanned(FrameRule::Chained), generation);
+    // The publication before it is of several frames too.
+    assert_eq!(scanned(FrameRule::Separate), generation - 2);
+}
+
+/// A new ring carries header version 3 in every header it ever has, and a
+/// build that knows versions 1 and 2 believes neither slot: it refuses the
+/// file (`read_header` answers `InvalidMatrixLayout` when no slot is
+/// believed) instead of reading chained frames by the earlier rule. This
+/// build refuses a version it does not know the same way.
+#[test]
+fn a_new_ring_has_a_header_version_an_earlier_build_refuses() {
+    assert_eq!(wal::VERSION_CHAINED, 3);
+    assert_eq!(wal::VERSION_SEPARATE, 2);
+    let mut f = run_file(1 << 17, 53);
+    // Headers written by a create, publications and a checkpoint.
+    for round in 0..4u8 {
+        published_in_frames(&mut f, round);
+        if round == 2 {
+            f.w.engine.checkpoint_all(&mut f.store.clone()).unwrap();
+        }
+        for slot in header_slots(&f.store, f.ring()) {
+            assert_eq!(u16::from_le_bytes([slot[4], slot[5]]), 3);
+            assert!(RingHeader::decode(&slot).is_some());
+            assert!(!believed_by_0_13(&slot));
+        }
+    }
+    // A version this build does not know: neither slot is believed.
+    let ring = Ring::within(f.ring().0, f.ring().1, &f.store).unwrap();
+    let mut header = ring.read_header(&f.store).unwrap();
+    for version in [0u16, 4, 5, u16::MAX] {
+        let mut slot = header.encode();
+        slot[4..6].copy_from_slice(&version.to_le_bytes());
+        let crc = crc32fast::hash(&slot[..72]);
+        slot[72..76].copy_from_slice(&crc.to_le_bytes());
+        assert!(RingHeader::decode(&slot).is_none(), "version {version}");
+    }
+    let later = f.store.crashed_keeping(&|_| true);
+    for seq in [header.seq + 1, header.seq + 2] {
+        header.seq = seq;
+        let mut slot = header.encode();
+        slot[4..6].copy_from_slice(&4u16.to_le_bytes());
+        let crc = crc32fast::hash(&slot[..72]);
+        slot[72..76].copy_from_slice(&crc.to_le_bytes());
+        let at = ring.slot_for(seq) as usize;
+        later.0.borrow_mut().bytes[at..at + 128].copy_from_slice(&slot);
+    }
+    assert!(matches!(
+        RingStore::open(&mut later.clone(), f.ring(), 0),
+        Err(Error::InvalidMatrixLayout)
+    ));
+    assert!(matches!(
+        crate::matrix_tiles::view::RingReader::open(&later, f.ring()),
+        Err(Error::InvalidMatrixLayout)
+    ));
+}
+
+/// A ring created by an earlier build (header version 1 or 2) keeps its
+/// version and its rule under this build's writer: every header it writes
+/// says version 2, every frame's CRC32 is of that frame alone, as 0.13
+/// reads them, and its publications are recovered by that rule.
+#[test]
+fn a_ring_of_an_earlier_version_is_written_and_recovered_by_its_rule() {
+    for version in [1u16, 2] {
+        let mut f = run_file(1 << 17, 54);
+        as_created_by_an_earlier_build(&mut f);
+        if version == 1 {
+            // A version 1 header, as the first builds with a ring wrote.
+            let ring = f.w.engine.ring;
+            let header = ring.read_header(&f.store).unwrap();
+            let mut slot = header.encode();
+            slot[4..6].copy_from_slice(&1u16.to_le_bytes());
+            let crc = crc32fast::hash(&slot[..72]);
+            slot[72..76].copy_from_slice(&crc.to_le_bytes());
+            let at = ring.slot_for(header.seq) as usize;
+            f.store.0.borrow_mut().bytes[at..at + 128].copy_from_slice(&slot);
+            assert_eq!(
+                ring.read_header(&f.store).unwrap().rule,
+                FrameRule::Separate
+            );
+            f.w.engine = f.reopened(&f.store);
+        }
+        let generation = published_in_frames(&mut f, 0xE1);
+        let (ring, frames) = newest_frames(&f.store, f.ring());
+        assert_eq!(frames.len(), 5, "{frames:?}");
+        for frame in &frames {
+            let bytes = frame.bytes(&f.store, ring);
+            assert_eq!(
+                frame.stored_crc(&f.store, ring),
+                crc32fast::hash(&bytes[..bytes.len() - 4])
+            );
+        }
+        // Reopened, checkpointed and written again, it stays so.
+        let clean = f.store.crashed_keeping(&|_| true);
+        let mut next = f.reopened(&clean);
+        assert_eq!(next.published(), generation);
+        next.checkpoint_all(&mut clean.clone()).unwrap();
+        stage_ranges(&mut next, &clean, f.region, 8200, &[0xC3; 3]);
+        next.publish(&mut clean.clone()).unwrap();
+        drop(next);
+        let slots = header_slots(&clean, f.ring());
+        assert!(slots.iter().all(|slot| slot[4..6] == 2u16.to_le_bytes()));
+        assert!(slots.iter().all(|slot| believed_by_0_13(slot)));
+        assert_eq!(shown(&f, &clean, 3), (generation + 1, 2, vec![0xC3; 3]));
+        // A crash at the barrier of a publication keeps any of its writes:
+        // all of them or the state before, by the earlier rule too.
+        let mut f = run_file(1 << 17, 54);
+        as_created_by_an_earlier_build(&mut f);
+        // A checkpoint makes room for the third publication, no segment.
+        f.w.engine.set_max_segments(1);
+        let published = published_in_frames(&mut f, 0xA0);
+        f.append(500, &run_bytes(300));
+        stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[0xE1; 3]);
+        f.set_end(3);
+        f.publish_into_a_crash();
+        let pending = f.store.writes_since_sync();
+        assert!((5..=8).contains(&pending), "{pending} writes pending");
+        let mut outcomes = [0usize; 2];
+        for mask in 0u32..1 << pending {
+            let cut = f.store.crashed_keeping(&|i| mask >> i & 1 == 1);
+            let seen = shown(&f, &cut, 3);
+            let new = seen == (published + 1, 3, vec![0xE1; 3]);
+            assert!(new || seen == (published, 2, vec![0xA0; 3]), "{mask:b}");
+            assert_eq!(new, mask == (1 << pending) - 1, "subset {mask:b}");
+            // The writer that recovered it goes on in the same ring.
+            if mask % 7 == 3 || new {
+                let mut next = f.reopened(&cut);
+                stage_ranges(&mut next, &cut, f.region, 8200, &[0xC3; 3]);
+                next.publish(&mut cut.clone()).unwrap();
+                let generation = next.published();
+                drop(next);
+                assert_eq!(shown(&f, &cut, 3).0, generation);
+                assert_eq!(shown(&f, &cut, 3).2, vec![0xC3; 3]);
+                assert!(
+                    header_slots(&cut, f.ring())
+                        .iter()
+                        .all(|slot| believed_by_0_13(slot))
+                );
+            }
+            outcomes[usize::from(new)] += 1;
+        }
+        assert!(outcomes[0] > 0 && outcomes[1] > 0);
+    }
+}
+
+/// What a ring of an earlier version stays exposed to (issue #111, see
+/// `docs/known-limitations.md`): its frames are not chained, so the first
+/// frame of one writer followed by the commit frame of another is adopted.
+/// The file keeps the format every build that wrote it reads; only a ring
+/// created by this build is protected.
+#[test]
+fn a_ring_of_an_earlier_version_stays_exposed_to_frames_of_two_writers() {
+    let mut f = run_file(1 << 17, 55);
+    as_created_by_an_earlier_build(&mut f);
+    let published = f.w.engine.published();
+    stage_ranges(&mut f.w.engine, &f.store, f.region, 3000, &[0xE1; 6]);
+    f.set_end(111);
+    f.publish_into_a_crash();
+    let first = pending_frames(&f.store)[0].0;
+    let crashed = f.store.crashed_keeping(&|index| index != first);
+    let mut second = f.reopened(&crashed);
+    assert_eq!(second.published(), published);
+    stage_ranges(&mut second, &crashed, f.region, 3000, &[0xB2; 6]);
+    drop(second);
+    let again = crashed.crashed_keeping(&|_| true);
+    assert_eq!(
+        shown(&f, &again, 6),
+        (published + 1, 111, vec![0xB2, 0xB2, 0xB2, 0xB2, 0xB2, 0xE1])
+    );
+}
+
+// ---- every sequence that was not written as one is refused ----
+
+/// A copy of `store` in which frame `frame` is another frame valid in its
+/// place: one byte of what it holds differs, and its CRC32 is the one a
+/// writer that wrote those bytes after the same frames stores.
+fn with_another_frame(store: &MemStore, ring: Ring, frames: &[Found], frame: usize) -> MemStore {
+    let copy = store.crashed_keeping(&|_| true);
+    let found = frames[frame];
+    let link = frame
+        .checked_sub(1)
+        .map(|before| frames[before].stored_crc(store, ring));
+    let rule = ring.read_header(store).unwrap().rule;
+    let link = link.and_then(|crc| rule.link(crc));
+    let mut bytes = found.bytes(store, ring);
+    // Past the frame header and the header of its first entry: a byte of
+    // an entry's data, or of a check's CRC.
+    bytes[FRAME_HEADER as usize + 12] ^= 0x5A;
+    let crc = crc_after(link, &bytes);
+    let end = bytes.len();
+    bytes[end - 4..].copy_from_slice(&crc.to_le_bytes());
+    let at = ring.at(found.at) as usize;
+    copy.0.borrow_mut().bytes[at..at + end].copy_from_slice(&bytes);
+    let bytes = copy.0.borrow().bytes.clone();
+    copy.0.borrow_mut().durable = bytes;
+    copy
+}
+
+/// What [`moved_along`] leaves a file as: publications of three frames of
+/// ranges each, some checkpointed lazily, in a ring that may have
+/// `segments` segments.
+fn moved_along(id: u8, segments: usize, rounds: usize) -> RunFile {
+    let mut f = run_file(1 << 17, id);
+    f.w.engine.set_max_segments(segments);
+    stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[0xA0; 3]);
+    f.set_end(1);
+    f.publish();
+    for round in 0..rounds {
+        stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[0xA0; 3]);
+        f.set_end(1);
+        f.publish();
+        if round % 5 == 4 {
+            let keep = f.w.engine.ring_area() / 4;
+            f.w.engine
+                .checkpoint_lazily(&mut f.store.clone(), keep)
+                .unwrap();
+        }
+    }
+    f
+}
+
+/// Wherever the frames of a publication lie (at the start of the ring,
+/// after wrap markers, in later segments of a ring that grew, after
+/// checkpoints moved the tail) and whatever they are (entries, checks, the
+/// commit frame of entries or of an index): with any frame but the last
+/// replaced by another frame valid in its place, the generation is not
+/// adopted, by a writer's recovery or by a reader.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn a_generation_with_one_frame_of_another_sequence_is_never_adopted() {
+    let (mut markers, mut later, mut checks, mut indexes, mut replaced) = (0, 0, 0, 0, 0);
+    // Publications that begin with a wrap marker.
+    let mut leading = 0usize;
+    let (mut checkpoints, mut grown) = (0u64, 0u64);
+    for segments in [1usize, 4] {
+        for rounds in 0..14usize {
+            for streamed in [false, true] {
+                let mut f = moved_along(56, segments, rounds);
+                let published = f.w.engine.published();
+                // Ranges through the ring and a run; when `streamed`, more
+                // ranges than half the ring holds, so the rest goes to an
+                // index the commit frame names.
+                let places = if streamed { 6 } else { 3 };
+                f.append(0, &run_bytes(500));
+                stage_ranges(
+                    &mut f.w.engine,
+                    &f.store,
+                    f.region,
+                    8200,
+                    &[0xE1; 6][..places],
+                );
+                f.set_end(2);
+                f.publish();
+                checkpoints += f.w.engine.stats.checkpoints;
+                grown += f.w.engine.stats.segments;
+                let (ring, frames) = newest_frames(&f.store, f.ring());
+                let old: Vec<u8> = [vec![0xA0; 3], vec![0; 3]].concat()[..places].to_vec();
+                let whole = f.store.crashed_keeping(&|_| true);
+                assert_eq!(
+                    shown(&f, &whole, places),
+                    (published + 1, 2, vec![0xE1; places])
+                );
+                assert!(frames.last().unwrap().flags & FRAME_COMMIT != 0);
+                assert_chained(&f.store, ring, &frames);
+                leading += usize::from(frames[0].is_marker());
+                // A ring that may grow takes the ranges in a new segment.
+                let indexed = frames.last().unwrap().flags & FRAME_INDEX != 0;
+                assert_eq!(
+                    indexed,
+                    streamed && f.w.engine.stats.indexed > 0,
+                    "segments {segments} rounds {rounds}: {frames:?}"
+                );
+                assert!(indexed || !streamed || segments > 1, "{frames:?}");
+                indexes += usize::from(indexed);
+                markers += usize::from(frames.iter().any(Found::is_marker));
+                later += usize::from(frames.iter().any(|frame| frame.at >= ring.seg_area()));
+                for index in 0..frames.len() - 1 {
+                    if frames[index].is_marker() {
+                        continue;
+                    }
+                    checks += usize::from(frames[index].flags == FRAME_CHECKS);
+                    replaced += 1;
+                    let other = with_another_frame(&f.store, ring, &frames, index);
+                    let what = format!("segments {segments} rounds {rounds} frame {index}");
+                    let mut reader =
+                        crate::matrix_tiles::view::RingReader::open(&other, f.ring()).unwrap();
+                    assert_eq!(reader.snapshot(), published, "{what}: a reader");
+                    let mut byte = [0u8; 1];
+                    reader.read(&other, f.region + WIDE_AT, &mut byte).unwrap();
+                    assert_eq!(byte[0], 0xA0, "{what}: a reader");
+                    assert_eq!(
+                        shown(&f, &other, places),
+                        (published, 1, old.clone()),
+                        "{what}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(replaced >= 150, "{replaced} frames replaced");
+    assert!(markers >= 2, "{markers} publications across a wrap marker");
+    assert!(
+        leading >= 1 && markers > leading,
+        "{leading} of {markers} begin with one"
+    );
+    assert!(later >= 2, "{later} publications in a later segment");
+    assert!(
+        checks >= 20 && indexes >= 10,
+        "{checks} checks, {indexes} indexes"
+    );
+    assert!(
+        checkpoints > 0 && grown > 0,
+        "{checkpoints} checkpoints, {grown} segments"
+    );
+}
+
+/// A wrap marker that begins a generation holds nothing of the
+/// publication, so only the session number it carries tells the marker of
+/// one writer from that of another. Writer 1's publication begins with
+/// one; the crash loses the marker and keeps every other frame. Writer 2
+/// starts the generation again at the same place and its crash keeps its
+/// marker alone: nothing is adopted, the frames after the marker follow
+/// the marker of another session. With the session number of writer 1,
+/// which no other writer is expected to draw, the marker would be the one
+/// that was lost, byte for byte, and the file the one writer 1's crash
+/// leaves when it loses nothing.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn a_wrap_marker_of_another_writer_does_not_lead_to_a_lost_publication() {
+    let is_marker =
+        |bytes: &Vec<u8>| bytes.starts_with(wal::FRAME_MAGIC) && bytes[4] == FRAME_WRAP as u8;
+    let mut tried = 0usize;
+    for (rounds, same_session) in (0..24usize).flat_map(|rounds| [(rounds, false), (rounds, true)])
+    {
+        let mut f = moved_along(58, 1, rounds);
+        let published = f.w.engine.published();
+        stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[0xE1; 3]);
+        f.set_end(2);
+        f.publish_into_a_crash();
+        let whole = f.store.crashed_keeping(&|_| true);
+        let (ring, frames) = newest_frames(&whole, f.ring());
+        if !frames[0].is_marker() {
+            continue;
+        }
+        let session = assert_chained(&whole, ring, &frames);
+        assert_eq!(session, 0x5E55_0000 | 58, "the marker holds the session");
+        // A checkpoint that made room for a later frame may have made the
+        // marker durable: no crash loses it then.
+        let marker_at = ring.at(frames[0].at);
+        let pending = |store: &MemStore| {
+            store
+                .0
+                .borrow()
+                .since_sync
+                .iter()
+                .position(|(at, bytes)| *at == marker_at && is_marker(bytes))
+        };
+        let Some(lost) = pending(&f.store) else {
+            continue;
+        };
+        tried += 1;
+        let crashed = f.store.crashed_keeping(&|index| index != lost);
+        let mut second = f.reopened(&crashed);
+        assert_eq!(second.published(), published, "after {rounds}");
+        if same_session {
+            second.set_session(session);
+        }
+        stage_ranges(&mut second, &crashed, f.region, 8200, &[0xB2; 3]);
+        crashed.fail_sync_in(1);
+        assert!(second.publish(&mut crashed.clone()).is_err());
+        drop(second);
+        let marker = pending(&crashed).expect("writer 2 writes its marker at the same place");
+        let again = crashed.crashed_keeping(&|index| index == marker);
+        let seen = shown(&f, &again, 3);
+        if same_session {
+            assert!(frame_bytes(&again, f.ring()) == frame_bytes(&whole, f.ring()));
+            assert_eq!(seen, (published + 1, 2, vec![0xE1; 3]));
+        } else {
+            assert_eq!(
+                seen,
+                (published, 1, vec![0xA0; 3]),
+                "after {rounds}: writer 1's frames were adopted behind writer 2's marker"
+            );
+        }
+    }
+    assert!(tried >= 2, "{tried} publications began with a wrap marker");
+}
+
+/// Ranges that end in their own CRC32, as matrix cells and pages do, leave
+/// the CRC32 of a frame the same whatever they hold: two writers that
+/// stage such ranges of the same lengths at the same places write frames
+/// whose CRC32s would be equal, and a chain of CRC32s alone would not tell
+/// their frames apart. The session number the first frame holds does.
+#[test]
+fn frames_of_ranges_that_check_themselves_are_told_apart_by_their_session() {
+    /// A range of `len` bytes of `value` that ends in its own CRC32.
+    fn checked(value: u8, len: usize) -> Vec<u8> {
+        let mut bytes = vec![value; len];
+        let crc = crc32fast::hash(&bytes[..len - 4]);
+        bytes[len - 4..].copy_from_slice(&crc.to_le_bytes());
+        bytes
+    }
+    let stage = |engine: &mut RingStore, store: &MemStore, region: u64, value: u8| {
+        for place in 0..6u64 {
+            engine
+                .stage(
+                    &mut store.clone(),
+                    region + WIDE_AT + place * WIDE_STEP,
+                    &checked(value, 3000),
+                )
+                .unwrap();
+        }
+    };
+    for same_session in [false, true] {
+        let mut f = run_file(1 << 17, 59);
+        // Both writers open the file as it is: the headers of their frames
+        // say the same.
+        f.w.engine = f.reopened(&f.store);
+        f.w.engine.set_session(0x5E55_0000 | 59);
+        let published = f.w.engine.published();
+        stage(&mut f.w.engine, &f.store, f.region, 0xE1);
+        f.set_end(111);
+        f.publish_into_a_crash();
+        let frames = pending_frames(&f.store);
+        assert_eq!(frames.len(), 2);
+        let first = frames[0].0;
+        let crashed = f.store.crashed_keeping(&|index| index != first);
+        let mut second = f.reopened(&crashed);
+        assert_eq!(second.published(), published);
+        if same_session {
+            second.set_session(0x5E55_0000 | 59);
+        }
+        stage(&mut second, &crashed, f.region, 0xB2);
+        drop(second);
+        let again = crashed.crashed_keeping(&|_| true);
+        // What the two writers' first frames hold differs, and their
+        // CRC32s differ only with the session numbers.
+        let stored = |store: &MemStore, index: usize| {
+            let (_, bytes) = &store.0.borrow().since_sync[index];
+            u32::from_le_bytes(bytes[bytes.len() - 4..].try_into().unwrap())
+        };
+        let ours = pending_frames(&crashed)[0].0;
+        assert_ne!(
+            f.store.0.borrow().since_sync[first].1,
+            crashed.0.borrow().since_sync[ours].1
+        );
+        assert_eq!(
+            stored(&f.store, first) == stored(&crashed, ours),
+            same_session
+        );
+        let seen = shown(&f, &again, 6);
+        if same_session {
+            // Not something two writers do: one session number for both.
+            assert_eq!(seen.0, published + 1);
+        } else {
+            assert_eq!(
+                seen,
+                (published, 0, vec![0; 6]),
+                "frames of two writers were adopted as one publication"
+            );
+        }
+    }
+}
+
+/// Every byte of the frame areas of the ring of `store`: what its frames
+/// are, whatever its header says.
+fn frame_bytes(store: &MemStore, ring: (u64, u64)) -> Vec<u8> {
+    let ring = Ring::within(ring.0, ring.1, store).unwrap();
+    let mut bytes = vec![0u8; ring.area() as usize];
+    for (index, area) in bytes.chunks_mut(ring.seg_area() as usize).enumerate() {
+        store
+            .read_at(ring.at(index as u64 * ring.seg_area()), area)
+            .unwrap();
+    }
+    bytes
+}
+
+/// The crashes these tests try of the writes pending in `store`: every
+/// subset of the writes into the ring's frame areas, each with all and
+/// with none of the other pending writes (headers, ranges a lazy
+/// checkpoint put in place). `[i]` says whether write `i` is kept.
+fn crash_subsets(store: &MemStore, ring: (u64, u64)) -> Vec<Vec<bool>> {
+    let ring = Ring::within(ring.0, ring.1, store).unwrap();
+    let in_frames: Vec<bool> = store
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .map(|(at, _)| {
+            (0..ring.count as u64).any(|index| {
+                let start = ring.at(index * ring.seg_area());
+                (start..start + ring.seg_area()).contains(at)
+            })
+        })
+        .collect();
+    let frames = in_frames.iter().filter(|&&frame| frame).count();
+    assert!((1..=7).contains(&frames), "{frames} frame writes pending");
+    let mut subsets = Vec::new();
+    for mask in 0u32..1 << frames {
+        for others in [false, true] {
+            let mut nth = 0;
+            subsets.push(
+                in_frames
+                    .iter()
+                    .map(|&frame| {
+                        if frame {
+                            nth += 1;
+                            mask >> (nth - 1) & 1 == 1
+                        } else {
+                            others
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+    subsets
+}
+
+/// Two writers crash in turn inside a publication of the same generation,
+/// each at its barrier, and each crash keeps any subset of the writes
+/// pending then. Whatever the two subsets, the recovery after shows the
+/// state before, or the whole publication of one writer, never ranges of
+/// both: wherever the frames lie in the ring.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn any_frames_two_crashed_writers_leave_are_one_publication_or_none() {
+    let mut outcomes = [0usize; 3];
+    // Publications of writer 1 with a wrap marker among their frames.
+    let mut markers = 0usize;
+    for (segments, rounds) in [(1usize, 0usize), (1, 3), (1, 6), (4, 5), (4, 9)] {
+        for (len, places) in [(3000usize, 6usize), (8200, 3)] {
+            let mut f = moved_along(57, segments, rounds);
+            let published = f.w.engine.published();
+            let old: Vec<u8> = [vec![0xA0; 3], vec![0; 3]].concat()[..places].to_vec();
+            let old = (
+                published,
+                1,
+                if len == 8200 { old } else { vec![0xA0; places] },
+            );
+            if len != 8200 {
+                // The state before holds ranges of this length.
+                stage_ranges(
+                    &mut f.w.engine,
+                    &f.store,
+                    f.region,
+                    len,
+                    &[0xA0; 6][..places],
+                );
+                f.set_end(1);
+                f.publish();
+            }
+            let published = f.w.engine.published();
+            let old = (published, old.1, old.2);
+            stage_ranges(
+                &mut f.w.engine,
+                &f.store,
+                f.region,
+                len,
+                &[0xE1; 6][..places],
+            );
+            f.set_end(2);
+            f.publish_into_a_crash();
+            markers += f
+                .store
+                .0
+                .borrow()
+                .since_sync
+                .iter()
+                .filter(|(_, bytes)| {
+                    bytes.starts_with(wal::FRAME_MAGIC) && bytes[4] == FRAME_WRAP as u8
+                })
+                .count();
+            for kept in crash_subsets(&f.store, f.ring()) {
+                let crashed = f.store.crashed_keeping(&|i| kept[i]);
+                let mut second = f.reopened(&crashed);
+                if second.published() == published + 1 {
+                    let whole = frame_bytes(&f.store.crashed_keeping(&|_| true), f.ring());
+                    assert!(frame_bytes(&crashed, f.ring()) == whole, "{kept:?}");
+                    assert_eq!(
+                        shown(&f, &crashed, places),
+                        (published + 1, 2, vec![0xE1; places])
+                    );
+                    outcomes[1] += 1;
+                    continue;
+                }
+                assert_eq!(second.published(), published);
+                stage_ranges(&mut second, &crashed, f.region, len, &[0xB2; 6][..places]);
+                second
+                    .stage(&mut crashed.clone(), f.region, &3u64.to_le_bytes())
+                    .unwrap();
+                crashed.fail_sync_in(1);
+                assert!(second.publish(&mut crashed.clone()).is_err());
+                drop(second);
+                // What the ring holds when every pending write arrived. A
+                // header that did not arrive is not missed: the frames are
+                // what a recovery believes.
+                let whole = frame_bytes(&crashed.crashed_keeping(&|_| true), f.ring());
+                for mask in crash_subsets(&crashed, f.ring()) {
+                    let cut = crashed.crashed_keeping(&|i| mask[i]);
+                    let all = frame_bytes(&cut, f.ring()) == whole;
+                    let seen = shown(&f, &cut, places);
+                    let which = if seen == old {
+                        0
+                    } else if seen == (published + 1, 2, vec![0xE1; places]) {
+                        1
+                    } else if seen == (published + 1, 3, vec![0xB2; places]) {
+                        2
+                    } else {
+                        usize::MAX
+                    };
+                    assert!(
+                        which == 0 || which == 2,
+                        "segments {segments} rounds {rounds} ranges of {len}: after writer 1 \
+                         kept {kept:?} and writer 2 kept {mask:?}, the recovery shows {seen:?}"
+                    );
+                    assert_eq!(which == 2, all, "writer 2 kept {mask:?}");
+                    outcomes[which] += 1;
+                }
+            }
+        }
+    }
+    assert!(outcomes.iter().all(|&count| count > 0), "{outcomes:?}");
+    assert!(markers >= 2, "{markers} wrap markers");
+}

@@ -21,6 +21,29 @@
 //! end of the ring is preceded by a [`FRAME_WRAP`] marker, or, when not even
 //! a marker fits, the scan wraps by itself.
 //!
+//! The frames of a generation are chained ([`FrameRule::Chained`], header
+//! version 3). The first frame of a generation, whatever it is (entries,
+//! checks, an index, a wrap marker), holds the session number of the writer
+//! that wrote it in the four bytes before its CRC32: a number no other
+//! writer open is expected to draw, which a scan never reads but every
+//! checksum of the generation depends on. The CRC32 of every later frame
+//! of the generation, wrap markers included, is computed over the stored
+//! CRC32 of the frame before it (four bytes, little-endian) followed by
+//! the frame's own bytes. The commit frame's CRC so depends on every frame
+//! of its publication and on who wrote them, and a scan that follows the
+//! chain adopts a generation only when the frames it read were written as
+//! one sequence: a frame another writer left in the place of a lost one
+//! breaks the chain at the frame after it.
+//!
+//! The session number is what tells two writers apart. The CRC32 of the
+//! frames alone does not: ranges that end in their own CRC32 (matrix cells,
+//! pages) leave a frame's CRC32 the same whatever they hold, so two writers
+//! that stage ranges of the same lengths at the same places write frames
+//! with the same CRC32s.
+//!
+//! A ring whose header says version 1 or 2 was written without the chain
+//! ([`FrameRule::Separate`]) and is read and written that way for good.
+//!
 //! A publication too large for the ring streams the rest of its ranges
 //! outside it: their bytes go to overflow records and an on-disk index (a
 //! B+tree keyed by target) records where each is. The publication's commit
@@ -38,8 +61,10 @@ pub(crate) const FRAMES_AT: u64 = 4096;
 /// Magic, flags, generation, length, entry count, and the logical file
 /// length the frame depends on (`requires`).
 pub(crate) const FRAME_HEADER: u64 = 32;
-/// The smallest frame (a wrap marker): header and CRC, 8-aligned. Fewer
-/// bytes than this before the end of the ring wrap without a marker.
+/// The smallest frame (a wrap marker): header, four bytes of padding (the
+/// session number when the marker begins a generation of chained frames)
+/// and CRC. Fewer bytes than this before the end of the ring wrap without
+/// a marker.
 pub(crate) const FRAME_MIN: u64 = 40;
 pub(crate) const ENTRY_HEADER: u64 = 12;
 pub(crate) const FRAME_COMMIT: u32 = 1;
@@ -53,7 +78,9 @@ pub(crate) const FRAME_INDEX: u32 = 4;
 pub(crate) const FRAME_CHECKS: u32 = 8;
 /// One check entry.
 pub(crate) const CHECK_ENTRY: u64 = 16;
-/// An index frame: header, descriptor, four bytes of padding, CRC.
+/// An index frame: header, descriptor, four bytes of padding (the session
+/// number when the frame is the first of a generation of chained frames),
+/// CRC.
 pub(crate) const INDEX_FRAME_LEN: u64 = FRAME_HEADER + INDEX_DESCRIPTOR + 8;
 /// Root page (u64), height (u32), zero (u32), range count (u64).
 pub(crate) const INDEX_DESCRIPTOR: u64 = 24;
@@ -80,9 +107,135 @@ pub(crate) const SEGMENT_STAMP: u64 = 24;
 const SEGMENT_MAGIC: &[u8; 4] = b"VRSG";
 const _: () = assert!(TABLE_AT + (MAX_SEGMENTS as u64 - 1) * TABLE_ENTRY <= FRAMES_AT);
 
-/// The header version a writer stores: 2 since rings grow by segments. A
-/// version 1 header is a ring of one segment, read the same way.
-const HEADER_VERSION: u16 = 2;
+/// The header version of a ring whose frames are checked one by one: 2
+/// since rings grow by segments. A version 1 header is a ring of one
+/// segment, read the same way. This build writes it only to rings that
+/// already carry it (or version 1).
+pub(crate) const VERSION_SEPARATE: u16 = 2;
+/// The header version of a ring whose frames are chained within each
+/// generation: what every ring created by this build carries. A build that
+/// knows versions up to 2 only believes neither header slot of such a ring
+/// and refuses the file ([`Error::InvalidMatrixLayout`]) instead of reading
+/// chained frames by the earlier rule.
+pub(crate) const VERSION_CHAINED: u16 = 3;
+
+/// How the frames of one generation are bound to each other: a property of
+/// the ring, fixed when it is created and named by its header version.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FrameRule {
+    /// Header versions 1 and 2: every frame's CRC32 covers that frame alone.
+    /// Frames of one generation left by two writers can pass for one
+    /// publication (issue #111); rings created by earlier builds stay so.
+    Separate,
+    /// Header version 3: the first frame of a generation holds its
+    /// writer's session number, and the CRC32 of each later frame, wrap
+    /// markers included, also covers the stored CRC32 of the frame before
+    /// it.
+    #[default]
+    Chained,
+}
+
+impl FrameRule {
+    /// The header version that names this rule.
+    pub(crate) const fn version(self) -> u16 {
+        match self {
+            Self::Separate => VERSION_SEPARATE,
+            Self::Chained => VERSION_CHAINED,
+        }
+    }
+
+    /// The rule a stored header version names, if this build reads it.
+    pub(crate) const fn of_version(version: u16) -> Option<Self> {
+        match version {
+            1 | VERSION_SEPARATE => Some(Self::Separate),
+            VERSION_CHAINED => Some(Self::Chained),
+            _ => None,
+        }
+    }
+
+    /// What the frame after one whose stored CRC32 is `crc` follows in the
+    /// same generation: that CRC under the chained rule, nothing otherwise.
+    pub(crate) const fn link(self, crc: u32) -> Option<u32> {
+        match self {
+            Self::Separate => None,
+            Self::Chained => Some(crc),
+        }
+    }
+}
+
+/// The checksum state a frame's bytes are added to: empty for the first
+/// frame of a generation (and for every frame of a ring without the chain),
+/// else holding the stored CRC32 of the frame before it in the generation,
+/// as four little-endian bytes.
+pub(crate) fn frame_hasher(link: Option<u32>) -> crc32fast::Hasher {
+    let mut hasher = crc32fast::Hasher::new();
+    if let Some(before) = link {
+        hasher.update(&before.to_le_bytes());
+    }
+    hasher
+}
+
+/// The bytes a frame keeps for a session number: the four before its CRC32.
+pub(crate) const SESSION_BYTES: u64 = 4;
+
+/// What a frame a writer is about to seal is bound to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// A frame of a ring without the chain: its CRC32 covers it alone.
+    Alone,
+    /// The first frame of a generation in a ring of chained frames: it
+    /// holds its writer's session number in the four bytes before its
+    /// CRC32.
+    First(u32),
+    /// A later frame of a generation in a ring of chained frames: its CRC32
+    /// also covers the stored CRC32 of the frame before it.
+    After(u32),
+}
+
+impl Bound {
+    /// What the next frame of the open generation is bound to under `rule`,
+    /// when the stored CRC32 of the frame written before it in the
+    /// generation is `link` (`None`: it is the first) and the writer's
+    /// session number is `session`.
+    pub(crate) const fn next(rule: FrameRule, link: Option<u32>, session: u32) -> Self {
+        match (rule, link) {
+            (FrameRule::Separate, _) => Self::Alone,
+            (FrameRule::Chained, None) => Self::First(session),
+            (FrameRule::Chained, Some(before)) => Self::After(before),
+        }
+    }
+
+    /// The session number the frame holds, if it holds one.
+    pub(crate) const fn session(self) -> Option<u32> {
+        match self {
+            Self::First(session) => Some(session),
+            Self::Alone | Self::After(_) => None,
+        }
+    }
+
+    /// The checksum state the frame's bytes are added to.
+    pub(crate) fn hasher(self) -> crc32fast::Hasher {
+        frame_hasher(match self {
+            Self::After(before) => Some(before),
+            Self::Alone | Self::First(_) => None,
+        })
+    }
+
+    /// Seals a whole frame held in `frame`, whose last eight bytes are four
+    /// of padding and the place of its CRC32: writes the session number, if
+    /// the frame holds one, and the CRC32, which it returns.
+    pub(crate) fn seal(self, frame: &mut [u8]) -> u32 {
+        let body = frame.len() - 4;
+        if let Some(session) = self.session() {
+            frame[body - 4..body].copy_from_slice(&session.to_le_bytes());
+        }
+        let mut crc = self.hasher();
+        crc.update(&frame[..body]);
+        let crc = crc.finalize();
+        frame[body..].copy_from_slice(&crc.to_le_bytes());
+        crc
+    }
+}
 
 /// The ring's state. Every generation number is a publication count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,13 +258,16 @@ pub(crate) struct RingHeader {
     pub head: u64,
     /// The newest committed generation.
     pub published: u64,
+    /// How the ring's frames are checked: stored as the header version, the
+    /// same in every header a ring ever has.
+    pub rule: FrameRule,
 }
 
 impl RingHeader {
     pub(crate) fn encode(&self) -> [u8; crate::width::small(HEADER_SLOT)] {
         let mut out = [0u8; crate::width::small(HEADER_SLOT)];
         out[0..4].copy_from_slice(RING_MAGIC);
-        out[4..6].copy_from_slice(&HEADER_VERSION.to_le_bytes());
+        out[4..6].copy_from_slice(&self.rule.version().to_le_bytes());
         let fields = [
             self.seq,
             self.checkpointed,
@@ -131,8 +287,8 @@ impl RingHeader {
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let rule = FrameRule::of_version(u16::from_le_bytes([bytes[4], bytes[5]]))?;
         if &bytes[0..4] != RING_MAGIC
-            || !(1..=HEADER_VERSION).contains(&u16::from_le_bytes([bytes[4], bytes[5]]))
             || crc32fast::hash(&bytes[..72])
                 != u32::from_le_bytes(bytes[72..76].try_into().expect("four"))
         {
@@ -145,7 +301,7 @@ impl RingHeader {
                     .expect("eight"),
             )
         };
-        Self::from_fields([
+        let header = Self::from_fields([
             field(0),
             field(1),
             field(2),
@@ -154,13 +310,15 @@ impl RingHeader {
             field(5),
             field(6),
             field(7),
-        ])
+        ])?;
+        Some(Self { rule, ..header })
     }
 
     /// The header these stored fields describe, if a writer could have
     /// written them. A checksum proves the fields were written together, not
     /// that they are sane: the generations must be ordered as every writer
-    /// keeps them, and leave room for the next one.
+    /// keeps them, and leave room for the next one. The frame rule is not
+    /// among the fields: the caller sets it from the header version.
     pub(crate) const fn from_fields(fields: [u64; 8]) -> Option<Self> {
         let header = Self {
             seq: fields[0],
@@ -171,6 +329,7 @@ impl RingHeader {
             tail_gen: fields[5],
             head: fields[6],
             published: fields[7],
+            rule: FrameRule::Chained,
         };
         if header.reclaimed <= header.checkpointed
             && header.checkpointed <= header.mark
@@ -564,7 +723,9 @@ pub(crate) struct ScanEnd {
     pub published: u64,
     /// Ring offset just past its commit frame.
     pub head: u64,
-    /// Ring offset of its first frame.
+    /// Ring offset where its frames start: just past the commit frame of
+    /// the generation before it, or where the scan started. A wrap marker
+    /// of the generation, or the unused end of a segment, may lie there.
     pub start: u64,
 }
 
@@ -653,23 +814,37 @@ type ScanVisit<'v, S> = dyn FnMut(&mut S, ScanEvent) -> Result<()> + 'v;
 
 /// What one checked frame is.
 enum Checked {
-    /// A wrap marker: the scan continues at ring offset 0.
-    Wrap,
-    /// A frame of `generation`, ending where the next one starts.
+    /// A wrap marker whose stored CRC32 is `crc`: the scan continues where
+    /// the ring goes on after the marker's segment.
+    Wrap { crc: u32 },
+    /// A frame of `generation`, ending where the next one starts, whose
+    /// stored CRC32 is `crc`.
     Frame {
         generation: u64,
         commit: bool,
         next: u64,
         len: u64,
+        crc: u32,
     },
 }
 
-/// What every frame check of one scan shares: the ring, and the logical
-/// length of the file the frames' entries may point into.
+/// What every frame check of one scan shares: the ring, the logical length
+/// of the file the frames' entries may point into, and how the ring's
+/// frames are checked.
 #[derive(Clone, Copy)]
 struct Frames {
     ring: Ring,
     available: u64,
+    rule: FrameRule,
+}
+
+/// Where a frame check stands in its generation: the generation a frame
+/// must name, and what its checksum follows ([`frame_hasher`]): `None` for
+/// the first frame of a generation.
+#[derive(Clone, Copy)]
+struct Expected {
+    generation: u64,
+    link: Option<u32>,
 }
 
 /// Checks the frame at ring offset `at`: header, sequence, bounds, entries
@@ -680,12 +855,14 @@ fn check_frame<S: TileSource + ?Sized>(
     source: &mut S,
     frames: Frames,
     at: u64,
-    expected: u64,
+    expected: Expected,
     max_gen: u64,
     scratch: &mut [u8],
     mut report: Option<&mut ScanVisit<'_, S>>,
 ) -> Result<Option<Checked>> {
-    let Frames { ring, available } = frames;
+    let Frames {
+        ring, available, ..
+    } = frames;
     let mut header = [0u8; crate::width::small(FRAME_HEADER)];
     if at >= ring.area()
         || source.read_at(ring.at(at), &mut header).is_err()
@@ -709,12 +886,13 @@ fn check_frame<S: TileSource + ?Sized>(
     let Some(next) = ring.after_frame(at, len) else {
         return Ok(None);
     };
-    if generation != expected || generation > max_gen {
+    if generation != expected.generation || generation > max_gen {
         return Ok(None);
     }
     let start = ring.at(at);
     let body_end = start + len - 4;
     let mut stream = Stream::new(start, body_end, scratch);
+    stream.hasher = frame_hasher(expected.link);
     if !stream.advance(&*source, FRAME_HEADER, None) {
         return Ok(None);
     }
@@ -788,54 +966,46 @@ fn check_frame<S: TileSource + ?Sized>(
         return Ok(None);
     }
     let mut stored = [0u8; 4];
-    if source.read_at(body_end, &mut stored).is_err()
-        || stream.hasher.finalize() != u32::from_le_bytes(stored)
-    {
+    if source.read_at(body_end, &mut stored).is_err() {
+        return Ok(None);
+    }
+    let crc = u32::from_le_bytes(stored);
+    if stream.hasher.finalize() != crc {
         return Ok(None);
     }
     if let (Some(root), Some(report)) = (index, report) {
         report(source, ScanEvent::Index(generation, root))?;
     }
     Ok(Some(if flags & FRAME_WRAP != 0 {
-        Checked::Wrap
+        Checked::Wrap { crc }
     } else {
         Checked::Frame {
             generation,
             commit: flags & FRAME_COMMIT != 0,
             next,
             len,
+            crc,
         }
     }))
 }
 
 /// Reads committed frames from ring offset `from`, whose first frame has
-/// generation `first_gen`, reporting every entry and index of every
-/// **committed** generation and each commit, in ring order. Stops at the
-/// first frame that is torn, foreign or out of sequence. Frames of a
+/// generation `first_gen` and is the first frame of that generation,
+/// reporting every entry and index of every **committed** generation and
+/// each commit, in ring order. Stops at the first frame that is torn,
+/// foreign, out of sequence or, under `rule` [`FrameRule::Chained`], does
+/// not follow the frame read before it in its generation. Frames of a
 /// generation that never committed are not reported.
 ///
 /// `max_gen` bounds what is reported (a reader stops at its snapshot).
 /// Frames stream through `scratch`: a generation's frames are checked as
 /// they are read and read again, to report them, once its commit frame
 /// proves it whole. Nothing is allocated.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan<S: TileSource + ?Sized>(
     source: &mut S,
     ring: Ring,
-    from: u64,
-    first_gen: u64,
-    max_gen: u64,
-    scratch: &mut [u8],
-    visit: &mut dyn FnMut(&mut S, ScanEvent) -> Result<()>,
-) -> Result<ScanEnd> {
-    scan_frames(source, ring, from, first_gen, max_gen, scratch, true, visit)
-}
-
-/// As [`scan`], reporting only each commit ([`ScanEvent::Committed`]): for
-/// a caller that wants where generations end and not what they hold. A
-/// generation's frames are checked as they are read and not read again.
-pub(crate) fn scan_commits<S: TileSource + ?Sized>(
-    source: &mut S,
-    ring: Ring,
+    rule: FrameRule,
     from: u64,
     first_gen: u64,
     max_gen: u64,
@@ -843,7 +1013,48 @@ pub(crate) fn scan_commits<S: TileSource + ?Sized>(
     visit: &mut dyn FnMut(&mut S, ScanEvent) -> Result<()>,
 ) -> Result<ScanEnd> {
     scan_frames(
-        source, ring, from, first_gen, max_gen, scratch, false, visit,
+        source,
+        Frames {
+            ring,
+            available: source.len()?,
+            rule,
+        },
+        from,
+        first_gen,
+        max_gen,
+        scratch,
+        true,
+        visit,
+    )
+}
+
+/// As [`scan`], reporting only each commit ([`ScanEvent::Committed`]): for
+/// a caller that wants where generations end and not what they hold. A
+/// generation's frames are checked as they are read and not read again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_commits<S: TileSource + ?Sized>(
+    source: &mut S,
+    ring: Ring,
+    rule: FrameRule,
+    from: u64,
+    first_gen: u64,
+    max_gen: u64,
+    scratch: &mut [u8],
+    visit: &mut dyn FnMut(&mut S, ScanEvent) -> Result<()>,
+) -> Result<ScanEnd> {
+    scan_frames(
+        source,
+        Frames {
+            ring,
+            available: source.len()?,
+            rule,
+        },
+        from,
+        first_gen,
+        max_gen,
+        scratch,
+        false,
+        visit,
     )
 }
 
@@ -852,7 +1063,7 @@ pub(crate) fn scan_commits<S: TileSource + ?Sized>(
 #[allow(clippy::too_many_arguments)]
 fn scan_frames<S: TileSource + ?Sized>(
     source: &mut S,
-    ring: Ring,
+    frames: Frames,
     from: u64,
     first_gen: u64,
     max_gen: u64,
@@ -860,17 +1071,17 @@ fn scan_frames<S: TileSource + ?Sized>(
     entries: bool,
     visit: &mut dyn FnMut(&mut S, ScanEvent) -> Result<()>,
 ) -> Result<ScanEnd> {
-    let frames = Frames {
-        ring,
-        available: source.len()?,
-    };
+    let ring = frames.ring;
     let mut at = from;
     let mut published = first_gen.saturating_sub(1);
     let mut head = from;
     let mut start = from;
     let mut current: Option<u64> = None;
-    // Where the generation being read started, and how far the scan had
-    // walked then.
+    // What the next frame of the generation being read follows: nothing
+    // at its first frame, which may be a wrap marker.
+    let mut link: Option<u32> = None;
+    // Where the frames of the generation being read start: just past the
+    // commit frame before them.
     let mut gen_start = from;
     let mut walked = 0u64;
     loop {
@@ -882,15 +1093,19 @@ fn scan_frames<S: TileSource + ?Sized>(
             at = ring.next_start(at);
             continue;
         }
-        let expected = current.unwrap_or(published + 1);
+        let expected = Expected {
+            generation: current.unwrap_or(published + 1),
+            link,
+        };
         let Some(checked) = check_frame(source, frames, at, expected, max_gen, scratch, None)?
         else {
             break;
         };
         match checked {
-            Checked::Wrap => {
+            Checked::Wrap { crc } => {
                 walked += ring.seg_end(at) - at;
                 at = ring.next_start(at);
+                link = frames.rule.link(crc);
                 continue;
             }
             Checked::Frame {
@@ -898,10 +1113,8 @@ fn scan_frames<S: TileSource + ?Sized>(
                 commit,
                 next,
                 len,
+                crc,
             } => {
-                if current.is_none() {
-                    gen_start = at;
-                }
                 walked += len;
                 at = next;
                 if commit {
@@ -914,9 +1127,12 @@ fn scan_frames<S: TileSource + ?Sized>(
                     published = generation;
                     start = gen_start;
                     head = at;
+                    gen_start = at;
                     current = None;
+                    link = None;
                 } else {
                     current = Some(generation);
+                    link = frames.rule.link(crc);
                 }
             }
         }
@@ -945,6 +1161,7 @@ fn replay<S: TileSource + ?Sized>(
 ) -> Result<bool> {
     let ring = frames.ring;
     let mut at = start;
+    let mut link = None;
     for _ in 0..=ring.area() / FRAME_MIN {
         if at == end {
             return Ok(true);
@@ -954,18 +1171,25 @@ fn replay<S: TileSource + ?Sized>(
             continue;
         }
         let report: &mut ScanVisit<'_, S> = &mut *visit;
+        let expected = Expected { generation, link };
         match check_frame(
             source,
             frames,
             at,
-            generation,
+            expected,
             generation,
             scratch,
             Some(report),
         )? {
             None => return Ok(false),
-            Some(Checked::Wrap) => at = ring.next_start(at),
-            Some(Checked::Frame { next, .. }) => at = next,
+            Some(Checked::Wrap { crc }) => {
+                at = ring.next_start(at);
+                link = frames.rule.link(crc);
+            }
+            Some(Checked::Frame { next, crc, .. }) => {
+                at = next;
+                link = frames.rule.link(crc);
+            }
         }
     }
     Ok(false)
@@ -999,13 +1223,15 @@ pub(crate) fn frame_header(
     out
 }
 
-/// A whole index frame naming `root`, CRC included.
+/// A whole index frame naming `root`, sealed as `bound` says, and its
+/// CRC32.
 pub(crate) fn index_frame(
     flags: u32,
     generation: u64,
     requires: u64,
     root: &IndexRoot,
-) -> [u8; crate::width::small(INDEX_FRAME_LEN)] {
+    bound: Bound,
+) -> ([u8; crate::width::small(INDEX_FRAME_LEN)], u32) {
     let mut out = [0u8; crate::width::small(INDEX_FRAME_LEN)];
     let header = crate::width::small(FRAME_HEADER);
     out[..header].copy_from_slice(&frame_header(
@@ -1016,10 +1242,8 @@ pub(crate) fn index_frame(
         requires,
     ));
     out[header..header + crate::width::small(INDEX_DESCRIPTOR)].copy_from_slice(&root.encode());
-    let body = out.len() - 4;
-    let crc = crc32fast::hash(&out[..body]);
-    out[body..].copy_from_slice(&crc.to_le_bytes());
-    out
+    let crc = bound.seal(&mut out);
+    (out, crc)
 }
 
 /// Where a read of `len` bytes at `offset` overlaps `held` bytes buffered
