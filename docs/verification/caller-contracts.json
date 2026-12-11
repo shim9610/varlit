@@ -2399,12 +2399,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:6514bde5faab1e40]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:435c1c3556340163]",
             "target": "Ring::after_retired",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:6514bde5faab1e40]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:435c1c3556340163]",
             "target": "Ring::frame_at",
             "result": "model/caller-specific"
           },
@@ -2506,12 +2506,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:0849c4f910ecd8ea]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:435c1c3556340163]",
             "target": "Ring::after_retired",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:0849c4f910ecd8ea]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:435c1c3556340163]",
             "target": "Ring::frame_at",
             "result": "model/caller-specific"
           },
