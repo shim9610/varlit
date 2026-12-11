@@ -8,6 +8,12 @@ actions; callers choose domain policy. Crash recovery of the write-ahead ring
 
 ## What Is Checked
 
+Keyed storage shares the matrix's ring but not its tiles: its pages are
+checked as the [spec](spec.md#page-identity) describes, by their checksums,
+which cover each page's offset, and by the generations each page is stamped
+with, so a page a recovery or a lost write left older than the tree around
+it is refused when it names a page freed since.
+
 A matrix lives inside the primary file as internal records: a metadata record,
 the write-ahead ring, and each block's region of tiles. Each check below is in
 the code path named; nothing else is checked.

@@ -143,11 +143,43 @@ fn written_value(key: u16) -> Vec<u8> {
     (0..len).map(|i| (i as u8) ^ (key as u8)).collect()
 }
 
-/// The valid file [`run_corrupt`] damages, and what it holds: records of
-/// every size class (short, page-sized, overflowing), some removed, in two
-/// publications. Each key is only ever written with [`written_value`].
-fn undamaged_keyed_file() -> &'static (Vec<u8>, Model) {
-    static FILE: std::sync::OnceLock<(Vec<u8>, Model)> = std::sync::OnceLock::new();
+/// Records put and removed again, each with a publication, until keyed
+/// storage has put its publications in place: pages freed are taken again,
+/// and the file itself holds the tree.
+fn churn_until_in_place(writer: &mut varlit::VarlitFile, first: u16) {
+    let checkpoints = |writer: &varlit::VarlitFile| {
+        writer
+            .storage_stats()
+            .map(|stats| stats.checkpoints + stats.keyed_checkpoints)
+            .expect("stats")
+    };
+    let before = checkpoints(writer);
+    for round in 0..2_000u16 {
+        let key = first + round % 64;
+        writer
+            .put_keyed(&FuzzEntry {
+                key,
+                value: written_value(key),
+            })
+            .expect("put");
+        writer.sync().expect("sync");
+        writer.remove_keyed::<FuzzEntry>(&key).expect("remove");
+        writer.sync().expect("sync");
+        if checkpoints(writer) > before {
+            return;
+        }
+    }
+    panic!("keyed storage never put its publications in place");
+}
+
+/// The valid file [`run_corrupt`] damages, what it holds, and earlier
+/// states of its bytes: records of every size class (short, page-sized,
+/// overflowing), some removed, in several publications, with records put
+/// and removed between them until each state is in place, so the pages
+/// freed are taken again. Each key is only ever written with
+/// [`written_value`].
+fn undamaged_keyed_file() -> &'static (Vec<u8>, Model, Vec<Vec<u8>>) {
+    static FILE: std::sync::OnceLock<(Vec<u8>, Model, Vec<Vec<u8>>)> = std::sync::OnceLock::new();
     FILE.get_or_init(|| {
         let dir = tempfile::tempdir().expect("a scratch directory");
         let path = dir.path().join("keyed.varlit");
@@ -167,13 +199,21 @@ fn undamaged_keyed_file() -> &'static (Vec<u8>, Model) {
                 writer.sync().expect("sync");
             }
         }
+        writer.sync().expect("sync");
+        churn_until_in_place(&mut writer, CORRUPT_KEYS);
+        let earlier = vec![std::fs::read(&path).expect("read the file back")];
         for key in (0..CORRUPT_KEYS).step_by(5) {
             writer.remove_keyed::<FuzzEntry>(&key).expect("remove");
             model.remove(&key);
         }
         writer.sync().expect("sync");
+        churn_until_in_place(&mut writer, CORRUPT_KEYS + 64);
         drop(writer);
-        (std::fs::read(&path).expect("read the file back"), model)
+        (
+            std::fs::read(&path).expect("read the file back"),
+            model,
+            earlier,
+        )
     })
 }
 
@@ -199,7 +239,7 @@ pub fn run_corrupt(data: &[u8]) {
     let keys = CORRUPT_KEYS;
     // The undamaged file is built once per process: every input damages a
     // copy of the same bytes, so a run costs a read, not sixteen puts.
-    let (pristine_bytes, model) = undamaged_keyed_file();
+    let (pristine_bytes, model, earlier) = undamaged_keyed_file();
     let mut bytes = pristine_bytes.clone();
 
     let pristine = rest.is_empty();
@@ -207,6 +247,11 @@ pub fn run_corrupt(data: &[u8]) {
     // what such a file returns is not held to what was written, only every
     // call to an end.
     let resealed = !pristine && (control % 4 == 3 || control & 0x80 != 0);
+    // Pages put back as an earlier state left them (lost writes), or
+    // written over another page's offset (misdirected writes), are not
+    // resealed: their checksums hold for their bytes. What a file returns
+    // through them is still held to what was written.
+    let put_back = !pristine && control & 0x40 != 0 && control & 0x80 == 0;
     if !pristine && !bytes.is_empty() {
         let len = bytes.len();
         let at = |pair: &[u8]| {
@@ -217,6 +262,7 @@ pub fn run_corrupt(data: &[u8]) {
                 / 65_536
         };
         match control % 4 {
+            _ if put_back => crate::hostile::put_back(&mut bytes, earlier, rest),
             // Overwrite a run of bytes somewhere in the file.
             0 => {
                 let start = at(rest);
@@ -342,7 +388,7 @@ mod tests {
     /// and writer call must come back from.
     #[test]
     fn a_page_link_pointed_at_any_page_ends() {
-        let (pristine, _) = super::undamaged_keyed_file();
+        let (pristine, _, _) = super::undamaged_keyed_file();
         let pages = crate::hostile::pages(pristine).len();
         for page in 0..pages {
             for target in [page, (page + 1) % pages] {
@@ -351,20 +397,50 @@ mod tests {
         }
     }
 
+    /// Every page put back, one at a time, as the earlier state left it
+    /// (a lost write), and written over the next page's offset (a
+    /// misdirected write): checksums that hold, pages that are not the ones
+    /// their parents named. A lookup through one never returns another
+    /// record's bytes.
+    #[test]
+    fn a_page_put_back_or_written_elsewhere_is_refused_or_read_soundly() {
+        let (pristine, _, earlier) = super::undamaged_keyed_file();
+        let pages = crate::hostile::pages(pristine).len();
+        let changed = (0..pages)
+            .filter(|&page| {
+                let at = crate::hostile::pages(pristine)[page];
+                earlier[0].get(at..at + 4096) != pristine.get(at..at + 4096)
+            })
+            .count();
+        assert!(changed > 0, "no page changed since the earlier state");
+        for page in 0..pages.min(256) {
+            let page = page as u8;
+            super::run_corrupt(&[0x40, 0, page]);
+            super::run_corrupt(&[0x40, page.wrapping_mul(2) | 1, page.wrapping_add(1)]);
+        }
+    }
+
     #[test]
     fn damaged_files_are_refused_or_read_soundly() {
         // Undamaged first: it must read back exactly.
         super::run_corrupt(&[0]);
         // The pages are found by their magic and sealed as the library
-        // seals them: sealing the undamaged file changes nothing.
-        let (pristine, _) = super::undamaged_keyed_file();
+        // seals them: the undamaged file sealed again reads back exactly.
+        // (Pages on the free list are sealed again too: a free tree page's
+        // link is no longer the one its checksum covers.)
+        let (pristine, model, _) = super::undamaged_keyed_file();
         let pages = crate::hostile::pages(pristine);
         assert!(pages.len() >= 4, "{}", pages.len());
         let mut sealed = pristine.clone();
         crate::hostile::reseal(&mut sealed, &pages);
-        assert!(sealed == *pristine);
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let path = dir.path().join("sealed.varlit");
+        std::fs::write(&path, &sealed).expect("write");
+        let reader = varlit::VarlitFile::open_readonly(super::FuzzKeyedFormat::spec(), &path)
+            .expect("the sealed file opens");
+        super::check(&reader, model, super::CORRUPT_KEYS);
         let mut state = 0x1234_5678_u64;
-        for control in [0u8, 1, 2, 3, 0x80, 0x81] {
+        for control in [0u8, 1, 2, 3, 0x40, 0x41, 0x80, 0x81] {
             for len in [2usize, 8, 40, 200] {
                 for _ in 0..6 {
                     let mut data = vec![control];

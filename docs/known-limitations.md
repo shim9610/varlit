@@ -228,6 +228,35 @@ An entry changed to point at other well-formed tiles is not detected.
 - **Records larger than the change budget** are written in one round for
   now; the streamed replacement and the `Refuse` policy are not implemented
   yet ([design](design/bounded-keyed-storage.md#bounds-at-the-extremes)).
+- **Page identities catch a stale page only when it names a page freed
+  since.** Storage this build creates (keyed metadata version 9 or 10)
+  stamps every tree page with the generations it was taken and last
+  written in, and a reader refuses a page taken after the page that named
+  it was written, and, with data checksums verified, a page read at
+  another offset than it was written for
+  ([spec](spec.md#page-identity)). A lost write of a page that names
+  nothing freed since (a leaf, an interior page whose children are all
+  still its own, or whose children were rewritten but not freed, an
+  overflow page's first write over an older overflow page) shows older
+  data, or misses keys, with no error: telling that apart needs a hash of
+  every page on the path to the root, which is not kept. Roots are not
+  checked (no generation names them), nor is a page handed out twice within
+  one generation, nor, in a trusted file (`data_crc` off), a page written
+  at another offset.
+- **Files created before page identities stay unchecked.** A file whose
+  keyed storage carries metadata version 7 or 8 (0.12.x, 0.13.x and earlier
+  0.14 builds) keeps that version and its pages' layout when this build
+  writes to it, so those builds can still read it, and none of its pages is
+  checked for identity. Copy its keys into a new file to give them
+  identities. A build before identities refuses a file of version 9 or 10
+  (`StorageVersionMismatch` from earlier 0.14 builds; see the
+  [spec](spec.md#metadata-record-vkmt) for 0.13.x).
+- **No check finds a page named twice.** A tree that names one page from
+  two parents is read without an error unless the stamps above tell the
+  parents apart; `check_file` and `diagnose_file` do not walk keyed trees.
+  A whole-tree walk that finds it needs memory for the pages seen (a bitmap
+  of the file's pages: 32 MiB per TiB of keyed storage) or a pass over the
+  tree per slice of the file, and is not implemented.
 
 ## Native scans and temporary storage
 

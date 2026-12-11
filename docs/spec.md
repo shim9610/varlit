@@ -850,12 +850,13 @@ ring, the matrix's, and both engines publish through it as one generation.
 ### Metadata Record (`VKMT`)
 
 - The first record of the log, appended at create; its payload is read at
-  `append_log_start + 32`. 1224 bytes (1848 in a file of version 8, below):
+  `append_log_start + 32`. 1224 bytes (1848 in a file of version 8 or 10,
+  below):
 
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VKMT"` |
-  | 4..6 | version, 7; 8 in a file whose record ends in a log region area |
+  | 4..6 | version: 9, or 10 in a file whose record ends in a log region area; 7 and 8 for the same two layouts in storage created before page identities (below) |
   | 6..8 | free-space ratio in thousandths of the record bytes, 10 to 50 |
   | 8..24 | 16-byte creation identity, unique per create (not secret); zero when the storage shares a matrix's ring, whose metadata carries the identity |
   | 24..40 | ring payload offset and length |
@@ -866,7 +867,7 @@ ring, the matrix's, and both engines publish through it as one generation.
   | 64..72 | overflow region list head (as the matrix metadata's bytes 72..80) |
   | 72..200 | the state: 16 `u64` fields, changed through the ring |
   | 200..1224 | the first branch: 64 type roots of 16 bytes, changed through the ring |
-  | 1224..1848 | version 8 only: room for the log region area (`VLGR`; 592 bytes used, 624 reserved) |
+  | 1224..1848 | versions 8 and 10 only: room for the log region area (`VLGR`; 592 bytes used, 624 reserved) |
 
 - **Version 8** (`LOG_META_VERSION` in `keyed_heap/mod.rs`; experimental) is
   what a file with keyed storage, no matrix and a shared log region
@@ -892,6 +893,23 @@ ring, the matrix's, and both engines publish through it as one generation.
   `StorageVersionMismatch { storage: "keyed storage", .. }` when the format
   declares the other, and a record of any other version the same way.
 
+- **Versions 9 and 10** (`ID_META_VERSION`, `ID_LOG_META_VERSION`) are
+  versions 7 and 8 whose pages carry an identity (see Page Identity): every
+  keyed storage this build creates carries one of them, and the record's
+  bytes are laid out as in 7 and 8. The version is the only difference, so
+  a build that does not check identities (0.13.x, 0.12.x and 0.14 builds
+  before them) refuses the file instead of writing pages without one: the
+  0.14 builds before them answer `StorageVersionMismatch { storage: "keyed
+  storage", expected: 7, actual: 9 or 10 }` (a reader of a file with a
+  matrix opens, and answers so at its first keyed read); 0.13.2 answers
+  `InvalidCanonicalEncoding("keyed storage metadata is missing: ...")` for
+  keyed storage alone and `InvalidMatrixLayout` for a file with a matrix,
+  as it does for a version 8 file. A file of version
+  7 or 8 keeps its version and its pages' layout when this build writes to
+  it: its pages are not stamped and not checked, and a build before
+  identities still reads it. A layout version mismatch against the
+  format's declaration names the version expected with the file's page
+  identity (7 against 8, 9 against 10).
 - The state fields, in order: two zeros; live keys; the bytes of their keys and values; pages carved;
   the free page list's head, tail and length; the block pages are carved
   from (its first page, its pages, pages carved from it); leaf, interior and
@@ -929,8 +947,11 @@ ring, the matrix's, and both engines publish through it as one generation.
   whose end would pass `i64::MAX`. At open it also refuses any of those pages
   that does not lie inside the file.
 - A page's first 16 bytes are its link while it is free (`next free page
-  u64 | the generation that freed it u64`); the tree and overflow pages
-  leave them zero.
+  u64 | the generation that freed it u64`). In storage of version 7 or 8
+  the tree pages leave them zero while in use; in storage of version 9 or
+  10 a tree page carries its identity there, and an overflow page's second
+  word is its stamp (see Page Identity). An overflow page written in place
+  keeps the link it had while free.
 - A free page may be taken again at once. Until a checkpoint passes the
   generation that freed it, its new bytes go through the ring; a
   checkpoint raises `mark` before it writes anything in place, so no
@@ -949,14 +970,87 @@ ring, the matrix's, and both engines publish through it as one generation.
   record's chain refuses one that ends before, or goes on after, the pages
   its bytes take. Each is `InvalidCanonicalEncoding`, so a chain with a
   loop in it is followed for no more pages than its record has.
-- Every tree and overflow page carries the CRC32 of its bytes past the link
-  (bytes 16 to 4096) computed with its checksum field zero: at byte 28 of a
-  tree page, byte 32 of an overflow page. The writer stores it whenever it
-  writes the page. A page read whole from the file (not one the ring or a
-  cache supplies) is checked when the format's read validation checks data
-  (`ReadValidation::data_crc`); a mismatch, or a magic that names no page,
-  is `InvalidCanonicalEncoding`. A trusted file (`data_crc` off) reads the
-  page as it is. The link is left out because freeing a page rewrites it.
+- Every tree and overflow page carries a CRC32 computed with its checksum
+  field zero: at byte 28 of a tree page, byte 32 of an overflow page. In
+  storage of version 7 or 8 it covers the page's bytes past the link (bytes
+  16 to 4096). In storage of version 9 or 10 it covers the page's file
+  offset (`u64`) first, then the page's bytes past the link for an
+  overflow page, and the whole page, link included, for a tree page: a
+  page written at another page's offset fails it, and so does a tree page
+  freed since it was written (freeing rewrites its link). The writer stores
+  it whenever it writes the page. A page read whole from the file (not one
+  the ring or a cache supplies) is checked when the format's read
+  validation checks data (`ReadValidation::data_crc`); a mismatch, or a
+  magic that names no page, is `InvalidCanonicalEncoding`. A trusted file
+  (`data_crc` off) reads the page as it is. An overflow page's link is left
+  out because it may be written in place without it, and in storage of
+  version 7 or 8 every link is left out because freeing a page rewrites it.
+
+### Page Identity
+
+In storage of version 9 or 10 every page carries what it takes to tell it
+from a page whose checksum holds but which is not the page its parent
+named: one left in place by a lost write (the device acknowledged a write
+and dropped it), written at another page's offset, mixed into a newer
+publication by a recovery, or handed out twice.
+
+- A tree page's link is `written u64 | birth u64`: the generation in which
+  the page's bytes last changed, and the generation in which it was taken
+  from the free list or carved; a page's birth does not change while it is
+  in use. The writer stamps `written` whenever it changes a page and both
+  when it takes one, with the generation the open round builds (the
+  ring's last publication plus one), so `1 <= birth <= written`.
+- An overflow page's stamp is its link's second word: the generation that
+  took it when it is written whole through the ring; when it is written in
+  place over a page freed by a generation already in place, the generation
+  that last freed it (its link is left as the free list wrote it); zero
+  when it was carved from a block and written in place. Every stamp is no
+  later than the generation that took the page.
+- The invariant: for every tree page `P` and every page `C` it names (a
+  child, or a page of an overflow chain a cell of `P` heads),
+  `stamp(C) <= written(P)`, where a tree page's stamp is its birth. It
+  holds in every tree the writer leaves: `C` is taken before `P` names it,
+  and `P` names it only in a write stamped no earlier, and both stamps come
+  from one generation counter that never goes back. Roots are not held to
+  a bound: no generation names them (the roots record has no room for one,
+  and the state is not written every publication).
+- A reader's obligations, in storage of version 9 or 10: a tree page it
+  enters has `1 <= birth <= written` and, unless it is a root, a birth no
+  later than the `written` of the page it was entered from; an overflow
+  page it reads or passes by its header has a stamp no later than the
+  `written` of the tree page whose cell heads the chain. A page that fails
+  is `InvalidCanonicalEncoding` ("keyed page identity", "keyed page reached
+  through a stale parent", "keyed overflow page reached through a stale
+  cell"). The writer makes the same checks on the pages it searches, on
+  the neighbours it merges or shifts cells with, and on every overflow
+  page whose chain it frees, so it never changes or frees a page through a
+  parent that no longer owns it. The checks read only the bytes of pages
+  already read: an overflow page passed by its header is read with its
+  link in the same read. They hold in a trusted file too (`data_crc` off),
+  where the checksum, and with it the check of a page's offset, is not
+  verified.
+- What they detect: a stale parent (a lost write, or an older copy put back
+  by a recovery) that names a page freed since it was written, whether the
+  page is still free or was taken again (a tree page, as a child; an
+  overflow page, under a leaf or interior cell); a page handed out again in
+  a later generation than its first parent was written; with checksums
+  verified, a page written at another page's offset, and a tree page read
+  after it was freed.
+- What they cannot detect: a lost write of a page none of whose children
+  or chain pages were freed since (a leaf, or an interior page whose
+  children are all still its own), which shows older data with no
+  structural fault, and a stale page whose children were rewritten but not
+  freed, which may then miss keys; a lost write of a page's first write
+  over an earlier use of the same kind (the earlier page, with an earlier
+  stamp, still passes); a stale root (the roots record names it); a page
+  handed out twice within one generation, or reached through a parent
+  written after the second hand-out; and, in a trusted file, a page written
+  at another offset. Detecting a stale page that names nothing reused needs
+  a hash of every page on the path to the root, which is not done. A tree
+  that names a page twice is reported by no reader; see Known Limitations.
+- Storage of version 7 or 8 carries no identity: its tree pages' links are
+  zero, every bound read from them is none, and nothing above is checked.
+  Copying its keys into a new file gives them identities.
 
 ### The Tree (`VKLF`, `VKIN`)
 
@@ -1003,9 +1097,10 @@ ring, the matrix's, and both engines publish through it as one generation.
 ### Writing
 
 - Tree pages are staged whole through the ring, and only those whose bytes
-  changed. Overflow pages are written whole too: past their link, straight
-  to the file when they were carved or freed by a generation already in
-  place, else through the ring.
+  changed; the page identity changes only with them, so it costs no page
+  write of its own. Overflow pages are written whole too: past their link,
+  straight to the file when they were carved or freed by a generation
+  already in place, else through the ring.
 - A round changes at most the change budget, and ends before its
   publication would take more than half the ring less room for the writer's
   page buffers: past either, the writer publishes the round and raises the

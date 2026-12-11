@@ -23,6 +23,8 @@ pub(crate) struct KeyedReader {
     roots: Roots,
     /// Tree pages of this snapshot, kept in memory taken at open.
     cache: PageCache,
+    /// Whether the pages carry an identity to check.
+    identity: bool,
     /// Lookups run, for the storage statistics.
     lookups: u64,
 }
@@ -72,7 +74,8 @@ impl KeyedReader {
             creation: fixed.creation,
             state: State::default(),
             roots: Roots::default(),
-            cache: PageCache::new()?,
+            cache: PageCache::new(fixed.identity)?,
+            identity: fixed.identity,
             lookups: 0,
         };
         keyed.load_state(source, reader)?;
@@ -173,7 +176,7 @@ impl KeyedReader {
             cache: &mut self.cache,
             missed: false,
         };
-        let mut ctx = Ctx::new(&mut view, source);
+        let mut ctx = Ctx::new(&mut view, source, self.identity);
         tree::seek(&mut ctx, self.roots.slots[slot].root(), from, &mut page).map(Some)
     }
 
@@ -191,7 +194,7 @@ impl KeyedReader {
             cache: &mut self.cache,
             missed: false,
         };
-        let mut ctx = Ctx::new(&mut view, source);
+        let mut ctx = Ctx::new(&mut view, source, self.identity);
         tree::scan(&mut ctx, cursor, &mut page, visit)
     }
 
@@ -218,7 +221,7 @@ impl KeyedReader {
             cache: &mut self.cache,
             missed: false,
         };
-        let mut ctx = Ctx::new(&mut view, source);
+        let mut ctx = Ctx::new(&mut view, source, self.identity);
         let root = self.roots.slots[slot].root();
         tree::find_value_parts(&mut ctx, root, of, from, buf, visit)
     }
@@ -249,7 +252,14 @@ impl KeyedReader {
                 cache: &mut self.cache,
                 missed: false,
             };
-            let result = attempt(&mut view, source, &self.roots, lookup, buf, encode);
+            let result = attempt(
+                &mut view,
+                source,
+                (&self.roots, self.identity),
+                lookup,
+                buf,
+                encode,
+            );
             let missed = view.missed;
             let oldest = unsettled.oldest;
             // Nothing came from the file: every page was this snapshot's,
@@ -291,7 +301,7 @@ pub(crate) struct Lookup {
 fn attempt(
     view: &mut dyn View,
     source: &dyn TileSource,
-    roots: &Roots,
+    (roots, identity): (&Roots, bool),
     lookup: Lookup,
     buf: &mut Vec<u8>,
     encode: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
@@ -309,7 +319,7 @@ fn attempt(
         return Ok(false);
     };
     let mut page = [0u8; NODE_BYTES];
-    let mut ctx = Ctx::new(view, source);
+    let mut ctx = Ctx::new(view, source, identity);
     let key = KeySrc::Parts(key);
     let (path, found) = tree::find(&mut ctx, roots.slots[slot].root(), &key, &mut page)?;
     let Some(body) = found else {

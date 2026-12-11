@@ -192,8 +192,8 @@ fn short(input: &[u8]) -> u64 {
 #[inline(always)]
 fn round(acc: &mut [u64; 8], stripe: &[u8], keys: &[u64; 8]) {
     let mut data = [0u64; 8];
-    for (word, bytes) in data.iter_mut().zip(stripe.chunks_exact(8)) {
-        *word = u64::from_le_bytes(bytes.try_into().expect("eight"));
+    for (word, bytes) in data.iter_mut().zip(stripe.as_chunks::<8>().0) {
+        *word = u64::from_le_bytes(*bytes);
     }
     for lane in 0..8 {
         let keyed = data[lane] ^ keys[lane];
@@ -216,7 +216,12 @@ fn accumulate_stripes(acc: &mut [u64; 8], so_far: &mut usize, mut input: &[u8]) 
     if *so_far > 0 {
         let open = (STRIPES_PER_BLOCK - *so_far).min(input.len() / STRIPE);
         let (head, rest) = input.split_at(open * STRIPE);
-        for (stripe, keys) in head.chunks_exact(STRIPE).zip(&STRIPE_KEYS[*so_far..]) {
+        for (stripe, keys) in head
+            .as_chunks::<STRIPE>()
+            .0
+            .iter()
+            .zip(&STRIPE_KEYS[*so_far..])
+        {
             round(acc, stripe, keys);
         }
         *so_far += open;
@@ -228,15 +233,14 @@ fn accumulate_stripes(acc: &mut [u64; 8], so_far: &mut usize, mut input: &[u8]) 
         input = rest;
     }
     // Whole blocks: a fixed schedule of keys the compiler unrolls.
-    let mut blocks = input.chunks_exact(STRIPE * STRIPES_PER_BLOCK);
-    for block in &mut blocks {
-        for (stripe, keys) in block.chunks_exact(STRIPE).zip(&STRIPE_KEYS) {
+    let (blocks, rest) = input.as_chunks::<{ STRIPE * STRIPES_PER_BLOCK }>();
+    for block in blocks {
+        for (stripe, keys) in block.as_chunks::<STRIPE>().0.iter().zip(&STRIPE_KEYS) {
             round(acc, stripe, keys);
         }
         scramble(acc);
     }
-    let rest = blocks.remainder();
-    for (stripe, keys) in rest.chunks_exact(STRIPE).zip(&STRIPE_KEYS) {
+    for (stripe, keys) in rest.as_chunks::<STRIPE>().0.iter().zip(&STRIPE_KEYS) {
         round(acc, stripe, keys);
     }
     *so_far = rest.len() / STRIPE;

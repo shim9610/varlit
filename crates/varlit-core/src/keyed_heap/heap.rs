@@ -28,6 +28,7 @@
 //! freed by deleting most keys stay in the file, for new keys to take; a
 //! file that shrank for good is rebuilt.
 
+use super::identity;
 use super::lookup::{Ctx, View};
 use super::node;
 use super::nodes::{HeapView, Nodes};
@@ -80,6 +81,10 @@ pub(crate) struct Tuning {
     /// Entries of the order a batch put or remove is sorted through
     /// (`KeyedStorage::batch_order`); 0 keeps a batch's order.
     pub batch_order: usize,
+    /// Tests only: lays out storage whose pages carry no identity, as a
+    /// build before identities did (metadata version 7 or 8).
+    #[cfg(test)]
+    pub without_identity: bool,
     /// Whether the metadata record ends in the file's log region area: a
     /// format with keyed storage, no matrix and `log_storage: region`. The
     /// record then carries [`super::LOG_META_VERSION`], and the file's
@@ -93,6 +98,8 @@ impl Tuning {
         verify: true,
         batch_order: crate::KeyedStorage::DEFAULT_BATCH_ORDER as usize,
         log_region: false,
+        #[cfg(test)]
+        without_identity: false,
     };
 }
 
@@ -155,6 +162,10 @@ impl KeyedHeap {
         let mut fixed = Fixed::new(ratio_permille, budget)?;
         fixed.creation = creation;
         fixed.log = tuning.log_region;
+        #[cfg(test)]
+        if tuning.without_identity {
+            fixed.identity = false;
+        }
         let meta = store.append_zeroed(
             RecordKind::KeyedMeta,
             &fixed.encode(),
@@ -277,7 +288,7 @@ impl KeyedHeap {
             roots: Roots::default(),
             staged_roots: Roots::default(),
             slot: 0,
-            nodes: Nodes::new(tuning.verify)?,
+            nodes: Nodes::new(tuning.verify, fixed.identity)?,
             tuning,
             round_bytes: 0,
             wanted: 0,
@@ -495,7 +506,7 @@ impl KeyedHeap {
     }
 
     fn ctx<'a>(&'a self, view: &'a mut dyn View, store: &'a dyn TileSource) -> Ctx<'a> {
-        Ctx::new(view, store)
+        Ctx::new(view, store, self.fixed.identity)
     }
 
     /// Finds `key` of `block_id` as this writer sees it.
@@ -800,6 +811,10 @@ impl KeyedHeap {
 
 #[cfg(test)]
 mod consistency;
+#[cfg(test)]
+mod identity_tests;
+#[cfg(test)]
+mod measure;
 mod pages;
 mod rebalance;
 

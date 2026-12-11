@@ -448,7 +448,8 @@ fn keyed_meta(bytes: &[u8]) -> (usize, u64, u16) {
 /// The keyed storage metadata record without a region is 1224 bytes of
 /// version 7; with one it is longer by the room kept for the region's area
 /// (624 bytes, of which an area without a hash chain uses 592) and carries
-/// version 8.
+/// version 8. Storage this build creates has page identities, which make
+/// them versions 9 and 10, laid out as 7 and 8.
 const META_LEN: u64 = 64 + 8 + 16 * 8 + 64 * 16;
 const AREA_LEN: u64 = 624;
 
@@ -456,8 +457,8 @@ const AREA_LEN: u64 = 624;
 fn only_a_region_file_without_a_matrix_carries_keyed_metadata_version_8() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     assert_eq!(META_LEN, 1224);
-    // Without a region: version 7, the length it always had, and no area
-    // anywhere in the file.
+    // Without a region: version 7 (9 with page identities), the length it
+    // always had, and no area anywhere in the file.
     let path = dir.path().join("linear");
     let mut writer = linear::Ledger::spec().create_writer(&path)?;
     writer.put_keyed(&linear::Balance {
@@ -472,11 +473,11 @@ fn only_a_region_file_without_a_matrix_carries_keyed_metadata_version_8() -> var
     drop(writer);
     let bytes = std::fs::read(&path)?;
     let (_, len, version) = keyed_meta(&bytes);
-    assert_eq!((len, version), (META_LEN, 7));
+    assert_eq!((len, version), (META_LEN, 9));
     assert_eq!(find(&bytes, b"VLGR"), None);
 
-    // With a region and no matrix: version 8, longer by the area, which is
-    // the end of the record.
+    // With a region and no matrix: version 8 (10 with page identities),
+    // longer by the area, which is the end of the record.
     let path = dir.path().join("region");
     let mut writer = spec().create_writer(&path)?;
     writer.put_keyed(&Balance {
@@ -491,7 +492,7 @@ fn only_a_region_file_without_a_matrix_carries_keyed_metadata_version_8() -> var
     drop(writer);
     let bytes = std::fs::read(&path)?;
     let (at, len, version) = keyed_meta(&bytes);
-    assert_eq!((len, version), (META_LEN + AREA_LEN, 8));
+    assert_eq!((len, version), (META_LEN + AREA_LEN, 10));
     assert_eq!(len, 1848);
     assert_eq!(find(&bytes, b"VLGR"), Some(at + META_LEN as usize));
     // The area's version, and chunk 0 of 64 KiB.
@@ -515,7 +516,7 @@ fn only_a_region_file_without_a_matrix_carries_keyed_metadata_version_8() -> var
     drop(writer);
     let bytes = std::fs::read(&path)?;
     let (at, len, version) = keyed_meta(&bytes);
-    assert_eq!((len, version), (META_LEN, 7));
+    assert_eq!((len, version), (META_LEN, 9));
     let area = find(&bytes, b"VLGR").expect("the log region area");
     assert!(area < at, "the area is in the matrix's metadata record");
     Ok(())
@@ -598,16 +599,16 @@ fn a_declaration_that_does_not_match_the_file_is_refused_at_open() -> varlit::Re
             undeclared,
             declared.schema_hash(),
             &region,
-            7u16,
-            8u16,
+            9u16,
+            10u16,
         ),
         (
             "a file of the append log, a region declared",
             declared,
             undeclared.schema_hash(),
             &linear,
-            8,
-            7,
+            10,
+            9,
         ),
     ] {
         let before = std::fs::read(path)?;
@@ -639,7 +640,7 @@ fn a_declaration_that_does_not_match_the_file_is_refused_at_open() -> varlit::Re
                 );
             }
             let report = varlit::diagnose_file(spec, path);
-            let code = if actual == 8 {
+            let code = if actual == 10 {
                 "file.log_region.undeclared"
             } else {
                 "file.log_region.absent"
@@ -655,7 +656,7 @@ fn a_declaration_that_does_not_match_the_file_is_refused_at_open() -> varlit::Re
         let good = std::fs::read(path)?;
         let (meta, _, _) = keyed_meta(&good);
         let mut other = good.clone();
-        other[meta + 4..meta + 6].copy_from_slice(&9u16.to_le_bytes());
+        other[meta + 4..meta + 6].copy_from_slice(&11u16.to_le_bytes());
         let damaged = other.clone();
         let crc = crc32(&other[meta..meta + 56]);
         other[meta + 56..meta + 60].copy_from_slice(&crc.to_le_bytes());
@@ -667,7 +668,7 @@ fn a_declaration_that_does_not_match_the_file_is_refused_at_open() -> varlit::Re
                     error,
                     Some(Error::StorageVersionMismatch {
                         storage: "keyed storage",
-                        actual: 9,
+                        actual: 11,
                         ..
                     })
                 ),

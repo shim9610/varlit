@@ -20,12 +20,17 @@
 //! - **Free pages**: a list, oldest first, each page's first 16 bytes naming
 //!   the next and the generation that freed it. A page is taken again once
 //!   no reader or recovery can show a generation that used it.
+//! - **Page identity** ([`identity`]): in storage created by this build, a
+//!   tree page's first 16 bytes say in which generation it was last written
+//!   and in which it was taken, and every page's checksum covers its file
+//!   offset, so a page that is not the one its parent named is refused.
 
 mod cache;
 pub(crate) mod heap;
 #[cfg(kani)]
 #[path = "../verification/keyed_heap.rs"]
 mod heap_proofs;
+pub(crate) mod identity;
 pub(crate) mod lookup;
 pub(crate) mod node;
 pub(crate) mod nodes;
@@ -44,6 +49,13 @@ pub(crate) const META_VERSION: u16 = 7;
 /// [`META_VERSION`] refuses it. Every other file keeps [`META_VERSION`],
 /// bit for bit.
 pub(crate) const LOG_META_VERSION: u16 = 8;
+/// The versions of the two layouts above whose pages carry an identity
+/// ([`identity`]): what every keyed storage this build creates carries, so
+/// that a build that does not check identities refuses it by its version
+/// instead of writing pages without one. A file of [`META_VERSION`] or
+/// [`LOG_META_VERSION`] keeps its version and its pages' layout.
+pub(crate) const ID_META_VERSION: u16 = 9;
+pub(crate) const ID_LOG_META_VERSION: u16 = 10;
 /// The fixed, checksummed part of the metadata record.
 pub(crate) const META_FIXED_LEN: u64 = 64;
 /// Where the ring keeps its overflow list head: the first mutable field.
@@ -134,15 +146,21 @@ pub(crate) struct Fixed {
     /// shares a matrix's ring (the matrix's metadata carries the identity).
     pub creation: [u8; 16],
     /// Whether the record ends in a log region area: it then carries
-    /// [`LOG_META_VERSION`] and is [`LOG_META_LEN`] bytes long.
+    /// [`LOG_META_VERSION`] (or [`ID_LOG_META_VERSION`]) and is
+    /// [`LOG_META_LEN`] bytes long.
     pub log: bool,
+    /// Whether the pages carry an identity ([`identity`]): the record then
+    /// carries [`ID_META_VERSION`] or [`ID_LOG_META_VERSION`]. Fixed when the
+    /// storage is created: a writer keeps the layout of the file it opened.
+    pub identity: bool,
 }
 
 /// Where in the metadata record the creation identity is.
 pub(crate) const META_CREATION_AT: u64 = 8;
 
 impl Fixed {
-    /// A fixed part for a new keyed storage, its ring not yet known.
+    /// A fixed part for a new keyed storage, its ring not yet known. Its
+    /// pages carry an identity.
     pub(crate) fn new(ratio_permille: u16, budget: u64) -> crate::Result<Self> {
         if !(10..=50).contains(&ratio_permille) {
             return Err(crate::Error::InvalidFormatSpec(
@@ -160,13 +178,31 @@ impl Fixed {
             budget,
             creation: [0; 16],
             log: false,
+            identity: true,
         })
     }
 
-    /// The layout version a metadata record carries: [`LOG_META_VERSION`]
-    /// when it ends in a log region area, else [`META_VERSION`].
-    pub(crate) const fn version_for(log: bool) -> u16 {
-        if log { LOG_META_VERSION } else { META_VERSION }
+    /// The layout version a metadata record carries: one that says whether
+    /// it ends in a log region area and whether its pages carry an identity.
+    pub(crate) const fn version_for(log: bool, identity: bool) -> u16 {
+        match (log, identity) {
+            (false, false) => META_VERSION,
+            (true, false) => LOG_META_VERSION,
+            (false, true) => ID_META_VERSION,
+            (true, true) => ID_LOG_META_VERSION,
+        }
+    }
+
+    /// The layout of a metadata record of `version`: `(log, identity)`,
+    /// `None` for a version this build does not read.
+    pub(crate) const fn layout_of(version: u16) -> Option<(bool, bool)> {
+        match version {
+            META_VERSION => Some((false, false)),
+            LOG_META_VERSION => Some((true, false)),
+            ID_META_VERSION => Some((false, true)),
+            ID_LOG_META_VERSION => Some((true, true)),
+            _ => None,
+        }
     }
 
     /// The payload length of a metadata record with (`log`) or without a
@@ -177,13 +213,14 @@ impl Fixed {
 
     /// Refuses a record whose layout is not the one the format declares:
     /// with a log region area exactly when `log`. Both are intact records,
-    /// so the answer is the version mismatch, not damage.
+    /// so the answer is the version mismatch, not damage; the version
+    /// expected is the declared layout with the record's page identity.
     pub(crate) fn require_log(self, log: bool) -> Result<Self> {
         if self.log != log {
             return Err(crate::Error::StorageVersionMismatch {
                 storage: "keyed storage",
-                expected: Self::version_for(log),
-                actual: Self::version_for(self.log),
+                expected: Self::version_for(log, self.identity),
+                actual: Self::version_for(self.log, self.identity),
             });
         }
         Ok(self)
@@ -192,7 +229,7 @@ impl Fixed {
     pub(crate) fn encode(&self) -> [u8; crate::width::small(META_FIXED_LEN)] {
         let mut out = [0u8; crate::width::small(META_FIXED_LEN)];
         out[0..4].copy_from_slice(META_MAGIC);
-        out[4..6].copy_from_slice(&Self::version_for(self.log).to_le_bytes());
+        out[4..6].copy_from_slice(&Self::version_for(self.log, self.identity).to_le_bytes());
         out[6..8].copy_from_slice(&self.ratio_permille.to_le_bytes());
         out[8..24].copy_from_slice(&self.creation);
         out[24..32].copy_from_slice(&self.ring.0.to_le_bytes());
@@ -212,20 +249,17 @@ impl Fixed {
             return Err(corrupt("keyed storage metadata"));
         }
         // An intact record of another layout version is not damage.
-        // Both versions this build reads have the same fixed part; which of
-        // them a file must carry is its format's declaration
-        // ([`Self::require_log`]).
+        // Every version this build reads has the same fixed part; whether
+        // the record ends in a log region area is its format's declaration
+        // ([`Self::require_log`]), and whether its pages carry an identity
+        // is the file's.
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        let log = match version {
-            META_VERSION => false,
-            LOG_META_VERSION => true,
-            _ => {
-                return Err(crate::Error::StorageVersionMismatch {
-                    storage: "keyed storage",
-                    expected: META_VERSION,
-                    actual: version,
-                });
-            }
+        let Some((log, identity)) = Self::layout_of(version) else {
+            return Err(crate::Error::StorageVersionMismatch {
+                storage: "keyed storage",
+                expected: ID_META_VERSION,
+                actual: version,
+            });
         };
         let ratio_permille = u16::from_le_bytes([bytes[6], bytes[7]]);
         let ring = (word(24), word(32));
@@ -243,6 +277,7 @@ impl Fixed {
             budget,
             creation: bytes[8..24].try_into().expect("sixteen"),
             log,
+            identity,
         })
     }
 }
