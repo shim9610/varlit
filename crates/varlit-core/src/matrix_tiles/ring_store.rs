@@ -19,7 +19,7 @@ use super::store::{TileSource, TileStore};
 use super::view::{Layers, MAX_INDEXES, OverlayEntry, scan_buffer};
 use super::wal::{
     self, ENTRY_HEADER, FRAME_COMMIT, FRAME_HEADER, FRAME_MIN, FRAME_WRAP, FRAMES_AT, FramePlan,
-    INDEX_FRAME_LEN, MIN_RING, Ring, RingHeader, ScanEvent, frame_header,
+    INDEX_FRAME_LEN, MIN_RING, Ring, RingHeader, RunStep, ScanEvent, frame_header,
 };
 use crate::{Error, Result};
 
@@ -32,6 +32,25 @@ pub(crate) const COALESCE_BYTES: usize = 64 * 1024;
 /// Direct writes one publication records as checks; past them it pays the
 /// barrier before its commit frame instead.
 const MAX_CHECKS: usize = 256;
+
+/// Runs of adjacent direct writes one generation keeps growing at a time.
+/// A region appended to needs one: when its writes stop being adjacent (the
+/// next region record, whose framing lies between), the earlier run is
+/// complete. The first user is one shared log region; four leaves room for
+/// a few regions appended to in turn. A run past this bound takes the place
+/// of the one extended least recently, which stays in the publication as a
+/// check of the bytes it had and grows no more: the bound limits how many
+/// runs grow, never what is written. An open run is an index and a CRC
+/// state, 24 bytes on a 64-bit host, held inline in the store.
+const MAX_OPEN_RUNS: usize = 4;
+
+/// A run of adjacent direct writes still growing: which entry of
+/// [`RingStore::checks`] names its start and its length so far, and the
+/// CRC32 state of the bytes written to it so far.
+struct OpenRun {
+    check: usize,
+    hasher: crc32fast::Hasher,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WriterStats {
@@ -442,6 +461,11 @@ pub(crate) struct RingStore {
     pub(crate) stats: WriterStats,
     /// The share of the file, in percent, the ring may grow to.
     growth_percent: u64,
+    /// The entries of `checks` that are runs still growing, the one
+    /// extended last first and the free places last. Such a check's CRC is
+    /// not in `checks` until the run is sealed: when the generation is
+    /// published, or when another run takes its place here.
+    runs: [Option<OpenRun>; MAX_OPEN_RUNS],
     /// A fixed most of segments instead (tests).
     #[cfg(test)]
     fixed_max: Option<usize>,
@@ -557,6 +581,7 @@ impl RingStore {
             settling: None,
             stats: WriterStats::default(),
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
+            runs: [const { None }; MAX_OPEN_RUNS],
             #[cfg(test)]
             fixed_max: None,
         })
@@ -620,7 +645,9 @@ impl RingStore {
         // data and index pages alike, is durable before it is written, or
         // checked: bytes written straight into space the file held are named
         // with their CRCs in a frame before the commit frame, and a recovery
-        // that finds this publication unconfirmed verifies them.
+        // that finds this publication unconfirmed verifies them. A run of
+        // adjacent writes is one such check, of all its bytes.
+        self.seal_runs();
         if !self.appended && self.checked > 0 && !self.write_checks(store)? {
             self.appended = true;
         }

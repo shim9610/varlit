@@ -1022,6 +1022,43 @@ pub(crate) fn overlap(
     ))
 }
 
+/// What `add` bytes written at `target` are to the `len` bytes a check
+/// names at `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunStep {
+    /// They begin where the checked bytes end, and one check of this many
+    /// bytes at `start` names both.
+    Extends(u32),
+    /// They begin where the checked bytes end, but the two together are
+    /// longer than a check's length field holds.
+    Full,
+    /// They share a byte with the checked bytes, or one of the two ranges
+    /// ends past the last offset a file has.
+    Overlaps,
+    /// Neither: they lie before the checked bytes, or after a gap.
+    Apart,
+}
+
+/// How a direct write of `add` bytes at `target` relates to the check
+/// `(start, len)`: whether a run of adjacent writes that the check names so
+/// far grows by it.
+pub(crate) fn run_step(start: u64, len: u32, target: u64, add: u64) -> RunStep {
+    let (Some(end), Some(written_end)) =
+        (start.checked_add(u64::from(len)), target.checked_add(add))
+    else {
+        return RunStep::Overlaps;
+    };
+    if target == end {
+        // `written_end - start` is `len + add`, which did not wrap.
+        return u32::try_from(written_end - start).map_or(RunStep::Full, RunStep::Extends);
+    }
+    if target < end && start < written_end {
+        RunStep::Overlaps
+    } else {
+        RunStep::Apart
+    }
+}
+
 #[cfg(kani)]
 #[path = "../verification/matrix_ring.rs"]
 mod ring_proofs;
