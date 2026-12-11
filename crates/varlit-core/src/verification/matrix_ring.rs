@@ -119,12 +119,15 @@ fn a_stepped_frame_lies_inside_the_ring_and_the_next_offset_is_valid() {
     }
 }
 
-/// A recovery that rejects a publication writes over the magic of each of
+/// A recovery that rejects a publication writes over the check of each of
 /// its frames. A frame header is looked for at a ring offset only when a
-/// whole header, and the magic written over, lie inside the frame area of
-/// the ring record, at the logical offset a scan reads that frame from. From
-/// a frame the walk goes on to an offset inside the area again, on a word
-/// boundary: the ring's start, or an offset past the frame, so it always
+/// whole header lies inside the frame area of the ring record, at the
+/// logical offset a scan reads that frame from. The check written over is
+/// the last four bytes of the frame its header describes (a wrap marker is
+/// `FRAME_MIN` bytes), after the header and inside the ring record, and is
+/// found for every wrap marker and for exactly the frames that fit there.
+/// From a frame the walk goes on to an offset inside the area again, on a
+/// word boundary: the ring's start, or an offset past the frame, so it always
 /// moves on and the frames of one publication are each visited once.
 #[kani::proof]
 fn a_retired_frame_lies_inside_the_ring_and_the_walk_moves_on() {
@@ -143,6 +146,16 @@ fn a_retired_frame_lies_inside_the_ring_and_the_walk_moves_on() {
             let end = u128::from(ring.base) + u128::from(ring.len);
             assert!(logical + FRAME_MAGIC.len() as u128 <= end);
             assert!(logical + u128::from(FRAME_HEADER) <= end);
+            match ring.check_at(at, wrap, len) {
+                Some(check) => {
+                    let frame = if wrap { FRAME_MIN } else { len };
+                    assert_eq!(u128::from(check) + 4, logical + u128::from(frame));
+                    assert!(u128::from(check) >= logical + u128::from(FRAME_HEADER));
+                    assert!(u128::from(check) + 4 <= end);
+                    assert!(wrap || ring.after_frame(at, len).is_some());
+                }
+                None => assert!(!wrap && ring.after_frame(at, len).is_none()),
+            }
             match ring.after_retired(at, wrap, len) {
                 Some(next) => {
                     assert!(next < area);

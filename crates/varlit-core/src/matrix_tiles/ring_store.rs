@@ -317,8 +317,9 @@ struct OpenFrame {
     /// Contiguous ring bytes it may take.
     reserved: u64,
     count: u32,
-    /// Checksum of everything after the header so far.
-    hasher: crc32fast::Hasher,
+    /// Sum of everything after the header so far, as the ring's frame rule
+    /// sums a frame's body.
+    sum: wal::BodySum,
 }
 
 /// Ranges written in place go out through one buffer: adjacent ones become
@@ -496,9 +497,9 @@ pub(crate) struct RingStore {
     /// checks a recovery would read back.
     run_bytes: u64,
     /// What the open generation's next frame follows in a ring of chained
-    /// frames ([`wal::FrameRule::Chained`]): the stored CRC32 of the frame
-    /// it wrote last, `None` before its first frame and in a ring without
-    /// the chain.
+    /// frames ([`wal::FrameRule::Chained`], [`wal::FrameRule::Digested`]):
+    /// the stored CRC32 of the frame it wrote last, `None` before its first
+    /// frame and in a ring without the chain.
     link: Option<u32>,
     /// This writer's session number: what the first frame of each
     /// generation it writes holds in a ring of chained frames, so that
@@ -555,10 +556,11 @@ impl RingStore {
                 limit: wal::MAX_RING_BYTES,
             });
         }
-        // A new ring chains the frames of each generation.
+        // A new ring chains the frames of each generation and checks each
+        // frame over a digest of its body.
         let header = RingHeader {
             seq: 1,
-            rule: wal::FrameRule::Chained,
+            rule: wal::FrameRule::Digested,
             ..RingHeader::default()
         };
         let mut slots = [0u8; 2 * crate::width::small(wal::HEADER_SLOT)];
@@ -793,17 +795,20 @@ impl RingStore {
     }
 
     /// Makes this ring one whose frames follow `rule`, as a ring created
-    /// by a build of that rule is. Only for a ring whose published
-    /// generations are of one frame each, which read the same under both
-    /// rules, and with nothing staged (tests).
+    /// by a build of that rule is. Everything published is put in place
+    /// first, so the ring keeps no frame sealed by the rule before. Only
+    /// with nothing staged (tests).
     #[cfg(test)]
     pub(crate) fn set_frame_rule(
         &mut self,
         store: &mut dyn TileStore,
         rule: wal::FrameRule,
     ) -> Result<()> {
+        self.checkpoint(store, u64::MAX)?;
+        self.settle(store)?;
         self.header.rule = rule;
-        self.write_header(store, self.header)
+        self.write_header(store, self.header)?;
+        store.sync()
     }
 
     /// Lets the ring grow to a fixed `max_segments` segments (at most

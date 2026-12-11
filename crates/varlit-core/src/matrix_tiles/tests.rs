@@ -2632,7 +2632,7 @@ fn a_crash_while_a_rejection_is_made_durable_leaves_it_rejected() {
         let retired = (0..pending).any(|i| mask >> i & 1 == 1 && retires[i]);
         check(cut, retired, &format!("subset {mask:b}"));
     }
-    // A write cut short: any byte of a frame's magic written over retires it.
+    // A write cut short: any byte of a frame's check written over retires it.
     for keep in 0..pending {
         for torn in 0..=4usize {
             let cut = crashed.crashed(keep, torn);
@@ -2640,6 +2640,109 @@ fn a_crash_while_a_rejection_is_made_durable_leaves_it_rejected() {
             check(cut, retired, &format!("{keep} writes and {torn} bytes"));
         }
     }
+}
+
+/// A rejected publication stays rejected when the writer after it writes
+/// the same publication again, frames of the same shape at the same places,
+/// and crashes with each of its frame writes cut short: a crash that keeps
+/// only the first 32 bytes of each (its header) leaves the rejected
+/// publication's bytes after every header, and a retirement that wrote
+/// over the magic alone would have them adopted again. Its other writes
+/// (the run's bytes, the ring header) are kept whole or lost, and the cut
+/// falls after the header, in the middle of the frame, or four bytes
+/// before its end. By every frame rule.
+#[test]
+fn a_rejected_publication_is_not_revived_by_frames_cut_short_over_it() {
+    use super::wal::{FRAME_HEADER, FRAME_MAGIC, FrameRule};
+    let data = run_bytes(3000);
+    let writer_sees = |f: &RunFile, store: &MemStore| {
+        let engine = f.reopened(store);
+        let mut byte = [0u8; 1];
+        engine.read(store, f.region + STAGED_AT, &mut byte).unwrap();
+        (engine.published(), byte[0])
+    };
+    let mut tried = 0usize;
+    for rule in [FrameRule::Digested, FrameRule::Chained, FrameRule::Separate] {
+        let mut f = run_file(1 << 16, 45);
+        if rule != FrameRule::Digested {
+            f.w.engine
+                .set_frame_rule(&mut f.store.clone(), rule)
+                .unwrap();
+        }
+        // Both writers open the file as it is: the headers of their frames
+        // say the same.
+        let opened = f.store.crashed_keeping(&|_| true);
+        f.store = opened;
+        f.w.engine = f.reopened(&f.store);
+        let published = f.w.engine.published();
+        let crashed = rejected_publication(&mut f, &data).unwrap();
+        // The rejected frames, as they were written.
+        let rejected: Vec<(u64, Vec<u8>)> = f
+            .store
+            .0
+            .borrow()
+            .since_sync
+            .iter()
+            .filter(|(_, bytes)| bytes.starts_with(FRAME_MAGIC))
+            .cloned()
+            .collect();
+        assert!(rejected.len() >= 3, "{rule:?}: {} frames", rejected.len());
+        // The writer after it rejects it, then writes the same again.
+        f.store = crashed;
+        f.w.engine = f.reopened(&f.store);
+        assert_eq!(f.w.engine.published(), published, "{rule:?}");
+        assert_eq!(f.w.engine.stats.barriers, 1, "{rule:?}: rejected");
+        f.append(0, &data[..1000]);
+        f.append(1000, &data[1000..]);
+        stage_wide(&mut f, 0xEE);
+        f.set_end(data.len() as u64);
+        f.publish_into_a_crash();
+        let writes: Vec<(u64, Vec<u8>)> = f.store.0.borrow().since_sync.clone();
+        let again: Vec<&(u64, Vec<u8>)> = writes
+            .iter()
+            .filter(|(_, bytes)| bytes.starts_with(FRAME_MAGIC))
+            .collect();
+        assert_eq!(
+            again
+                .iter()
+                .map(|(at, bytes)| (*at, bytes.len(), &bytes[..FRAME_HEADER as usize]))
+                .collect::<Vec<_>>(),
+            rejected
+                .iter()
+                .map(|(at, bytes)| (*at, bytes.len(), &bytes[..FRAME_HEADER as usize]))
+                .collect::<Vec<_>>(),
+            "{rule:?}: the same frames at the same places, the same headers"
+        );
+        // Kept whole, all of it is the new writer's publication.
+        let whole = f.store.crashed_keeping(&|_| true);
+        assert_eq!(writer_sees(&f, &whole), (published + 1, 0xEE), "{rule:?}");
+        for others in [false, true] {
+            for cut in [FRAME_HEADER as usize, 1000, usize::MAX] {
+                let kept = f.store.crashed_cutting(&|index, len| {
+                    if writes[index].1.starts_with(FRAME_MAGIC) {
+                        0..if cut == usize::MAX {
+                            len - 4
+                        } else {
+                            cut.min(len)
+                        }
+                    } else if others {
+                        0..len
+                    } else {
+                        0..0
+                    }
+                });
+                tried += 1;
+                assert_eq!(
+                    writer_sees(&f, &kept),
+                    (published, 0),
+                    "{rule:?}: frames cut to {cut} bytes (other writes kept: {others}) \
+                     brought the rejected publication back"
+                );
+                assert_eq!(reader_sees(&f, &kept), (published, 0), "{rule:?}");
+            }
+        }
+    }
+    assert_eq!(tried, 18);
 }
 
 /// A rejected publication is retired wherever its frames lie: at the start

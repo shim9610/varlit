@@ -222,28 +222,47 @@ fn newest_frames(store: &MemStore, ring: (u64, u64)) -> (Ring, Vec<Found>) {
     (ring, found)
 }
 
-/// The CRC32 a frame of `bytes` stores when it follows `link`.
-fn crc_after(link: Option<u32>, bytes: &[u8]) -> u32 {
+/// The check a frame of `bytes` stores under `rule` when it follows
+/// `link`: the CRC32 of the link and the frame's bytes up to the check, or
+/// under [`FrameRule::Digested`] of the link, the frame's header and the
+/// XXH3-64 digest of its bytes after the header up to the check.
+fn check_after(rule: FrameRule, link: Option<u32>, bytes: &[u8]) -> u32 {
     let mut hasher = crc32fast::Hasher::new();
     if let Some(before) = link {
         hasher.update(&before.to_le_bytes());
     }
-    hasher.update(&bytes[..bytes.len() - 4]);
+    let header = FRAME_HEADER as usize;
+    let end = bytes.len() - 4;
+    if rule == FrameRule::Digested {
+        hasher.update(&bytes[..header]);
+        let mut digest = crate::matrix_tiles::digest::Digest64::new();
+        digest.update(&bytes[header..end]);
+        hasher.update(&digest.finish().to_le_bytes());
+    } else {
+        hasher.update(&bytes[..end]);
+    }
     hasher.finalize()
 }
 
+/// The rule the ring of `store` checks its frames by.
+fn rule_of(store: &MemStore, ring: Ring) -> FrameRule {
+    ring.read_header(store).unwrap().rule
+}
+
 /// Asserts the frames of one generation are chained as the format says:
-/// the first stores the CRC32 of its own bytes, each later one, wrap
-/// markers included, the CRC32 of the stored CRC32 of the frame before it
+/// the first stores the check of its own bytes, each later one, wrap
+/// markers included, the check of the stored check of the frame before it
 /// and its own bytes. Returns the session number the first frame holds.
 fn assert_chained(store: &MemStore, ring: Ring, frames: &[Found]) -> u32 {
+    let rule = rule_of(store, ring);
+    assert_ne!(rule, FrameRule::Separate);
     let mut link = None;
     for (index, frame) in frames.iter().enumerate() {
         let bytes = frame.bytes(store, ring);
         let stored = frame.stored_crc(store, ring);
         assert_eq!(
             stored,
-            crc_after(link, &bytes),
+            check_after(rule, link, &bytes),
             "frame {index} of {frames:?}"
         );
         link = Some(stored);
@@ -268,8 +287,14 @@ fn published_in_frames(f: &mut RunFile, value: u8) -> u64 {
 /// Makes the ring of `f` one of header version 2, as a file created by an
 /// earlier build has: its frames are checked one by one.
 fn as_created_by_an_earlier_build(f: &mut RunFile) {
+    as_created_with(f, FrameRule::Separate);
+}
+
+/// Makes the ring of `f` one whose frames follow `rule`, as a ring a build
+/// of that rule creates: what it published is put in place first.
+fn as_created_with(f: &mut RunFile, rule: FrameRule) {
     f.w.engine
-        .set_frame_rule(&mut f.store.clone(), FrameRule::Separate)
+        .set_frame_rule(&mut f.store.clone(), rule)
         .unwrap();
 }
 
@@ -277,8 +302,15 @@ fn as_created_by_an_earlier_build(f: &mut RunFile) {
 /// slot: whether it believes it (the check of `RingHeader::decode` as
 /// 0.13.1 has it).
 fn believed_by_0_13(slot: &[u8]) -> bool {
+    believed_up_to(slot, 2)
+}
+
+/// Whether a build that knows header versions 1 to `known` believes a
+/// header slot: version 3 is what builds of the 0.14 line wrote before
+/// issue #121 was fixed.
+fn believed_up_to(slot: &[u8], known: u16) -> bool {
     &slot[..4] == wal::RING_MAGIC
-        && (1..=2u16).contains(&u16::from_le_bytes([slot[4], slot[5]]))
+        && (1..=known).contains(&u16::from_le_bytes([slot[4], slot[5]]))
         && crc32fast::hash(&slot[..72]) == u32::from_le_bytes(slot[72..76].try_into().unwrap())
 }
 
@@ -289,61 +321,82 @@ fn header_slots(store: &MemStore, ring: (u64, u64)) -> [Vec<u8>; 2] {
 }
 
 /// In a ring this build creates, every frame after the first of its
-/// generation stores the CRC32 of the stored CRC32 of the frame before it
+/// generation stores the check of the stored check of the frame before it
 /// (four little-endian bytes) followed by its own bytes; the first frame's
-/// CRC32 is of its own bytes. The commit frame so depends on every frame
-/// of the publication.
+/// check is of its own bytes. The commit frame so depends on every frame
+/// of the publication. A ring of header version 3 chains its frames the
+/// same way, with a CRC32 of the bytes after each header instead of their
+/// digest.
 #[test]
 fn each_frame_after_the_first_checks_the_frame_before_it() {
-    let mut f = run_file(1 << 17, 52);
-    let generation = published_in_frames(&mut f, 0xE1);
-    let (ring, frames) = newest_frames(&f.store, f.ring());
-    assert_eq!(
-        frames.len(),
-        5,
-        "{frames:?}: three of entries, checks, commit"
-    );
-    assert!(frames[3].flags == FRAME_CHECKS && frames[4].flags == FRAME_COMMIT);
-    // The first frame holds the session number of its writer.
-    assert_eq!(assert_chained(&f.store, ring, &frames), 0x5E55_0000 | 52);
-    for (index, frame) in frames.iter().enumerate() {
-        let bytes = frame.bytes(&f.store, ring);
+    for rule in [FrameRule::Digested, FrameRule::Chained] {
+        let mut f = run_file(1 << 17, 52);
+        if rule != FrameRule::Digested {
+            as_created_with(&mut f, rule);
+        }
+        let generation = published_in_frames(&mut f, 0xE1);
+        let (ring, frames) = newest_frames(&f.store, f.ring());
         assert_eq!(
-            frame.stored_crc(&f.store, ring) == crc32fast::hash(&bytes[..bytes.len() - 4]),
-            index == 0,
-            "frame {index}: only the first is checked alone"
+            frames.len(),
+            5,
+            "{frames:?}: three of entries, checks, commit"
         );
+        assert!(frames[3].flags == FRAME_CHECKS && frames[4].flags == FRAME_COMMIT);
+        // The first frame holds the session number of its writer.
+        assert_eq!(assert_chained(&f.store, ring, &frames), 0x5E55_0000 | 52);
+        for (index, frame) in frames.iter().enumerate() {
+            let bytes = frame.bytes(&f.store, ring);
+            let stored = frame.stored_crc(&f.store, ring);
+            assert_eq!(
+                stored == check_after(rule, None, &bytes),
+                index == 0,
+                "{rule:?} frame {index}: only the first is checked alone"
+            );
+            assert_eq!(
+                stored == crc32fast::hash(&bytes[..bytes.len() - 4]),
+                index == 0 && rule == FrameRule::Chained,
+                "{rule:?} frame {index}: a CRC32 of its bytes"
+            );
+        }
+        // Read by the rule of another build, the generation is not whole:
+        // the scan ends at its second frame, or at its first.
+        let header = ring.read_header(&f.store).unwrap();
+        assert_eq!(header.rule, rule);
+        let scanned = |rule| {
+            wal::scan_commits(
+                &mut f.store.clone(),
+                ring,
+                rule,
+                header.tail,
+                header.checkpointed + 1,
+                u64::MAX,
+                &mut vec![0u8; 64 * 1024],
+                &mut |_, _| Ok(()),
+            )
+            .unwrap()
+            .published
+        };
+        assert_eq!(scanned(rule), generation);
+        // The publication before it is of several frames too.
+        for other in [FrameRule::Separate, FrameRule::Chained, FrameRule::Digested] {
+            if other != rule {
+                assert!(
+                    scanned(other) <= generation - 2,
+                    "{rule:?} read as {other:?}"
+                );
+            }
+        }
     }
-    // Read by the rule of an earlier build, the generation is not whole:
-    // the scan ends at its second frame.
-    let header = ring.read_header(&f.store).unwrap();
-    assert_eq!(header.rule, FrameRule::Chained);
-    let scanned = |rule| {
-        wal::scan_commits(
-            &mut f.store.clone(),
-            ring,
-            rule,
-            header.tail,
-            header.checkpointed + 1,
-            u64::MAX,
-            &mut vec![0u8; 64 * 1024],
-            &mut |_, _| Ok(()),
-        )
-        .unwrap()
-        .published
-    };
-    assert_eq!(scanned(FrameRule::Chained), generation);
-    // The publication before it is of several frames too.
-    assert_eq!(scanned(FrameRule::Separate), generation - 2);
 }
 
-/// A new ring carries header version 3 in every header it ever has, and a
-/// build that knows versions 1 and 2 believes neither slot: it refuses the
-/// file (`read_header` answers `InvalidMatrixLayout` when no slot is
-/// believed) instead of reading chained frames by the earlier rule. This
+/// A new ring carries header version 4 in every header it ever has, and a
+/// build that knows versions 1 and 2, or 1 to 3, believes neither slot: it
+/// refuses the file (`read_header` answers `InvalidMatrixLayout` when no
+/// slot is believed) instead of reading the frames by an earlier rule. This
 /// build refuses a version it does not know the same way.
 #[test]
 fn a_new_ring_has_a_header_version_an_earlier_build_refuses() {
+    assert_eq!(wal::VERSION_DIGESTED, 4);
     assert_eq!(wal::VERSION_CHAINED, 3);
     assert_eq!(wal::VERSION_SEPARATE, 2);
     let mut f = run_file(1 << 17, 53);
@@ -354,15 +407,16 @@ fn a_new_ring_has_a_header_version_an_earlier_build_refuses() {
             f.w.engine.checkpoint_all(&mut f.store.clone()).unwrap();
         }
         for slot in header_slots(&f.store, f.ring()) {
-            assert_eq!(u16::from_le_bytes([slot[4], slot[5]]), 3);
+            assert_eq!(u16::from_le_bytes([slot[4], slot[5]]), 4);
             assert!(RingHeader::decode(&slot).is_some());
             assert!(!believed_by_0_13(&slot));
+            assert!(!believed_up_to(&slot, 3));
         }
     }
     // A version this build does not know: neither slot is believed.
     let ring = Ring::within(f.ring().0, f.ring().1, &f.store).unwrap();
     let mut header = ring.read_header(&f.store).unwrap();
-    for version in [0u16, 4, 5, u16::MAX] {
+    for version in [0u16, 5, 6, u16::MAX] {
         let mut slot = header.encode();
         slot[4..6].copy_from_slice(&version.to_le_bytes());
         let crc = crc32fast::hash(&slot[..72]);
@@ -373,7 +427,7 @@ fn a_new_ring_has_a_header_version_an_earlier_build_refuses() {
     for seq in [header.seq + 1, header.seq + 2] {
         header.seq = seq;
         let mut slot = header.encode();
-        slot[4..6].copy_from_slice(&4u16.to_le_bytes());
+        slot[4..6].copy_from_slice(&5u16.to_le_bytes());
         let crc = crc32fast::hash(&slot[..72]);
         slot[72..76].copy_from_slice(&crc.to_le_bytes());
         let at = ring.slot_for(seq) as usize;
@@ -389,15 +443,24 @@ fn a_new_ring_has_a_header_version_an_earlier_build_refuses() {
     ));
 }
 
-/// A ring created by an earlier build (header version 1 or 2) keeps its
-/// version and its rule under this build's writer: every header it writes
+/// A ring created by an earlier build keeps its version and its rule under
+/// this build's writer. Of header version 1 or 2: every header it writes
 /// says version 2, every frame's CRC32 is of that frame alone, as 0.13
-/// reads them, and its publications are recovered by that rule.
+/// reads them. Of header version 3 (builds of the 0.14 line before issue
+/// #121 was fixed): every header says version 3 and every frame is chained
+/// by CRC32s of its bytes. Either way its publications are recovered by
+/// that rule.
 #[test]
 fn a_ring_of_an_earlier_version_is_written_and_recovered_by_its_rule() {
-    for version in [1u16, 2] {
+    for version in [1u16, 2, 3] {
+        let rule = if version == 3 {
+            FrameRule::Chained
+        } else {
+            FrameRule::Separate
+        };
+        let written = rule.version();
         let mut f = run_file(1 << 17, 54);
-        as_created_by_an_earlier_build(&mut f);
+        as_created_with(&mut f, rule);
         if version == 1 {
             // A version 1 header, as the first builds with a ring wrote.
             let ring = f.w.engine.ring;
@@ -417,12 +480,16 @@ fn a_ring_of_an_earlier_version_is_written_and_recovered_by_its_rule() {
         let generation = published_in_frames(&mut f, 0xE1);
         let (ring, frames) = newest_frames(&f.store, f.ring());
         assert_eq!(frames.len(), 5, "{frames:?}");
-        for frame in &frames {
-            let bytes = frame.bytes(&f.store, ring);
-            assert_eq!(
-                frame.stored_crc(&f.store, ring),
-                crc32fast::hash(&bytes[..bytes.len() - 4])
-            );
+        if rule == FrameRule::Chained {
+            assert_chained(&f.store, ring, &frames);
+        } else {
+            for frame in &frames {
+                let bytes = frame.bytes(&f.store, ring);
+                assert_eq!(
+                    frame.stored_crc(&f.store, ring),
+                    crc32fast::hash(&bytes[..bytes.len() - 4])
+                );
+            }
         }
         // Reopened, checkpointed and written again, it stays so.
         let clean = f.store.crashed_keeping(&|_| true);
@@ -433,13 +500,17 @@ fn a_ring_of_an_earlier_version_is_written_and_recovered_by_its_rule() {
         next.publish(&mut clean.clone()).unwrap();
         drop(next);
         let slots = header_slots(&clean, f.ring());
-        assert!(slots.iter().all(|slot| slot[4..6] == 2u16.to_le_bytes()));
-        assert!(slots.iter().all(|slot| believed_by_0_13(slot)));
+        assert!(slots.iter().all(|slot| slot[4..6] == written.to_le_bytes()));
+        assert!(
+            slots
+                .iter()
+                .all(|slot| believed_by_0_13(slot) == (version < 3) && believed_up_to(slot, 3))
+        );
         assert_eq!(shown(&f, &clean, 3), (generation + 1, 2, vec![0xC3; 3]));
         // A crash at the barrier of a publication keeps any of its writes:
         // all of them or the state before, by the earlier rule too.
         let mut f = run_file(1 << 17, 54);
-        as_created_by_an_earlier_build(&mut f);
+        as_created_with(&mut f, rule);
         // A checkpoint makes room for the third publication, no segment.
         f.w.engine.set_max_segments(1);
         let published = published_in_frames(&mut f, 0xA0);
@@ -468,7 +539,7 @@ fn a_ring_of_an_earlier_version_is_written_and_recovered_by_its_rule() {
                 assert!(
                     header_slots(&cut, f.ring())
                         .iter()
-                        .all(|slot| believed_by_0_13(slot))
+                        .all(|slot| believed_by_0_13(slot) == (version < 3))
                 );
             }
             outcomes[usize::from(new)] += 1;
@@ -520,7 +591,7 @@ fn with_another_frame(store: &MemStore, ring: Ring, frames: &[Found], frame: usi
     // Past the frame header and the header of its first entry: a byte of
     // an entry's data, or of a check's CRC.
     bytes[FRAME_HEADER as usize + 12] ^= 0x5A;
-    let crc = crc_after(link, &bytes);
+    let crc = check_after(rule, link, &bytes);
     let end = bytes.len();
     bytes[end - 4..].copy_from_slice(&crc.to_le_bytes());
     let at = ring.at(found.at) as usize;
@@ -724,7 +795,11 @@ fn a_wrap_marker_of_another_writer_does_not_lead_to_a_lost_publication() {
 /// the CRC32 of a frame the same whatever they hold: two writers that
 /// stage such ranges of the same lengths at the same places write frames
 /// whose CRC32s would be equal, and a chain of CRC32s alone would not tell
-/// their frames apart. The session number the first frame holds does.
+/// their frames apart. In a ring of header version 3 the session number the
+/// first frame holds does. In a ring this build creates the check covers a
+/// digest of what the frame holds, which such ranges do not cancel out of:
+/// the frames are told apart even when the two writers had one session
+/// number.
 #[test]
 fn frames_of_ranges_that_check_themselves_are_told_apart_by_their_session() {
     /// A range of `len` bytes of `value` that ends in its own CRC32.
@@ -745,8 +820,16 @@ fn frames_of_ranges_that_check_themselves_are_told_apart_by_their_session() {
                 .unwrap();
         }
     };
-    for same_session in [false, true] {
+    for (rule, same_session) in [
+        (FrameRule::Chained, false),
+        (FrameRule::Chained, true),
+        (FrameRule::Digested, false),
+        (FrameRule::Digested, true),
+    ] {
         let mut f = run_file(1 << 17, 59);
+        if rule != FrameRule::Digested {
+            as_created_with(&mut f, rule);
+        }
         // Both writers open the file as it is: the headers of their frames
         // say the same.
         f.w.engine = f.reopened(&f.store);
@@ -767,8 +850,9 @@ fn frames_of_ranges_that_check_themselves_are_told_apart_by_their_session() {
         stage(&mut second, &crashed, f.region, 0xB2);
         drop(second);
         let again = crashed.crashed_keeping(&|_| true);
-        // What the two writers' first frames hold differs, and their
-        // CRC32s differ only with the session numbers.
+        // What the two writers' first frames hold differs. Their CRC32s
+        // differ only with the session numbers in a ring of version 3; their
+        // checks differ in a ring of version 4.
         let stored = |store: &MemStore, index: usize| {
             let (_, bytes) = &store.0.borrow().since_sync[index];
             u32::from_le_bytes(bytes[bytes.len() - 4..].try_into().unwrap())
@@ -780,17 +864,18 @@ fn frames_of_ranges_that_check_themselves_are_told_apart_by_their_session() {
         );
         assert_eq!(
             stored(&f.store, first) == stored(&crashed, ours),
-            same_session
+            same_session && rule == FrameRule::Chained,
+            "{rule:?}"
         );
         let seen = shown(&f, &again, 6);
-        if same_session {
+        if same_session && rule == FrameRule::Chained {
             // Not something two writers do: one session number for both.
             assert_eq!(seen.0, published + 1);
         } else {
             assert_eq!(
                 seen,
                 (published, 0, vec![0; 6]),
-                "frames of two writers were adopted as one publication"
+                "{rule:?}: frames of two writers were adopted as one publication"
             );
         }
     }
@@ -985,7 +1070,7 @@ fn with_first_target(store: &MemStore, ring: (u64, u64), target: u64) -> MemStor
             assert_eq!(staged, 3000, "the entry stage_wide staged first");
             bytes[entry..entry + 8].copy_from_slice(&target.to_le_bytes());
         }
-        let crc = crc_after(link, &bytes);
+        let crc = check_after(rule, link, &bytes);
         let end = bytes.len();
         bytes[end - 4..].copy_from_slice(&crc.to_le_bytes());
         let at = ring.at(frame.at) as usize;
@@ -1084,20 +1169,20 @@ fn a_frame_entry_aimed_past_the_file_is_not_adopted() {
     }
 }
 
-// ---- a frame written in pieces, mixed from two writes ----
+// ---- a frame written in pieces, mixed from two writes (issue #121) ----
 //
-// Known and not fixed: the chain ties a frame to the frames before it in
-// its generation, not the pieces of one frame to each other. A frame
-// larger than the 64 KiB buffer is written in pieces, its 32-byte header
-// last, and its CRC32 is a CRC32 of its bytes: when every range it holds
-// ends in its own CRC32 (keyed pages and checksummed matrix cells do), the
-// frame's CRC32 is the same whatever the ranges hold. So a crash that
-// keeps the header and the last piece of such a frame (the session number
-// is in the last piece) and loses a piece between them leaves a frame that
-// checks out over whatever lay in the ring under the lost piece, if that
-// was a piece of a frame of the same layout. The two tests below build
-// that state, in a ring of header version 3, and assert what a recovery
-// should show; they fail, and are ignored for that reason.
+// A frame larger than the 64 KiB buffer is written in pieces, its 32-byte
+// header last, after the piece that holds its session number and check.
+// In a ring of header version 3 the check is a CRC32 of the frame's bytes:
+// when every range it holds ends in its own CRC32 (keyed pages and
+// checksummed matrix cells do), the check is the same whatever the ranges
+// hold, and a crash that keeps the header and the last piece and loses a
+// piece between them leaves a frame that checks out over whatever lay in
+// the ring under the lost piece, if that was a piece of a frame of the same
+// layout. In a ring this build creates (version 4) the check covers the
+// XXH3-64 digest of the bytes after the header, which no such structure
+// cancels out of. The tests below build that state and assert what a
+// recovery shows, by each rule.
 
 /// A [`RunFile`] whose ring is `ring_len` bytes, so that one frame can be
 /// larger than the 64 KiB buffer frames are written through.
@@ -1209,15 +1294,29 @@ fn two_checked(f: &RunFile, store: &MemStore) -> (u64, [u8; 2]) {
 /// frame the next open reads is the second writer's with the first
 /// writer's first piece in it.
 ///
-/// What it shows today: the generation is adopted with the first range as
-/// the first writer staged it and the second as the second writer did,
-/// which no `sync` published.
+/// In a ring of header version 3 the generation is adopted with the first
+/// range as the first writer staged it and the second as the second writer
+/// did, which no `sync` published
+/// ([`a_ring_of_version_3_stays_exposed_to_a_frame_mixed_from_pieces`]).
 #[test]
-#[ignore = "known limitation: a frame larger than 64 KiB mixed from the pieces of two writers is adopted"]
 fn a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted() {
-    let f = run_file_with_ring(1 << 18, 60, 1 << 20);
-    let rule = f.w.engine.ring.read_header(&f.store).unwrap().rule;
-    assert_eq!(rule, FrameRule::Chained);
+    let (published, seen) = mixed_from_two_writers(FrameRule::Digested);
+    assert_eq!(
+        seen,
+        (published, [0, 0]),
+        "ranges of two writers were adopted as one publication"
+    );
+}
+
+/// The file [`a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted`]
+/// builds in a ring of `rule`: the generation before, and what the writer
+/// that opens the mixed frame shows.
+fn mixed_from_two_writers(rule: FrameRule) -> (u64, (u64, [u8; 2])) {
+    let mut f = run_file_with_ring(1 << 18, 60, 1 << 20);
+    if rule != FrameRule::Digested {
+        as_created_with(&mut f, rule);
+    }
+    assert_eq!(f.w.engine.ring.read_header(&f.store).unwrap().rule, rule);
     let published = f.w.engine.published();
     let mut one = f.reopened(&f.store);
     stage_two_checked(&mut one, &f.store, f.region, 0xA1);
@@ -1246,11 +1345,7 @@ fn a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted() {
     assert_eq!(two_checked(&f, &headless), (published, [0, 0]));
     // Its header and last piece over the first writer's first piece.
     let mixed = first.crashed_keeping(&|index| index != again[0].0);
-    assert_eq!(
-        two_checked(&f, &mixed),
-        (published, [0, 0]),
-        "ranges of two writers were adopted as one publication"
-    );
+    (published, two_checked(&f, &mixed))
 }
 
 /// One writer. It publishes the same two ranges again and again, with other
@@ -1260,12 +1355,30 @@ fn a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted() {
 /// publication keeps the header and the last piece of its frame and loses
 /// the first piece, under which the old frame's first piece still lies.
 ///
-/// What it shows today: the generation is adopted with the first range as
-/// that earlier publication wrote it, though publications since replaced
-/// it, and the second range new.
+/// In a ring of header version 3 the generation is adopted with the first
+/// range as that earlier publication wrote it, though publications since
+/// replaced it, and the second range new.
 #[test]
-#[ignore = "known limitation: a torn frame larger than 64 KiB is adopted over the piece of an older frame under it"]
 fn a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted() {
+    let (published, last, seen) = torn_over_an_older_frame(FrameRule::Digested);
+    assert_eq!(
+        seen,
+        (published, [last; 2]),
+        "a range of an earlier publication was adopted in place of the one published last"
+    );
+}
+
+/// The file [`a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted`]
+/// builds in a ring of `rule`: the generation before, the bytes it
+/// published, and what the writer that opens the torn frame shows.
+fn torn_over_an_older_frame(rule: FrameRule) -> (u64, u8, (u64, [u8; 2])) {
+    let file = || {
+        let mut f = run_file_with_ring(1 << 18, 61, 1 << 20);
+        if rule != FrameRule::Digested {
+            as_created_with(&mut f, rule);
+        }
+        f
+    };
     // Where the first frame of each publication lies in the ring, found
     // on one file, then the same publications on another up to the one
     // whose frame lies where an earlier one lay.
@@ -1277,7 +1390,7 @@ fn a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted() {
         f.w.engine.checkpoint_all(&mut f.store.clone()).unwrap();
         ring.at(frame.at)
     };
-    let mut f = run_file_with_ring(1 << 18, 61, 1 << 20);
+    let mut f = file();
     let mut laid: Vec<u64> = Vec::new();
     let (rounds, under) = loop {
         let round = laid.len() as u8;
@@ -1290,7 +1403,7 @@ fn a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted() {
     };
     assert!(under + 1 < rounds, "publications lie between the two");
 
-    let mut f = run_file_with_ring(1 << 18, 61, 1 << 20);
+    let mut f = file();
     for round in 0..rounds {
         assert_eq!(publish(&mut f, round), laid[usize::from(round)]);
     }
@@ -1306,9 +1419,369 @@ fn a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted() {
     assert_eq!(two_checked(&f, &headless), (published, [last; 2]));
     // The header and last piece over the first piece of the old frame.
     let torn = f.store.crashed_keeping(&|index| index != body.0);
+    (published, last, two_checked(&f, &torn))
+}
+
+/// What a ring of header version 3 stays exposed to (issue #121, see
+/// `docs/known-limitations.md`): the same two files, read by the rule of
+/// that version, show a generation no `sync` published. The file keeps the
+/// format the build that created it reads; only a ring created by this
+/// build is protected.
+#[test]
+fn a_ring_of_version_3_stays_exposed_to_a_frame_mixed_from_pieces() {
+    let (published, seen) = mixed_from_two_writers(FrameRule::Chained);
+    assert_eq!(seen, (published + 1, [0xA1, 0xB2]));
+    let (published, last, seen) = torn_over_an_older_frame(FrameRule::Chained);
+    assert_eq!(seen.0, published + 1);
+    assert_ne!(seen.1, [last + 1; 2], "not the publication written last");
+    assert_eq!(seen.1[1], last + 1);
+}
+
+// ---- every cut of a frame written in pieces, by one or two writers ----
+
+/// Stages the two ranges of [`CHECKED`], each `value` repeated: ending in
+/// its own CRC32 when `self_checked`, as keyed pages and checksummed cells
+/// do, else `value` to its last byte.
+fn stage_two(engine: &mut RingStore, store: &MemStore, region: u64, value: u8, checked: bool) {
+    for (at, len) in CHECKED {
+        let bytes = if checked {
+            self_checked(value, len)
+        } else {
+            vec![value; len]
+        };
+        engine
+            .stage(&mut store.clone(), region + at, &bytes)
+            .unwrap();
+    }
+}
+
+/// The crashes [`any_cut_of_frames_written_in_pieces_is_one_publication_or_none`]
+/// tries of the writes pending in `store`: each write into the ring's frame
+/// areas kept whole, lost, or cut to its first or its second half (a device
+/// that makes some sectors of a write durable and not others); the other
+/// pending writes all kept or all lost. `[i]` is the part of write `i` kept.
+fn crash_cuts(store: &MemStore, ring: (u64, u64)) -> Vec<Vec<std::ops::Range<usize>>> {
+    let ring = Ring::within(ring.0, ring.1, store).unwrap();
+    let writes: Vec<(bool, usize)> = store
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .map(|(at, bytes)| {
+            let in_frames = (0..ring.count as u64).any(|index| {
+                let start = ring.at(index * ring.seg_area());
+                (start..start + ring.seg_area()).contains(at)
+            });
+            (in_frames, bytes.len())
+        })
+        .collect();
+    let frames = writes.iter().filter(|(frame, _)| *frame).count();
+    assert!((1..=4).contains(&frames), "{frames} frame writes pending");
+    let others: &[bool] = if frames == writes.len() {
+        &[true]
+    } else {
+        &[false, true]
+    };
+    let mut cuts = Vec::new();
+    for choice in 0..4u32.pow(frames as u32) {
+        for &others in others {
+            let mut nth = 0;
+            cuts.push(
+                writes
+                    .iter()
+                    .map(|&(frame, len)| {
+                        if !frame {
+                            return if others { 0..len } else { 0..0 };
+                        }
+                        let pick = choice / 4u32.pow(nth) % 4;
+                        nth += 1;
+                        match pick {
+                            0 => 0..0,
+                            1 => 0..len,
+                            2 => 0..len / 2,
+                            _ => len / 2..len,
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+    cuts
+}
+
+/// A file with a 1 MiB ring whose frames follow `rule`, and, when
+/// `over_older`, publications of the two ranges of [`CHECKED`] each put in
+/// place, up to the one before the publication whose frame lies where the
+/// frame of an earlier one lay: the next frame of that layout is written
+/// over a frame of the same layout, already checkpointed. Returns the file
+/// and the bytes its last publication staged (0 when none).
+fn file_for_pieces(rule: FrameRule, self_checked: bool, over_older: bool) -> (RunFile, u8) {
+    let file = || {
+        let mut f = run_file_with_ring(1 << 18, 62, 1 << 20);
+        if rule != FrameRule::Digested {
+            as_created_with(&mut f, rule);
+        }
+        f
+    };
+    if !over_older {
+        return (file(), 0);
+    }
+    let publish = |f: &mut RunFile, round: u8| -> u64 {
+        stage_two(
+            &mut f.w.engine,
+            &f.store,
+            f.region,
+            0x10 + round,
+            self_checked,
+        );
+        f.publish();
+        let (ring, frames) = newest_frames(&f.store, f.ring());
+        let frame = frames.iter().find(|frame| !frame.is_marker()).unwrap();
+        f.w.engine.checkpoint_all(&mut f.store.clone()).unwrap();
+        ring.at(frame.at)
+    };
+    let mut f = file();
+    let mut laid: Vec<u64> = Vec::new();
+    let rounds = loop {
+        let round = laid.len() as u8;
+        let at = publish(&mut f, round);
+        if laid.contains(&at) {
+            break round;
+        }
+        laid.push(at);
+        assert!(laid.len() < 200, "the ring never came round");
+    };
+    let mut f = file();
+    for round in 0..rounds {
+        publish(&mut f, round);
+    }
+    (f, 0x10 + rounds - 1)
+}
+
+/// The writes pending in `store` that land in the ring's frame areas, as
+/// they were written: `(offset, bytes)`.
+fn pending_in_frames(store: &MemStore, ring: (u64, u64)) -> Vec<(u64, Vec<u8>)> {
+    let ring = Ring::within(ring.0, ring.1, store).unwrap();
+    store
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .filter(|(at, _)| {
+            (0..ring.count as u64).any(|index| {
+                let start = ring.at(index * ring.seg_area());
+                (start..start + ring.seg_area()).contains(at)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether `store` holds every byte of `writes` as written.
+fn holds(store: &MemStore, writes: &[(u64, Vec<u8>)]) -> bool {
+    let shared = store.0.borrow();
+    writes
+        .iter()
+        .all(|(at, bytes)| &shared.bytes[*at as usize..*at as usize + bytes.len()] == bytes)
+}
+
+/// What a writer's recovery of `store` shows of the ranges of [`CHECKED`],
+/// read the way it reads the ring: the generations the scan from the ring
+/// header's tail adopts, whose entries lie over the bytes in place. Equal to
+/// [`two_checked`] for these files (no frame of checks, so nothing a
+/// recovery could reject), without the buffers a writer allocates when it
+/// opens; the enumeration below checks the two agree on a share of its
+/// cuts.
+fn scanned_two(f: &RunFile, store: &MemStore, scratch: &mut [u8]) -> (u64, [u8; 2]) {
+    let ring = Ring::within(f.ring().0, f.ring().1, store).unwrap();
+    let header = ring.read_header(store).unwrap();
+    let mut seen = [0u8; 2];
+    for (index, (at, _)) in CHECKED.iter().enumerate() {
+        store
+            .read_at(f.region + at, &mut seen[index..=index])
+            .unwrap();
+    }
+    let region = f.region;
+    let end = wal::scan(
+        &mut store.clone(),
+        ring,
+        header.rule,
+        header.tail,
+        header.checkpointed + 1,
+        u64::MAX,
+        scratch,
+        &mut |source, event| {
+            if let wal::ScanEvent::Entry(_, entry) = event
+                && let Some(index) = CHECKED
+                    .iter()
+                    .position(|(at, _)| region + at == entry.target)
+            {
+                source.read_at(entry.at, &mut seen[index..=index])?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    (end.published.max(header.checkpointed), seen)
+}
+
+/// Makes `work` the file `base` leaves after a crash that keeps `cut`, as
+/// [`MemStore::crashed_cutting`] does, by rewriting only the bytes the
+/// pending writes of `base` touch: `work` holds `base`'s durable bytes
+/// everywhere else.
+fn cut_into(work: &MemStore, base: &MemStore, cut: &[std::ops::Range<usize>]) {
+    let base = base.0.borrow();
+    let mut work = work.0.borrow_mut();
+    for (at, bytes) in &base.since_sync {
+        let at = *at as usize;
+        let end = at + bytes.len();
+        work.bytes[at..end].copy_from_slice(&base.durable[at..end]);
+    }
+    for ((at, bytes), kept) in base.since_sync.iter().zip(cut) {
+        let at = *at as usize;
+        work.bytes[at + kept.start..at + kept.end].copy_from_slice(&bytes[kept.clone()]);
+    }
+}
+
+/// What a ring rule lets through, over every cut [`crash_cuts`] tries: the
+/// crashes of writer 1's publication of a frame larger than the 64 KiB
+/// buffer (written in pieces, its header last), and for each crash that
+/// kept writer 1's other writes and showed the state before, the crashes of
+/// writer 2's publication of the same layout at the same place. A recovery
+/// may show the state before, or the publication of one writer when the
+/// ring holds every byte of that writer's frames as it wrote them (some of
+/// them may have come from the other writer's identical bytes: a header of
+/// the same generation, length and count). `(cuts tried, recoveries that
+/// showed anything else)`. Writer 1's crashes are each recovered by a
+/// writer's open; writer 2's by the scan a recovery makes, and one in 16 by
+/// a writer's open too.
+fn cuts_of_frames_in_pieces(
+    rule: FrameRule,
+    self_checked: bool,
+    over_older: bool,
+) -> (usize, usize) {
+    let (f, last) = file_for_pieces(rule, self_checked, over_older);
+    let published = f.w.engine.published();
+    let old = (published, [last; 2]);
+    let mut one = f.reopened(&f.store);
+    stage_two(&mut one, &f.store, f.region, 0xA1, self_checked);
+    f.store.fail_sync_in(1);
+    assert!(one.publish(&mut f.store.clone()).is_err());
+    drop(one);
+    // The frame is written in pieces: its first 64 KiB after the header,
+    // the rest with its check, then its header.
+    let [body, _, header] = pieces(&f.store, f.ring());
+    assert_eq!((body.2, header.2), (64 * 1024, FRAME_HEADER as usize));
+    let ones = pending_in_frames(&f.store, f.ring());
+    let in_frames = |at: u64| ones.iter().any(|(start, _)| *start == at);
+    let (mut tried, mut unsound) = (0usize, 0usize);
+    let sound = |seen: (u64, [u8; 2]), store: &MemStore, twos: &[(u64, Vec<u8>)]| {
+        seen == old
+            || (seen == (published + 1, [0xA1; 2]) && holds(store, &ones))
+            || (seen == (published + 1, [0xB2; 2]) && holds(store, twos))
+    };
+    let mut scratch = vec![0u8; wal::SCAN_BUFFER];
+    let mut opened = 0usize;
+    for cut in crash_cuts(&f.store, f.ring()) {
+        let crashed = f.store.crashed_cutting(&|index, _| cut[index].clone());
+        let seen = two_checked(&f, &crashed);
+        assert_eq!(scanned_two(&f, &crashed, &mut scratch), seen, "the scan");
+        tried += 1;
+        if !sound(seen, &crashed, &[]) {
+            unsound += 1;
+            continue;
+        }
+        // Writer 2 after a crash that showed the state before and kept
+        // writer 1's other writes: the frame writes are what differ
+        // between such crashes.
+        let others_kept = f
+            .store
+            .0
+            .borrow()
+            .since_sync
+            .iter()
+            .zip(&cut)
+            .all(|((at, bytes), kept)| in_frames(*at) || kept.len() == bytes.len());
+        if seen != old || !others_kept {
+            continue;
+        }
+        let mut two = f.reopened(&crashed);
+        assert_eq!(two.published(), published);
+        stage_two(&mut two, &crashed, f.region, 0xB2, self_checked);
+        crashed.fail_sync_in(1);
+        assert!(two.publish(&mut crashed.clone()).is_err());
+        drop(two);
+        let twos = pending_in_frames(&crashed, f.ring());
+        let work = crashed.crashed_keeping(&|_| false);
+        for cut in crash_cuts(&crashed, f.ring()) {
+            cut_into(&work, &crashed, &cut);
+            let seen = scanned_two(&f, &work, &mut scratch);
+            if tried % 16 == 0 {
+                let again = crashed.crashed_cutting(&|index, _| cut[index].clone());
+                assert!(again.0.borrow().bytes == work.0.borrow().bytes);
+                assert_eq!(two_checked(&f, &again), seen, "a writer's recovery");
+                opened += 1;
+            }
+            tried += 1;
+            unsound += usize::from(!sound(seen, &work, &twos));
+        }
+    }
+    assert!(opened * 20 > tried - 64, "{opened} of {tried} opened");
+    (tried, unsound)
+}
+
+/// Every cut [`crash_cuts`] tries of a frame written in pieces, by one
+/// writer and then by a second writer over what the first left: a recovery
+/// in a ring this build creates shows the state before, or the whole
+/// publication of one writer when the ring holds every byte of that
+/// writer's frames, never anything else. In a ring of header version 3 the
+/// same enumeration finds the states of issue #121 when the ranges end in
+/// their own CRC32, and none when they do not: what tells the rules apart
+/// is the check over the frame's body.
+fn assert_any_cut_is_one_publication_or_none(self_checked: bool, over_older: bool) {
+    let (tried, unsound) = cuts_of_frames_in_pieces(FrameRule::Digested, self_checked, over_older);
+    assert!(tried >= 4000, "{tried} cuts tried");
     assert_eq!(
-        two_checked(&f, &torn),
-        (published, [last; 2]),
-        "a range of publication {under} was adopted in place of the one published last"
+        unsound, 0,
+        "self-checked {self_checked}, over an older frame {over_older}: \
+         {unsound} of {tried} recoveries showed what no writer published"
     );
+    let (tried, unsound) = cuts_of_frames_in_pieces(FrameRule::Chained, self_checked, over_older);
+    assert_eq!(
+        unsound > 0,
+        self_checked,
+        "version 3, self-checked {self_checked}, over an older frame {over_older}: \
+         {unsound} of {tried}"
+    );
+}
+
+/// In a fresh ring, ranges that end in their own CRC32 (keyed pages,
+/// checksummed cells).
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn any_cut_of_a_frame_of_self_checked_ranges_is_one_publication_or_none() {
+    assert_any_cut_is_one_publication_or_none(true, false);
+}
+
+/// In a fresh ring, ranges that do not check themselves.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn any_cut_of_a_frame_of_plain_ranges_is_one_publication_or_none() {
+    assert_any_cut_is_one_publication_or_none(false, false);
+}
+
+/// Over an older, checkpointed frame of the same layout: the pieces a cut
+/// loses show that frame's pieces. Ranges that end in their own CRC32.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn any_cut_over_an_older_frame_of_self_checked_ranges_is_one_publication_or_none() {
+    assert_any_cut_is_one_publication_or_none(true, true);
+}
+
+/// Over an older, checkpointed frame of the same layout, ranges that do
+/// not check themselves.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn any_cut_over_an_older_frame_of_plain_ranges_is_one_publication_or_none() {
+    assert_any_cut_is_one_publication_or_none(false, true);
 }

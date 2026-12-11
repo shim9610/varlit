@@ -56,7 +56,7 @@ impl RingStore {
             Src::Bytes(bytes) => {
                 store.write_at(at, bytes)?;
                 if hash && let Some(frame) = self.frame.as_mut() {
-                    frame.hasher.update(bytes);
+                    frame.sum.update(bytes);
                 }
             }
         }
@@ -511,12 +511,12 @@ impl RingStore {
         let len32 = crate::width::field32(crate::width::index(len)?)?;
         entry[8..].copy_from_slice(&len32.to_le_bytes());
         let header_len = entry.len();
-        frame.hasher.update(&entry);
+        frame.sum.update(&entry);
         frame.len += need;
         frame.count += 1;
         debug_assert_eq!(header_len as u64, ENTRY_HEADER);
         let Src::Bytes(bytes) = src;
-        frame.hasher.update(bytes);
+        frame.sum.update(bytes);
         self.hold(store, at, &entry)?;
         self.hold(store, at + ENTRY_HEADER, bytes)?;
         self.open_ring_bytes += need;
@@ -576,7 +576,7 @@ impl RingStore {
             len: FRAME_HEADER,
             reserved,
             count: 0,
-            hasher: crc32fast::Hasher::new(),
+            sum: wal::BodySum::new(self.header.rule),
         });
         self.open_ring_bytes += FRAME_HEADER;
         Ok(())
@@ -605,7 +605,7 @@ impl RingStore {
             tail[end..end + 4].copy_from_slice(&session.to_le_bytes());
             end += 4;
         }
-        frame.hasher.update(&tail[..end]);
+        frame.sum.update(&tail[..end]);
         let header = frame_header(
             if commit { FRAME_COMMIT } else { 0 },
             self.header.published + 1,
@@ -613,10 +613,9 @@ impl RingStore {
             frame.count,
             self.space.requires,
         );
-        let mut crc = bound.hasher();
-        crc.update(&header);
-        crc.combine(&frame.hasher);
-        let crc = crc.finalize();
+        let mut head = bound.hasher();
+        head.update(&header);
+        let crc = frame.sum.check(head);
         tail[end..end + 4].copy_from_slice(&crc.to_le_bytes());
         self.hold(store, self.ring.at(frame.at + frame.len), &tail[..end + 4])?;
         // The header goes in front of what is held when the whole frame is

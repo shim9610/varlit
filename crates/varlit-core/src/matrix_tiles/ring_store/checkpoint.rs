@@ -343,13 +343,20 @@ impl RingStore {
     /// it would adopt the rejected publication, the ranges it staged
     /// through the ring included, though no writer published it.
     ///
-    /// How: the first four bytes of each of its frames, the frame magic,
-    /// are zeroed. A scan ends at a frame without the magic as it ends at
-    /// ring space never written, so no scan reaches the commit frame, and
-    /// nothing of the format changes: readers of every version see the ring
-    /// end after the publication before. Every frame is retired, not only
-    /// the first, so that no later frame of the rejected publication can
-    /// follow frames a later writer leaves where the first ones were.
+    /// How: the check each of its frames stores in its last four bytes is
+    /// written over with its bitwise complement. A frame keeps its magic and
+    /// header, and a scan that reaches it reads it whole and finds that its
+    /// bytes no longer match its check, as for a torn frame, so it ends
+    /// there; nothing of the format changes, and readers of every version see
+    /// the ring end after the publication before. The complement is fixed by
+    /// what the frame holds: its own bytes never match it again, whatever a
+    /// later writer writes around them. Zeroing the magic, as earlier builds
+    /// did, is not enough: a later writer that writes a frame of the same
+    /// shape at the same place, and whose write a crash cuts after its
+    /// header, restores the magic over the rejected frame's bytes, and
+    /// brings the publication back. Every frame is retired, not only the
+    /// first, so that no later frame of the rejected publication can follow
+    /// frames a later writer leaves where the first ones were.
     ///
     /// Crash safety. The writes here are pending together until the
     /// barrier, and a crash keeps any of them, each whole or cut short:
@@ -359,10 +366,16 @@ impl RingStore {
     ///   only an open writer writes in place), so the next recovery reads
     ///   the same bytes against the same checks and rejects the publication
     ///   again;
-    /// - any one, in whole or in part: the magic has no zero byte, so a
-    ///   frame whose magic was written over in any part is not a frame, the
-    ///   scan ends there or before, and the publication cannot be adopted
-    ///   whatever is written in place later.
+    /// - any one, in whole or in part: every byte of the complement differs
+    ///   from the byte it replaces, so a frame whose check was written over
+    ///   in any part never matches its check again, whatever is written in
+    ///   place later. Under a chained rule no frame of the publication can
+    ///   be read past that frame: a frame of the generation follows only the
+    ///   stored check of the frame before it, which only that frame's
+    ///   writer computed over what it held. Under the rule of header
+    ///   versions 1 and 2, whose frames are not chained, later frames of the
+    ///   publication can still follow a frame another writer leaves in its
+    ///   place (issue #111, `docs/known-limitations.md`).
     ///
     /// Order. The engine is handed to its owner only after the barrier, and
     /// in-place writes are made through it, so none can reach the disk
@@ -408,10 +421,12 @@ impl RingStore {
             if &header[..magic] != wal::FRAME_MAGIC || found != generation {
                 return Err(bad());
             }
-            store.write_at(header_at, &ZEROS[..magic])?;
-            at = ring
-                .after_retired(at, flags & FRAME_WRAP != 0, len)
-                .ok_or_else(bad)?;
+            let wrap = flags & FRAME_WRAP != 0;
+            let check_at = ring.check_at(at, wrap, len).ok_or_else(bad)?;
+            let mut check = [0u8; 4];
+            store.read_at(check_at, &mut check)?;
+            store.write_at(check_at, &check.map(|byte| !byte))?;
+            at = ring.after_retired(at, wrap, len).ok_or_else(bad)?;
             if at == until {
                 break;
             }
