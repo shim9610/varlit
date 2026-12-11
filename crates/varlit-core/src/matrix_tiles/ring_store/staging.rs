@@ -7,6 +7,10 @@
 /// bytes, so writing a page dirties one page of the host's cache, not two.
 pub(crate) const PAGE_ALIGN: u64 = 4096;
 
+/// The most bytes a frame of entries ends with: up to seven of padding,
+/// four of a session number, four of checksum, rounded up.
+const FRAME_TAIL: u64 = 16;
+
 impl RingStore {
     /// Stages `bytes` to be written at `target` by the next publication. A
     /// later stage of the same range replaces it.
@@ -377,6 +381,7 @@ impl RingStore {
         self.close_frame(store, false)?;
         self.write_held(store)?;
         let at = self.place(store, len)?;
+        let bound = self.bound();
         let header = frame_header(
             wal::FRAME_CHECKS,
             self.header.published + 1,
@@ -394,10 +399,10 @@ impl RingStore {
             bytes[pos + 12..pos + 16].copy_from_slice(&crc.to_le_bytes());
             pos += crate::width::small(wal::CHECK_ENTRY);
         }
-        let body = bytes.len() - 4;
-        let crc = crc32fast::hash(&bytes[..body]);
-        bytes[body..].copy_from_slice(&crc.to_le_bytes());
+        // The length above leaves four bytes of padding before the CRC.
+        let crc = bound.seal(bytes);
         store.write_at(self.ring.at(at), bytes)?;
+        self.link = self.header.rule.link(crc);
         self.stats.frames += 1;
         self.stats.checked_publications += 1;
         self.open_ring_bytes += len;
@@ -468,8 +473,9 @@ impl RingStore {
     ) -> Result<bool> {
         let len = src.len();
         let need = ENTRY_HEADER + len;
-        // Room for the entry, a header, padding and the checksum.
-        let whole = FRAME_HEADER + need + 12;
+        // Room for the entry, a header, padding, a session number and the
+        // checksum.
+        let whole = FRAME_HEADER + need + FRAME_TAIL;
         if whole > self.frame_limit() {
             return Ok(false);
         }
@@ -491,7 +497,7 @@ impl RingStore {
             }
         }
         if let Some(frame) = &self.frame
-            && frame.len + need + 12 > frame.reserved
+            && frame.len + need + FRAME_TAIL > frame.reserved
         {
             self.close_frame(store, false)?;
         }
@@ -582,9 +588,24 @@ impl RingStore {
         let Some(mut frame) = self.frame.take() else {
             return Ok(());
         };
-        let len = (frame.len + 4).next_multiple_of(8);
-        let pad = crate::width::small(len - 4 - frame.len);
-        frame.hasher.update(&ZEROS[..pad]);
+        // Padding, the session number when this frame is the first of a
+        // generation of chained frames, and the checksum.
+        let bound = self.bound();
+        let session = bound.session();
+        let kept = if session.is_some() {
+            wal::SESSION_BYTES
+        } else {
+            0
+        };
+        let len = (frame.len + kept + 4).next_multiple_of(8);
+        let pad = crate::width::small(len - 4 - kept - frame.len);
+        let mut tail = [0u8; 16];
+        let mut end = pad;
+        if let Some(session) = session {
+            tail[end..end + 4].copy_from_slice(&session.to_le_bytes());
+            end += 4;
+        }
+        frame.hasher.update(&tail[..end]);
         let header = frame_header(
             if commit { FRAME_COMMIT } else { 0 },
             self.header.published + 1,
@@ -592,12 +613,12 @@ impl RingStore {
             frame.count,
             self.space.requires,
         );
-        let mut crc = crc32fast::Hasher::new();
+        let mut crc = bound.hasher();
         crc.update(&header);
         crc.combine(&frame.hasher);
-        let mut tail = [0u8; 12];
-        tail[pad..pad + 4].copy_from_slice(&crc.finalize().to_le_bytes());
-        self.hold(store, self.ring.at(frame.at + frame.len), &tail[..pad + 4])?;
+        let crc = crc.finalize();
+        tail[end..end + 4].copy_from_slice(&crc.to_le_bytes());
+        self.hold(store, self.ring.at(frame.at + frame.len), &tail[..end + 4])?;
         // The header goes in front of what is held when the whole frame is
         // still in the buffer, so a small frame is one write.
         let header_at = self.ring.at(frame.at);
@@ -615,6 +636,7 @@ impl RingStore {
             self.write_held(store)?;
             store.write_at(header_at, &header)?;
         }
+        self.link = self.header.rule.link(crc);
         self.stats.frames += 1;
         self.open_ring_bytes += len - frame.len;
         self.cursor = frame.at + len;
@@ -862,6 +884,10 @@ impl RingStore {
         self.checked = 0;
         self.runs = [const { None }; MAX_OPEN_RUNS];
         self.run_bytes = 0;
+        self.link = None;
+        // What is staged next is another attempt at the generation: its
+        // frames must not follow on from frames of the one given up.
+        self.session = Self::new_session();
         self.cursor = self.header.head;
         self.open_ring_bytes = 0;
         self.space.filling = None;

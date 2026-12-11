@@ -459,6 +459,7 @@ impl RingReader {
             let end = wal::scan(
                 &mut src,
                 self.ring,
+                header.rule,
                 header.tail,
                 header.checkpointed + 1,
                 header.published,
@@ -516,6 +517,7 @@ impl RingReader {
         let end = wal::scan(
             &mut src,
             self.ring,
+            header.rule,
             self.scanned_head,
             self.snapshot + 1,
             header.published,

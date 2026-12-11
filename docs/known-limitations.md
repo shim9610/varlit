@@ -267,6 +267,29 @@ tail. Save required pending work before closing or recovering that writer.
 
 ## Concurrency and publication
 
+- **Files created before 0.14 keep a ring without chained frames.** A ring
+  keeps the header version it was created with, so that 0.13 still opens
+  the file. In such a ring (version 1 or 2) every frame is checked alone,
+  and the frames two crashed writers left can pass for one publication: the
+  first writer's crash keeps its commit frame and loses an earlier frame of
+  the same publication, the second writer writes a frame of the same
+  generation and length in that place and crashes before its own commit
+  frame is durable. The next open then shows a publication holding ranges
+  of both, which no `sync` published. Nothing a `sync` acknowledged is lost
+  by it. Files this build creates have ring version 3, where the frames of
+  a publication are chained and that sequence is not adopted; 0.13.1 and
+  earlier refuse those files with `InvalidMatrixLayout`. No call upgrades
+  the ring of an existing file; copy its contents into a new file.
+- **Chained frames tell writers apart by a 32-bit session number.** Two
+  writer handles that draw the same number, and whose frames have the same
+  CRC32s (same lengths and places, ranges that carry their own CRC32), are
+  not told apart: the case above is then adopted in a version 3 ring too.
+  The chance is one in 2^32 for a given pair of handles.
+- **Ring bytes differ between runs.** The session number makes the frames
+  of two runs that write the same data differ in the first frame of each
+  publication and in the CRC32 of every later frame. Published contents
+  are the same.
+
 One writer owns file mutations. Readers are `Send + !Sync`; each thread owns a
 reader and creates its cursors there. Readers hold a confirmed generation until
 explicit `follow()`. Failed adoption preserves the old view; unstable publication

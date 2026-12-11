@@ -505,6 +505,7 @@ impl Fixture {
         crate::matrix_tiles::wal::scan(
             &mut self.store.clone(),
             ring,
+            header.rule,
             header.tail,
             header.checkpointed + 1,
             newest,

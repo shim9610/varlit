@@ -4,6 +4,8 @@ use super::store::memory::MemStore;
 use super::{TileReader, TileWriter};
 use crate::{Error, MatrixKey};
 
+mod chain;
+
 const BLOCK: BlockGeom = BlockGeom {
     block_id: 7,
     stride: 8,
@@ -1587,6 +1589,10 @@ fn run_file(len: u64, id: u8) -> RunFile {
         [id; 16],
     )
     .unwrap();
+    // Two files made with the same `id` hold the same ring bytes: their
+    // writers have one session number. A writer that opens the file later
+    // draws its own.
+    w.engine.set_session(0x5E55_0000 | u32::from(id));
     let (region, _) = w
         .engine
         .append_hole_record(&mut store.clone(), super::RecordKind::Tile, len)
@@ -1657,6 +1663,7 @@ impl RunFile {
         super::wal::scan(
             &mut self.store.clone(),
             ring,
+            header.rule,
             header.tail,
             header.checkpointed + 1,
             newest,

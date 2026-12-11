@@ -484,6 +484,15 @@ pub(crate) struct RingStore {
     /// [`RUN_READ_BACK_LIMIT`] it pays the barrier instead of recording
     /// checks a recovery would read back.
     run_bytes: u64,
+    /// What the open generation's next frame follows in a ring of chained
+    /// frames ([`wal::FrameRule::Chained`]): the stored CRC32 of the frame
+    /// it wrote last, `None` before its first frame and in a ring without
+    /// the chain.
+    link: Option<u32>,
+    /// This writer's session number: what the first frame of each
+    /// generation it writes holds in a ring of chained frames, so that
+    /// frames another writer left never follow on from this writer's.
+    session: u32,
     /// A fixed most of segments instead (tests).
     #[cfg(test)]
     fixed_max: Option<usize>,
@@ -535,8 +544,10 @@ impl RingStore {
                 limit: wal::MAX_RING_BYTES,
             });
         }
+        // A new ring chains the frames of each generation.
         let header = RingHeader {
             seq: 1,
+            rule: wal::FrameRule::Chained,
             ..RingHeader::default()
         };
         let mut slots = [0u8; 2 * crate::width::small(wal::HEADER_SLOT)];
@@ -611,6 +622,8 @@ impl RingStore {
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
             runs: [const { None }; MAX_OPEN_RUNS],
             run_bytes: 0,
+            link: None,
+            session: Self::new_session(),
             #[cfg(test)]
             fixed_max: None,
             #[cfg(test)]
@@ -689,14 +702,18 @@ impl RingStore {
         self.checked = 0;
         self.run_bytes = 0;
         if let Some(building) = self.building.take() {
-            let frame = wal::index_frame(
+            let at = self.place(store, INDEX_FRAME_LEN)?;
+            // Its place may have called for a wrap marker, which the frame
+            // then follows: what it is bound to is known only now.
+            let (frame, crc) = wal::index_frame(
                 FRAME_COMMIT,
                 generation,
                 self.space.requires,
                 &building.root,
+                self.bound(),
             );
-            let at = self.place(store, INDEX_FRAME_LEN)?;
             store.write_at(self.ring.at(at), &frame)?;
+            self.link = self.header.rule.link(crc);
             self.stats.frames += 1;
             self.cursor = at + INDEX_FRAME_LEN;
             if self.cursor == self.ring.area() {
@@ -709,6 +726,9 @@ impl RingStore {
             }
             self.close_frame(store, true)?;
         }
+        // The generation's frames are all written: the next frame is the
+        // first of another generation.
+        self.link = None;
         self.barrier(store)?;
         let mut header = self.header;
         header.published = generation;
@@ -759,6 +779,20 @@ impl RingStore {
             actual: len,
             limit: self.ring.area(),
         })
+    }
+
+    /// Makes this ring one whose frames follow `rule`, as a ring created
+    /// by a build of that rule is. Only for a ring whose published
+    /// generations are of one frame each, which read the same under both
+    /// rules, and with nothing staged (tests).
+    #[cfg(test)]
+    pub(crate) fn set_frame_rule(
+        &mut self,
+        store: &mut dyn TileStore,
+        rule: wal::FrameRule,
+    ) -> Result<()> {
+        self.header.rule = rule;
+        self.write_header(store, self.header)
     }
 
     /// Lets the ring grow to a fixed `max_segments` segments (at most
@@ -843,12 +877,33 @@ impl RingStore {
             let mut marker = [0u8; crate::width::small(FRAME_MIN)];
             marker[..crate::width::small(FRAME_HEADER)]
                 .copy_from_slice(&frame_header(FRAME_WRAP, generation, FRAME_MIN, 0, 0));
-            let crc = crc32fast::hash(&marker[..crate::width::small(FRAME_MIN) - 4]);
-            marker[crate::width::small(FRAME_MIN) - 4..].copy_from_slice(&crc.to_le_bytes());
+            let crc = self.bound().seal(&mut marker);
             store.write_at(self.ring.at(self.cursor), &marker)?;
+            self.link = self.header.rule.link(crc);
         }
         self.cursor = self.ring.next_start(self.cursor);
         Ok(())
+    }
+
+    /// What the next frame of the open generation is bound to: nothing in a
+    /// ring without the chain, this writer's session when it is the first
+    /// frame of the generation, else the frame written before it.
+    fn bound(&self) -> wal::Bound {
+        wal::Bound::next(self.header.rule, self.link, self.session)
+    }
+
+    /// A session number for a writer: the upper half of a number no other
+    /// writer open is expected to draw.
+    fn new_session() -> u32 {
+        #[allow(clippy::cast_possible_truncation, reason = "the upper half fits")]
+        let session = (super::fresh::new_session() >> 32) as u32;
+        session
+    }
+
+    /// Gives this writer the session number `session` (tests).
+    #[cfg(test)]
+    pub(crate) fn set_session(&mut self, session: u32) {
+        self.session = session;
     }
 }
 
