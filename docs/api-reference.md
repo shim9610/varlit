@@ -384,6 +384,8 @@ record. `max_matrix_bitmap_bytes` is checked against a tile's commit bitmap at
 create only; an open accepts a smaller value. A matrix whose growing dimension
 has grown since is checked by its extent at create, as its create was; rows
 added by growth are not counted.
+An open also refuses, with `InvalidMatrixLayout`, a file whose stored extents
+do not describe a metadata record of the length the file holds.
 
 A tiled reader keeps no commit-bitmap cache. It reads a tile's commit bitmap
 with the cells it is reading and checks the bitmap's CRC32 on every read. A

@@ -469,17 +469,19 @@ impl TiledMatrix {
     }
 
     /// The metadata record of an existing matrix, read through `source`.
+    /// `record_len` is the payload length the record's own header gives.
     fn opened_shape(
         spec: FormatSpec,
         source: &dyn TileSource,
         meta: u64,
+        record_len: u64,
     ) -> Result<(Geometry, Names, [u8; 16])> {
         let mut fixed = [0u8; crate::width::small(super::geometry::META_FIXED_LEN)];
         source.read_at(meta, &mut fixed)?;
         let pair = Geometry::decode_dims(&fixed);
         // The stored pair is the first block's extents. Every other
-        // dimension starts as the second of them; the entries of the blocks
-        // that span it are compared below.
+        // dimension starts as the second of them and is put right below,
+        // from the entry of a block that spans it.
         let mut all = Vec::new();
         let block = spec
             .matrix_blocks
@@ -496,15 +498,18 @@ impl TiledMatrix {
                 "matrix dimensions",
             )?;
         }
-        let (mut geom, names) = plan(spec, pair, &all)?;
+        let (mut geom, mut names) = plan(spec, pair, &all)?;
         geom.decode_meta(&fixed)?;
         // Each block's extents and region, written once at create.
         super::view::read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
         // Create gives every block the extents of the dimensions it names,
         // and stores the first block's as the pair: entries that disagree
         // about a dimension, or with the pair, are not a layout create
-        // wrote. A dimension the first block does not span is compared
-        // between the entries that name it.
+        // wrote. A dimension the first block does not span takes its extent
+        // from the first entry that names it, and the metadata is laid out
+        // again when that moves it (the per-channel flags are counted in
+        // one such dimension).
+        let mut moved = false;
         for (index, dimension) in spec.matrix_dimensions.iter().enumerate() {
             let mut found = block.dimensions.contains(&dimension.name);
             for (declared, stored) in spec.matrix_blocks.iter().zip(&geom.blocks) {
@@ -515,12 +520,41 @@ impl TiledMatrix {
                     if found && all[index] != stored.extent[side] {
                         return Err(Error::InvalidMatrixLayout);
                     }
-                    all[index] = stored.extent[side];
-                    found = true;
+                    if !found {
+                        moved |= all[index] != stored.extent[side];
+                        all[index] = stored.extent[side];
+                        found = true;
+                    }
                 }
             }
         }
+        if moved {
+            (geom, names) = plan(spec, pair, &all)?;
+            geom.decode_meta(&fixed)?;
+            super::view::read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
+        }
         check_shape_limits(spec, &geom, false)?;
+        // The layout these extents give is the one the record was created
+        // with: create appends the record exactly this long. A longer layout
+        // would put flags, aux bytes and the areas after them past the
+        // record's end, a shorter one in the wrong place. The one extent the
+        // file may not store is that of a channel dimension no block spans;
+        // the flags of such a format are only required to end inside the
+        // record.
+        let channel = channel_dimension(spec);
+        let channels_stored = !spec
+            .matrix_commits
+            .iter()
+            .any(|commit| commit.kind == MatrixCommitKind::PerChannel)
+            || spec.matrix_dimensions.get(channel).is_none_or(|dimension| {
+                spec.matrix_blocks
+                    .iter()
+                    .any(|block| block.dimensions.contains(&dimension.name))
+            });
+        let laid_out = geom.meta_len();
+        if laid_out > record_len || (channels_stored && laid_out != record_len) {
+            return Err(Error::InvalidMatrixLayout);
+        }
         let creation = fixed[super::geometry::META_CREATION_AT..][..16]
             .try_into()
             .expect("sixteen");
@@ -531,8 +565,9 @@ impl TiledMatrix {
         spec: FormatSpec,
         store: &mut dyn TileStore,
         meta: u64,
+        record_len: u64,
     ) -> Result<Self> {
-        let (geom, names, creation) = Self::opened_shape(spec, store, meta)?;
+        let (geom, names, creation) = Self::opened_shape(spec, store, meta, record_len)?;
         let mut writer = TileWriter::open(store, geom.try_clone()?, meta)?;
         writer.engine.set_growth_percent(spec.ring_growth_percent());
         let scratch = MatrixScratch::for_geometry(&geom)?;
@@ -553,8 +588,9 @@ impl TiledMatrix {
         spec: FormatSpec,
         source: &dyn TileSource,
         meta: u64,
+        record_len: u64,
     ) -> Result<Self> {
-        let (geom, names, creation) = Self::opened_shape(spec, source, meta)?;
+        let (geom, names, creation) = Self::opened_shape(spec, source, meta, record_len)?;
         let reader = TileReader::open(source, geom.try_clone()?, meta)?;
         let scratch = MatrixScratch::for_geometry(&geom)?;
         let payloads = MatrixScratch::payload_batch(&geom)?;

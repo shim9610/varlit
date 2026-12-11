@@ -309,6 +309,11 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   record sizes they give, to the format's `max_matrix_*` limits
   (`LimitExceeded`), as the create did; a block whose rows times columns has
   no `u64` value is `InvalidMatrixLayout`.
+- The metadata record's payload length must be the length this layout gives
+  for the stored extents (`InvalidMatrixLayout`). When a `per_channel` commit
+  category counts over a dimension that no block spans, the file does not
+  store that extent, and the reader requires only that the layout fits inside
+  the record.
 
 ### Cells, Tiles And Slots
 

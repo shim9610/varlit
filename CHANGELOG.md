@@ -15,6 +15,25 @@ increment the minor version.
   does, and refuses region entries that disagree about a dimension or with
   the stored pair with `InvalidMatrixLayout`. `max_matrix_bitmap_bytes` is
   still checked at create only. The file format is unchanged.
+- Fixed: reopening a tiled matrix did not compare the layout it computes
+  from the stored extents with the length of the metadata record, so extents
+  changed in the file could place per-channel commit flags, aux regions and
+  the keyed storage state past the record or over one another. An open now
+  refuses, with `InvalidMatrixLayout`, a metadata record whose length is not
+  the one its stored extents lay out. Every file a 0.13 create wrote has
+  that length.
+- Fixed: a tiled matrix format whose channel dimension is not one of the
+  first block's two dimensions took the first block's second extent for the
+  channel count after a reopen. A reopened handle refused the per-channel
+  commit flags of channels at or past that extent with
+  `MatrixCommitMissing`, and when the two extents need a different number
+  of 256-byte flag pages (2048 channels each) it placed the later flag
+  categories and the aux regions at other offsets than create did: it did
+  not find aux bytes the creating handle wrote, and wrote its own elsewhere
+  in the record. A reopen now takes the channel extent from the block that
+  spans it and uses the count and offsets of create; flags and aux bytes
+  that a reopened 0.13.0 or 0.13.1 handle wrote at the other offsets of
+  such a file are not found.
 
 ## 0.13.1 - 2026-12-09
 

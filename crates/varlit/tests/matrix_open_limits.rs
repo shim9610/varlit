@@ -1,5 +1,6 @@
 //! What an open checks of a matrix's stored shape: the `max_matrix_*`
-//! limits, on the extents the file stores.
+//! limits, on the extents the file stores, and that the metadata record is
+//! as long as the layout those extents give.
 //!
 //! The crafted files here are built by this build and then edited: the
 //! stored extents are changed and the fixed part's CRC32 is put right, so
@@ -25,6 +26,31 @@ varlit_format! {
         blocks {
             matrix Cell(id = 1, dims = [scan, ch], category = data, tile = [4, 8]) {
                 value: u64,
+            }
+        }
+    }
+}
+
+varlit_format! {
+    pub format ThreeDims {
+        magic: b"SHAPED03";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        dims { scan: u32, mz: u32, ch: u32, }
+        commit: cell_bitmap {
+            keyspace = [scan, ch];
+            categories = [spectra, traces];
+            per_channel = [threshold];
+        };
+        aux { thumbnail: 64, }
+        blocks {
+            matrix Spectrum(id = 1, dims = [scan, mz], category = spectra, tile = [4, 8]) {
+                value: u64,
+            }
+            matrix Trace(id = 2, dims = [scan, ch], category = traces, tile = [4, 8]) {
+                value: u32,
             }
         }
     }
@@ -226,5 +252,69 @@ fn a_grown_matrix_reopens_under_the_limits_of_its_create() -> varlit::Result<()>
     let key = MatrixKey::new(1000, 3);
     writer.write_matrix_cell(key, &Cell { value: 1000 })?;
     writer.commit_matrix_cell::<Cell>(key)?;
+    writer.sync()
+}
+
+/// Stored extents that give a longer metadata layout than the metadata
+/// record holds are refused: the per-channel flags and everything after
+/// them are placed by the channel extent, and a write to them would land
+/// past the record.
+#[test]
+fn extents_that_outgrow_the_metadata_record_are_refused() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("outgrown");
+    created(&path, 64, 48)?;
+    let pristine = std::fs::read(&path)?;
+
+    // 48 channels take one 256-byte page of flags; 5000 take three, which
+    // moves the aux region two pages on, past the end of the record.
+    let mut bytes = pristine.clone();
+    store_pair(&mut bytes, [64, 5000]);
+    store_extent(&mut bytes, 0, [64, 5000]);
+    std::fs::write(&path, &bytes)?;
+    assert!(is_invalid_layout(spec().open_reader(&path)));
+    assert!(is_invalid_layout(spec().open_writer(&path)));
+
+    // Fewer channels than the record was laid out for is as wrong: the aux
+    // region would be read from where the flags are.
+    let wide = dir.path().join("wide");
+    created(&wide, 64, 5000)?;
+    let mut bytes = std::fs::read(&wide)?;
+    store_pair(&mut bytes, [64, 48]);
+    store_extent(&mut bytes, 0, [64, 48]);
+    std::fs::write(&wide, &bytes)?;
+    assert!(is_invalid_layout(spec().open_reader(&wide)));
+    assert!(is_invalid_layout(spec().open_writer(&wide)));
+
+    std::fs::write(&path, &pristine)?;
+    let mut writer = spec().open_writer(&path)?;
+    writer.write_matrix_aux("thumbnail", 296, &[1, 2, 3, 4])?;
+    writer.sync()
+}
+
+/// The channel extent of a format whose first block does not span the
+/// channel dimension is found again at open: flags and aux bytes written by
+/// the creating handle are read back from the same place by a later one.
+#[test]
+fn a_channel_dimension_outside_the_first_block_keeps_its_layout() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("three");
+    let spec = ThreeDims::spec();
+    let dims = MatrixDimensions::from_pairs([("scan", 8), ("mz", 16), ("ch", 5000)]);
+    {
+        let mut writer = spec.create_writer_with_dims(&path, dims)?;
+        writer.write_matrix_aux("thumbnail", 0, b"written at create")?;
+        writer.set_matrix_channel_committed("threshold", 4999, true)?;
+        writer.sync()?;
+    }
+    let reader = spec.open_reader(&path)?;
+    let mut aux = Vec::new();
+    reader.read_matrix_aux_into("thumbnail", 0, 17, &mut aux)?;
+    assert_eq!(aux, b"written at create");
+    assert!(reader.is_matrix_channel_committed("threshold", 4999)?);
+    drop(reader);
+    let mut writer = spec.open_writer(&path)?;
+    assert!(writer.is_matrix_channel_committed("threshold", 4999)?);
+    writer.write_matrix_aux("thumbnail", 60, &[9, 9, 9, 9])?;
     writer.sync()
 }
