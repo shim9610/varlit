@@ -1,6 +1,6 @@
 # Known limitations
 
-This describes Varlit 0.13.1. Choose the storage path and budgets for the actual
+This describes Varlit 0.13.2. Choose the storage path and budgets for the actual
 workload; [API reference](api-reference.md) gives the supported options.
 
 <a id="1-matrix-opening-a-matrix-is-not-o1-because-opening-it-verifies-it"></a>

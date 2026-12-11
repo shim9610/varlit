@@ -3,7 +3,7 @@
 This is a practical public API map for application authors. It is not a
 rustdoc replacement; it explains which API to reach for and what it means.
 
-This page describes Varlit 0.13.1, including read validation selection, range
+This page describes Varlit 0.13.2, including read validation selection, range
 streaming and fallible ownership. See [API changes](api-changes.md#0130).
 
 ## Read validation
