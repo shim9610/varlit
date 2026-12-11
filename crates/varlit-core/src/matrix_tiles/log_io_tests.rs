@@ -837,3 +837,57 @@ fn a_crash_inside_a_publication_of_log_staged_and_page_writes_recovers_all_or_no
     assert_eq!(f.publish_counting(), 1);
     assert_eq!(f.checks().len(), 3);
 }
+
+impl Fixture {
+    /// The writer that opens `crashed` after the crash.
+    fn next_writer(&self, crashed: &Framed, seen: &Seen) -> Self {
+        let mut next = Self {
+            store: crashed.clone(),
+            engine: RingStore::open(&mut crashed.clone(), self.ring, self.head_at).unwrap(),
+            writer: self.writer,
+            ring: self.ring,
+            head_at: self.head_at,
+            area: self.area,
+            next_sequence: 0,
+            stream: seen.stream.clone(),
+        };
+        next.reopen(crashed.clone());
+        next
+    }
+}
+
+/// A publication of log records crashed before its barrier, a piece of the
+/// records lost and its frames kept: the writer that opens the file rejects
+/// it. That writer appends the same records again, at the same end (a
+/// replay), and stops before its `sync`. The next recovery must not find
+/// the first publication's frames and adopt them: the records would be
+/// published without any writer publishing them.
+#[test]
+fn a_rejected_publication_of_log_records_is_not_adopted_when_they_are_replayed() {
+    let mut f = Fixture::held(1000);
+    let before = f.seen(&f.store);
+    let old = f.stream.clone();
+    let earlier = f.store.inner.writes_since_sync();
+    f.append(600);
+    f.stage();
+    f.store.inner.fail_sync_in(1);
+    assert!(f.engine.publish(&mut f.store).is_err());
+    assert_eq!(f.engine.stats.checked_publications, 1);
+    // The record's payload, its second write, did not arrive.
+    let crashed = f.crashed(&|i| i != earlier + 1);
+    let seen = f.seen(&crashed);
+    assert_eq!(seen.generation, before.generation, "the record is torn");
+    let mut next = f.next_writer(&crashed, &seen);
+    next.append(600);
+    assert!(next.stream == f.stream, "the same record at the same end");
+    let again = next.crashed(&|_| true);
+    let seen = f.seen(&again);
+    assert_eq!(
+        seen.generation, before.generation,
+        "a publication no writer made was adopted"
+    );
+    assert_eq!(seen.region, before.region);
+    assert!(seen.stream == old);
+    // The writer after continues and publishes its own.
+    f.continue_on(&again, &seen);
+}
