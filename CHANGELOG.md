@@ -16,6 +16,18 @@ increment the minor version.
   that file before it is renamed over the output. If it names anything else
   the call fails with an `Io` error of kind `NotFound`, the output stays as
   it was and nothing is written through the name.
+- Fixed: after `replace`, `replace_block`, `replace_rewrite`,
+  `replace_fixed` or `defragment` renamed the new generation over the
+  writer's path, the writer reopened the path and accepted whatever file of
+  the same format it found there: it moved its writer lock to that file and,
+  on the `replace_block` and `defragment` routes, wrote header state to it
+  at once. The writer now compares the reopened file with the one it
+  published before it locks or writes. If they differ the call returns
+  `PublishedButRebindFailed`, the writer is poisoned and nothing is written
+  to the file found at the path. On Unix the published file is held open
+  across the rename, so the comparison cannot be satisfied by a reused inode
+  number; on Windows the file is closed before the replacement, as before,
+  and the comparison uses the volume serial number and file index.
 
 ## 0.13.1 - 2026-12-09
 

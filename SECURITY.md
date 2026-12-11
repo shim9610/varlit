@@ -122,8 +122,9 @@ Strict lazy open never substitutes a full scan after a metadata error; select
 `*_lazy_or_scan` only when automatic reconstruction is intended.
 Publication/replacement files that must be atomically renamed remain beside their
 destination and are outside this disposable-spill policy. They are written through
-the handle that created them, and their name is compared with that file before a
-keyed merge or compaction renames it. A destination directory in which another
+the handle that created them, their name is compared with that file before a keyed
+merge or compaction renames it, and a writer compares the file it reopens after a
+replacement with the one it published. A destination directory in which another
 party can rename entries is still not protected: that party can replace the
 destination directly. Temporary storage on
 `tmpfs` consumes system memory that process resident-set size (RSS) does not fully
