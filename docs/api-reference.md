@@ -375,8 +375,15 @@ fields, setters and accessors for them
 setters, `effective_matrix_metadata_residency()`,
 `effective_matrix_metadata_verification()` and
 `default_matrix_metadata_cache_bytes()`) were removed in 0.13.0. Tiled matrix
-storage never read them. The `max_matrix_*` limits remain and are enforced at
-open.
+storage never read them. The `max_matrix_*` limits remain. They are checked
+when a matrix is created and again whenever one is opened, against what the
+file stores: the extents of each dimension and block at create
+(`max_matrix_dimension`, `max_matrix_cells`), the slot region and checksum
+bytes of a tile record derived from them, and the length of the metadata
+record. `max_matrix_bitmap_bytes` is checked against a tile's commit bitmap at
+create only; an open accepts a smaller value. A matrix whose growing dimension
+has grown since is checked by its extent at create, as its create was; rows
+added by growth are not counted.
 
 A tiled reader keeps no commit-bitmap cache. It reads a tile's commit bitmap
 with the cells it is reading and checks the bitmap's CRC32 on every read. A

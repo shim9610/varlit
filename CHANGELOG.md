@@ -4,6 +4,18 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## Unreleased
+
+- Fixed: reopening a tiled matrix did not check the `max_matrix_*` limits
+  that its create checks, or that the extents its metadata record stores
+  agree with each other. An open now holds the stored extents to
+  `max_matrix_dimension` and `max_matrix_cells`, and the tile and metadata
+  sizes they give to `max_matrix_slot_region_len`, `max_matrix_crc_bytes`
+  and `max_matrix_metadata_bytes`, returning `LimitExceeded` as create
+  does, and refuses region entries that disagree about a dimension or with
+  the stored pair with `InvalidMatrixLayout`. `max_matrix_bitmap_bytes` is
+  still checked at create only. The file format is unchanged.
+
 ## 0.13.1 - 2026-12-09
 
 A bug-fix release for keyed storage. Update the Cargo dependency requirement

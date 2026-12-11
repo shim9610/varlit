@@ -267,6 +267,11 @@ own frame). A reader verifies and decodes it a chunk at a time, so it never
 holds more than one chunk of the stored record; the decoded value it fills is
 still the whole value.
 
+The `max_matrix_*` limits are checked at open against the extents the file
+stores, which are those of its create. Rows a growing dimension gained later
+are not held to `max_matrix_dimension` or `max_matrix_cells`, at write or at
+open.
+
 Fallible buffer/owner APIs report supported allocation refusals and clean partial
 output. Existing public `Clone`, infallible constructors and convenience builders
 retain their contracts. `BTreeMap`, formatting/report construction, some extent

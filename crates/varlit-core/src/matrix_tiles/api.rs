@@ -341,6 +341,45 @@ fn check_declared(spec: FormatSpec, key: crate::format::ReadLimitKey, value: u64
     }
 }
 
+/// Checks a matrix's shape against the matrix limits the spec declares:
+/// the stored pair and every block's extents against the dimension limit,
+/// every block's extents multiplied against the cell limit, and one tile's
+/// slots, commit bitmap and checksums and the metadata record against
+/// theirs. Create checks the shape it is about to lay out and an open the
+/// shape the file stores, so a file is held to the limits of whoever opens
+/// it. The extents are those of create: rows a growing dimension gained
+/// since are in neither the file's extents nor these checks.
+///
+/// `max_matrix_bitmap_bytes` is held to a tile's commit bitmap at create
+/// only (`at_create`). A reader may open with a smaller value than the bitmap
+/// of a tile: readers have long passed it as a budget for bitmaps they keep,
+/// which tiled storage does not keep, and such an open stays admitted.
+fn check_shape_limits(spec: FormatSpec, geom: &Geometry, at_create: bool) -> Result<()> {
+    use crate::format::ReadLimitKey;
+    for extent in geom.dims {
+        check_declared(spec, ReadLimitKey::MatrixDimension, extent)?;
+    }
+    for block in &geom.blocks {
+        for extent in block.extent {
+            check_declared(spec, ReadLimitKey::MatrixDimension, extent)?;
+        }
+        let cells = block.extent[0]
+            .checked_mul(block.extent[1])
+            .ok_or(Error::InvalidMatrixLayout)?;
+        check_declared(spec, ReadLimitKey::MatrixCells, cells)?;
+        check_declared(
+            spec,
+            ReadLimitKey::MatrixSlotRegionLen,
+            block.cells() * block.stride,
+        )?;
+        if at_create {
+            check_declared(spec, ReadLimitKey::MatrixBitmapBytes, block.bitmap_len())?;
+        }
+        check_declared(spec, ReadLimitKey::MatrixCrcBytes, block.cells() * 4)?;
+    }
+    check_declared(spec, ReadLimitKey::MatrixMetadataBytes, geom.meta_len())
+}
+
 impl TiledMatrix {
     /// Lays out a new matrix in `store`.
     pub(crate) fn create(
@@ -401,18 +440,14 @@ impl TiledMatrix {
         check_declared(spec, crate::format::ReadLimitKey::RecordPayloadLen, ring)?;
         // The matrix limits, in what they bound for tiles: one tile's slots,
         // its commit bitmap and its checksums, and the metadata record.
-        use crate::format::ReadLimitKey;
         for block in &geom.blocks {
-            check_declared(spec, ReadLimitKey::RecordPayloadLen, block.tile_bytes())?;
             check_declared(
                 spec,
-                ReadLimitKey::MatrixSlotRegionLen,
-                block.cells() * block.stride,
+                crate::format::ReadLimitKey::RecordPayloadLen,
+                block.tile_bytes(),
             )?;
-            check_declared(spec, ReadLimitKey::MatrixBitmapBytes, block.bitmap_len())?;
-            check_declared(spec, ReadLimitKey::MatrixCrcBytes, block.cells() * 4)?;
         }
-        check_declared(spec, ReadLimitKey::MatrixMetadataBytes, geom.meta_len())?;
+        check_shape_limits(spec, &geom, true)?;
         let mut writer = TileWriter::create(store, geom.try_clone()?, ring, creation_id)?;
         let creation = creation_id;
         writer.engine.set_growth_percent(spec.ring_growth_percent());
@@ -442,8 +477,9 @@ impl TiledMatrix {
         let mut fixed = [0u8; crate::width::small(super::geometry::META_FIXED_LEN)];
         source.read_at(meta, &mut fixed)?;
         let pair = Geometry::decode_dims(&fixed);
-        // Per-channel extents come from the channel dimension, which for the
-        // block pair is one of the two stored.
+        // The stored pair is the first block's extents. Every other
+        // dimension starts as the second of them; the entries of the blocks
+        // that span it are compared below.
         let mut all = Vec::new();
         let block = spec
             .matrix_blocks
@@ -464,6 +500,27 @@ impl TiledMatrix {
         geom.decode_meta(&fixed)?;
         // Each block's extents and region, written once at create.
         super::view::read_regions(&mut geom, meta, &mut |at, buf| source.read_at(at, buf))?;
+        // Create gives every block the extents of the dimensions it names,
+        // and stores the first block's as the pair: entries that disagree
+        // about a dimension, or with the pair, are not a layout create
+        // wrote. A dimension the first block does not span is compared
+        // between the entries that name it.
+        for (index, dimension) in spec.matrix_dimensions.iter().enumerate() {
+            let mut found = block.dimensions.contains(&dimension.name);
+            for (declared, stored) in spec.matrix_blocks.iter().zip(&geom.blocks) {
+                for side in 0..2 {
+                    if declared.dimensions[side] != dimension.name {
+                        continue;
+                    }
+                    if found && all[index] != stored.extent[side] {
+                        return Err(Error::InvalidMatrixLayout);
+                    }
+                    all[index] = stored.extent[side];
+                    found = true;
+                }
+            }
+        }
+        check_shape_limits(spec, &geom, false)?;
         let creation = fixed[super::geometry::META_CREATION_AT..][..16]
             .try_into()
             .expect("sixteen");

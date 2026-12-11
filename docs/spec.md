@@ -302,6 +302,13 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   `InvalidMatrixLayout`. The extents are taken from the record; the block
   shapes, commit categories and aux sizes come from the spec, whose schema
   hash fixes them.
+- The extent of a dimension is the one the region entries store for it: the
+  first block's two dimensions must equal the pair at bytes 16..32, and every
+  later entry naming a dimension must store the same extent for it
+  (`InvalidMatrixLayout`). The reader holds these extents, and the tile
+  record sizes they give, to the format's `max_matrix_*` limits
+  (`LimitExceeded`), as the create did; a block whose rows times columns has
+  no `u64` value is `InvalidMatrixLayout`.
 
 ### Cells, Tiles And Slots
 
