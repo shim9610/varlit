@@ -4,7 +4,7 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
-## Unreleased
+## 0.13.2 - 2026-12-11
 
 - Fixed: `merge_keyed_files`, `compact_keyed_files`, their
   `_with_key_limit` forms and `compact_keyed_file` created the temporary

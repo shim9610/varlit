@@ -1,5 +1,29 @@
 # API Changes
 
+## 0.13.2
+
+Update the Cargo dependency requirement to `0.13.2`. No public item changed
+and the file format is unchanged. Calls that could already fail fail in more
+cases:
+
+- Opening a matrix file whose stored extents exceed the format's declared
+  matrix limits returns the limit error `create` returns, and one whose
+  stored extents do not match the length of its metadata record returns
+  `InvalidMatrixLayout`.
+- A native or stream open that starts from an anchor counts the records
+  before the anchor toward `max_records` and returns `LimitExceeded` past it;
+  a stream reader's `follow` returns `LimitExceeded` where it stopped without
+  an error.
+- `merge_keyed_files`, `compact_keyed_files`, their `_with_key_limit` forms
+  and `compact_keyed_file` return an `Io` error of kind `NotFound` when the
+  name of their temporary file no longer names the file they created.
+- `replace`, `replace_block`, `replace_rewrite`, `replace_fixed` and
+  `defragment` return `PublishedButRebindFailed` when the file found at the
+  writer's path after the rename is not the one published.
+- A writer's open fails with the read error when a read inside the file fails
+  while it checks a publication it would reject, instead of counting the read
+  as a mismatch.
+
 ## 0.13.1
 
 Update the Cargo dependency requirement to `0.13.1`. No public item changed.

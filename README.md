@@ -1,6 +1,6 @@
 # Varlit
 
-Version: **0.13.1** · Rust **1.95+** · MIT OR Apache-2.0
+Version: **0.13.2** · Rust **1.95+** · MIT OR Apache-2.0
 
 Varlit defines typed binary block formats in Rust. Declare the block layouts and
 policies, append application-sized blocks, and let independent readers follow
@@ -10,7 +10,7 @@ optional compression or memory mapping.
 
 ```toml
 [dependencies]
-varlit = { version = "0.13.1", features = ["integrity"] }
+varlit = { version = "0.13.2", features = ["integrity"] }
 ```
 
 0.13.0 changes the API and the matrix and stream file layouts: upgrading
