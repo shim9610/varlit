@@ -141,10 +141,10 @@ fn accounts_of(path: &Path) -> varlit::Result<Vec<Option<Account>>> {
 /// those frames, by the rule of version 2. Such a ring stays exposed to
 /// frames of two writers passing for one publication (issue #111,
 /// `docs/known-limitations.md`); a file this build creates from the same
-/// declaration has a ring of version 3, which 0.13.1 refuses.
+/// declaration has a ring of version 4, which 0.13.1 refuses.
 #[test]
 fn the_ring_of_a_0_13_1_file_keeps_its_version_and_its_rule() -> varlit::Result<()> {
-    use ring_frames::{FRAME_COMMIT, Ring, VERSION_CHAINED, VERSION_SEPARATE};
+    use ring_frames::{FRAME_COMMIT, Ring, VERSION_DIGESTED, VERSION_SEPARATE};
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("compat.varlit");
     std::fs::copy(fixture(), &path).expect("copy the fixture");
@@ -212,7 +212,8 @@ fn the_ring_of_a_0_13_1_file_keeps_its_version_and_its_rule() -> varlit::Result<
     );
 
     // The same declaration and the same writes in a file this build
-    // creates: a ring of version 3, whose frames are chained.
+    // creates: a ring of version 4, whose frames are chained and checked
+    // over the digest of their bodies.
     let created = dir.path().join("created.varlit");
     formats::write(&created)?;
     let before = std::fs::read(&created)?;
@@ -224,15 +225,21 @@ fn the_ring_of_a_0_13_1_file_keeps_its_version_and_its_rule() -> varlit::Result<
     drop(writer);
     for file in [&before, &after] {
         let slots = ring.slots(file);
-        assert!(slots.iter().all(|slot| slot.version == VERSION_CHAINED));
+        assert!(slots.iter().all(|slot| slot.version == VERSION_DIGESTED));
         assert!(!ring.believed_by_0_13(file));
     }
     let frames = ring.frames(&after, old.head, old.published + 1);
     assert!(frames.len() >= 2, "{frames:?}");
-    assert_eq!(frames[0].stored_crc(&after), frames[0].crc_alone(&after));
+    assert_eq!(
+        frames[0].stored_crc(&after),
+        frames[0].check_v4(&after, None)
+    );
     for pair in frames.windows(2) {
         let link = pair[0].stored_crc(&after);
-        assert_eq!(pair[1].stored_crc(&after), pair[1].crc_after(&after, link));
+        assert_eq!(
+            pair[1].stored_crc(&after),
+            pair[1].check_v4(&after, Some(link))
+        );
     }
     Ok(())
 }

@@ -1141,18 +1141,18 @@ fn the_fixture_is_a_region_file_earlier_releases_refuse() -> varlit::Result<()> 
 /// ring has header version 2. This build reads it, continues it and keeps
 /// its ring at version 2, each frame checked alone, so the file stays one
 /// the build that wrote it reads; the same writes in a file this build
-/// creates go to a ring of version 3.
+/// creates go to a ring of version 4.
 #[test]
 fn the_fixture_keeps_the_ring_version_it_was_written_with() -> varlit::Result<()> {
     use fixture::{CELLS, EVENTS, RegionFixture};
-    use ring_frames::{Ring, VERSION_CHAINED, VERSION_SEPARATE};
+    use ring_frames::{Ring, VERSION_DIGESTED, VERSION_SEPARATE};
     const RING_BYTES: usize = 69_632;
     let dir = tempfile::tempdir()?;
     let continued = dir.path().join("continued.varlit");
     std::fs::copy(fixture_path(), &continued)?;
     let created = dir.path().join("created.varlit");
     fixture::write(&created)?;
-    for (path, version) in [(&continued, VERSION_SEPARATE), (&created, VERSION_CHAINED)] {
+    for (path, version) in [(&continued, VERSION_SEPARATE), (&created, VERSION_DIGESTED)] {
         let before = std::fs::read(path)?;
         let ring = Ring::find(&before, RING_BYTES);
         let old = ring.header(&before);
@@ -1180,9 +1180,10 @@ fn the_fixture_keeps_the_ring_version_it_was_written_with() -> varlit::Result<()
         assert!(!frames.is_empty());
         let mut link = None;
         for frame in &frames {
-            let expected = match link {
-                Some(link) if version == VERSION_CHAINED => frame.crc_after(&after, link),
-                _ => frame.crc_alone(&after),
+            let expected = if version == VERSION_DIGESTED {
+                frame.check_v4(&after, link)
+            } else {
+                frame.crc_alone(&after)
             };
             assert_eq!(frame.stored_crc(&after), expected, "{frame:?}");
             link = Some(frame.stored_crc(&after));

@@ -143,6 +143,33 @@ pub(crate) mod memory {
             store.0.borrow_mut().bytes = bytes;
             store
         }
+        /// The file after a crash that keeps, of each write since the last
+        /// sync, the bytes `keep(index, len)` names (a range within the
+        /// write's `len` bytes; empty for none): a device may make any
+        /// sectors of a write durable and lose the others.
+        pub(crate) fn crashed_cutting(
+            &self,
+            keep: &dyn Fn(usize, usize) -> std::ops::Range<usize>,
+        ) -> Self {
+            let shared = self.0.borrow();
+            let mut bytes = shared.durable.clone();
+            for (index, (at, data)) in shared.since_sync.iter().enumerate() {
+                let kept = keep(index, data.len());
+                let (from, to) = (kept.start.min(data.len()), kept.end.min(data.len()));
+                if from >= to {
+                    continue;
+                }
+                let end = *at as usize + to;
+                if bytes.len() < end {
+                    bytes.resize(end, 0);
+                }
+                bytes[*at as usize + from..end].copy_from_slice(&data[from..to]);
+            }
+            let store = Self::default();
+            store.0.borrow_mut().durable = bytes.clone();
+            store.0.borrow_mut().bytes = bytes;
+            store
+        }
         /// A copy holding this store's bytes cut back to `len`, as a
         /// recovery that drops an unacknowledged tail leaves a file.
         pub(crate) fn truncated(&self, len: u64) -> Self {

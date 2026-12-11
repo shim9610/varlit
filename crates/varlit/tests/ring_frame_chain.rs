@@ -9,8 +9,8 @@
 //! ring whose frames are each checked alone (header versions 1 and 2) then
 //! holds a first frame of one writer followed by the commit frame of the
 //! other, and a recovery adopts them. In a ring this build creates (header
-//! version 3) the first frame of a generation holds the session number of
-//! its writer and each later frame's CRC32 covers the stored CRC32 of the
+//! version 4) the first frame of a generation holds the session number of
+//! its writer and each later frame's check covers the stored check of the
 //! frame before it, and the recovery adopts nothing.
 //!
 //! These tests build those files on disk from the bytes real publications
@@ -23,7 +23,7 @@ mod ring_frames;
 
 use std::path::{Path, PathBuf};
 
-use ring_frames::{FRAME_COMMIT, FRAME_INDEX, Frame, Ring, VERSION_CHAINED};
+use ring_frames::{FRAME_COMMIT, FRAME_INDEX, Frame, Ring, VERSION_DIGESTED};
 use varlit::{FormatSpec, MatrixDimensions, MatrixKey, VarlitEmpty, varlit_format};
 
 /// The smallest ring: frames of at most 16 KiB, a publication of at most
@@ -251,25 +251,51 @@ fn tall() -> Grid<tall::Field> {
     }
 }
 
-/// Every header a ring created by this build has says version 3, which a
-/// build that knows versions 1 and 2 does not believe, and the frames of a
-/// publication are chained: the first stores the CRC32 of its own bytes,
-/// each later one the CRC32 of the stored CRC32 before it and its bytes.
+/// Every header a ring created by this build has says version 4, which a
+/// build that knows versions 1 and 2, or 1 to 3, does not believe, and the
+/// frames of a publication are chained: the first stores the check of its
+/// own bytes, each later one the check of the stored check before it and
+/// its bytes. A check is the CRC32 of the link, the frame's header and the
+/// XXH3-64 digest of the rest of its bytes, not a CRC32 of the bytes.
 #[test]
-fn a_new_ring_has_version_3_and_chained_frames() -> varlit::Result<()> {
+fn a_new_ring_has_version_4_and_chained_frames() -> varlit::Result<()> {
+    assert_eq!(
+        ring_frames::xxh3_64(b"Nobody inspects the spammish repetition"),
+        0x6cb0_0603_b5cc_47e9
+    );
+    // The published XXH3-64 of each length class, as the reference gives it.
+    let data =
+        |len: usize| -> Vec<u8> { (0..len).map(|i| ((i * 7 + i / 3) % 256) as u8).collect() };
+    for (len, expected) in [
+        (0, 0x2d06_8005_38d3_94c2_u64),
+        (3, 0xc348_9259_e968_ad9e),
+        (8, 0xc415_e61f_8160_03ba),
+        (16, 0xf6e9_6501_281c_d404),
+        (128, 0xb1c4_33b9_09dd_f6eb),
+        (240, 0xabda_dace_7ba8_b767),
+        (241, 0x6c7e_7a4e_2ec8_7edf),
+        (1024, 0x9610_5219_1578_c2b5),
+        (1025, 0x86b1_0c7d_1f78_d725),
+        (65548, 0x7818_1914_5a52_e6a9),
+    ] {
+        assert_eq!(ring_frames::xxh3_64(&data(len)), expected, "{len} bytes");
+    }
     for built in [Built::new(&wide())?, Built::new(&tall())?] {
         for file in [&built.before, &built.wrote[0].0, &built.wrote[1].0] {
             let slots = built.ring.slots(file);
             assert!(!slots.is_empty());
-            assert!(slots.iter().all(|slot| slot.version == VERSION_CHAINED));
+            assert!(slots.iter().all(|slot| slot.version == VERSION_DIGESTED));
             assert!(!built.ring.believed_by_0_13(file));
+            assert!(!built.ring.believed_up_to(file, 3));
         }
         for (file, frames) in &built.wrote {
-            assert_eq!(frames[0].stored_crc(file), frames[0].crc_alone(file));
+            assert_eq!(frames[0].stored_crc(file), frames[0].check_v4(file, None));
+            assert_ne!(frames[0].stored_crc(file), frames[0].crc_alone(file));
             for pair in frames.windows(2) {
                 let link = pair[0].stored_crc(file);
-                assert_eq!(pair[1].stored_crc(file), pair[1].crc_after(file, link));
-                assert_ne!(pair[1].stored_crc(file), pair[1].crc_alone(file));
+                assert_eq!(pair[1].stored_crc(file), pair[1].check_v4(file, Some(link)));
+                assert_ne!(pair[1].stored_crc(file), pair[1].check_v4(file, None));
+                assert_ne!(pair[1].stored_crc(file), pair[1].crc_after(file, link));
             }
         }
     }

@@ -298,25 +298,53 @@ tail. Save required pending work before closing or recovering that writer.
 
 - **Files created before 0.14 keep a ring without chained frames.** A ring
   keeps the header version it was created with, so that 0.13 still opens
-  the file. In such a ring (version 1 or 2) every frame is checked alone,
-  and the frames two crashed writers left can pass for one publication: the
+  the file. In such a ring (version 1 or 2) every frame is checked alone, and
+  the frames two crashed writers left can pass for one publication: the
   first writer's crash keeps its commit frame and loses an earlier frame of
   the same publication, the second writer writes a frame of the same
   generation and length in that place and crashes before its own commit
   frame is durable. The next open then shows a publication holding ranges
   of both, which no `sync` published. Nothing a `sync` acknowledged is lost
-  by it. Files this build creates have ring version 3, where the frames of
+  by it. Files this build creates have ring version 4, where the frames of
   a publication are chained and that sequence is not adopted; 0.13.1 and
   earlier refuse those files with `InvalidMatrixLayout`. No call upgrades
   the ring of an existing file; copy its contents into a new file.
-- **Chained frames tell writers apart by a 32-bit session number.** Two
-  writer handles that draw the same number, and whose frames have the same
-  CRC32s (same lengths and places, ranges that carry their own CRC32), are
-  not told apart: the case above is then adopted in a version 3 ring too.
-  The chance is one in 2^32 for a given pair of handles.
+- **Rings of version 1, 2 and 3 can adopt a frame mixed from pieces of two
+  frames (issue #121).** A frame larger than the 64 KiB buffer is written in
+  pieces, its header last. When every range it holds ends in its own CRC32
+  (keyed pages, checksummed matrix cells), a CRC32 over the frame is the same
+  whatever the ranges hold, so a crash that keeps the header and the last
+  piece and loses a piece between them leaves a frame that checks out over
+  whatever lay under the lost piece, if that was a piece of a frame of the
+  same layout: of another writer that crashed in the same generation, or of
+  an earlier generation of the same writer that the ring came round to. The
+  next open shows ranges no `sync` published; nothing acknowledged is lost.
+  Rings of version 3 were created only by builds of the 0.14 line before this
+  was fixed, and keep their rule. Rings this build creates (version 4) check
+  each frame over an XXH3-64 digest of its body, which such ranges do not
+  cancel out of.
+- **The ring's checks are 32 bits.** A torn or stale frame passes when its
+  check collides: about one chance in 2^32 per frame read, whatever the
+  bytes in a ring of version 4. In a ring of version 3, two writer handles
+  that draw the same 32-bit session number (one chance in 2^32 for a given
+  pair) and whose frames have the same CRC32s (same lengths and places,
+  ranges that carry their own CRC32) are not told apart. The checks guard
+  against crashes, not against someone who writes the file on purpose.
+- **An open that shows the publication before a torn one does not discard
+  the torn one's frames.** They stay in the ring until the next publication
+  writes over them whole. If the next writer crashes in turn, after writing
+  bytes identical to the ones the first crash lost (a frame header of the
+  same generation, length and entry count at the same place), a later open
+  finds the first writer's frames complete and adopts that publication. It
+  is one writer's whole publication, byte for byte, which that writer's own
+  crash could have kept; nothing is mixed and nothing acknowledged is lost.
+  A publication a recovery rejected (its direct writes did not all arrive)
+  is different: its frames are made unreadable for good, by every rule; in a
+  ring of version 1 or 2, frames of it after one a later writer replaced can
+  still pass for part of a mixed publication, as above.
 - **Ring bytes differ between runs.** The session number makes the frames
   of two runs that write the same data differ in the first frame of each
-  publication and in the CRC32 of every later frame. Published contents
+  publication and in the check of every later frame. Published contents
   are the same.
 
 One writer owns file mutations. Readers are `Send + !Sync`; each thread owns a

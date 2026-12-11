@@ -22,27 +22,43 @@
 //! a marker fits, the scan wraps by itself.
 //!
 //! The frames of a generation are chained ([`FrameRule::Chained`], header
-//! version 3). The first frame of a generation, whatever it is (entries,
-//! checks, an index, a wrap marker), holds the session number of the writer
-//! that wrote it in the four bytes before its CRC32: a number no other
-//! writer open is expected to draw, which a scan never reads but every
-//! checksum of the generation depends on. The CRC32 of every later frame
-//! of the generation, wrap markers included, is computed over the stored
-//! CRC32 of the frame before it (four bytes, little-endian) followed by
-//! the frame's own bytes. The commit frame's CRC so depends on every frame
-//! of its publication and on who wrote them, and a scan that follows the
-//! chain adopts a generation only when the frames it read were written as
-//! one sequence: a frame another writer left in the place of a lost one
-//! breaks the chain at the frame after it.
+//! version 3, and [`FrameRule::Digested`], header version 4). The first
+//! frame of a generation, whatever it is (entries, checks, an index, a wrap
+//! marker), holds the session number of the writer that wrote it in the
+//! four bytes before its CRC32: a number no other writer open is expected
+//! to draw, which a scan never reads but every checksum of the generation
+//! depends on. The CRC32 of every later frame of the generation, wrap
+//! markers included, is computed over the stored CRC32 of the frame before
+//! it (four little-endian bytes) followed by the frame's own bytes. The
+//! commit frame's CRC so depends on every frame of its publication and on
+//! who wrote them, and a scan that follows the chain adopts a generation
+//! only when the frames it read were written as one sequence: a frame
+//! another writer left in the place of a lost one breaks the chain at the
+//! frame after it.
+//!
+//! The pieces of one frame are tied together by what the frame's check
+//! covers. Under [`FrameRule::Digested`], what every ring created by this
+//! build carries, a frame's check is the CRC32 of the link, its 32-byte
+//! header and the XXH3-64 digest ([`super::digest`]) of everything after the
+//! header up to the check: the body, padding and, in a first frame, the
+//! session number. Under the earlier rules it is the CRC32 of those bytes
+//! themselves. A CRC32 is affine over GF(2): ranges that end in their own
+//! CRC32 (matrix cells, keyed pages) leave a CRC32 over them the same
+//! whatever they hold, so under the earlier rules a frame written in
+//! pieces (one larger than the 64 KiB buffer, its header last) checks out
+//! over a stale piece of another frame of the same layout (issue #121).
+//! The digest is not linear: no structure in the bytes cancels out of it,
+//! and a stale piece passes only if its digest and the check collide.
 //!
 //! The session number is what tells two writers apart. The CRC32 of the
-//! frames alone does not: ranges that end in their own CRC32 (matrix cells,
-//! pages) leave a frame's CRC32 the same whatever they hold, so two writers
-//! that stage ranges of the same lengths at the same places write frames
+//! frames alone does not: under the earlier rules two writers that stage
+//! self-checked ranges of the same lengths at the same places write frames
 //! with the same CRC32s.
 //!
 //! A ring whose header says version 1 or 2 was written without the chain
-//! ([`FrameRule::Separate`]) and is read and written that way for good.
+//! ([`FrameRule::Separate`]), and one that says version 3 with the chain
+//! but without the digest ([`FrameRule::Chained`]): each is read and
+//! written by its rule for good.
 //!
 //! A publication too large for the ring streams the rest of its ranges
 //! outside it: their bytes go to overflow records and an on-disk index (a
@@ -51,6 +67,7 @@
 //! the ring holds one small frame for it whatever its size, and it commits
 //! atomically with the same barrier.
 
+use super::digest::Digest64;
 use super::store::TileSource;
 use crate::{Error, Result};
 
@@ -113,14 +130,21 @@ const _: () = assert!(TABLE_AT + (MAX_SEGMENTS as u64 - 1) * TABLE_ENTRY <= FRAM
 /// already carry it (or version 1).
 pub(crate) const VERSION_SEPARATE: u16 = 2;
 /// The header version of a ring whose frames are chained within each
-/// generation: what every ring created by this build carries. A build that
-/// knows versions up to 2 only believes neither header slot of such a ring
-/// and refuses the file ([`Error::InvalidMatrixLayout`]) instead of reading
-/// chained frames by the earlier rule.
+/// generation, each frame checked by a CRC32 of its bytes: what builds
+/// before issue #121 was fixed gave every ring they created (never in a
+/// release). This build writes it only to rings that already carry it.
 pub(crate) const VERSION_CHAINED: u16 = 3;
+/// The header version of a ring whose frames are chained within each
+/// generation and checked over a digest of their bodies: what every ring
+/// created by this build carries. A build that knows versions up to 2 only
+/// believes neither header slot of such a ring and refuses the file
+/// ([`Error::InvalidMatrixLayout`]); so does a build that knows versions up
+/// to 3, instead of reading these frames by an earlier rule.
+pub(crate) const VERSION_DIGESTED: u16 = 4;
 
-/// How the frames of one generation are bound to each other: a property of
-/// the ring, fixed when it is created and named by its header version.
+/// How the frames of one generation are bound to each other and the pieces
+/// of one frame to each other: a property of the ring, fixed when it is
+/// created and named by its header version.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FrameRule {
     /// Header versions 1 and 2: every frame's CRC32 covers that frame alone.
@@ -130,9 +154,14 @@ pub(crate) enum FrameRule {
     /// Header version 3: the first frame of a generation holds its
     /// writer's session number, and the CRC32 of each later frame, wrap
     /// markers included, also covers the stored CRC32 of the frame before
-    /// it.
-    #[default]
+    /// it. A frame's CRC32 is of its bytes, so a frame written in pieces can
+    /// pass over a stale piece of self-checked ranges (issue #121).
     Chained,
+    /// Header version 4: chained as version 3, and a frame's check covers
+    /// the XXH3-64 digest of everything after its header instead of those
+    /// bytes, so no structure in them cancels out of it.
+    #[default]
+    Digested,
 }
 
 impl FrameRule {
@@ -141,6 +170,7 @@ impl FrameRule {
         match self {
             Self::Separate => VERSION_SEPARATE,
             Self::Chained => VERSION_CHAINED,
+            Self::Digested => VERSION_DIGESTED,
         }
     }
 
@@ -149,21 +179,28 @@ impl FrameRule {
         match version {
             1 | VERSION_SEPARATE => Some(Self::Separate),
             VERSION_CHAINED => Some(Self::Chained),
+            VERSION_DIGESTED => Some(Self::Digested),
             _ => None,
         }
     }
 
     /// What the frame after one whose stored CRC32 is `crc` follows in the
-    /// same generation: that CRC under the chained rule, nothing otherwise.
+    /// same generation: that CRC under a chained rule, nothing otherwise.
     pub(crate) const fn link(self, crc: u32) -> Option<u32> {
         match self {
             Self::Separate => None,
-            Self::Chained => Some(crc),
+            Self::Chained | Self::Digested => Some(crc),
         }
+    }
+
+    /// Whether a frame's check covers a digest of the bytes after its
+    /// header instead of those bytes.
+    pub(crate) const fn digests(self) -> bool {
+        matches!(self, Self::Digested)
     }
 }
 
-/// The checksum state a frame's bytes are added to: empty for the first
+/// The checksum state a frame's header is added to: empty for the first
 /// frame of a generation (and for every frame of a ring without the chain),
 /// else holding the stored CRC32 of the frame before it in the generation,
 /// as four little-endian bytes.
@@ -175,21 +212,61 @@ pub(crate) fn frame_hasher(link: Option<u32>) -> crc32fast::Hasher {
     hasher
 }
 
+/// What a writer sums of the bytes after a frame's header while it stages
+/// them, before the header is known: their CRC32, or under
+/// [`FrameRule::Digested`] their digest.
+#[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "held inline in the open frame; boxing the digest would allocate on a data path"
+)]
+pub(crate) enum BodySum {
+    Bytes(crc32fast::Hasher),
+    Digest(Digest64),
+}
+
+impl BodySum {
+    /// The sum of no bytes yet, as `rule` sums a body.
+    pub(crate) fn new(rule: FrameRule) -> Self {
+        if rule.digests() {
+            Self::Digest(Digest64::new())
+        } else {
+            Self::Bytes(crc32fast::Hasher::new())
+        }
+    }
+
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Bytes(crc) => crc.update(bytes),
+            Self::Digest(digest) => digest.update(bytes),
+        }
+    }
+
+    /// The check of a frame whose link and header `head` holds and whose
+    /// bytes after the header, up to the check, this summed.
+    pub(crate) fn check(&self, mut head: crc32fast::Hasher) -> u32 {
+        match self {
+            Self::Bytes(body) => head.combine(body),
+            Self::Digest(digest) => head.update(&digest.finish().to_le_bytes()),
+        }
+        head.finalize()
+    }
+}
+
 /// The bytes a frame keeps for a session number: the four before its CRC32.
 pub(crate) const SESSION_BYTES: u64 = 4;
 
-/// What a frame a writer is about to seal is bound to.
+/// What a frame a writer is about to seal is bound to, and how its check
+/// is computed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Bound {
-    /// A frame of a ring without the chain: its CRC32 covers it alone.
-    Alone,
-    /// The first frame of a generation in a ring of chained frames: it
-    /// holds its writer's session number in the four bytes before its
-    /// CRC32.
-    First(u32),
-    /// A later frame of a generation in a ring of chained frames: its CRC32
-    /// also covers the stored CRC32 of the frame before it.
-    After(u32),
+pub(crate) struct Bound {
+    rule: FrameRule,
+    /// The stored CRC32 of the frame before it in its generation, under a
+    /// chained rule.
+    link: Option<u32>,
+    /// The session number it holds: the first frame of a generation under
+    /// a chained rule.
+    session: Option<u32>,
 }
 
 impl Bound {
@@ -199,39 +276,58 @@ impl Bound {
     /// session number is `session`.
     pub(crate) const fn next(rule: FrameRule, link: Option<u32>, session: u32) -> Self {
         match (rule, link) {
-            (FrameRule::Separate, _) => Self::Alone,
-            (FrameRule::Chained, None) => Self::First(session),
-            (FrameRule::Chained, Some(before)) => Self::After(before),
+            (FrameRule::Separate, _) => Self {
+                rule,
+                link: None,
+                session: None,
+            },
+            (FrameRule::Chained | FrameRule::Digested, None) => Self {
+                rule,
+                link: None,
+                session: Some(session),
+            },
+            (FrameRule::Chained | FrameRule::Digested, Some(before)) => Self {
+                rule,
+                link: Some(before),
+                session: None,
+            },
         }
     }
 
     /// The session number the frame holds, if it holds one.
     pub(crate) const fn session(self) -> Option<u32> {
-        match self {
-            Self::First(session) => Some(session),
-            Self::Alone | Self::After(_) => None,
-        }
+        self.session
     }
 
-    /// The checksum state the frame's bytes are added to.
+    /// The checksum state the frame's header is added to.
     pub(crate) fn hasher(self) -> crc32fast::Hasher {
-        frame_hasher(match self {
-            Self::After(before) => Some(before),
-            Self::Alone | Self::First(_) => None,
-        })
+        frame_hasher(self.link)
+    }
+
+    /// The sum the bytes after the frame's header are added to.
+    pub(crate) fn body(self) -> BodySum {
+        BodySum::new(self.rule)
     }
 
     /// Seals a whole frame held in `frame`, whose last eight bytes are four
-    /// of padding and the place of its CRC32: writes the session number, if
-    /// the frame holds one, and the CRC32, which it returns.
+    /// of padding and the place of its check: writes the session number, if
+    /// the frame holds one, and the check, which it returns.
     pub(crate) fn seal(self, frame: &mut [u8]) -> u32 {
         let body = frame.len() - 4;
         if let Some(session) = self.session() {
             frame[body - 4..body].copy_from_slice(&session.to_le_bytes());
         }
-        let mut crc = self.hasher();
-        crc.update(&frame[..body]);
-        let crc = crc.finalize();
+        let header = crate::width::small(FRAME_HEADER);
+        let mut head = self.hasher();
+        head.update(&frame[..header]);
+        let crc = if self.rule.digests() {
+            let mut sum = self.body();
+            sum.update(&frame[header..body]);
+            sum.check(head)
+        } else {
+            head.update(&frame[header..body]);
+            head.finalize()
+        };
         frame[body..].copy_from_slice(&crc.to_le_bytes());
         crc
     }
@@ -329,7 +425,7 @@ impl RingHeader {
             tail_gen: fields[5],
             head: fields[6],
             published: fields[7],
-            rule: FrameRule::Chained,
+            rule: FrameRule::Digested,
         };
         if header.reclaimed <= header.checkpointed
             && header.checkpointed <= header.mark
@@ -565,6 +661,18 @@ impl Ring {
         }
     }
 
+    /// The logical offset of the check of the frame at ring offset `at`,
+    /// whose header says it is `len` bytes long and a wrap marker or not:
+    /// its last four bytes, a marker being [`FRAME_MIN`] bytes long. `None`
+    /// when no such frame fits there.
+    pub(crate) const fn check_at(&self, at: u64, wrap: bool, len: u64) -> Option<u64> {
+        let len = if wrap { FRAME_MIN } else { len };
+        match self.after_frame(at, len) {
+            Some(_) => Some(self.at(at) + len - 4),
+            None => None,
+        }
+    }
+
     /// Contiguous room for one frame from ring offset `from` while the
     /// frames from `tail` up to `cursor` are kept: up to the end of `from`'s
     /// segment and short of the kept frames, 0 inside them. One byte always
@@ -730,8 +838,9 @@ pub(crate) struct ScanEnd {
 }
 
 /// Reads `[pos, end)` front to back through a caller's buffer, hashing every
-/// byte it passes. A read error ends the stream like its end does: a scan
-/// treats both as the end of what the ring proves.
+/// byte it passes: into `digest` when there is one, else into `hasher`. A
+/// read error ends the stream like its end does: a scan treats both as the
+/// end of what the ring proves.
 struct Stream<'b> {
     pos: u64,
     end: u64,
@@ -740,6 +849,7 @@ struct Stream<'b> {
     lo: usize,
     hi: usize,
     hasher: crc32fast::Hasher,
+    digest: Option<Digest64>,
 }
 
 impl<'b> Stream<'b> {
@@ -751,6 +861,7 @@ impl<'b> Stream<'b> {
             lo: 0,
             hi: 0,
             hasher: crc32fast::Hasher::new(),
+            digest: None,
         }
     }
 
@@ -781,7 +892,10 @@ impl<'b> Stream<'b> {
             }
             let take = crate::width::bounded(n, self.hi - self.lo);
             let bytes = &self.buf[self.lo..self.lo + take];
-            self.hasher.update(bytes);
+            match self.digest.as_mut() {
+                Some(digest) => digest.update(bytes),
+                None => self.hasher.update(bytes),
+            }
             if let Some(out) = out.as_deref_mut() {
                 out[written..written + take].copy_from_slice(bytes);
             }
@@ -861,7 +975,9 @@ fn check_frame<S: TileSource + ?Sized>(
     mut report: Option<&mut ScanVisit<'_, S>>,
 ) -> Result<Option<Checked>> {
     let Frames {
-        ring, available, ..
+        ring,
+        available,
+        rule,
     } = frames;
     let mut header = [0u8; crate::width::small(FRAME_HEADER)];
     if at >= ring.area()
@@ -891,10 +1007,16 @@ fn check_frame<S: TileSource + ?Sized>(
     }
     let start = ring.at(at);
     let body_end = start + len - 4;
-    let mut stream = Stream::new(start, body_end, scratch);
-    stream.hasher = frame_hasher(expected.link);
-    if !stream.advance(&*source, FRAME_HEADER, None) {
-        return Ok(None);
+    // The link and the header go into the CRC32; the bytes after the
+    // header go into it too, or under a rule that digests them into the
+    // digest that the CRC32 then covers.
+    let mut head = frame_hasher(expected.link);
+    head.update(&header);
+    let mut stream = Stream::new(start + FRAME_HEADER, body_end, scratch);
+    if rule.digests() {
+        stream.digest = Some(Digest64::new());
+    } else {
+        stream.hasher = head.clone();
     }
     let mut index = None;
     if flags & FRAME_WRAP != 0 {
@@ -980,7 +1102,11 @@ fn check_frame<S: TileSource + ?Sized>(
         return Ok(None);
     }
     let crc = u32::from_le_bytes(stored);
-    if stream.hasher.finalize() != crc {
+    let computed = match stream.digest {
+        Some(digest) => BodySum::Digest(digest).check(head),
+        None => stream.hasher.finalize(),
+    };
+    if computed != crc {
         return Ok(None);
     }
     if let (Some(root), Some(report)) = (index, report) {

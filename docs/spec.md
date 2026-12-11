@@ -470,7 +470,7 @@ the first record. Frames are written circularly through the segments.
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VRNG"` |
-  | 4..6 | version `u16`: 3 in a ring this build creates (frames are chained, see below); 2 in a ring created before 0.14, whose frames are each checked alone (1, written before rings grew, reads the same as 2) |
+  | 4..6 | version `u16`: 4 in a ring this build creates (frames are chained and each checked over a digest of its body, see below); 3 in a ring created by a build of the 0.14 line before that digest (frames chained, each checked by a CRC32 of its bytes); 2 in a ring created before 0.14, whose frames are each checked alone (1, written before rings grew, reads the same as 2) |
   | 8..16 | `seq` |
   | 16..24 | `checkpointed`: every generation up to it is in place and durable |
   | 24..32 | `mark`: the file may hold values of generations up to it |
@@ -491,15 +491,18 @@ the first record. Frames are written circularly through the segments.
   current header is the valid slot with the higher `seq`; when neither slot is
   valid after eight reads, the result is `InvalidMatrixLayout`. A ring
   keeps the version it was created with: every header a writer writes to a
-  ring of version 3 says 3, and every header it writes to a ring of version
-  1 or 2 says 2. Releases up to 0.13.1 accept versions 1 and 2 only, so they
-  refuse a file whose ring has version 3 with `InvalidMatrixLayout`, on
-  every open, and write nothing to it
+  ring of version 4 says 4, to a ring of version 3 says 3, and to a ring of
+  version 1 or 2 says 2. Releases up to 0.13.1 accept versions 1 and 2
+  only, so they refuse a file whose ring has version 3 or 4 with
+  `InvalidMatrixLayout`, on every open, and write nothing to it; a build
+  that knows versions up to 3 refuses version 4 the same way
   (`a_new_ring_has_a_header_version_an_earlier_build_refuses`).
-- Frame: a 32-byte header, `count` entries, zero padding, and a CRC32; the
-  total length is a multiple of 8. In a ring of version 1 or 2 the CRC32 is
-  of everything in the frame before it. In a ring of version 3 it also
-  covers the frame before, see the frame chain below.
+- Frame: a 32-byte header, `count` entries, zero padding, and a four-byte
+  check; the total length is a multiple of 8. In a ring of version 1 or 2
+  the check is the CRC32 of everything in the frame before it. In a ring of
+  version 3 it also covers the frame before, see the frame chain below. In a
+  ring of version 4 it also covers the frame before, and covers the frame's
+  body through a digest, see the frame check below.
 
   | Bytes | Field |
   | --- | --- |
@@ -515,8 +518,8 @@ the first record. Frames are written circularly through the segments.
   entry count of 0 and holds, instead of entries, the root of the
   generation's on-disk index (see Publication Indexes): root page offset
   `u64`, height `u32` (at most 16), four zero bytes, range count `u64`, then
-  four bytes before the frame CRC32: zero, or the session number when the
-  frame begins a generation of a version 3 ring. A checks frame (flag `8`, alone)
+  four bytes before the frame's check: zero, or the session number when the
+  frame begins a generation of a version 3 or 4 ring. A checks frame (flag `8`, alone)
   holds `count` 16-byte entries, `target u64 | len u32 | crc32 u32`, and no
   bytes after them: bytes its generation wrote straight to the file, in space
   the file held at the last publication, instead of through the ring. It
@@ -527,12 +530,15 @@ the first record. Frames are written circularly through the segments.
   flag and no entries; it sends the scan to the start of the next segment,
   or to ring offset 0 after the last. With fewer than 40 bytes left before
   the end of a segment, the scan goes on there without a marker.
-- Frame chain (ring version 3). The frames of a generation are checked as
-  one sequence:
+- Frame chain (ring versions 3 and 4). The frames of a generation are
+  checked as one sequence. Below, a frame's *bytes* are everything in it
+  before its four-byte check, and *the check of* some bytes is their CRC32
+  in a ring of version 3, and in a ring of version 4 what the frame check
+  below defines:
   - The first frame of a generation, whatever its kind (entries, checks, an
     index frame, a wrap marker), holds a session number `u32` in the four
-    bytes before its CRC32, and its CRC32 is of everything in the frame
-    before it, the session number included. A first frame of entries or
+    bytes before its check, and its check is the check of its bytes, the
+    session number included. A first frame of entries or
     checks is padded so that it has those four bytes (its length is the
     header and entries plus 8, rounded up to a multiple of 8); in a wrap
     marker they are bytes 32..36 and in an index frame bytes 56..60. The
@@ -541,14 +547,13 @@ the first record. Frames are written circularly through the segments.
     id) and is the same for every generation that handle writes. A scan does
     not read it.
   - Every later frame of the generation, wrap markers included, stores the
-    CRC32 of: the stored CRC32 of the frame before it (four bytes,
-    little-endian), then everything in the frame before its own CRC32. The
-    four bytes before the CRC32 are zero padding in such a frame. Where the
-    scan passes the end of a segment without a marker the chain goes on
-    with the next frame.
+    check of: the stored check of the frame before it (four bytes,
+    little-endian), then its own bytes. The four bytes before the check are
+    zero padding in such a frame. Where the scan passes the end of a
+    segment without a marker the chain goes on with the next frame.
   - The chain starts again after each commit frame.
 
-  A scan computes each frame's CRC32 the same way, from the stored CRC32 of
+  A scan computes each frame's check the same way, from the stored check of
   the frame it read before in the same generation, so it reaches a commit
   frame only through frames written as one sequence. If a crash loses a
   frame of a publication and keeps the frames after it, and a later writer
@@ -558,15 +563,53 @@ the first record. Frames are written circularly through the segments.
   (`a_commit_frame_is_not_adopted_after_another_writers_first_frame`,
   `a_middle_frame_of_another_writer_is_not_adopted`,
   `any_frames_two_crashed_writers_leave_are_one_publication_or_none`). The
-  session number is what tells two writers apart: ranges that end in their
-  own CRC32 (matrix cells of a format with integrity, pages) give a frame
-  the same CRC32 whatever they hold, so without it two writers staging
-  ranges of the same lengths at the same places would write frames with
-  equal CRC32s
+  session number is what tells two writers apart in a ring of version 3:
+  ranges that end in their own CRC32 (matrix cells of a format with
+  integrity, pages) give a frame the same CRC32 whatever they hold, so
+  without it two writers staging ranges of the same lengths at the same
+  places would write frames with equal CRC32s
   (`frames_of_ranges_that_check_themselves_are_told_apart_by_their_session`).
   Two writer handles that draw the same session number (one chance in
-  2^32 for a given pair) are not told apart when their frames have equal
-  CRC32s.
+  2^32 for a given pair) are not told apart there when their frames have
+  equal CRC32s; in a ring of version 4 the check also covers what the
+  frames hold.
+- Frame check (ring version 4). A frame's check is the CRC32 of: the link
+  (the stored check of the frame before it in its generation, four bytes
+  little-endian; nothing for the first frame of a generation), then the
+  frame's 32-byte header, then the XXH3-64 digest (seed 0, eight bytes
+  little-endian) of the frame's bytes from offset 32 up to the check, the
+  session number of a first frame and the padding included. XXH3-64 is the
+  64-bit XXH3 hash of the xxHash family (0.8), with its default secret.
+
+  Why a digest: a frame larger than the writer's 64 KiB buffer is written
+  in pieces, its body first, then the piece that holds its session number
+  and check, then its header, so a crash can keep the header and the last
+  piece and lose a piece between them, and a device can keep some sectors of
+  a write and lose others. Where a piece was lost, the ring holds whatever
+  lay there before, possibly a piece of an older frame of the same layout
+  (by another writer, or by the same writer in an earlier generation). A
+  CRC32 is affine over GF(2): bytes that end in their own CRC32 (keyed
+  pages, checksummed matrix cells, many user formats) contribute the same
+  to a CRC32 over them whatever they hold, so in a ring of version 3 such a
+  frame checks out over the stale piece and the generation is adopted with
+  ranges no `sync` published (issue #121,
+  `a_ring_of_version_3_stays_exposed_to_a_frame_mixed_from_pieces`). XXH3
+  mixes its input with 32-by-32-bit multiplications and additions modulo
+  2^64; it is not linear over GF(2), so no such structure cancels out of it. The check a
+  writer stores was computed over the body it wrote; a frame read with any
+  other body (a stale piece anywhere in it: first, middle or last, from any
+  writer and any session) checks out only if the two digests, or the two
+  checks they lead to, collide. That is a chance of about one in 2^32 per
+  frame read, as for a CRC32 over torn bytes. A stale piece whose bytes
+  equal the ones the writer wrote leaves the frame the writer wrote, byte for
+  byte
+  (`a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted`,
+  `a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted`,
+  `any_cut_of_a_frame_of_self_checked_ranges_is_one_publication_or_none`
+  and the three tests beside it, which cut every piece of a multi-piece
+  frame of one writer and then of a second writer, whole, lost or halved).
+  The digest is not cryptographic: it guards against crashes and stale
+  bytes, not against someone who writes the file on purpose.
 - A ring of version 1 or 2 has no chain and no session number, and this
   build reads and writes it that way: each frame is checked alone, and the
   mix of two writers' frames described above is adopted there
@@ -600,11 +643,16 @@ the first record. Frames are written circularly through the segments.
   published: if any range no longer matches its CRC32, or the generation
   holds more than 256 checks, that generation never completed (its barrier
   did not return) and the recovery shows the one before it. Before the
-  writer opens, that recovery writes zeros over the magic of every frame of
-  the generation it rejected, wrap markers included, and syncs the file, so
-  that no later scan reads those frames even if the same bytes are written
-  at the checked ranges again
-  (`a_rejected_publication_of_log_records_is_not_adopted_when_they_are_replayed`,
+  writer opens, that recovery writes the bitwise complement of each frame's
+  stored check over it, for every frame of the generation it rejected, wrap
+  markers included, and syncs the file, so that no later scan accepts those
+  frames even if the same bytes are written at the checked ranges again, or
+  a later writer writes a frame of the same shape at the same place and a
+  crash keeps only its header (which would restore a zeroed magic): a
+  frame's own bytes never match the complement of their check. Earlier
+  builds zeroed the magic instead
+  (`a_rejected_publication_is_not_revived_by_frames_cut_short_over_it`,
+  `a_rejected_publication_of_log_records_is_not_adopted_when_they_are_replayed`,
   `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`). This is
   the only write a recovery makes to a frame, and the only sync an open
   pays; an open that rejects nothing pays none

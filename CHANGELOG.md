@@ -110,14 +110,35 @@ This release has breaking API changes; see the
   the CRC32 of the frame before it, so a commit frame is accepted only
   after the frames it was written after. Publishing pays the same barriers
   as before. **Format:** files created by this release have ring header
-  version 3; 0.13.1 and earlier refuse them with `InvalidMatrixLayout` on
-  every open and leave them unchanged. Files created by earlier releases
+  version 4 (see the next entry); 0.13.1 and earlier refuse them with
+  `InvalidMatrixLayout` on every open and leave them unchanged. Files created by earlier releases
   keep their ring version (1 or 2): they open, read and write as before,
   the ring stays one 0.13 reads after this release wrote to it, and they stay
   exposed to the case above
   ([limitations](docs/known-limitations.md#concurrency-and-publication),
   [ring format](docs/spec.md#write-ahead-ring)). The ring bytes of two
   runs that write the same data now differ by the session number.
+- Fixed: a ring frame written in pieces could be adopted over a piece of
+  another frame (#121). A frame larger than the 64 KiB buffer is written in
+  pieces, its header last, and its CRC32 did not depend on what its ranges
+  held when each ended in its own CRC32 (keyed pages, checksummed matrix
+  cells): a CRC32 over such bytes is the same whatever they hold. A crash
+  that kept the header and the last piece of such a frame and lost a piece
+  between them left a frame that checked out over a piece of another frame
+  of the same layout lying there: of a second writer's frame of the same
+  generation, or of an older frame of the same writer that the ring came
+  round to. The next open showed ranges no `sync` had published. Nothing
+  acknowledged was lost. A frame's check now covers the XXH3-64 digest of
+  everything after its header instead of those bytes, so no structure in
+  them cancels out of it; the chain and the session number are as before.
+  Publishing pays the same barriers and writes the same ring bytes as before;
+  the writer digests each frame's body instead of taking its CRC32.
+  **Format:** files created by this release have ring header version 4,
+  which builds that know versions up to 3 (0.13.1 and earlier, and earlier
+  builds of the 0.14 line) refuse with `InvalidMatrixLayout`. Rings of
+  version 1 to 3 keep their version and rule and stay exposed to this case
+  ([limitations](docs/known-limitations.md#concurrency-and-publication),
+  [frame check](docs/spec.md#write-ahead-ring)).
 - Fixed: a publication that a writer's recovery had rejected could be
   adopted by a later recovery. A `sync` whose pages or log records are
   written into space the file already held pays one barrier, and a crash
@@ -132,13 +153,21 @@ This release has breaking API changes; see the
   publication was shown, but a state no `sync` had published became the
   published one. A writer's open that rejects a publication now makes its
   frames unreadable and pays one barrier before it returns; an open that
-  rejects nothing pays none, and a reader writes nothing. The file format
-  is unchanged. Keyed storage files of 0.13 are affected and are covered
-  by the same open
+  rejects nothing pays none, and a reader writes nothing. It writes the
+  bitwise complement of each frame's check over it: zeroing the frame
+  magic, as builds of the 0.14 line did before, was undone by a later
+  writer that wrote frames of the same shape at the same place and crashed
+  with only their headers durable, and the rejected publication was adopted
+  again. The file format is unchanged. Keyed storage files of 0.13 are
+  affected and are covered by the same open
   ([crash behaviour](docs/design/log-as-matrix.md#what-step-5-changes-one-barrier)).
-  A rejection is now permanent, so a read that fails inside the file while
-  those bytes are read back fails the open instead of counting as a
-  mismatch; only bytes past the end of the file count as never arrived.
+  A rejected publication is not adopted again; in a ring of version 1 or 2,
+  whose frames are not chained, its frames after one a later writer
+  replaced can still pass for part of a publication mixed from two writers
+  (the case of the entry before). Because a rejection is meant to be final,
+  a read that fails inside the file while those bytes are read back fails
+  the open instead of counting as a mismatch; only bytes past the end of the
+  file count as never arrived.
 - Changed: a declared `max_file_len` is enforced. It was accepted and did
   nothing since the checks were removed. Every open (native writer and
   reader, lazy, recovery, layout and stream handles, and through them matrix,

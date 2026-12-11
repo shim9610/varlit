@@ -37,6 +37,7 @@
 
 pub(crate) mod api;
 pub(crate) mod arena;
+pub(crate) mod digest;
 pub(crate) mod fresh;
 pub(crate) mod geometry;
 pub(crate) mod host;
