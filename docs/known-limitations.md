@@ -267,6 +267,15 @@ own frame). A reader verifies and decodes it a chunk at a time, so it never
 holds more than one chunk of the stored record; the decoded value it fills is
 still the whole value.
 
+`max_file_len` is not enforced. `ReadLimits` carries it, `limits { file_len:
+.. }` is accepted in a format declaration and `ReadLimits::UNTRUSTED` sets it
+to 16 GiB, but no native, stream or layout handle (and so no tiled matrix or
+keyed storage file) compares a file's length with it: a longer file opens, and
+a writer appends past it. Only the experimental reuse matrix (feature
+`experimental-matrix-reuse`) checks its file against it. To refuse large
+input, declare `max_scan_bytes` and `max_records`, which the scan of an open
+does check, or compare the file's length before opening it.
+
 `max_records` on an open that starts from an anchor is the anchor's count of
 the records before it plus the records framed after it. For a format with
 non-resident blocks the anchor counts resident records only, so such an open

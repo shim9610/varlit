@@ -357,7 +357,8 @@ decrease, so a crafted or damaged file cannot make a walk loop.
 
 `ReadLimits::UNTRUSTED` (`ReadLimits::untrusted()`) is the finite companion to
 `STANDARD` for input from untrusted sources. Every aggregate dimension that
-`STANDARD` leaves effectively unbounded is finite: `max_file_len` 16 GiB,
+`STANDARD` leaves effectively unbounded is finite: `max_file_len` 16 GiB
+(declared, but not enforced: see [Reader And Writer Handles](#reader-and-writer-handles)),
 `max_records` 16,000,000, `max_scan_bytes` 16 GiB and `max_segments` 65,536;
 `max_index_bytes` (1 GiB) and `max_keyed_tail_bytes` (256 MiB) match `STANDARD`,
 inheriting the
@@ -493,8 +494,12 @@ do not.**
 `u64::MAX` and caps `max_index_bytes` at 1 GiB, so the default profile bounds
 held index memory but not the work of a scan; use `ReadLimits::UNTRUSTED` for
 input you did not produce.
-`max_file_len` is accepted and inert — nothing enforces a file-length ceiling;
-see [Known Limitations](known-limitations.md).
+`max_file_len` is accepted and inert: no native, stream or layout handle
+checks a file's length against it, in `STANDARD`, in `UNTRUSTED` (16 GiB) or
+as a format or caller declares it. A file longer than the value opens, and a
+writer appends past it. What bounds the work on a long file is
+`max_scan_bytes` and `max_records`; see
+[Known Limitations](known-limitations.md#resource-and-allocation-limits).
 
 `max_records` counts every record of the file, whichever way a handle is
 opened: an open that starts from an anchor adds the records the anchor's

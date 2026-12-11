@@ -51,6 +51,12 @@ increment the minor version.
   and a current block that are off a 4096-byte boundary or outside the file,
   and two block types sharing a root page. The pages 0.13.0 and 0.13.1
   write meet these checks; a file written by 0.13.1 is among the tests.
+- Documentation: `max_file_len` is not enforced by native, stream or layout
+  handles, and the documentation now says so everywhere. The doc comment of
+  `ReadLimits::UNTRUSTED`, the API reference and `SECURITY.md` no longer
+  present its 16 GiB as a bound on the files an open accepts, and
+  [known limitations](docs/known-limitations.md#resource-and-allocation-limits)
+  has the entry the API reference refers to. Behavior is unchanged.
 
 ## 0.13.1 - 2026-12-09
 
