@@ -1311,7 +1311,9 @@ fn overflow_pages(store: &MemStore) -> Vec<(u64, Vec<u8>)> {
     while at + 4096 <= store.len() {
         let mut page = vec![0u8; 4096];
         store.read_at(at, &mut page).unwrap();
-        if &page[16..20] == super::tree::OVERFLOW_MAGIC && super::tree::check(&page).is_ok() {
+        if &page[16..20] == super::tree::OVERFLOW_MAGIC
+            && super::tree::check(&page, at, true).is_ok()
+        {
             found.push((at, page));
         }
         at += 8;
@@ -1346,7 +1348,7 @@ fn freeing_an_overflow_chain_that_loops_or_ends_early_is_an_error() {
             .unwrap();
         let link = if looped { head } else { super::NO_PAGE };
         page[24..32].copy_from_slice(&link.to_le_bytes());
-        super::tree::seal(&mut page);
+        super::tree::seal(&mut page, head, true);
         store.write_at(head, &page).unwrap();
         let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
         assert!(
@@ -1372,30 +1374,51 @@ fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
 
     // A record that ends in a log region area carries the next version: the
     // same fixed part, and a record of either layout is refused by its
-    // version where the format declares the other.
+    // version where the format declares the other. Storage this build
+    // creates carries the versions whose pages have an identity; a record
+    // of the versions before them reads as one whose pages have none.
     assert_eq!(super::LOG_META_VERSION, super::META_VERSION + 1);
+    assert_eq!(super::ID_META_VERSION, super::LOG_META_VERSION + 1);
+    assert_eq!(super::ID_LOG_META_VERSION, super::ID_META_VERSION + 1);
     assert_eq!(super::LOG_META_LEN, super::META_LEN + 624);
-    assert_eq!(bytes[4..6], super::META_VERSION.to_le_bytes());
-    let mut with_area = fixed;
-    with_area.log = true;
-    let mut area_bytes = with_area.encode();
-    assert_eq!(area_bytes[4..6], super::LOG_META_VERSION.to_le_bytes());
-    assert_eq!(super::Fixed::decode(&area_bytes).unwrap(), with_area);
-    // The version is the only difference, and it is under the checksum.
-    area_bytes[4..6].copy_from_slice(&super::META_VERSION.to_le_bytes());
-    assert!(super::Fixed::decode(&area_bytes).is_err());
-    assert_eq!(area_bytes[6..56], fixed.encode()[6..56]);
-    for (record, declared) in [(with_area, false), (fixed, true)] {
-        assert!(matches!(
-            record.require_log(declared),
-            Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", expected, actual })
-                if expected == super::Fixed::version_for(declared)
-                    && actual == super::Fixed::version_for(record.log)
-        ));
-        assert_eq!(record.require_log(record.log).unwrap(), record);
+    assert!(fixed.identity);
+    assert_eq!(bytes[4..6], super::ID_META_VERSION.to_le_bytes());
+    for identity in [true, false] {
+        let mut plain = fixed;
+        plain.identity = identity;
+        let mut with_area = plain;
+        with_area.log = true;
+        let plain_version = if identity {
+            super::ID_META_VERSION
+        } else {
+            super::META_VERSION
+        };
+        let area_version = if identity {
+            super::ID_LOG_META_VERSION
+        } else {
+            super::LOG_META_VERSION
+        };
+        assert_eq!(plain.encode()[4..6], plain_version.to_le_bytes());
+        assert_eq!(super::Fixed::decode(&plain.encode()).unwrap(), plain);
+        let mut area_bytes = with_area.encode();
+        assert_eq!(area_bytes[4..6], area_version.to_le_bytes());
+        assert_eq!(super::Fixed::decode(&area_bytes).unwrap(), with_area);
+        // The version is the only difference, and it is under the checksum.
+        area_bytes[4..6].copy_from_slice(&plain_version.to_le_bytes());
+        assert!(super::Fixed::decode(&area_bytes).is_err());
+        assert_eq!(area_bytes[6..56], plain.encode()[6..56]);
+        for (record, declared) in [(with_area, false), (plain, true)] {
+            assert!(matches!(
+                record.require_log(declared),
+                Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", expected, actual })
+                    if expected == super::Fixed::version_for(declared, identity)
+                        && actual == super::Fixed::version_for(record.log, identity)
+            ));
+            assert_eq!(record.require_log(record.log).unwrap(), record);
+        }
     }
 
-    let other = super::LOG_META_VERSION + 1;
+    let other = super::ID_LOG_META_VERSION + 1;
     bytes[4..6].copy_from_slice(&other.to_le_bytes());
     assert!(matches!(
         super::Fixed::decode(&bytes),
@@ -1469,7 +1492,7 @@ fn storage_with_a_log_region_area_publishes_with_the_region() {
     let meta = heap.meta;
     let mut fixed = [0u8; 64];
     store.read_at(meta, &mut fixed).unwrap();
-    assert_eq!(fixed[4..6], super::LOG_META_VERSION.to_le_bytes());
+    assert_eq!(fixed[4..6], super::ID_LOG_META_VERSION.to_le_bytes());
     let area = meta + super::META_LOG_AREA_AT;
     let taken = [(meta - 16, meta + super::LOG_META_LEN)];
     let mut log = LogWriter::open(&heap.ring, &store, area, &taken).unwrap();
@@ -1530,25 +1553,25 @@ fn storage_with_a_log_region_area_publishes_with_the_region() {
     };
     mismatch(
         KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).map(drop),
-        7,
-        8,
+        super::ID_META_VERSION,
+        super::ID_LOG_META_VERSION,
     );
     mismatch(
         super::reader::KeyedReader::open(&store, meta, false).map(drop),
-        7,
-        8,
+        super::ID_META_VERSION,
+        super::ID_LOG_META_VERSION,
     );
     let mut plain = MemStore::new();
     let without = create(&mut plain, BUDGET, Tuning::DEFAULT).meta;
     mismatch(
         KeyedHeap::open(&mut plain, without, WITH_AREA).map(drop),
-        8,
-        7,
+        super::ID_LOG_META_VERSION,
+        super::ID_META_VERSION,
     );
     mismatch(
         super::reader::KeyedReader::open(&plain, without, true).map(drop),
-        8,
-        7,
+        super::ID_LOG_META_VERSION,
+        super::ID_META_VERSION,
     );
 }
 
@@ -1840,7 +1863,7 @@ fn an_overflow_page_at_the_top_of_the_offset_range_is_an_error() {
         .cloned()
         .unwrap();
     page[24..32].copy_from_slice(&(u64::MAX - 7).to_le_bytes());
-    super::tree::seal(&mut page);
+    super::tree::seal(&mut page, head, true);
     store.write_at(head, &page).unwrap();
     let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
     let found = heap.find(&store, 1, b"long").unwrap().unwrap();

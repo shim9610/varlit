@@ -2791,17 +2791,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "parse(_1: &[u8], _2: u64, _3: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:efa9ef3431cef33f]",
+            "caller": "parse(_1: &[u8], _2: u64, _3: u64, _4: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:3d74933f7e2d176f]",
             "target": "local_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "parse(_1: &[u8], _2: u64, _3: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:efa9ef3431cef33f]",
+            "caller": "parse(_1: &[u8], _2: u64, _3: u64, _4: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:3d74933f7e2d176f]",
             "target": "read_varint",
             "result": "model/caller-specific"
           },
           {
-            "caller": "parse(_1: &[u8], _2: u64, _3: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:efa9ef3431cef33f]",
+            "caller": "parse(_1: &[u8], _2: u64, _3: u64, _4: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:3d74933f7e2d176f]",
             "target": "read_varint",
             "result": "model/caller-specific"
           },
@@ -2853,17 +2853,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "parse(_1: &[u8], _2: u64, _3: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:efa9ef3431cef33f]",
+            "caller": "parse(_1: &[u8], _2: u64, _3: u64, _4: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:3d74933f7e2d176f]",
             "target": "local_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "parse(_1: &[u8], _2: u64, _3: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:efa9ef3431cef33f]",
+            "caller": "parse(_1: &[u8], _2: u64, _3: u64, _4: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:3d74933f7e2d176f]",
             "target": "read_varint",
             "result": "model/caller-specific"
           },
           {
-            "caller": "parse(_1: &[u8], _2: u64, _3: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:efa9ef3431cef33f]",
+            "caller": "parse(_1: &[u8], _2: u64, _3: u64, _4: bool) -> std::result::Result<keyed_heap::tree::Body, error::Error> [body:3d74933f7e2d176f]",
             "target": "read_varint",
             "result": "model/caller-specific"
           },
@@ -2904,7 +2904,10 @@
         "keyed_heap::heap_proofs::repack_8",
         "keyed_heap::heap_proofs::insert_8",
         "keyed_heap::heap_proofs::a_scan_enters_no_more_leaves_than_the_file_has_pages",
-        "keyed_heap::heap_proofs::a_chain_is_freed_page_for_page"
+        "keyed_heap::heap_proofs::a_chain_is_freed_page_for_page",
+        "keyed_heap::heap_proofs::a_tree_page_passes_only_when_taken_no_later_than_its_parent_was_written",
+        "keyed_heap::heap_proofs::an_overflow_page_passes_only_when_stamped_no_later_than_its_cell",
+        "keyed_heap::heap_proofs::what_the_writer_stamps_passes_the_check"
       ]
     },
     "published-end": {
