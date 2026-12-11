@@ -10,6 +10,8 @@
 //! the publication before: the frames of the rejected one must not count
 //! once its bytes are there.
 
+#![cfg(feature = "integrity")]
+
 use std::path::Path;
 
 use varlit::{FormatSpec, VarlitFile, varlit_format};

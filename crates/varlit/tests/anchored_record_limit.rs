@@ -2,6 +2,8 @@
 //! anchor's summary counts are part of the file's count, although this open
 //! did not frame them.
 
+#![cfg(feature = "integrity")]
+
 use varlit::{
     AnchorPolicy, CommitPolicy, Error, FormatSpec, StreamOptions, VarlitBlock, VarlitFile,
     VarlitStreamWriter, varlit_format,

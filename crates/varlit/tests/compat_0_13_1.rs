@@ -7,6 +7,8 @@
 //! 0.13.1 computed, find every keyed record in keyed storage under the
 //! checks an open makes of the stored state, and write to the same file.
 
+#![cfg(feature = "integrity")]
+
 #[path = "support/compat_0_13_1.rs"]
 mod formats;
 #[path = "support/pages.rs"]
