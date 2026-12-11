@@ -115,7 +115,7 @@ impl VarlitStreamWriter {
             )?,
             None,
         )
-        .with_device_flush(spec.device_flush);
+        .with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit());
         // Bind the authoritative object lock onto the freshly created file. The
         // acquire-time probe cannot lock a file that did not exist yet, so
         // without this a hard-link alias opened after creation would win a
@@ -210,7 +210,7 @@ impl VarlitStreamWriter {
             crate::primary_file::open_data_file(OpenOptions::new().read(true).write(true), &path)?,
             None,
         )
-        .with_device_flush(spec.device_flush);
+        .with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit());
         let (header_len, extensions) = read_primary_header(spec, &mut file)?;
         let root = RootSource {
             header_len,
@@ -222,11 +222,15 @@ impl VarlitStreamWriter {
         // Logical: an anchored file's anchors are not part of the log.
         let header = SnapshotFile::from_file_with_len(file.try_clone()?, header_len)?;
         let (published, len) = root.read(&header, || Ok(file.len()?))?;
+        spec.read_limits.check_file_len(len)?;
         let physical = header.with_len(len)?;
         let mut position = StreamPosition::initial(spec);
         let start = match published {
             StreamRoot::Published(end) => {
                 let from = position.resume_from_anchor(&file, header_len, end)?;
+                // The records an anchor's summary counts were not framed
+                // here; they are part of the file's count all the same.
+                position.check_record_limit(spec)?;
                 // Durable: a record before it that does not frame is damage,
                 // not a torn tail.
                 let reached = frame_until(spec, &physical, from, end, &mut position)?;
@@ -246,6 +250,7 @@ impl VarlitStreamWriter {
         if reached != kept {
             return Err(Error::CorruptTail { offset: reached });
         }
+        position.check_record_limit(spec)?;
         crate::publication_protocol::restore(
             &mut file,
             |file| -> Result<()> {

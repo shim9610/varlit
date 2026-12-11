@@ -253,6 +253,10 @@ impl KeyedHeap {
         let mut raw = [0u8; crate::width::small(super::META_ROOTS_LEN)];
         ring.read(store, meta + META_ROOTS_AT, &mut raw)?;
         let roots = Roots::decode(&raw)?;
+        // Every page the metadata names is inside the file.
+        let file_len = store.len()?;
+        state.check_within(file_len)?;
+        roots.check_within(file_len)?;
         let mut heap = Self::with_parts(meta, fixed, state, tuning)?;
         heap.staged = state;
         heap.roots = roots;
@@ -703,15 +707,23 @@ impl KeyedHeap {
         let value_len = payload.len() as u64;
         let total = key_len + value_len;
         let (path, old) = self.locate(store, ring, cursor, key)?;
+        // The counters were read from the file and so were the lengths of
+        // the record replaced: arithmetic that leaves a `u64` is damage.
+        let bad = || corrupt("keyed storage counts");
         if let Some(old) = old {
             if old.overflowed() {
                 self.free_chain(store, ring, &old)?;
             }
-            self.state.record_bytes -= old.key.len + old.value_len;
+            self.state.record_bytes = old
+                .key
+                .len
+                .checked_add(old.value_len)
+                .and_then(|bytes| self.state.record_bytes.checked_sub(bytes))
+                .ok_or_else(bad)?;
         } else {
-            self.state.keys += 1;
+            self.state.keys = self.state.keys.checked_add(1).ok_or_else(bad)?;
         }
-        self.state.record_bytes += total;
+        self.state.record_bytes = self.state.record_bytes.checked_add(total).ok_or_else(bad)?;
         let record = RecSrc::Record(key, payload);
         let local = tree::local_len(total);
         let mut cell = [0u8; CELL_MAX];
@@ -762,8 +774,14 @@ impl KeyedHeap {
         if old.overflowed() {
             self.free_chain(store, ring, &old)?;
         }
-        self.state.record_bytes -= old.key.len + old.value_len;
-        self.state.keys -= 1;
+        let bad = || corrupt("keyed storage counts");
+        self.state.record_bytes = old
+            .key
+            .len
+            .checked_add(old.value_len)
+            .and_then(|bytes| self.state.record_bytes.checked_sub(bytes))
+            .ok_or_else(bad)?;
+        self.state.keys = self.state.keys.checked_sub(1).ok_or_else(bad)?;
         let slot = self.nodes.load(ring, store, path.pages[0], &[])?;
         node::remove(self.nodes.page_mut(slot), path.index[0])?;
         if path.height > 1 {

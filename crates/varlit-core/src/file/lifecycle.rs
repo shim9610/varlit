@@ -94,7 +94,7 @@ impl VarlitFile {
         let mut file = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
             index: ResidentIndex::none_retained_created(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadWrite,
@@ -232,7 +232,7 @@ impl VarlitFile {
         let mut file = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
             index: ResidentIndex::none_retained_created(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadWrite,
@@ -401,11 +401,11 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
             index: ResidentIndex::none_retained_opened(
                 snapshot.clone(),
                 spec,
-                base_records + index.record_count(),
+                opened_record_count(spec, base_records, index.record_count())?,
                 frames_verified,
                 boundaries,
             ),
@@ -575,7 +575,7 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
             index: match retention {
                 // Not "built and then dropped": a caller that asked for no
                 // directory never has one allocated on its behalf. `N` slots is
@@ -586,7 +586,7 @@ impl VarlitFile {
                 DirectoryRetention::None => ResidentIndex::none_retained_opened(
                     snapshot.clone(),
                     spec,
-                    base_records + index.record_count(),
+                    opened_record_count(spec, base_records, index.record_count())?,
                     frames_verified,
                     boundaries,
                 ),
@@ -883,7 +883,7 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path: path.to_path_buf(),
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
             index,
             snapshot,
             mode: OpenMode::ReadWrite,
@@ -957,7 +957,7 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path: path.to_path_buf(),
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
             index: ResidentIndex::none_retained(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadOnly,
@@ -1042,7 +1042,7 @@ impl VarlitFile {
             None,
         );
         lock.bind_native(file.raw(), &path)?;
-        let original_len = file.len()?;
+        let original_len = check_open_file_len(spec, &file)?;
         let (header_len, header_extensions) = read_primary_header(spec, &mut file)?;
         let append_start = header_len;
         let mut index =
@@ -1071,11 +1071,11 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
             index: ResidentIndex::none_retained_opened(
                 snapshot.clone(),
                 spec,
-                base_records + index.record_count(),
+                opened_record_count(spec, base_records, index.record_count())?,
                 frames_verified,
                 boundaries,
             ),

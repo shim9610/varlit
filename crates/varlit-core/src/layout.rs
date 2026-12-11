@@ -415,6 +415,7 @@ struct CountingWriter<'a, W: Write> {
     start_offset: u64,
     max_region_len: Option<u64>,
     max_scan_len: Option<u64>,
+    max_file_len: Option<u64>,
     failure: Option<CountingWriteFailure>,
 }
 
@@ -424,6 +425,7 @@ impl<'a, W: Write> CountingWriter<'a, W> {
         start_offset: u64,
         max_region_len: Option<u64>,
         max_scan_len: Option<u64>,
+        max_file_len: Option<u64>,
     ) -> Self {
         Self {
             inner,
@@ -431,6 +433,7 @@ impl<'a, W: Write> CountingWriter<'a, W> {
             start_offset,
             max_region_len,
             max_scan_len,
+            max_file_len,
             failure: None,
         }
     }
@@ -513,10 +516,17 @@ impl<W: Write> Write for CountingWriter<'_, W> {
                 });
             }
         };
-        // No file-length ceiling. A segment write is refused for exceeding
-        // what it actually consumes — its own payload, and the scan a later
-        // open will have to do — not for making the file longer. `max_scan_len`
-        // below is the bound that follows a resource.
+        // A declared `max_file_len` refuses the write that would pass it,
+        // before the bytes go down.
+        if let Some(limit) = self.max_file_len
+            && prospective_file_len > limit
+        {
+            return self.reject(CountingWriteFailure::LimitExceeded {
+                resource: "file length",
+                actual: prospective_file_len,
+                limit,
+            });
+        }
         if let Some(limit) = self.max_scan_len
             && prospective_file_len > limit
         {

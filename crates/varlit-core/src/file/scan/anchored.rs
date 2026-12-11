@@ -148,13 +148,21 @@ pub(super) fn anchored_record_count(
     else {
         return Ok(None);
     };
-    scanned
-        .base_records
-        .checked_add(scratch.record_count())
-        .map(Some)
+    opened_record_count(spec, scanned.base_records, scratch.record_count()).map(Some)
+}
+
+/// The record count a handle installs after an open: the records an anchor's
+/// summary counted (`base`, zero for a walk from the header) and the ones the
+/// open framed after it, held to `max_records` as one number.
+pub(super) fn opened_record_count(spec: FormatSpec, base: usize, framed: usize) -> Result<usize> {
+    let records = base
+        .checked_add(framed)
         .ok_or(Error::ResourceArithmeticOverflow {
             resource: "record count",
-        })
+        })?;
+    spec.read_limits
+        .check(ReadLimitKey::Records, records as u64)?;
+    Ok(records)
 }
 
 /// Finds the newest segment record from the end of the file.

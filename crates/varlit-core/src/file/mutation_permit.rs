@@ -277,13 +277,9 @@ impl FileMutationPermit<'_> {
             .ok_or(Error::ResourceArithmeticOverflow {
                 resource: "file length",
             })?;
-        // No file-length ceiling here. `max_file_len` refuses on a number
-        // rather than on a resource: the scan is bounded incrementally by
-        // `ScanBytes`, the index by `Records` and `IndexBytes`, and a mapping
-        // by `MmapLen`, each against the thing it actually consumes. A length
-        // check on top of those refuses to touch a file whose data is already
-        // there, and on the append path it bounds nothing at all — appending to
-        // a 1 TB file costs exactly what appending to a 1 GB file costs.
+        // The one length check of the append path, before anything is
+        // written: see `admit_append_end`.
+        admit_append_end(self.spec, block_id, prospective_len)?;
         // the predecessor comes from the maintained tail table, not
         // from a reverse scan of the resident index.
         let prev_same_block_offset = if self.spec.index_policy.block_offset_chain {

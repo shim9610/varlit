@@ -102,10 +102,8 @@ impl LayoutWriter {
             None if fields.is_empty() => (0, 0),
             None => return Err(Error::LayoutFieldUnexpected(fields[0].name.to_string())),
         };
-        // No file-length ceiling: `ScanBytes` below bounds the same number and
-        // is the one that bounds a read, so charging both refused a file twice
-        // for one fact. The native side dropped its twenty-one `FileLen` checks
-        // in this round; this was the last one on the layout side.
+        // A new file is at least its header.
+        spec.read_limits.check_file_len(header_len)?;
         spec.read_limits
             .check(ReadLimitKey::ScanBytes, header_len)?;
         spec.read_limits
@@ -198,6 +196,7 @@ impl LayoutWriter {
                     file.try_clone()?,
                     None,
                 ))?;
+                spec.read_limits.check_file_len(snapshot.len())?;
                 let header = read_file_header(spec, &snapshot)?;
                 // Counting, not retaining: the writer's only use for the scan is
                 // the per-name tally the walk already maintains, so nothing here
@@ -267,6 +266,7 @@ impl LayoutWriter {
         let lead_in_len = descriptor_lead_in_len(descriptor)?;
         let footer_len = descriptor_footer_len(descriptor)?;
         let original_eof = self.file.metadata()?.len();
+        self.spec.read_limits.check_file_len(original_eof)?;
         self.spec
             .read_limits
             .check(ReadLimitKey::ScanBytes, original_eof)?;
@@ -283,6 +283,12 @@ impl LayoutWriter {
                 .ok_or(Error::ResourceArithmeticOverflow {
                     resource: "layout file growth",
                 })?;
+        // Before the first byte of the segment: its lead-in and footer alone
+        // must fit a declared `max_file_len`. The payload is held to it when
+        // its length is known, below, and the segment is rolled back.
+        self.spec
+            .read_limits
+            .check_file_len(minimum_segment_end)?;
         self.spec
             .read_limits
             .check(ReadLimitKey::ScanBytes, minimum_segment_end)?;
@@ -293,6 +299,7 @@ impl LayoutWriter {
             .read_limits
             .require(ReadLimitKey::RecordPayloadLen)?;
         let max_scan_len = self.spec.read_limits.require(ReadLimitKey::ScanBytes)?;
+        let in_flight_file_len_limit = self.spec.read_limits.file_len_limit();
         let (segment_count_index, original_segment_count, next_segment_count) =
             self.segment_count_checkpoint(descriptor.name)?;
 
@@ -322,6 +329,7 @@ impl LayoutWriter {
                 metadata_offset,
                 max_payload_len,
                 max_scan_len,
+                in_flight_file_len_limit,
             );
             let metadata_result = (segment.write_metadata)(&mut metadata_writer);
             if let Some(error) = metadata_writer.take_failure() {
@@ -339,6 +347,7 @@ impl LayoutWriter {
                 raw_offset,
                 max_payload_len,
                 max_scan_len,
+                in_flight_file_len_limit,
             );
             let raw_result = (segment.write_raw)(&mut raw_writer);
             if let Some(error) = raw_writer.take_failure() {
@@ -358,6 +367,7 @@ impl LayoutWriter {
                     .ok_or(Error::ResourceArithmeticOverflow {
                         resource: "layout file growth",
                     })?;
+            in_flight.spec.read_limits.check_file_len(footer_end)?;
             in_flight
                 .spec
                 .read_limits

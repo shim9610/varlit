@@ -119,6 +119,40 @@ This release has breaking API changes; see the
   A rejection is now permanent, so a read that fails inside the file while
   those bytes are read back fails the open instead of counting as a
   mismatch; only bytes past the end of the file count as never arrived.
+- Changed: a declared `max_file_len` is enforced. It was accepted and did
+  nothing since the checks were removed. Every open (native writer and
+  reader, lazy, recovery, layout and stream handles, and through them matrix,
+  keyed storage and log region files) now refuses a file whose append log is
+  longer than the limit with `LimitExceeded { resource: "file length" }`; a
+  writer refuses the append that would make the file longer, before writing
+  anything, so it does not leave a file its own limits refuse; a `follow`
+  that finds the file grown past the limit returns the error and keeps its
+  snapshot. `ReadLimits::STANDARD` (`u64::MAX`) is no limit and a format
+  need not declare one; `ReadLimits::UNTRUSTED` now refuses files over
+  16 GiB. A format that declared a small `file_len` it never meant to hold
+  must raise or drop it.
+- Fixed: `max_records` was not applied to the records before the anchor an
+  open started from, so a file with more records than the limit opened
+  through an anchor. The count an anchor's summary carries is now added to
+  the records the open frames and held to the limit, for native handles and
+  for a stream writer. A stream writer's open also reported a record count
+  over the limit as a corrupt tail; it now returns `LimitExceeded`.
+- Fixed: reopening a tiled matrix did not check the `max_matrix_*` limits
+  that its create checks, or that the stored extents agree with each other
+  and with the length of the metadata record. An open now holds the stored
+  extents to the limits and refuses a metadata record of another length
+  with `InvalidMatrixLayout`.
+- Fixed: a tiled matrix format whose channel dimension is not one of the
+  first block's two dimensions placed its per-channel commit flags and aux
+  regions at a different offset after a reopen than at create.
+- Fixed: keyed storage whose stored counts or page offsets were damaged
+  could overflow an addition or subtraction instead of returning an error.
+  Those are checked, and an open refuses root pages, free-list ends and a
+  current block that are off a 4096-byte boundary or outside the file, and
+  two block types sharing a root page.
+- Changed: an open of a file with a shared log region refuses a chunk that
+  overlaps the write-ahead ring's records, the first chunk of a tile region
+  or the keyed block in use, besides the metadata record.
 - Changed: integrity checking is always compiled in. A format that declares
   `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
   `header_tails` index and the verified copy of `defragment` no longer need

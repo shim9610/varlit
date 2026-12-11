@@ -293,7 +293,8 @@ to an ordinary entrypoint. Values above a finite ceiling return
 `ReadLimits::finite_all(n)` sets every ceiling to `n`, and the const
 `with_max_*` builders set individual finite values. `ReadLimits::STANDARD`
 places no total ceiling on append-log file length, scan length, record count or
-segment count; it caps held index memory (`max_index_bytes`) at 1 GiB and limits
+segment count (a format or a caller that declares one has it enforced; see
+below); it caps held index memory (`max_index_bytes`) at 1 GiB and limits
 one-shot payload decoding and materialization. Compatibility `*_with_limits` methods perform a meet, so
 `Finite(64 MiB)` tightened by `Finite(16 MiB)` is `Finite(16 MiB)`.
 `*_with_resource_limits` overlays fields and may raise or lower defaults.
@@ -381,8 +382,16 @@ fields, setters and accessors for them
 setters, `effective_matrix_metadata_residency()`,
 `effective_matrix_metadata_verification()` and
 `default_matrix_metadata_cache_bytes()`) were removed in 0.13.0. Tiled matrix
-storage never read them. The `max_matrix_*` limits remain and are enforced at
-open.
+storage never read them. The `max_matrix_*` limits remain. They are checked
+when a matrix is created and again whenever one is opened, against what the
+file stores: the extents of each dimension and block at create
+(`max_matrix_dimension`, `max_matrix_cells`), the slot region and checksum
+bytes of a tile record derived from them, and the length of the metadata
+record. `max_matrix_bitmap_bytes` is checked against a tile's commit bitmap at
+create only; an open accepts a smaller value. A matrix whose growing dimension has grown since is checked by
+its extent at create, as its create was; rows added by growth are not counted.
+An open also refuses, with `InvalidMatrixLayout`, a file whose stored extents
+do not describe a metadata record of the length the file holds.
 
 A tiled reader keeps no commit-bitmap cache. It reads a tile's commit bitmap
 with the cells it is reading and checks the bitmap's CRC32 on every read. A
@@ -490,8 +499,22 @@ do not.**
 `u64::MAX` and caps `max_index_bytes` at 1 GiB, so the default profile bounds
 held index memory but not the work of a scan; use `ReadLimits::UNTRUSTED` for
 input you did not produce.
-`max_file_len` is accepted and inert — nothing enforces a file-length ceiling;
-see [Known Limitations](known-limitations.md).
+`max_file_len` is the longest file a handle opens or writes, counted in bytes
+of the append log (the anchors of an anchored file are not counted, so the
+file on disk can be slightly longer). Every open, of any handle type, refuses
+a longer file with `LimitExceeded { resource: "file length" }`. A writer
+refuses the append that would make the file longer, before it writes anything,
+so it never leaves a file its own limits refuse to open; the refused call
+changes nothing and the writer stays usable. A `follow` that finds the file
+grown past the limit returns the same error and leaves the reader on the
+snapshot it had. `STANDARD` sets it to `u64::MAX`, which is no limit, and a
+format need not declare it; `UNTRUSTED` sets 16 GiB. See
+[Known Limitations](known-limitations.md#resource-and-allocation-limits).
+
+`max_records` counts every record of the file, whichever way a handle is
+opened: an open that starts from an anchor adds the records the anchor's
+summary counts to the ones it frames, and refuses the file as an open that
+walked it from the header would.
 
 For bounded-directory workloads, use [Scalable Stream
 Handles](#scalable-stream-handles) below, available by default. `VarlitReader` is a snapshot as of its own open: records

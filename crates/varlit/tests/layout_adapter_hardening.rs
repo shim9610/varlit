@@ -269,12 +269,26 @@ fn layout_open_and_region_reads_enforce_runtime_limits() -> varlit::Result<()> {
     let file_len = fs::metadata(&path)?.len();
     let spec = LayoutHardeningFormat::spec();
 
-    // No `max_file_len` case here any more: opening no longer refuses a file
-    // for being longer than a declared number. The scan is bounded by
-    // `max_scan_bytes` below, the index by `max_index_bytes`, and a region read
-    // by `max_record_payload_len` — each against the resource it consumes, and
-    // each still asserted. A length ceiling on top of those refused to read a
-    // file whose bytes were already on disk while bounding nothing extra.
+    // A declared `max_file_len` is the longest file an open accepts: one byte
+    // short refuses the reader, the writer and the inspection alike, and the
+    // exact length admits them.
+    let short = ReadLimits::missing().with_max_file_len(file_len - 1);
+    assert_limit(
+        spec.open_layout_reader_with_limits(&path, short),
+        "file length",
+    );
+    assert_limit(
+        spec.open_layout_writer_with_limits(&path, short),
+        "file length",
+    );
+    assert_limit(
+        spec.inspect_layout_file_with_limits(&path, short),
+        "file length",
+    );
+    drop(spec.open_layout_reader_with_limits(
+        &path,
+        ReadLimits::missing().with_max_file_len(file_len),
+    )?);
     assert_limit(
         spec.open_layout_reader_with_limits(
             &path,
@@ -364,12 +378,18 @@ fn layout_writer_limits_fail_before_unbounded_growth_and_roll_back() -> varlit::
     payload_writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"1234", b"5678"))?;
     drop(payload_writer);
 
-    // The `max_file_len(35)` write-refusal case is gone with the ceiling. A
-    // writer no longer refuses a segment because the file would get longer;
-    // what it still refuses, and what the payload writer above still proves, is
-    // a segment whose own payload exceeds `max_record_payload_len` — and the
-    // rollback-to-zero assertion that mattered is asserted there.
-    let _ = &file_path;
+    // A segment that would make the file longer than `max_file_len` is
+    // refused before its first byte, and the file stays as it was.
+    let mut file_writer = spec.create_layout_writer_with_limits(
+        &file_path,
+        ReadLimits::missing().with_max_file_len(35),
+    )?;
+    assert_limit(
+        file_writer.write_segment(SegmentWrite::new("Data", &fields, &[], b"", b"")),
+        "file length",
+    );
+    assert_eq!(fs::metadata(&file_path)?.len(), 0);
+    drop(file_writer);
 
     let mut scan_writer = spec.create_layout_writer_with_limits(
         &scan_path,
@@ -417,10 +437,8 @@ fn ordinary_layout_open_resolves_missing_and_handle_specs_sanitize_trust() -> va
     write_layout_data(&path, b"metadata", b"raw")?;
     let unbounded = LayoutHardeningFormat::spec().with_read_limits(ReadLimits::trusted_unbounded());
 
-    // The refusal is unchanged; the resource it names is not. `file length`
-    // used to be the first required limit, and it is no longer required at all
-    // — nothing enforces a file-length ceiling. `scan bytes` is now the first,
-    // and it does bound a read.
+    // `file length` is not a required limit (an undeclared or unbounded one
+    // is simply no limit), so `scan bytes` is the first one the refusal names.
     assert!(matches!(
         unbounded.open_layout_reader(&path),
         Err(Error::TrustedUnboundedRequiresExplicitApi {

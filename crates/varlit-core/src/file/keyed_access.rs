@@ -32,6 +32,7 @@ use crate::keyed_heap::reader::KeyedReader;
 use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::{TileSource, TileStore};
 use crate::matrix_tiles::view::RingReader;
+use crate::matrix_tiles::wal::Ring;
 
 /// Keyed storage's writer: the heap and, unless the format also declares a
 /// matrix whose ring it shares, its own ring.
@@ -257,6 +258,44 @@ impl VarlitFile {
         ))
     }
 
+    /// What this handle's open keyed storage knows the place of, as
+    /// `[start, end)` file offsets: its metadata record, the block its
+    /// pages are being carved from and, when it has a ring of its own, that
+    /// ring. `(0, 0)` where it knows none: keyed storage not opened yet, or
+    /// in use by the call this one is part of.
+    pub(super) fn keyed_known_extents(&self) -> ([(u64, u64); 2], Option<Ring>) {
+        let extents = |meta: u64, state: &crate::keyed_heap::State| {
+            let record = (
+                meta.saturating_sub(RECORD_HEADER_LEN),
+                meta.saturating_add(crate::keyed_heap::META_LEN),
+            );
+            let block = match state.block_pages {
+                0 => (0, 0),
+                pages => (
+                    state.block_at,
+                    state
+                        .block_at
+                        .saturating_add(pages.saturating_mul(crate::keyed_heap::PAGE_BYTES)),
+                ),
+            };
+            [record, block]
+        };
+        match self.keyed.get() {
+            Some(KeyedEngine::Writer(writer)) => (
+                extents(writer.heap.meta, writer.heap.state()),
+                writer.ring.as_ref().map(|ring| ring.ring),
+            ),
+            Some(KeyedEngine::Reader(read)) => match read.try_borrow() {
+                Ok(read) => (
+                    extents(read.keyed.meta, read.keyed.state()),
+                    read.ring.as_ref().map(|ring| ring.ring),
+                ),
+                Err(_) => ([(0, 0); 2], None),
+            },
+            None => ([(0, 0); 2], None),
+        }
+    }
+
     /// Opens keyed storage that has its own ring now: its writer, replaying
     /// the ring, on a writable handle, and on a read-only one a reader of
     /// the generation published at this moment. For a file whose log region
@@ -325,7 +364,15 @@ impl VarlitFile {
             0 => Err(Error::InvalidCanonicalEncoding(
                 "the matrix names no keyed storage metadata",
             )),
-            at => Ok(at),
+            at => {
+                // A value of the file: every offset the metadata is read at
+                // is derived from it by addition.
+                crate::keyed_heap::check_offset(
+                    at,
+                    crate::width::small(crate::keyed_heap::LOG_META_LEN),
+                )?;
+                Ok(at)
+            }
         }
     }
 

@@ -16,7 +16,7 @@ use crate::{Error, Result};
 /// in a file whose matrix shares the ring, the matrix reader's, so both show
 /// one generation.
 pub(crate) struct KeyedReader {
-    meta: u64,
+    pub(crate) meta: u64,
     /// The creation identity in the metadata record, as read at open.
     creation: [u8; 16],
     state: State,
@@ -76,6 +76,12 @@ impl KeyedReader {
             lookups: 0,
         };
         keyed.load_state(source, reader)?;
+        // Every page the metadata names is inside the file. A follow
+        // adopts what a live writer published after this and decodes it
+        // with the same checks but this one.
+        let file_len = source.len()?;
+        keyed.state.check_within(file_len)?;
+        keyed.roots.check_within(file_len)?;
         Ok(keyed)
     }
 

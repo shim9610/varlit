@@ -381,6 +381,44 @@ own frame). A reader verifies and decodes it a chunk at a time, so it never
 holds more than one chunk of the stored record; the decoded value it fills is
 still the whole value.
 
+`max_file_len` is measured on the append log: the anchors of an anchored file
+are not counted, so the file on disk can be longer than the limit by its
+anchors. A writer leaves room for the commit marker (or, on a stream writer,
+the sync marker) that confirms a record before it admits the record, so a
+flush right after an admitted append is not refused. It leaves no room for
+what else a flush may append (an index checkpoint, a segment, an open digest),
+for a matrix's later chunks or for keyed storage's next block of pages: when
+one of those does not fit, that call returns `LimitExceeded` and the file
+stays within the limit. A writer or a recovery open refuses a file longer than
+the limit as it finds it, before truncating an unconfirmed tail that may be
+what makes it too long; open it with a wider limit to recover it. A create
+refused because the header alone is past the limit has already emptied the
+file at that path.
+
+`max_records` on an open that starts from an anchor is the anchor's count of
+the records before it plus the records framed after it. For a format with
+non-resident blocks the anchor counts resident records only, so such an open
+can admit a file that a walk from the header, which counts every record,
+would refuse. Lazy opens that read a digest and no anchor count no records.
+
+The `max_matrix_*` limits are checked at open against the extents the file
+stores, which are those of its create. Rows a growing dimension gained later
+are not held to `max_matrix_dimension` or `max_matrix_cells`, at write or at
+open.
+
+An open checks that a shared log region's chunks do not overlap the records
+it knows the place of without reading further: the matrix or keyed metadata
+record, the write-ahead ring's records, the first chunk of the tile regions of
+the first eight matrix blocks, and the keyed block that pages are currently
+carved from. Later tile chunks, overflow regions, older keyed blocks and ring
+segments a reader has not loaded yet are not compared.
+
+Keyed storage checks at open that its root pages, free-list ends and current
+block start on a 4096-byte boundary inside the file, that no two block types
+share a root page, and that its page counts add up. It does not check that
+every page belongs to exactly one tree or list; a file altered to share a page
+below a root is not detected at open.
+
 Fallible buffer/owner APIs report supported allocation refusals and clean partial
 output. Existing public `Clone`, infallible constructors and convenience builders
 retain their contracts. `BTreeMap`, formatting/report construction, some extent

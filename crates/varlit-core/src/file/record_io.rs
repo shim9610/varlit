@@ -9,11 +9,24 @@ pub(crate) fn write_file_header(
     file: &mut crate::primary_file::PrimaryFile,
 ) -> Result<Vec<u8>> {
     let extensions = file_header_extensions(spec)?;
+    check_header_fits(spec, &extensions)?;
     // The header precedes every anchor; the layout is installed after it.
     file.set_layout(None);
     let header_len = write_native_file_header(file, spec, &extensions)?;
     file.set_layout(spec.effective_anchors().layout(header_len));
     Ok(extensions)
+}
+
+/// A new file is at least its header: a declared `max_file_len` below that
+/// refuses the create before the header is written.
+fn check_header_fits(spec: FormatSpec, extensions: &[u8]) -> Result<()> {
+    let extension_len =
+        u64::try_from(extensions.len()).map_err(|_| Error::InvalidCompressionHeader)?;
+    spec.read_limits
+        .check_file_len(crate::native_layout::checked_native_file_header_len(
+            spec,
+            extension_len,
+        )?)
 }
 
 /// [`write_file_header`] for a stream writer's new file, which also carries
@@ -23,6 +36,7 @@ pub(crate) fn write_stream_file_header(
     file: &mut crate::primary_file::PrimaryFile,
 ) -> Result<Vec<u8>> {
     let extensions = stream_file_header_extensions(spec)?;
+    check_header_fits(spec, &extensions)?;
     file.set_layout(None);
     let header_len = write_native_file_header(file, spec, &extensions)?;
     file.set_layout(spec.effective_anchors().layout(header_len));
@@ -152,16 +166,13 @@ fn fresh_matrix_creation_nonce() -> [u8; MATRIX_CREATION_NONCE_LEN] {
 
 /// The limits a native format must declare before it may be written or opened.
 ///
-/// **`FileLen` is not among them, and that is the point.** Requiring a
-/// declaration for a ceiling that nothing enforces is ceremony: the twenty-one
-/// enforcement sites were removed in this round, and a required declaration
-/// that no check consults refuses a format for a number that could not have
-/// changed any outcome. `max_file_len` remains on `FormatSpec` and the DSL
-/// still accepts `limits { file_len: .. }`, so no format definition breaks —
-/// the value is simply inert.
+/// `FileLen` is not among them. It bounds no allocation, so a format that
+/// leaves it out is not refused; one that declares it has it enforced, at
+/// every open by [`check_open_file_len`] and at every append by
+/// [`admit_append_end`].
 ///
-/// The four that remain each bound a real allocation, and each has a check that
-/// consults it.
+/// The four here each bound an allocation, and each has a check that consults
+/// it.
 pub(crate) fn ensure_native_write_limits(spec: FormatSpec) -> Result<()> {
     for key in [
         ReadLimitKey::Records,
@@ -180,6 +191,29 @@ pub(crate) fn ensure_native_open_limits(spec: FormatSpec) -> Result<()> {
     Ok(())
 }
 
+/// [`admit_append_end`] for a stream writer's chunk ending at `end`. Records
+/// leave room for the sync marker that confirms them, so the sync after an
+/// admitted append is not what the limit refuses; the marker itself needs
+/// none.
+pub(crate) fn admit_stream_append_end(spec: FormatSpec, marker: bool, end: u64) -> Result<()> {
+    let Some(limit) = spec.read_limits.file_len_limit() else {
+        return Ok(());
+    };
+    let reserve = if marker {
+        0
+    } else {
+        RECORD_HEADER_LEN + crate::sync_marker::SYNC_PAYLOAD_LEN as u64 + record_footer_len(spec)
+    };
+    match end.checked_add(reserve) {
+        Some(needed) if needed <= limit => Ok(()),
+        needed => Err(Error::LimitExceeded {
+            resource: ReadLimitKey::FileLen.resource(),
+            actual: needed.unwrap_or(u64::MAX),
+            limit,
+        }),
+    }
+}
+
 /// Whether an anchor interrupts the logical range `[offset, offset + len)`.
 #[cfg(feature = "mmap")]
 pub(crate) fn anchored_range_is_split(
@@ -196,8 +230,41 @@ pub(crate) fn anchored_range_is_split(
     }
 }
 
-pub(crate) fn check_open_file_len(_spec: FormatSpec, file: &PrimaryFile) -> Result<u64> {
-    Ok(file.len()?)
+/// The file's logical length (the append log, without anchors; for a reader
+/// bound by a published end, that end), refused when it is past a declared
+/// `max_file_len`.
+pub(crate) fn check_open_file_len(spec: FormatSpec, file: &PrimaryFile) -> Result<u64> {
+    let len = file.len()?;
+    spec.read_limits.check_file_len(len)?;
+    Ok(len)
+}
+
+/// Refuses the append of a record of `block_id` that would end at logical
+/// offset `end` when that is past a declared `max_file_len`, before anything
+/// is written or reserved: a writer never leaves a file its own limits refuse
+/// to open.
+///
+/// Under a transaction-marker commit policy a user record must also leave
+/// room for one commit marker, so the flush that commits the records already
+/// admitted is not the append that is refused.
+pub(crate) fn admit_append_end(spec: FormatSpec, block_id: u32, end: u64) -> Result<()> {
+    let Some(limit) = spec.read_limits.file_len_limit() else {
+        return Ok(());
+    };
+    let reserve =
+        if block_id < RESERVED_BLOCK_ID_START && spec.commit_policy.is_transaction_marker() {
+            RECORD_HEADER_LEN + COMMIT_MARKER_V2_LEN as u64 + record_footer_len(spec)
+        } else {
+            0
+        };
+    match end.checked_add(reserve) {
+        Some(needed) if needed <= limit => Ok(()),
+        needed => Err(Error::LimitExceeded {
+            resource: ReadLimitKey::FileLen.resource(),
+            actual: needed.unwrap_or(u64::MAX),
+            limit,
+        }),
+    }
 }
 
 fn ensure_matrix_byte_copy_compatible<From, To>() -> Result<()>
