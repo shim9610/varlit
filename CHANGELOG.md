@@ -6,6 +6,28 @@ increment the minor version.
 
 ## Unreleased
 
+- Fixed: `merge_keyed_files`, `compact_keyed_files`, their
+  `_with_key_limit` forms and `compact_keyed_file` created the temporary
+  file for their output, closed it, and opened the same name again to write
+  it. If the name had been replaced in between by a symbolic link, the file
+  the link pointed at was emptied and written with the merged records, and
+  the link was renamed over the output. The output is now written through
+  the handle that created the temporary file, and the name is compared with
+  that file before it is renamed over the output. If it names anything else
+  the call fails with an `Io` error of kind `NotFound`, the output stays as
+  it was and nothing is written through the name.
+- Fixed: after `replace`, `replace_block`, `replace_rewrite`,
+  `replace_fixed` or `defragment` renamed the new generation over the
+  writer's path, the writer reopened the path and accepted whatever file of
+  the same format it found there: it moved its writer lock to that file and,
+  on the `replace_block` and `defragment` routes, wrote header state to it
+  at once. The writer now compares the reopened file with the one it
+  published before it locks or writes. If they differ the call returns
+  `PublishedButRebindFailed`, the writer is poisoned and nothing is written
+  to the file found at the path. On Unix the published file is held open
+  across the rename, so the comparison cannot be satisfied by a reused inode
+  number; on Windows the file is closed before the replacement, as before,
+  and the comparison uses the volume serial number and file index.
 - Fixed: a publication that a writer's recovery had rejected could be
   adopted by a later recovery. A `sync` of keyed storage whose pages are
   written into space the file already held pays one barrier, and a crash

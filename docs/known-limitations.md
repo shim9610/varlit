@@ -249,6 +249,21 @@ not on the path. Opening a FIFO for writing with no reader can instead fail
 with `ENXIO`. A symbolic link to a regular file is followed for the data file,
 as before.
 
+That applies to the path the caller names. The temporary files Varlit creates
+beside it are handled by file object, not by name. Keyed merge and compaction
+write their output through the handle that created the temporary file and
+compare its name with that file before renaming it over the output. A writer
+that publishes a replacement (`replace`, `replace_block`, `replace_rewrite`,
+`replace_fixed`, `defragment`) compares the file it reopens at its path with
+the one it published, and refuses to continue on any other: the call returns
+`PublishedButRebindFailed` and the writer is poisoned. The rename itself takes
+names, so these checks do not make a directory safe to share with a party that
+can rename entries in it: that party can still replace the output or the
+writer's file with one of its own. What the checks prevent is Varlit writing
+to, or locking, a file it did not create or open under the caller's path.
+On Windows the comparison after a replacement uses the volume serial number
+and file index without holding the file open across the replacement.
+
 Once a regular file is open, every read, write, `fsync` and lock is an ordinary
 blocking system call. Varlit assumes each call eventually returns, and does not
 time it out. A hung network mount, a stalled FUSE server or a failing disk can
