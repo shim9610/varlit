@@ -33,7 +33,15 @@ use crate::matrix_tiles::log_io::{LogWriter, StreamMap};
 use crate::matrix_tiles::log_region::{LogBounds, LogRegion, read_log_region};
 use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::TileSource;
+use crate::matrix_tiles::wal::{MAX_SEGMENTS, SEGMENT_STAMP};
 use crate::snapshot::WrittenThrough;
+
+/// Matrix blocks whose tiles a region's chunks are held clear of: the
+/// first this many of a format's blocks.
+const TAKEN_TILE_REGIONS: usize = 8;
+/// Entries of the storage a region's chunks are held clear of: the metadata
+/// record, two of keyed storage, the tile regions and the ring's records.
+const TAKEN: usize = 3 + TAKEN_TILE_REGIONS + MAX_SEGMENTS;
 
 /// A handle's state of its file's shared log region.
 #[derive(Debug)]
@@ -98,6 +106,46 @@ impl VarlitFile {
         Ok((area, tiles.meta_extent()))
     }
 
+    /// The storage this handle knows the place of without reading the
+    /// file, as `[start, end)` file offsets: what no chunk of the region
+    /// may share a byte with. `record` is the metadata record that holds
+    /// the region's area. With it: the write-ahead ring's first record and
+    /// every segment it grew by, the tiles the first
+    /// [`TAKEN_TILE_REGIONS`] matrix blocks were created with, and what
+    /// open keyed storage knows (its metadata record and the block its
+    /// pages are carved from). Unused entries are `(0, 0)`, which no chunk
+    /// overlaps. Fixed size, on the stack.
+    fn log_region_taken(&self, record: (u64, u64)) -> Result<[(u64, u64); TAKEN]> {
+        let mut taken = [(0u64, 0u64); TAKEN];
+        taken[0] = record;
+        let (keyed, keyed_ring) = self.keyed_known_extents();
+        taken[1..3].copy_from_slice(&keyed);
+        let ring = match self.tiles.get() {
+            Some(tiles) if !self.log_region_in_keyed_meta() => {
+                for (block, slot) in taken[3..3 + TAKEN_TILE_REGIONS].iter_mut().enumerate() {
+                    *slot = tiles.tile_region_extent(block).unwrap_or((0, 0));
+                }
+                Some(tiles.ring_place()?)
+            }
+            _ => keyed_ring,
+        };
+        if let Some(ring) = ring {
+            let segments = &mut taken[3 + TAKEN_TILE_REGIONS..];
+            segments[0] = (
+                ring.base.saturating_sub(RECORD_HEADER_LEN),
+                ring.base.saturating_add(ring.len),
+            );
+            for index in 1..ring.count.min(MAX_SEGMENTS) {
+                let at = ring.segs[index];
+                segments[index] = (
+                    at.saturating_sub(SEGMENT_STAMP),
+                    at.saturating_add(ring.seg_area()),
+                );
+            }
+        }
+        Ok(taken)
+    }
+
     /// Reads `buf.len()` bytes at `at` as the generation of the ring that
     /// publishes the region shows them: this handle's writer's own view,
     /// or its reader's snapshot.
@@ -132,7 +180,7 @@ impl VarlitFile {
     /// `diagnose_file` reports. Two reads into buffers on the stack.
     fn read_log_region_now(&self) -> Result<LogRegion> {
         let (area, extent) = self.log_region_place()?;
-        let taken = [extent];
+        let taken = self.log_region_taken(extent)?;
         let bounds = LogBounds {
             file_len: FileTilesRead(&self.file).len()?,
             taken: &taken,

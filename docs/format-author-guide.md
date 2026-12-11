@@ -62,13 +62,14 @@ The `limits` block is optional operational policy, not wire schema. Prefer
 choosing limits where a reader or writer is opened. Standard policy leaves the
 append log itself uncapped and bounds one-shot payload/materialization work.
 
-**`file_len` is gone from the examples in this guide, deliberately.** It is
-still accepted so that existing definitions keep parsing, but nothing enforces
-it: a ceiling on how large a *file* may be bounded nothing a reader allocates.
-What a reader allocates is bounded by `records`, `index_bytes`, `scan_bytes`,
-`record_payload` and `logical_payload`, each of which has a check that consults
-it. A format that relied on `file_len` to refuse a large file must state one of
-those instead. See [Known Limitations
+`file_len` is optional and the examples in this guide leave it out. It bounds
+nothing a reader allocates; that is the work of `records`, `index_bytes`,
+`scan_bytes`, `record_payload` and `logical_payload`. A format that declares
+it gets what it says: no handle opens a file whose append log is longer, and a
+writer refuses the append that would make it longer, before writing anything.
+Declare it when a file must not outgrow a size you chose, and leave room for
+what a flush or sync adds after the last record. See
+[Known Limitations
 §2.1](known-limitations.md#21-varlitfile-scans-the-whole-file-at-open-and-holds-a-record-index).
 Generated `*_with_resource_limits` methods may raise or lower optional format
 defaults; compatibility `*_with_limits` methods only tighten. Do not use

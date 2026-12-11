@@ -85,7 +85,7 @@ impl VarlitFile {
         let mut segment_start = 0usize;
         let mut segment_covered_start: Option<u64> = None;
         let (temp_path, temp_file) = create_rewrite_temp_file(&self.path)?;
-        let mut temp_file = temp_file.with_device_flush(self.spec.device_flush);
+        let mut temp_file = temp_file.with_device_flush(self.spec.device_flush).with_len_limit(self.spec.read_limits.file_len_limit());
         let prepare_result = (|| -> Result<()> {
             if let Ok(permissions) = self.file.permissions() {
                 temp_file.raw().set_permissions(permissions)?;

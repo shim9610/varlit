@@ -297,7 +297,7 @@ pub(crate) fn native_file_header_len(spec: FormatSpec, extension_len: u64) -> u6
         .expect("native file-header length is constrained to u32 extensions")
 }
 
-fn checked_native_file_header_len(spec: FormatSpec, extension_len: u64) -> Result<u64> {
+pub(crate) fn checked_native_file_header_len(spec: FormatSpec, extension_len: u64) -> Result<u64> {
     let ext_len_field = if extension_len == 0 && !spec.spec_needs_record_footer() {
         0
     } else {

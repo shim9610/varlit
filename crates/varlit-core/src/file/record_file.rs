@@ -318,6 +318,9 @@ impl RecordFile {
         .ok_or(Error::ResourceArithmeticOverflow {
             resource: "appended record extent",
         })?;
+        // Before the first byte: a zeroed or hole payload extends the file
+        // without a write of its own.
+        self.file.admit_end(Some(end))?;
         // The record header carries its sequence at bytes 8..16, little-endian.
         let sequence = header_bytes.get(8..16).map_or(0, |bytes| {
             u64::from_le_bytes(bytes.try_into().expect("eight bytes"))

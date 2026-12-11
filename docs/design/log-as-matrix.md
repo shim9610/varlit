@@ -812,7 +812,10 @@ A reader refuses the chunk offsets unless:
   ends, since a chunk is appended after every chunk before it; so no two
   share a byte;
 - none shares a byte, its first record header included, with storage the
-  caller names (the metadata record, the ring);
+  caller names: the metadata record, the ring's first record and every
+  segment of it the handle has loaded, the first chunk of the tile regions
+  of the first eight matrix blocks, and the keyed metadata record and the
+  keyed block pages are being carved from when keyed storage is open;
 - the chunks present hold every published byte (`end` is at most their
   total size).
 

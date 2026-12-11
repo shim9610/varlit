@@ -118,6 +118,29 @@ an inline block takes `endian = little|big`, `#[varlit(field_id = N)]` and
 existing block do not change. See
 [the declaration table](format-author-guide.md#the-same-declarations-inline-and-derived).
 
+### A declared `max_file_len` is enforced
+
+`limits { file_len: N; }`, `ReadLimits::with_max_file_len` and the 16 GiB of
+`ReadLimits::UNTRUSTED` were accepted and checked by nothing. They now bound
+the append log's length: every open refuses a longer file with
+`Error::LimitExceeded { resource: "file length", .. }`, a writer refuses the
+append that would make the file longer before it writes anything, and a
+`follow` that finds the file grown past the limit returns the same error and
+keeps its snapshot.
+
+What to change:
+
+- A format that declares a `file_len` smaller than the files it writes must
+  raise the value or remove the declaration. `ReadLimits::STANDARD`
+  (`u64::MAX`) is no limit, and the declaration is optional.
+- Code that opens existing files under `ReadLimits::UNTRUSTED` now gets
+  `LimitExceeded` for a file over 16 GiB; pass a wider `max_file_len` for
+  files you expect to be larger.
+- A writer near its limit returns `LimitExceeded` from `push` or a batch
+  push. The call changed nothing; the writer can still flush and close. A
+  matrix or keyed write that has to extend the file returns the same error,
+  and the file stays within the limit.
+
 ## 0.13.1
 
 Update the Cargo dependency requirement to `0.13.1`. No public item changed.

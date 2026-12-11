@@ -1551,3 +1551,300 @@ fn storage_with_a_log_region_area_publishes_with_the_region() {
         7,
     );
 }
+
+/// Keyed storage with a free list of several pages, every publication in
+/// place: the store, the metadata offset and the state as it is stored.
+fn settled_with_free_pages() -> (MemStore, u64, State) {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, super::MAX_BUDGET, SMALL_PAGES);
+    for key in 0..2_000u64 {
+        heap.put(&mut store, 1, &key.to_be_bytes(), &value(20, key))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    for key in 0..2_000u64 {
+        if key % 50 != 0 {
+            assert!(heap.delete(&mut store, 1, &key.to_be_bytes()).unwrap());
+        }
+    }
+    heap.publish(&mut store).unwrap();
+    heap.ring.checkpoint_all(&mut store).unwrap();
+    let state = stored_state(&store, heap.meta);
+    assert_eq!(state, *heap.state());
+    assert!(state.free >= 4, "{state:?}");
+    (store, heap.meta, state)
+}
+
+fn stored_state(store: &MemStore, meta: u64) -> State {
+    let mut raw = [0u8; State::FIELDS * 8];
+    store
+        .read_at(meta + super::META_STATE_AT, &mut raw)
+        .unwrap();
+    State::decode(&raw).unwrap()
+}
+
+/// Writes `fields` over the state in place, without decoding them.
+fn store_state(store: &MemStore, meta: u64, fields: &State) {
+    let at = (meta + super::META_STATE_AT) as usize;
+    let encoded = fields.encode();
+    store.0.borrow_mut().bytes[at..at + encoded.len()].copy_from_slice(&encoded);
+}
+
+fn stored_roots(store: &MemStore, meta: u64) -> super::Roots {
+    let mut raw = [0u8; super::META_ROOTS_LEN as usize];
+    store
+        .read_at(meta + super::META_ROOTS_AT, &mut raw)
+        .unwrap();
+    super::Roots::decode(&raw).unwrap()
+}
+
+fn store_roots(store: &MemStore, meta: u64, roots: &super::Roots) {
+    let at = (meta + super::META_ROOTS_AT) as usize;
+    let encoded = roots.encode();
+    store.0.borrow_mut().bytes[at..at + encoded.len()].copy_from_slice(&encoded);
+}
+
+fn is_corrupt<T>(result: crate::Result<T>) -> bool {
+    matches!(result, Err(crate::Error::InvalidCanonicalEncoding(_)))
+}
+
+/// Page counts that add up past a `u64` are refused as damage: they are
+/// not added up into a number that wraps to the pages carved.
+#[test]
+fn page_counts_that_overflow_are_refused() {
+    let state = State {
+        leaves: u64::MAX,
+        interiors: 1,
+        ..State::default()
+    };
+    assert!(is_corrupt(State::decode(&state.encode())));
+    let state = State {
+        leaves: u64::MAX - 1,
+        overflow: 1,
+        free: 1,
+        free_head: PAGE_BYTES,
+        free_tail: PAGE_BYTES,
+        pages: 0,
+        ..State::default()
+    };
+    assert!(is_corrupt(State::decode(&state.encode())));
+}
+
+/// A state whose pages are not on page boundaries is refused.
+#[test]
+fn state_pages_off_a_page_boundary_are_refused() {
+    let good = State {
+        pages: 3,
+        leaves: 2,
+        free: 1,
+        free_head: 2 * PAGE_BYTES,
+        free_tail: 2 * PAGE_BYTES,
+        block_at: 4 * PAGE_BYTES,
+        block_pages: 16,
+        block_used: 3,
+        ..State::default()
+    };
+    assert_eq!(State::decode(&good.encode()).unwrap(), good);
+    for damaged in [
+        State {
+            free_head: 2 * PAGE_BYTES + 8,
+            ..good
+        },
+        State {
+            free_tail: 2 * PAGE_BYTES - 1,
+            ..good
+        },
+        State {
+            block_at: 4 * PAGE_BYTES + 512,
+            ..good
+        },
+    ] {
+        assert!(is_corrupt(State::decode(&damaged.encode())), "{damaged:?}");
+    }
+}
+
+/// Roots off a page boundary, and two block types sharing a root page, are
+/// refused.
+#[test]
+fn roots_off_a_page_boundary_or_shared_are_refused() {
+    let mut roots = super::Roots::default();
+    roots.slots[0] = super::TypeRoot {
+        block_id: 1,
+        height: 1,
+        page: 2 * PAGE_BYTES,
+    };
+    roots.slots[1] = super::TypeRoot {
+        block_id: 2,
+        height: 2,
+        page: 5 * PAGE_BYTES,
+    };
+    assert_eq!(super::Roots::decode(&roots.encode()).unwrap(), roots);
+    let mut shared = roots;
+    shared.slots[1].page = 2 * PAGE_BYTES;
+    assert!(is_corrupt(super::Roots::decode(&shared.encode())));
+    let mut unaligned = roots;
+    unaligned.slots[1].page = 5 * PAGE_BYTES + 16;
+    assert!(is_corrupt(super::Roots::decode(&unaligned.encode())));
+}
+
+/// A free list that holds more pages than the state counts ends in an
+/// error when the pages are taken, not in a count below zero.
+#[test]
+fn a_free_list_longer_than_its_count_is_an_error() {
+    let (store, meta, state) = settled_with_free_pages();
+    let short = State {
+        free: 1,
+        pages: state.pages - (state.free - 1),
+        ..state
+    };
+    store_state(&store, meta, &short);
+    let mut store = store;
+    let mut heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
+    let mut refused = false;
+    for key in 10_000..14_000u64 {
+        match heap.put(&mut store, 1, &key.to_be_bytes(), &value(20, key)) {
+            Ok(()) => {}
+            Err(error) => {
+                assert!(is_corrupt::<()>(Err(error)));
+                refused = true;
+                break;
+            }
+        }
+    }
+    assert!(refused, "the pages past the count were taken");
+}
+
+/// Counts at the top of a `u64` end a change in an error.
+#[test]
+fn counts_at_the_top_of_their_range_are_an_error() {
+    let (store, meta, state) = settled_with_free_pages();
+    // Every page a leaf but the free ones, as many as a `u64` holds.
+    let full = State {
+        leaves: u64::MAX - state.free,
+        interiors: 0,
+        overflow: 0,
+        pages: u64::MAX,
+        ..state
+    };
+    store_state(&store, meta, &full);
+    let mut store = store;
+    let mut heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
+    let mut refused = false;
+    for key in 10_000..30_000u64 {
+        if let Err(error) = heap.put(&mut store, 1, &key.to_be_bytes(), &value(20, key)) {
+            assert!(is_corrupt::<()>(Err(error)));
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused);
+
+    // Record bytes below what a removed record held.
+    let (store, meta, state) = settled_with_free_pages();
+    store_state(
+        &store,
+        meta,
+        &State {
+            record_bytes: 3,
+            ..state
+        },
+    );
+    let mut store = store;
+    let mut heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
+    assert!(is_corrupt(heap.delete(&mut store, 1, &0u64.to_be_bytes())));
+    let mut heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
+    assert!(is_corrupt(heap.put(
+        &mut store,
+        1,
+        &50u64.to_be_bytes(),
+        &value(20, 1)
+    )));
+}
+
+/// Roots, free pages and the open block have to lie inside the file: a
+/// writer and a reader refuse, when they open, a state that names pages
+/// past its end.
+#[test]
+fn pages_past_the_end_of_the_file_are_refused_at_open() {
+    let (store, meta, state) = settled_with_free_pages();
+    let past = store.len().next_multiple_of(PAGE_BYTES);
+    let opens = |store: &MemStore| {
+        let mut copy = store.truncated(store.len());
+        (
+            KeyedHeap::open(&mut copy, meta, SMALL_PAGES).map(drop),
+            KeyedReader::open(store, meta).map(drop),
+        )
+    };
+    let (writer, reader) = opens(&store);
+    writer.unwrap();
+    reader.unwrap();
+
+    let roots = stored_roots(&store, meta);
+    let mut moved = roots;
+    moved.slots[0].page = past;
+    store_roots(&store, meta, &moved);
+    let (writer, reader) = opens(&store);
+    assert!(is_corrupt(writer));
+    assert!(is_corrupt(reader));
+    // The last page that fits is not refused for where it is.
+    moved.slots[0].page = past - 2 * PAGE_BYTES;
+    assert!(moved.slots[0].page + PAGE_BYTES <= store.len());
+    store_roots(&store, meta, &roots);
+
+    for damaged in [
+        State {
+            free_head: past,
+            ..state
+        },
+        State {
+            free_tail: past,
+            ..state
+        },
+        State {
+            block_at: past - PAGE_BYTES,
+            block_pages: state.block_pages.max(2),
+            ..state
+        },
+        State {
+            block_at: u64::MAX - PAGE_BYTES + 1,
+            ..state
+        },
+    ] {
+        store_state(&store, meta, &damaged);
+        let (writer, reader) = opens(&store);
+        assert!(is_corrupt(writer), "{damaged:?}");
+        assert!(is_corrupt(reader), "{damaged:?}");
+    }
+    store_state(&store, meta, &state);
+    let (writer, reader) = opens(&store);
+    writer.unwrap();
+    reader.unwrap();
+}
+
+/// An overflow page named at the top of the offset range is an error where
+/// it is followed, in a read and in a removal.
+#[test]
+fn an_overflow_page_at_the_top_of_the_offset_range_is_an_error() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let data = super::tree::OVERFLOW_DATA as usize;
+    heap.put(&mut store, 1, b"long", &value(3 * data, 1))
+        .unwrap();
+    heap.publish(&mut store).unwrap();
+    heap.ring.checkpoint_all(&mut store).unwrap();
+    let pages = overflow_pages(&store);
+    let next = |page: &[u8]| u64::from_le_bytes(page[24..32].try_into().unwrap());
+    let (head, mut page) = pages
+        .iter()
+        .find(|(at, _)| pages.iter().all(|(_, other)| next(other) != *at))
+        .cloned()
+        .unwrap();
+    page[24..32].copy_from_slice(&(u64::MAX - 7).to_le_bytes());
+    super::tree::seal(&mut page);
+    store.write_at(head, &page).unwrap();
+    let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
+    let found = heap.find(&store, 1, b"long").unwrap().unwrap();
+    let mut out = vec![0u8; found.payload_len() as usize];
+    assert!(heap.read_payload(&store, &found, &mut out).is_err());
+    assert!(heap.delete(&mut store, 1, b"long").is_err());
+}

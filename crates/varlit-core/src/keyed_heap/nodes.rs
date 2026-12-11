@@ -135,6 +135,7 @@ impl Nodes {
         at: u64,
         buf: &mut [u8],
     ) -> Result<()> {
+        super::check_offset(at, buf.len())?;
         let whole = buf.len() == NODE_BYTES;
         if let Some(slot) = self.slot_containing(at) {
             if whole {
@@ -208,6 +209,7 @@ impl Nodes {
         at: u64,
         keep: &[usize],
     ) -> Result<usize> {
+        super::check_offset(at, NODE_BYTES)?;
         let (slot, held) = self.take(ring, store, at, keep)?;
         Counters::bump(match held {
             true => &self.counters.hits,

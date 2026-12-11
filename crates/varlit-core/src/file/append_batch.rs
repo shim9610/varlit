@@ -647,12 +647,10 @@ impl FileMutationPermit<'_> {
         let Some(payload_end) = payload_offset.checked_add(payload_len) else {
             return Err(overflow);
         };
-        if payload_end
-            .checked_add(record_footer_len(self.spec))
-            .is_none()
-        {
+        let Some(record_end) = payload_end.checked_add(record_footer_len(self.spec)) else {
             return Err(overflow);
-        }
+        };
+        admit_append_end(self.spec, block_id, record_end)?;
         let prev_same_block_offset = if self.spec.index_policy.block_offset_chain {
             match (chunk.records(), chunk.newest) {
                 (0, _) | (_, None) => self.block_tails.tail(block_id),

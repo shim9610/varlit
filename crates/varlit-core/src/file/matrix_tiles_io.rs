@@ -177,11 +177,9 @@ impl VarlitFile {
             return Err(Error::MatrixLayoutMissing);
         }
         if self.tiles.get().is_none() {
-            let opened = TiledMatrix::open_reader(
-                self.spec,
-                &FileTilesRead(&self.file),
-                self.matrix_meta_offset()?,
-            )?;
+            let (meta, record_len) = self.matrix_meta_record()?;
+            let opened =
+                TiledMatrix::open_reader(self.spec, &FileTilesRead(&self.file), meta, record_len)?;
             let _ = self.tiles.set(opened);
         }
         let tiles = self.tiles.get().ok_or(Error::MatrixLayoutMissing)?;
@@ -225,12 +223,12 @@ impl VarlitFile {
         }
         let _ = self.tiles.take();
         let spec = self.spec;
-        let meta = self.matrix_meta_offset()?;
+        let (meta, record_len) = self.matrix_meta_record()?;
         let mut store = FileTiles {
             file: self,
             appended: false,
         };
-        let tiles = TiledMatrix::open_writer(spec, &mut store, meta)?;
+        let tiles = TiledMatrix::open_writer(spec, &mut store, meta, record_len)?;
         let _ = self.tiles.set(tiles);
         Ok(())
     }
@@ -239,6 +237,27 @@ impl VarlitFile {
     /// of the append log.
     pub(super) fn matrix_meta_offset(&self) -> Result<u64> {
         Ok(append_log_start_for_file(self)? + RECORD_HEADER_LEN)
+    }
+
+    /// The matrix metadata record of an existing file: its payload offset
+    /// and the payload length its record header gives. An open holds the
+    /// layout it computes from the stored extents to that length, so no
+    /// flag or aux offset it derives lies past the record.
+    pub(super) fn matrix_meta_record(&self) -> Result<(u64, u64)> {
+        let meta = self.matrix_meta_offset()?;
+        let mut header = [0u8; crate::width::small(RECORD_HEADER_LEN)];
+        self.file
+            .read_logical_exact(meta - RECORD_HEADER_LEN, &mut header)?;
+        let entry = read_record_header(
+            &mut std::io::Cursor::new(&header[..]),
+            self.spec,
+            meta - RECORD_HEADER_LEN,
+        )?;
+        validate_record_entry(&self.spec, &entry)?;
+        if entry.block_id != MATRIX_TILE_BLOCK_ID {
+            return Err(Error::InvalidMatrixLayout);
+        }
+        Ok((meta, entry.payload_len))
     }
 
     /// Lays out a new tiled matrix as the first records of this file's log.

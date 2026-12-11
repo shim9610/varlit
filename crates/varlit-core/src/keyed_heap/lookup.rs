@@ -30,6 +30,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub(crate) fn read(&mut self, at: u64, buf: &mut [u8]) -> Result<()> {
+        super::check_offset(at, buf.len())?;
         self.view.read(self.source, at, buf)
     }
 }

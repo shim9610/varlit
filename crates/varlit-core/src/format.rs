@@ -271,24 +271,16 @@ pub type ResourceLimits = ReadLimits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadLimitKey {
-    /// **Deliberately never constructed outside tests.**
+    /// The longest file a handle opens or writes, in bytes of the append log
+    /// (anchors are not counted).
     ///
-    /// A file-length ceiling bounded nothing: it refused a whole file for its
-    /// size while every allocation the reader actually makes is bounded by
-    /// `Records`, `IndexBytes`, `ScanBytes`, `RecordPayloadLen` and
-    /// `LogicalPayloadLen` — each of which has a check that consults it. All
-    /// twenty-two enforcement sites (twenty-one native, one layout) were
-    /// removed, and neither `ensure_native_write_limits` nor
-    /// `ensure_layout_open_limits` requires it to be declared any more.
-    ///
-    /// The variant and `ReadLimits::max_file_len` stay so that
-    /// `limits { file_len: .. }` keeps parsing in every format already written.
-    /// The value is inert. `no_file_length_ceiling_is_enforced` in
-    /// `tests/enforcement_gates.rs` is what keeps it that way.
-    #[allow(
-        dead_code,
-        reason = "kept so existing `file_len:` declarations parse; inert"
-    )]
+    /// It bounds no allocation: those are bounded by `Records`, `IndexBytes`,
+    /// `ScanBytes`, `RecordPayloadLen` and `LogicalPayloadLen`. So, unlike
+    /// them, it is not required to be declared, and it is never read through
+    /// `ReadLimits::require`: an undeclared one is no limit. A declared one is
+    /// enforced through `ReadLimits::check_file_len` at every open and follow
+    /// and before every append, so a writer does not leave a file its own
+    /// limits refuse.
     FileLen,
     Records,
     IndexBytes,

@@ -230,6 +230,15 @@ impl VarlitFile {
         if !self.same_creation()? {
             return Err(Error::FileRecreated);
         }
+        // What an open of the file as it is now would refuse, a follow does
+        // not adopt, in any part: checked before the matrix and keyed
+        // generations move. Only a format that declares a limit pays for the
+        // measurement.
+        if self.spec.read_limits.file_len_limit().is_some() {
+            self.spec
+                .read_limits
+                .check_file_len(self.snapshot.file_len()?)?;
+        }
         if self.spec.has_matrix_blocks() {
             if self.tiles.get().is_none() {
                 self.tiles_read()?;
@@ -259,6 +268,8 @@ impl VarlitFile {
         if file_len == from {
             return Ok(0);
         }
+        // The length this follow frames to, measured after the check above.
+        self.spec.read_limits.check_file_len(file_len)?;
         let mut file = self.snapshot.try_clone_file()?;
         let modified = file.raw().metadata()?.modified().ok();
         let mut pending = match self.follow_scan.take() {
