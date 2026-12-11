@@ -118,7 +118,8 @@ impl KeyedHeap {
             }
             left -= 1;
             let mut header = [0u8; 16];
-            self.read(store, ring, page + 16, &mut header)?;
+            let header_at = page.checked_add(16).ok_or_else(bad)?;
+            self.read(store, ring, header_at, &mut header)?;
             if &header[..4] != tree::OVERFLOW_MAGIC {
                 return Err(corrupt("keyed overflow page"));
             }
@@ -161,11 +162,12 @@ impl KeyedHeap {
             Some((page, freed_by)) => (page, freed_by <= ring.checkpointed()),
             None => (self.carve(store, ring)?, true),
         };
-        match use_ {
-            Use::Leaf => self.state.leaves += 1,
-            Use::Interior => self.state.interiors += 1,
-            Use::Overflow => self.state.overflow += 1,
-        }
+        let count = match use_ {
+            Use::Leaf => &mut self.state.leaves,
+            Use::Interior => &mut self.state.interiors,
+            Use::Overflow => &mut self.state.overflow,
+        };
+        *count = count.checked_add(1).ok_or(corrupt("keyed page counts"))?;
         Ok((page, in_place))
     }
 
@@ -188,11 +190,19 @@ impl KeyedHeap {
         // it writes anything in place. A crash shows the last publication,
         // whose free list still holds the page. Only bytes written straight
         // to the file wait, for the checkpoint (`alloc_page_placed`).
+        // The count and the link were read from the file: a list longer
+        // than its count, or a link off a page boundary, is damage.
+        let free = self
+            .state
+            .free
+            .checked_sub(1)
+            .filter(|_| super::super::on_page_boundary(next))
+            .ok_or(corrupt("keyed free list"))?;
         self.state.free_head = next;
         if next == NO_PAGE {
             self.state.free_tail = NO_PAGE;
         }
-        self.state.free -= 1;
+        self.state.free = free;
         self.stats.pages_reused += 1;
         Ok(Some((head, freed_by)))
     }
@@ -212,9 +222,17 @@ impl KeyedHeap {
             self.state.block_used = 0;
             self.stats.blocks += 1;
         }
-        let page = self.state.block_at + self.state.block_used * PAGE_BYTES;
+        // `block_used` is below `block_pages`, at most the largest block;
+        // the block's place and the page count were read from the file.
+        let bad = || corrupt("keyed page counts");
+        let page = self
+            .state
+            .block_at
+            .checked_add(self.state.block_used * PAGE_BYTES)
+            .ok_or_else(bad)?;
+        let pages = self.state.pages.checked_add(1).ok_or_else(bad)?;
         self.state.block_used += 1;
-        self.state.pages += 1;
+        self.state.pages = pages;
         self.stats.pages_carved += 1;
         Ok(page)
     }
@@ -253,7 +271,11 @@ impl KeyedHeap {
             ring.stage(store, tail, &old)?;
         }
         self.state.free_tail = page;
-        self.state.free += 1;
+        self.state.free = self
+            .state
+            .free
+            .checked_add(1)
+            .ok_or(corrupt("keyed page counts"))?;
         Ok(())
     }
 

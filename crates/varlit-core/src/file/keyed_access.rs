@@ -146,7 +146,15 @@ impl VarlitFile {
             0 => Err(Error::InvalidCanonicalEncoding(
                 "the matrix names no keyed storage metadata",
             )),
-            at => Ok(at),
+            at => {
+                // A value of the file: every offset the metadata is read at
+                // is derived from it by addition.
+                crate::keyed_heap::check_offset(
+                    at,
+                    crate::width::small(crate::keyed_heap::META_LEN),
+                )?;
+                Ok(at)
+            }
         }
     }
 

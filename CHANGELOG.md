@@ -43,6 +43,14 @@ increment the minor version.
   for "record count". A stream writer's open also reported a record count
   over the limit as a corrupt tail, and a stream reader took it for the end
   of the records; both now return `LimitExceeded`.
+- Fixed: keyed storage whose stored counts or page offsets were damaged
+  could overflow an addition or subtraction (a panic in a build with
+  overflow checks, a wrapped count or offset in one without) instead of
+  returning an error. Those are checked and return
+  `InvalidCanonicalEncoding`, and an open refuses root pages, free-list ends
+  and a current block that are off a 4096-byte boundary or outside the file,
+  and two block types sharing a root page. The pages 0.13.0 and 0.13.1
+  write meet these checks; a file written by 0.13.1 is among the tests.
 
 ## 0.13.1 - 2026-12-09
 

@@ -105,6 +105,7 @@ impl Nodes {
         at: u64,
         buf: &mut [u8],
     ) -> Result<()> {
+        super::check_offset(at, buf.len())?;
         if let Some(slot) = self.slot_containing(at) {
             let start = crate::width::index(at - self.ats[slot])?;
             let bytes = self.bytes[Self::range(slot)]
@@ -171,6 +172,7 @@ impl Nodes {
         at: u64,
         keep: &[usize],
     ) -> Result<usize> {
+        super::check_offset(at, NODE_BYTES)?;
         let (slot, held) = self.take(ring, store, at, keep)?;
         if !held {
             let page = &mut self.bytes[Self::range(slot)];

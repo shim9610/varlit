@@ -280,6 +280,12 @@ stores, which are those of its create. Rows a growing dimension gained later
 are not held to `max_matrix_dimension` or `max_matrix_cells`, at write or at
 open.
 
+Keyed storage checks at open that its root pages, free-list ends and current
+block start on a 4096-byte boundary inside the file, that no two block types
+share a root page, and that its page counts add up. It does not check that
+every page belongs to exactly one tree or list; a file altered to share a page
+below a root is not detected at open.
+
 Fallible buffer/owner APIs report supported allocation refusals and clean partial
 output. Existing public `Clone`, infallible constructors and convenience builders
 retain their contracts. `BTreeMap`, formatting/report construction, some extent

@@ -761,6 +761,12 @@ ring, the matrix's, and both engines publish through it as one generation.
   its free space; the bytes between are counted as carved and left unused.
   Tree pointers and free-list links are absolute file offsets, so a reader
   never computes a page's place from its record.
+- A reader refuses, as corrupt keyed storage, a state whose free-list head,
+  free-list tail or current block does not start on a 4096-byte boundary, a
+  root page that does not, two block types with the same root page, page
+  counts whose sum has no `u64` value or is not the total, and a page offset
+  whose end would pass `i64::MAX`. At open it also refuses any of those pages
+  that does not lie inside the file.
 - A page's first 16 bytes are its link while it is free (`next free page
   u64 | the generation that freed it u64`); the tree and overflow pages
   leave them zero.
