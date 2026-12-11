@@ -1,0 +1,5 @@
+error: expected linear (the append log) or region (experimental: a shared log region)
+  --> tests/ui/fail_log_storage_unknown.rs:10:22
+   |
+10 |         log_storage: heap;
+   |                      ^^^^

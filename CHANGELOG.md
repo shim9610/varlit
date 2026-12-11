@@ -9,6 +9,14 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Added (experimental): `log_storage: region;` in `varlit_format!`,
+  `LogStorage`, `FormatSpec::with_log_storage` and `FormatSpec::log_storage`
+  declare that a format's log goes into a shared region published through
+  the write-ahead ring. Only the declaration exists: it changes the computed
+  schema hash, and `FormatSpec::validate` refuses it ("log regions are not
+  implemented yet"), so no file of such a format can be created or opened.
+  A format that does not declare it keeps its schema hash and its files
+  unchanged ([design](docs/design/log-as-matrix.md)).
 - Changed: integrity checking is always compiled in. A format that declares
   `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
   `header_tails` index and the verified copy of `defragment` no longer need

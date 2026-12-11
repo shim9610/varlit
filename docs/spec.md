@@ -210,6 +210,12 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   | 6 | keyed metadata | the `VKMT` record (see Keyed Storage Wire Contract) |
   | 7 | keyed block | 4 KiB pages of keyed storage: tree, overflow or free pages |
 
+  Block version 8 is reserved for a record of a shared log region
+  ([design](design/log-as-matrix.md#the-format-of-a-shared-log-region)). No
+  build appends one, the validator below still refuses it, and a format that
+  declares `log_storage: region` (which folds `log-region-v1` into its schema
+  hash) is refused when a file is created or opened.
+
 - Each record is appended once and its payload is then rewritten in place. For
   a record with `RECORD_FLAG_IN_PLACE` the record checksum leaves the payload
   out (it still covers what the integrity policy covers outside the payload);

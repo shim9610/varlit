@@ -41,6 +41,10 @@ pub(crate) mod fresh;
 pub(crate) mod geometry;
 pub(crate) mod host;
 pub(crate) mod index;
+// Format and read side of a shared log region; nothing outside its tests
+// calls it until a writer and a reader exist.
+#[allow(dead_code)]
+pub(crate) mod log_region;
 mod reader_lock;
 pub(crate) mod ring_store;
 pub(crate) mod store;
@@ -77,6 +81,11 @@ pub(crate) enum RecordKind {
     /// Keyed storage: its metadata and a 64 KiB page.
     KeyedMeta,
     Heap,
+    /// One record of a chunk of a shared log region: a hole that log records
+    /// are written into ([`log_region`]). Never appended yet: no build
+    /// writes a log region, and record framing still refuses this version.
+    #[allow(dead_code)]
+    LogRegion,
 }
 
 impl RecordKind {
@@ -90,6 +99,7 @@ impl RecordKind {
             Self::Overflow => 5,
             Self::KeyedMeta => 6,
             Self::Heap => 7,
+            Self::LogRegion => 8,
         }
     }
 }

@@ -148,6 +148,7 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// | `schema_hash` | `computed` (derived from the declaration) or a pinned literal |
 /// | `index`, `commit`, `manifest`, `integrity`, `compression` | policies |
 /// | `keyed_storage` | keep keyed blocks once per key in an in-file B-tree, updated in place; a keyed block opts out with `keyed_storage = log` |
+/// | `log_storage` | `linear` (the default: records are appended to the log) or `region` (experimental: the log goes into a shared region published through the write-ahead ring; needs matrix blocks or `keyed_storage`, and `schema_hash: computed`). No build writes or reads a log region yet: a format that declares one is refused when a file is created or opened |
 /// | `device_flush` | whether durable syncs flush the drive cache (`full`, the default) or stop at the OS (`os`); runtime policy, not stored in the file |
 /// | `dims`, `commit: cell_bitmap`, `aux` | tiled-matrix declarations |
 /// | `layout { … }` | custom physical layout, for non-Varlit-native byte shapes |
@@ -704,6 +705,102 @@ mod tests {
                 }
             },
             "duplicate change_budget",
+        );
+    }
+
+    /// `log_storage: region` reaches the spec through its setter, before
+    /// the schema hash is computed; `linear` and no declaration emit nothing.
+    #[test]
+    fn a_log_region_declaration_emits_its_setter() {
+        let format = |log_storage: TokenStream2| {
+            expand_format_source(quote! {
+                pub format Logged {
+                    magic: b"LOGR";
+                    version: 1;
+                    schema_hash: computed;
+                    keyed_storage: in_place;
+                    #log_storage
+                    blocks {
+                        variable Entry(id = 1, key = [key]) { key: u64, }
+                        fixed Event(id = 2) { at: u64, }
+                    }
+                }
+            })
+        };
+        let setter = ". with_log_storage (:: varlit :: __core :: LogStorage :: Region)";
+        let declared = format(quote!(log_storage: region;));
+        assert_eq!(declared.matches(setter).count(), 1);
+        let set = declared.find(setter).expect("the setter");
+        let hashed = declared
+            .find(". with_computed_schema_hash ()")
+            .expect("the computed hash");
+        assert!(set < hashed, "the hash must cover the declaration");
+        for undeclared in [quote!(), quote!(log_storage: linear;)] {
+            assert!(!format(undeclared).contains("with_log_storage"));
+        }
+    }
+
+    /// A log region without a ring, without a computed schema hash, of an
+    /// unknown kind or declared twice is refused when the format is parsed.
+    #[test]
+    fn a_log_region_declaration_is_refused_where_it_cannot_hold() {
+        let refused = |tokens: TokenStream2, message: &str| {
+            let error = match syn::parse2::<FormatInput>(tokens) {
+                Ok(_) => panic!("expected {message:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(message), "{error}");
+        };
+        refused(
+            quote! {
+                pub format NoRing {
+                    magic: b"NORI";
+                    version: 1;
+                    schema_hash: computed;
+                    log_storage: region;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "log_storage: region publishes the log through the write-ahead ring",
+        );
+        refused(
+            quote! {
+                pub format Unpinned {
+                    magic: b"UNPI";
+                    version: 1;
+                    keyed_storage: in_place;
+                    log_storage: region;
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "log_storage: region requires schema_hash: computed",
+        );
+        refused(
+            quote! {
+                pub format Unknown {
+                    magic: b"UNKN";
+                    version: 1;
+                    schema_hash: computed;
+                    keyed_storage: in_place;
+                    log_storage: heap;
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "expected linear (the append log) or region",
+        );
+        refused(
+            quote! {
+                pub format Twice {
+                    magic: b"TWIC";
+                    version: 1;
+                    schema_hash: computed;
+                    keyed_storage: in_place;
+                    log_storage: region;
+                    log_storage: linear;
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "duplicate varlit_format key",
         );
     }
 

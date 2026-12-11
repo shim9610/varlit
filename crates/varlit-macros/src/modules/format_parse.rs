@@ -21,6 +21,10 @@ pub(super) struct FormatInput {
     pub(super) ring_bytes: Option<LitInt>,
     /// `ring_growth: P`: the percent of the file the ring may grow to.
     pub(super) ring_growth: Option<LitInt>,
+    /// `log_storage: region`: the log goes into a shared region published
+    /// through the ring (experimental). `None` for the append log, declared
+    /// as `linear` or not at all.
+    pub(super) log_region: Option<Ident>,
     /// `device_flush: full|os`: `true` for `os`.
     pub(super) device_flush_os: bool,
     pub(super) recovery: RecoveryChoice,

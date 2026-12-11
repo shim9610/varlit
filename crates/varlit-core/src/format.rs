@@ -1035,6 +1035,8 @@ pub struct FormatSpec {
     /// Not stored in the file: a writer applies its own.
     pub(crate) ring_growth_percent: u8,
     pub(crate) keyed_storage: Option<KeyedStorage>,
+    /// Where log records go: see [`LogStorage`].
+    pub(crate) log_storage: LogStorage,
     pub(crate) block_identities: &'static [BlockIdentity],
     pub(crate) layout: LayoutSpec,
     pub(crate) read_limits: ReadLimits,
@@ -1043,6 +1045,28 @@ pub struct FormatSpec {
     /// how it is read and appended to. See [`crate::AnchorPolicy`].
     pub(crate) anchors: crate::AnchorPolicy,
     pub(crate) device_flush: crate::DeviceFlush,
+}
+
+/// Where a format's log records go.
+///
+/// **Experimental.** [`LogStorage::Region`] is declared, validated and part
+/// of the schema hash, but no build writes or reads a log region yet:
+/// [`FormatSpec::validate`] refuses a format that declares one, so no file of
+/// such a format can be created or opened. The declaration exists so the
+/// format of log regions can be settled before they are written
+/// (`docs/design/log-as-matrix.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LogStorage {
+    /// Records are appended to the log at the end of the file. The default,
+    /// and what every file written so far holds.
+    #[default]
+    Linear,
+    /// Records go into one region of the file shared by every log block,
+    /// in file order, and become visible when the write-ahead ring
+    /// publishes the region's end. The format must have a ring (matrix
+    /// blocks or keyed storage) and a pinned schema hash.
+    Region,
 }
 
 /// How a format stores its keyed blocks when it declares bounded keyed

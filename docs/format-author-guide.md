@@ -153,13 +153,21 @@ and a string spelling, and both forms take either one.
 
 Format settings (`magic`, `version`, `limits`, `endian`, `schema_hash`,
 `extension`, `index`, `commit`, `integrity`, `liveness`, `recovery`,
-`manifest`, `compression`, `keyed_storage`, `ring_bytes`, `ring_growth`,
-`device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
+`manifest`, `compression`, `keyed_storage`, `log_storage`, `ring_bytes`,
+`ring_growth`, `device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
 belong to the format and have no block or derive counterpart (a block's
 `keyed_storage = ..` chooses a placement; the storage and its options are the
 format's). They are the
 same in `pub format` and `pub struct` declarations, except that matrix
 settings, finite keys and the generated typed API need inline blocks.
+
+`log_storage: region;` is experimental and declares only an intent: the log
+of a format with a write-ahead ring (matrix blocks or `keyed_storage`) goes
+into a shared region published through the ring
+([design](design/log-as-matrix.md)). It needs `schema_hash: computed` and
+changes the hash. No build writes or reads a log region yet, so creating or
+opening a file of a format that declares it is refused. `log_storage:
+linear;`, the default, is the append log.
 
 ### Naming the facade: `crate`
 

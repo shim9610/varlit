@@ -43,6 +43,13 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         .ring_growth
         .as_ref()
         .map(|percent| quote!(.with_ring_growth_percent(#percent)));
+    // Experimental: the declaration reaches the spec and its schema hash,
+    // and creating or opening a file of the format is refused until log
+    // regions are written and read.
+    let log_storage_step = input
+        .log_region
+        .as_ref()
+        .map(|_| quote!(.with_log_storage(::varlit::__core::LogStorage::Region)));
     let device_flush_step = if input.device_flush_os {
         quote!(.with_device_flush(::varlit::__core::DeviceFlush::Os))
     } else {
@@ -530,6 +537,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
                 .with_block_identities(BLOCK_IDENTITIES)
                 .with_layout(#layout)
                 #keyed_storage_step
+                #log_storage_step
                 #device_flush_step
                 #schema_hash_step
             }

@@ -37,6 +37,10 @@ impl FormatSpec {
                 part.name, part.kind
             ));
         }
+        // Only when declared: the dump of every other spec stays as it was.
+        if matches!(self.log_storage, LogStorage::Region) {
+            output.push_str("log_storage: Region\n");
+        }
         for override_policy in self.block_compression {
             output.push_str(&format!(
                 "block_compression {} {:?}\n",
@@ -100,6 +104,9 @@ impl FormatSpec {
     /// override, keyedness, and generated codec fingerprint, and a marker
     /// for a keyed block that a keyed-storage format places in the append
     /// log ([`KeyedPlacement::Log`]).
+    ///
+    /// A format that declares a log region ([`LogStorage::Region`]) folds
+    /// one more marker; a format that declares none hashes as it did.
     ///
     /// Version 3  inherits transitive custom-codec identity: the
     /// generated fingerprints in [`FormatSpec::block_identities()`] resolve each
@@ -176,6 +183,14 @@ impl FormatSpec {
         if let Some(keyed) = self.keyed_storage {
             hash.write_bytes(b"keyed-storage-v1");
             hash.write_bytes(&keyed.free_space_permille.to_le_bytes());
+        }
+        // Folded only when declared: log records then live in a region and
+        // are published through the ring, and a reader of the append log
+        // finds none. A spec that declares no log region hashes to exactly
+        // what it hashed to before one could be declared, so every file
+        // written so far keeps its hash.
+        if matches!(self.log_storage, LogStorage::Region) {
+            hash.write_bytes(b"log-region-v1");
         }
         // Folded only when declared, like the growing dimension above: the
         // region is bytes in the header, so it moves `append_log_start` and

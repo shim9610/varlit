@@ -271,6 +271,7 @@ impl FormatSpec {
                 ));
             }
         }
+        self.validate_log_storage()?;
         // The write-ahead ring is one record: a declared ring the record
         // payload limit cannot hold could never be created. (One past the
         // format's bound is refused at create, as it always was.)
@@ -598,6 +599,35 @@ impl FormatSpec {
             }
         }
         Ok(())
+    }
+
+    /// A declared log region: what it needs of the format, and then the
+    /// refusal that stands until log regions are written and read. Every
+    /// create and open validates its spec, so no file of such a format
+    /// exists.
+    fn validate_log_storage(self) -> Result<()> {
+        match self.log_storage {
+            LogStorage::Linear => Ok(()),
+            LogStorage::Region => {
+                // The region's end is published by the ring's commit frame.
+                if self.keyed_storage.is_none() && !self.has_matrix_blocks() {
+                    return Err(Error::InvalidFormatSpec(
+                        "a log region needs a write-ahead ring: matrix blocks or keyed storage",
+                    ));
+                }
+                // The schema hash is what makes a build that reads only the
+                // append log refuse the file, and it is compared only when
+                // pinned.
+                if self.schema_hash == 0 {
+                    return Err(Error::InvalidFormatSpec(
+                        "a log region requires a pinned schema hash",
+                    ));
+                }
+                Err(Error::InvalidFormatSpec(
+                    "log regions are not implemented yet: this build cannot create or open a file whose format declares log_storage: region",
+                ))
+            }
+        }
     }
 
     fn validate_matrix_spec(self) -> Result<()> {

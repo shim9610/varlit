@@ -35,6 +35,7 @@ impl Parse for FormatInput {
         let mut keyed_storage: Option<KeyedStorageChoice> = None;
         let mut ring_bytes: Option<LitInt> = None;
         let mut ring_growth: Option<LitInt> = None;
+        let mut log_region: Option<Ident> = None;
         let mut device_flush_os: Option<bool> = None;
         let mut recovery = RecoveryChoice::Strict;
         let mut manifest = ManifestChoice::None;
@@ -179,6 +180,16 @@ impl Parse for FormatInput {
                     ));
                 }
                 ring_growth = Some(value);
+            } else if key == "log_storage" {
+                let value: Ident = content.parse()?;
+                if value == "region" {
+                    log_region = Some(value);
+                } else if value != "linear" {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "expected linear (the append log) or region (experimental: a shared log region)",
+                    ));
+                }
             } else if key == "extension" {
                 extension = Some(content.parse()?);
             } else if key == "index" {
@@ -366,6 +377,21 @@ impl Parse for FormatInput {
             ));
         }
 
+        if let Some(value) = &log_region {
+            if dims.is_empty() && keyed_storage.is_none() {
+                return Err(syn::Error::new_spanned(
+                    value,
+                    "log_storage: region publishes the log through the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
+                ));
+            }
+            if !matches!(schema_hash, SchemaHashChoice::Computed) {
+                return Err(syn::Error::new_spanned(
+                    value,
+                    "log_storage: region requires schema_hash: computed so a build that reads only the append log refuses the file",
+                ));
+            }
+        }
+
         Ok(Self {
             vis,
             name,
@@ -382,6 +408,7 @@ impl Parse for FormatInput {
             keyed_storage,
             ring_bytes,
             ring_growth,
+            log_region,
             device_flush_os: device_flush_os.unwrap_or(false),
             recovery,
             manifest,
