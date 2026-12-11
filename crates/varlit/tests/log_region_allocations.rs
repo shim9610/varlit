@@ -1,8 +1,9 @@
 //! A file with a shared log region (`log_storage: region`) writes, publishes
 //! and reads its log records without the allocator once a handle has
 //! handled one record of each shape: pushes (single and batched), the
-//! chunks the region grows by, syncs, a reader's follow and the paged
-//! reads all work from the caller's buffers and from what the handle
+//! chunks the region grows by, syncs (of one barrier, the log records
+//! checked by the ring as runs, and of two), a reader's follow and the
+//! paged reads all work from the caller's buffers and from what the handle
 //! allocated when it opened.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -157,11 +158,17 @@ fn settled_pushes_syncs_and_reads_of_a_log_region_allocate_nothing() -> varlit::
     // Settled. The region grows by a chunk in these rounds: about 200 KiB
     // a step, from about 12 MiB to about 25 MiB, past the chunk that ends
     // at 16 MiB.
+    let barriers = writer.file().storage_stats()?.barriers;
     let before = allocations();
     for at in 64..128 {
         step(&mut writer, &mut events, &mut particles, at)?;
     }
     let written = allocations() - before;
+    // Both kinds of publication ran: the one that appends the chunk pays
+    // two barriers, and the others one, their log records checked by the
+    // ring as runs.
+    let barriers = writer.file().storage_stats()?.barriers - barriers;
+    assert_eq!(barriers, 64 + 1, "barriers of 64 settled syncs");
     let before = allocations();
     let grown = reader.follow()?;
     let (records, walked) = read(reader.file())?;

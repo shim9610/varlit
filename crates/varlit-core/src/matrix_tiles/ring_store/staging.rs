@@ -224,8 +224,10 @@ impl RingStore {
     /// [`MAX_CHECKS`] checks, when a write reaches into a record appended
     /// since the last publication, and when a range staged since the last
     /// checkpoint covers any of the bytes (a checkpoint would copy it over
-    /// them, and the check would fail a recovery that needs it).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// them, and the check would fail a recovery that needs it). It pays it
+    /// too once the generation's runs hold more than
+    /// [`RUN_READ_BACK_LIMIT`] bytes, which bounds what a recovery reads
+    /// back.
     pub(crate) fn append_run(
         &mut self,
         store: &mut dyn TileStore,
@@ -256,6 +258,12 @@ impl RingStore {
             .checked_add(add)
             .is_none_or(|end| end > self.fresh_floor)
         {
+            self.appended = true;
+            return;
+        }
+        // What a recovery of this publication, unconfirmed, would read back.
+        self.run_bytes = self.run_bytes.saturating_add(add);
+        if self.run_bytes > self.run_read_back_limit() {
             self.appended = true;
             return;
         }
@@ -853,6 +861,7 @@ impl RingStore {
         self.spilled = false;
         self.checked = 0;
         self.runs = [const { None }; MAX_OPEN_RUNS];
+        self.run_bytes = 0;
         self.cursor = self.header.head;
         self.open_ring_bytes = 0;
         self.space.filling = None;

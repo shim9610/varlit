@@ -2259,7 +2259,8 @@ impl super::store::TileStore for Vast {
 
 /// A check names at most 4 GiB less one byte. A run that would pass it is
 /// not cut short and not refused: every byte is written, and the
-/// publication pays the barrier before its commit frame.
+/// publication pays the barrier before its commit frame. The read-back
+/// bound, which a writer reaches long before, is lifted here.
 #[test]
 fn a_run_longer_than_a_check_names_pays_the_barrier() {
     let piece = &super::ring_store::ZEROS[..];
@@ -2275,6 +2276,7 @@ fn a_run_longer_than_a_check_names_pays_the_barrier() {
             .unwrap();
         w.engine.write_fresh(&mut vast, end_at, &[0; 8]).unwrap();
         w.engine.publish(&mut vast).unwrap();
+        w.engine.set_run_read_back_limit(u64::MAX);
         let before = w.engine.stats;
         for index in 0..pieces - 1 {
             w.engine
@@ -2298,5 +2300,70 @@ fn a_run_longer_than_a_check_names_pays_the_barrier() {
         let mut shown = [0u8; 8];
         w.engine.read(&vast, end_at, &mut shown).unwrap();
         assert_eq!(u64::from_le_bytes(shown), end);
+    }
+}
+
+/// A recovery reads every checked byte of an unconfirmed publication back,
+/// so a publication puts at most [`super::ring_store::RUN_READ_BACK_LIMIT`]
+/// bytes under running checks: with one byte more, in one run or over
+/// several, it pays the barrier before its commit frame instead. Nothing is
+/// refused, every byte is written, and the publication after is checked
+/// again.
+#[test]
+fn runs_past_the_read_back_bound_pay_the_barrier() {
+    let limit = super::ring_store::RUN_READ_BACK_LIMIT;
+    assert_eq!(limit, 32 << 20);
+    let piece = run_bytes(1 << 20);
+    // One run of the bound exactly, and of a byte more: the real bound.
+    for (extra, barriers) in [(0usize, 1u64), (1, 2)] {
+        let mut f = run_file(limit + (2 << 20), 32);
+        let published = f.w.engine.published();
+        let mut at = 0u64;
+        for _ in 0..limit / piece.len() as u64 {
+            f.append(at, &piece);
+            at += piece.len() as u64;
+        }
+        f.append(at, &piece[..extra]);
+        at += extra as u64;
+        f.set_end(at);
+        assert_eq!(f.publish(), barriers, "{extra} past the bound");
+        assert_eq!(
+            f.checks().len(),
+            usize::from(barriers == 1),
+            "{extra} past the bound"
+        );
+        assert_eq!(
+            f.w.engine.stats.checked_publications,
+            u64::from(barriers == 1)
+        );
+        let seen = f.recovered(&f.store, 16);
+        assert_eq!((seen.generation, seen.end), (published + 1, at));
+        // The bound is per publication.
+        f.append(at, &piece[..100]);
+        f.set_end(at + 100);
+        assert_eq!(f.publish(), 1, "the publication after");
+        assert_eq!(
+            f.checks(),
+            [(f.log(at), 100, crc32fast::hash(&piece[..100]))]
+        );
+    }
+    // The bound counts the bytes of every run of the publication, and not
+    // the single direct writes beside them.
+    for (last, barriers) in [(400usize, 1u64), (401, 2)] {
+        let mut f = run_file(1 << 16, 33);
+        f.w.engine.set_run_read_back_limit(1000);
+        let page = f.page + 16;
+        f.append(0, &piece[..300]);
+        f.append(2000, &piece[..300]);
+        assert!(
+            f.w.engine
+                .write_unreferenced(&mut f.store.clone(), page, &[7; 4080])
+                .unwrap()
+        );
+        f.append(300, &piece[..last]);
+        f.set_end(2300);
+        assert_eq!(f.publish(), barriers, "a last piece of {last}");
+        assert_eq!(f.checks().len(), if barriers == 1 { 3 } else { 0 });
+        f.assert_checks_hold();
     }
 }

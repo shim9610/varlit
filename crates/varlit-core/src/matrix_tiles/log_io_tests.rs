@@ -477,3 +477,363 @@ fn a_chained_region_is_refused_by_the_writer() {
         Err(Error::InvalidFormatSpec(message)) if message.contains("hash chain")
     ));
 }
+
+impl Fixture {
+    /// A fixture whose chunk 0 the file holds: one record published, so the
+    /// appends after it go into space the last publication had.
+    fn held(limit: u64) -> Self {
+        let mut f = Self::new(limit);
+        f.append(100);
+        assert_eq!(f.publish_counting(), 2, "chunk 0 was appended");
+        f
+    }
+
+    /// Publishes and returns the barriers it paid.
+    fn publish_counting(&mut self) -> u64 {
+        let before = self.engine.stats.barriers;
+        self.publish();
+        self.engine.stats.barriers - before
+    }
+
+    /// The checks the newest publication recorded.
+    fn checks(&self) -> Vec<(u64, u32, u32)> {
+        let ring = self.engine.ring;
+        let header = ring.read_header(&self.store).unwrap();
+        let newest = self.engine.published();
+        let mut scratch = vec![0u8; 64 * 1024];
+        let mut found = Vec::new();
+        crate::matrix_tiles::wal::scan(
+            &mut self.store.clone(),
+            ring,
+            header.tail,
+            header.checkpointed + 1,
+            newest,
+            &mut scratch,
+            &mut |_, event| {
+                if let crate::matrix_tiles::wal::ScanEvent::Check(generation, target, len, crc) =
+                    event
+                    && generation == newest
+                {
+                    found.push((target, len, crc));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        found
+    }
+
+    /// The pieces the stream range of `len` bytes at `position` is split
+    /// into: the region records it touches.
+    fn pieces_of(&self, position: u64, len: u64) -> usize {
+        let mut count = 0;
+        pieces(
+            &self.writer.region().layout.geom,
+            position,
+            len,
+            &mut |_, _, _| {
+                count += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        count
+    }
+
+    /// The writer that opens `crashed` continues: it appends over whatever
+    /// lies past the end it found and publishes.
+    fn continue_on(&self, crashed: &Framed, seen: &Seen) {
+        let mut next = Self {
+            store: crashed.clone(),
+            engine: RingStore::open(&mut crashed.clone(), self.ring, self.head_at).unwrap(),
+            writer: self.writer,
+            ring: self.ring,
+            head_at: self.head_at,
+            area: self.area,
+            next_sequence: 0,
+            stream: seen.stream.clone(),
+        };
+        next.reopen(crashed.clone());
+        next.append(77);
+        next.append(1900);
+        next.publish();
+        let after = next.seen(&next.store);
+        assert_eq!(after.region.tail.records, seen.region.tail.records + 2);
+        assert!(after.stream == next.stream);
+    }
+}
+
+/// Records appended into chunks the file held at the last publication are
+/// runs of the ring: the publication pays one barrier and records one check
+/// for each region record the records touch, each of bytes the file holds.
+/// The framing between two region records' payloads is not part of a run.
+#[test]
+fn records_into_held_chunks_are_one_check_a_region_record_and_one_barrier() {
+    let mut f = Fixture::held(1000);
+    let geom = f.writer.region().layout.geom;
+    let base = f.writer.region().chunk(0);
+    // Inside one region record: one check, whatever the number of writes.
+    for len in [40usize, 300, 33] {
+        f.append(len);
+    }
+    assert_eq!(f.publish_counting(), 1);
+    assert_eq!(f.engine.stats.checked_publications, 1);
+    assert_eq!(
+        f.checks(),
+        [(base + 100, 373, crc32fast::hash(&f.stream[100..473]))]
+    );
+    // Across region records: a check for each one touched.
+    let from = f.stream.len();
+    for len in [600usize, 2500, 32, 900] {
+        f.append(len);
+    }
+    let to = f.stream.len();
+    let touched = f.pieces_of(from as u64, (to - from) as u64);
+    assert_eq!(touched, 5);
+    assert_eq!(f.publish_counting(), 1);
+    let mut checks = f.checks();
+    checks.sort_unstable();
+    assert_eq!(checks.len(), touched);
+    let mut at = from;
+    for (target, len, crc) in checks {
+        let place = geom.locate(at as u64).unwrap();
+        assert_eq!(target, geom.offset(base, place).unwrap());
+        assert_eq!(u64::from(len), place.run.min((to - at) as u64));
+        assert_eq!(crc, crc32fast::hash(&f.stream[at..at + len as usize]));
+        at += len as usize;
+    }
+    assert_eq!(at, to);
+    let seen = f.seen(&f.store);
+    assert_eq!(seen.region.tail.records, 8);
+    assert!(seen.stream == f.stream);
+}
+
+/// A publication records at most 256 checks. Records that touch more
+/// region records than that are written all the same, and the publication
+/// pays the barrier before its commit frame, as it did before runs.
+#[test]
+fn more_region_records_than_checks_pay_the_barrier() {
+    for (len, barriers) in [(255_000usize, 1u64), (257_000, 2)] {
+        let mut f = Fixture::new(1000);
+        // Chunk 3 holds stream positions 256 KiB to 512 KiB in 263 region
+        // records.
+        f.append(263_000);
+        assert_eq!(f.publish_counting(), 2, "chunks were appended");
+        let from = f.stream.len() as u64;
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(50_000);
+            f.append(n);
+            left -= n;
+        }
+        let touched = f.pieces_of(from, len as u64);
+        assert_eq!(touched <= 256, barriers == 1, "{touched} region records");
+        assert_eq!(f.publish_counting(), barriers, "{touched} region records");
+        assert_eq!(f.checks().len(), if barriers == 1 { touched } else { 0 });
+        let seen = f.seen(&f.store);
+        assert!(seen.stream == f.stream);
+        // The publication after is checked again.
+        f.append(500);
+        assert_eq!(f.publish_counting(), 1);
+    }
+}
+
+/// A publication checks at most the read-back bound of log bytes (lowered
+/// here): past it the records are written all the same and the publication
+/// pays the barrier before its commit frame.
+#[test]
+fn records_past_the_read_back_bound_pay_the_barrier() {
+    for (len, barriers) in [(5000usize, 1u64), (5001, 2)] {
+        let mut f = Fixture::held(1000);
+        f.engine.set_run_read_back_limit(5000);
+        f.append(len - 2000);
+        f.append(2000);
+        assert_eq!(f.publish_counting(), barriers, "{len} bytes");
+        assert_eq!(f.checks().is_empty(), barriers == 2);
+        assert!(f.seen(&f.store).stream == f.stream);
+        f.append(5000);
+        assert_eq!(f.publish_counting(), 1, "the publication after");
+    }
+}
+
+/// A chunk appended for the records costs the second barrier, and so does
+/// a record written again over bytes of this publication (after a write
+/// that failed, the next append starts where it started).
+#[test]
+fn a_new_chunk_and_a_rewrite_pay_the_barrier() {
+    let mut f = Fixture::held(u64::MAX);
+    let geom = f.writer.region().layout.geom;
+    f.append(geom.chunk0 as usize);
+    assert_eq!(f.publish_counting(), 2, "a record into a new chunk");
+    assert!(f.checks().is_empty());
+    f.append(300);
+    assert_eq!(f.publish_counting(), 1, "inside the chunk, now held");
+    // Bytes written and not noted, as a failed write leaves them.
+    let position = f.writer.tail().end;
+    f.writer
+        .write(&mut f.engine, &mut f.store, position, &[0x55; 200])
+        .unwrap();
+    f.append(300);
+    assert_eq!(f.publish_counting(), 2, "written over");
+    assert!(f.seen(&f.store).stream == f.stream);
+}
+
+/// One barrier: the log bytes, the frame of checks and the commit frame are
+/// all pending at once, and a crash keeps any subset of them. A publication
+/// whose records touch several region records (several runs) is adopted
+/// whole, the new end with every byte below it, only when all of it
+/// arrived; otherwise the end before it is adopted, whatever part of the
+/// frames and of the bytes is in the file. The next writer continues either
+/// way.
+#[test]
+fn a_crash_inside_a_one_barrier_publication_of_several_runs_recovers_all_or_nothing() {
+    let mut f = Fixture::held(1000);
+    let before = f.seen(&f.store);
+    let old = f.stream.clone();
+    // The header of the publication before is still pending.
+    let earlier = f.store.inner.writes_since_sync();
+    assert_eq!(earlier, 1);
+    // Three region records touched: 100..1000, 1000..2000, 2000..2140.
+    f.append(900);
+    f.append(1200);
+    f.append(40);
+    assert_eq!(f.pieces_of(100, 2140), 3);
+    f.stage();
+    let barriers = f.engine.stats.barriers;
+    f.store.inner.fail_sync_in(1);
+    assert!(f.engine.publish(&mut f.store).is_err());
+    assert_eq!(
+        f.engine.stats.barriers, barriers,
+        "the first barrier failed"
+    );
+    assert_eq!(f.engine.stats.checked_publications, 1);
+    let pending = f.store.inner.writes_since_sync();
+    // Seven writes of log bytes, the frames, the earlier header.
+    assert!((10..=13).contains(&pending), "{pending} writes pending");
+    let mut adopted = 0usize;
+    for mask in 0u32..1 << pending {
+        let crashed = f.crashed(&|i| mask >> i & 1 == 1);
+        let seen = f.seen(&crashed);
+        if seen.generation == before.generation + 1 {
+            assert_eq!(seen.region.tail.records, 4, "subset {mask:b}");
+            assert_eq!(seen.region.tail.end, 2240, "subset {mask:b}");
+            assert!(
+                seen.stream == f.stream,
+                "subset {mask:b}: torn records were published"
+            );
+            adopted += 1;
+        } else {
+            assert_eq!(seen.generation, before.generation, "subset {mask:b}");
+            assert_eq!(seen.region, before.region, "subset {mask:b}");
+            assert!(seen.stream == old, "subset {mask:b}");
+        }
+        if mask % 7 == 0 || mask + 1 == 1 << pending {
+            f.continue_on(&crashed, &seen);
+        }
+    }
+    assert_eq!(
+        adopted,
+        1 << earlier,
+        "only a crash that kept every write of the publication keeps it"
+    );
+    // Every write arrived, but one byte of a run is not what was written:
+    // the commit frame is whole and the end before it is adopted.
+    let base = f.writer.region().chunk(0);
+    let geom = f.writer.region().layout.geom;
+    for position in [100u64, 131, 999, 1000, 1999, 2000, 2239] {
+        let crashed = f.crashed(&|_| true);
+        let at = geom.offset(base, geom.locate(position).unwrap()).unwrap();
+        crashed.inner.0.borrow_mut().bytes[at as usize] ^= 0x10;
+        let seen = f.seen(&crashed);
+        assert_eq!(seen.generation, before.generation, "damage at {position}");
+        assert_eq!(seen.region, before.region);
+        assert!(seen.stream == old);
+        f.continue_on(&crashed, &seen);
+    }
+}
+
+/// Log records, a range staged through the ring (as a matrix cell or a
+/// keyed root is) and a page written in place (as a keyed page is), in one
+/// publication of one barrier. A crash keeps any subset of its writes, and
+/// the next writer sees all three or none of them.
+#[test]
+fn a_crash_inside_a_publication_of_log_staged_and_page_writes_recovers_all_or_nothing() {
+    use crate::matrix_tiles::ring_store::PAGE_ALIGN;
+    let mut f = Fixture::new(1000);
+    // Eight spare bytes of the metadata record, and a page.
+    let side = f.head_at + 8;
+    let page = f
+        .engine
+        .place_record(&mut f.store, RecordKind::Heap, PAGE_ALIGN)
+        .unwrap()
+        + 16;
+    f.append(950);
+    assert_eq!(f.publish_counting(), 2);
+    let before = f.seen(&f.store);
+    let old = f.stream.clone();
+    let earlier = f.store.inner.writes_since_sync();
+    assert_eq!(earlier, 1);
+    f.append(40);
+    f.engine.stage(&mut f.store, side, &[1; 8]).unwrap();
+    assert!(
+        f.engine
+            .write_unreferenced(&mut f.store, page, &[0xAB; 4080])
+            .unwrap()
+    );
+    // Across a region record boundary, after the other writes.
+    f.append(300);
+    f.engine.stage(&mut f.store, side, &[2; 8]).unwrap();
+    f.stage();
+    f.store.inner.fail_sync_in(1);
+    assert!(f.engine.publish(&mut f.store).is_err());
+    assert_eq!(f.engine.stats.checked_publications, 1);
+    let pending = f.store.inner.writes_since_sync();
+    assert!((9..=13).contains(&pending), "{pending} writes pending");
+    let read = |store: &Framed, at: u64, buf: &mut [u8]| {
+        let engine = RingStore::open(&mut store.clone(), f.ring, f.head_at).unwrap();
+        engine.read(store, at, buf).unwrap();
+    };
+    let mut adopted = 0usize;
+    for mask in 0u32..1 << pending {
+        let crashed = f.crashed(&|i| mask >> i & 1 == 1);
+        let seen = f.seen(&crashed);
+        let mut shown = [0u8; 8];
+        read(&crashed, side, &mut shown);
+        if seen.generation == before.generation + 1 {
+            assert_eq!(seen.region.tail.records, 3, "subset {mask:b}");
+            assert!(seen.stream == f.stream, "subset {mask:b}: torn records");
+            assert_eq!(shown, [2; 8], "subset {mask:b}");
+            let mut bytes = [0u8; 4080];
+            read(&crashed, page, &mut bytes);
+            assert!(bytes == [0xAB; 4080], "subset {mask:b}: a torn page");
+            adopted += 1;
+        } else {
+            assert_eq!(seen.generation, before.generation, "subset {mask:b}");
+            assert_eq!(seen.region, before.region, "subset {mask:b}");
+            assert!(seen.stream == old, "subset {mask:b}");
+            assert_eq!(shown, [0; 8], "subset {mask:b}");
+        }
+        if mask % 11 == 0 || mask + 1 == 1 << pending {
+            f.continue_on(&crashed, &seen);
+        }
+    }
+    assert_eq!(adopted, 1 << earlier);
+    // Without the crash: one barrier, a check for each region record and
+    // one for the page.
+    let mut f = Fixture::held(1000);
+    let page = f
+        .engine
+        .place_record(&mut f.store, RecordKind::Heap, PAGE_ALIGN)
+        .unwrap()
+        + 16;
+    f.append(100);
+    assert_eq!(f.publish_counting(), 2, "the page's record was appended");
+    f.append(700);
+    f.engine.stage(&mut f.store, side, &[1; 8]).unwrap();
+    f.engine
+        .write_unreferenced(&mut f.store, page, &[0xAB; 4080])
+        .unwrap();
+    f.append(300);
+    assert_eq!(f.publish_counting(), 1);
+    assert_eq!(f.checks().len(), 3);
+}
