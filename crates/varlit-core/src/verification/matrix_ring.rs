@@ -3,8 +3,8 @@
 //! frame a scan steps over stays inside the ring record. Checksums and I/O
 //! are outside these harnesses.
 use super::{
-    ENTRY_HEADER, FRAME_HEADER, FRAMES_AT, FramePlan, HEADER_SLOT, MAX_RING_BYTES, MIN_RING, Ring,
-    RingHeader, RunStep, overlap, run_step, stream_entry,
+    ENTRY_HEADER, FRAME_HEADER, FRAME_MAGIC, FRAME_MIN, FRAMES_AT, FramePlan, HEADER_SLOT,
+    MAX_RING_BYTES, MIN_RING, Ring, RingHeader, RunStep, overlap, run_step, stream_entry,
 };
 
 fn any_ring() -> Ring {
@@ -116,6 +116,54 @@ fn a_stepped_frame_lies_inside_the_ring_and_the_next_offset_is_valid() {
             assert!(next == 0 || u128::from(next) == u128::from(at) + u128::from(len));
         }
         None => assert!(!fits),
+    }
+}
+
+/// A recovery that rejects a publication writes over the magic of each of
+/// its frames. A frame header is looked for at a ring offset only when a
+/// whole header, and the magic written over, lie inside the frame area of
+/// the ring record, at the logical offset a scan reads that frame from. From
+/// a frame the walk goes on to an offset inside the area again, on a word
+/// boundary: the ring's start, or an offset past the frame, so it always
+/// moves on and the frames of one publication are each visited once.
+#[kani::proof]
+fn a_retired_frame_lies_inside_the_ring_and_the_walk_moves_on() {
+    let ring = any_ring();
+    let at: u64 = kani::any();
+    let len: u64 = kani::any();
+    let wrap: bool = kani::any();
+    let area = ring.area();
+    let room = at < area && area - at >= FRAME_MIN;
+    match ring.frame_at(at) {
+        Some(header_at) => {
+            assert!(room);
+            let logical = u128::from(ring.base) + u128::from(FRAMES_AT) + u128::from(at);
+            assert_eq!(u128::from(header_at), logical);
+            assert_eq!(header_at, ring.at(at));
+            let end = u128::from(ring.base) + u128::from(ring.len);
+            assert!(logical + FRAME_MAGIC.len() as u128 <= end);
+            assert!(logical + u128::from(FRAME_HEADER) <= end);
+            match ring.after_retired(at, wrap, len) {
+                Some(next) => {
+                    assert!(next < area);
+                    assert!(next == 0 || next > at);
+                    if at % 8 == 0 {
+                        assert_eq!(next % 8, 0);
+                    }
+                    if wrap {
+                        assert_eq!(next, ring.next_start(at));
+                    } else {
+                        assert_eq!(Some(next), ring.after_frame(at, len));
+                    }
+                }
+                None => assert!(!wrap && ring.after_frame(at, len).is_none()),
+            }
+        }
+        None => assert!(!room),
+    }
+    // Outside the area there is no frame to step from.
+    if at >= area {
+        assert!(ring.after_retired(at, wrap, len).is_none());
     }
 }
 

@@ -53,6 +53,27 @@ This release has breaking API changes; see the
 - Added: a fuzz target, `log_region_damage`, for files with a shared log
   region whose area, tail entry, chunk offsets, records or ring are
   damaged.
+- Fixed: a publication that a writer's recovery had rejected could be
+  adopted by a later recovery. A `sync` whose pages or log records are
+  written into space the file already held pays one barrier, and a crash
+  can keep its ring frames and lose some of those bytes; the next writer's
+  open then reads the bytes back, finds the mismatch and shows the
+  publication before. The rejected frames stayed in the ring, so if that
+  writer wrote the same bytes at the same places (the same log records
+  pushed again, a keyed page written again) and stopped before its own
+  `sync`, the following open found the old frames, found the bytes
+  matching, and showed the old publication, with the cells and keyed
+  values it had staged. Nothing acknowledged was lost and no torn
+  publication was shown, but a state no `sync` had published became the
+  published one. A writer's open that rejects a publication now makes its
+  frames unreadable and pays one barrier before it returns; an open that
+  rejects nothing pays none, and a reader writes nothing. The file format
+  is unchanged. Keyed storage files of 0.13 are affected and are covered
+  by the same open
+  ([crash behaviour](docs/design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+  A rejection is now permanent, so a read that fails inside the file while
+  those bytes are read back fails the open instead of counting as a
+  mismatch; only bytes past the end of the file count as never arrived.
 - Changed: integrity checking is always compiled in. A format that declares
   `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
   `header_tails` index and the verified copy of `defragment` no longer need

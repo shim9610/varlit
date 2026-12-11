@@ -2378,7 +2378,9 @@
         "Ring::plan_frame",
         "stream_entry",
         "overlap",
-        "run_step"
+        "run_step",
+        "Ring::frame_at",
+        "Ring::after_retired"
       ],
       "result_policy": {},
       "callers": {
@@ -2429,6 +2431,16 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:a562b58f62c6e325]",
+            "target": "Ring::after_retired",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:a562b58f62c6e325]",
+            "target": "Ring::frame_at",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::open_frame(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<(), error::Error> [body:0f859e1876041f9c]",
             "target": "Ring::room",
             "result": "model/caller-specific"
@@ -2451,6 +2463,16 @@
           {
             "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::rebuild(_1: &mut RingReader, _2: &dyn store::TileSource) -> std::result::Result<(), error::Error> [body:296b6340ef1faad6]",
             "target": "RingHeader::fits",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::after_retired(_1: &Ring, _2: u64, _3: bool, _4: u64) -> Option<u64> [CTFE] [body:c249fedfb09ee823]",
+            "target": "Ring::after_frame",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::after_retired(_1: &Ring, _2: u64, _3: bool, _4: u64) -> Option<u64> [body:c575ce67d2e9aeea]",
+            "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
@@ -2521,6 +2543,16 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:718e341245e56912]",
+            "target": "Ring::after_retired",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:718e341245e56912]",
+            "target": "Ring::frame_at",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::open_frame(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<(), error::Error> [body:0f859e1876041f9c]",
             "target": "Ring::room",
             "result": "model/caller-specific"
@@ -2543,6 +2575,16 @@
           {
             "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::rebuild(_1: &mut RingReader, _2: &dyn store::TileSource) -> std::result::Result<(), error::Error> [body:296b6340ef1faad6]",
             "target": "RingHeader::fits",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::after_retired(_1: &Ring, _2: u64, _3: bool, _4: u64) -> Option<u64> [CTFE] [body:c249fedfb09ee823]",
+            "target": "Ring::after_frame",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::after_retired(_1: &Ring, _2: u64, _3: bool, _4: u64) -> Option<u64> [body:c575ce67d2e9aeea]",
+            "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
@@ -2576,6 +2618,7 @@
         "matrix_tiles::wal::ring_proofs::a_streamed_entry_lies_inside_the_frame_body",
         "matrix_tiles::wal::ring_proofs::a_read_through_the_frame_buffer_copies_exactly_the_overlap",
         "matrix_tiles::wal::ring_proofs::a_write_grows_a_run_only_as_one_range_a_check_names",
+        "matrix_tiles::wal::ring_proofs::a_retired_frame_lies_inside_the_ring_and_the_walk_moves_on",
         "matrix_tiles::index::index_proofs::a_walk_loads_no_more_leaves_than_the_file_holds",
         "matrix_tiles::index::index_proofs::a_believed_leaf_entry_lies_inside_the_file"
       ]
