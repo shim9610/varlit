@@ -377,6 +377,28 @@ impl TileSource for Buffered<'_> {
     }
 }
 
+/// A source that notes whether a read of it failed.
+struct Watched<'a> {
+    file: &'a dyn TileSource,
+    failed: std::cell::Cell<bool>,
+}
+
+impl TileSource for Watched<'_> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let read = self.file.read_at(offset, buf);
+        if read.is_err() {
+            self.failed.set(true);
+        }
+        read
+    }
+    fn len(&self) -> Result<u64> {
+        self.file.len()
+    }
+    fn will_need(&self, offset: u64, len: u64) {
+        self.file.will_need(offset, len);
+    }
+}
+
 /// What a staged range holds: bytes from the caller.
 #[derive(Clone, Copy)]
 enum Src<'a> {
@@ -511,8 +533,15 @@ impl RingStore {
     /// only if the bytes it wrote in place match the checks its frames
     /// record. One that does not is rejected for good: its frames are made
     /// unreadable and a barrier is paid before this returns, so nothing the
-    /// writer does afterwards can make a later recovery adopt it. An open
-    /// that rejects nothing writes no frame and pays no barrier.
+    /// writer does afterwards can make a later recovery adopt it.
+    ///
+    /// Frames of a generation after the newest adopted one, left in the
+    /// free ring space by a writer that never published them, are cleared
+    /// the same way before this returns: the free space is zeroed and one
+    /// barrier paid, so that no frame this writer writes can be read
+    /// together with one of them (`clear_free_space`). An open that finds
+    /// neither writes no frame and pays no barrier; it reads the free ring
+    /// space once to know.
     pub(crate) fn open(store: &mut dyn TileStore, ring: (u64, u64), head_at: u64) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, store)?;
         let header = ring.read_header(store)?;
@@ -523,7 +552,10 @@ impl RingStore {
             return Err(Error::InvalidMatrixLayout);
         }
         let mut engine = Self::with_parts(store, head_at, ring, header)?;
-        engine.recover(store)?;
+        let rejected = engine.recover(store)?;
+        if rejected || engine.finds_leftover_frames(&*store)? {
+            engine.clear_free_space(store)?;
+        }
         engine.adopt_overflow(store)?;
         Ok(engine)
     }

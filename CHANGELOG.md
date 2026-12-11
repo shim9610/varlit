@@ -24,6 +24,22 @@ increment the minor version.
   fails inside the file while those bytes are read back fails the open
   instead of counting as a mismatch; only bytes past the end of the file
   count as never arrived (#109).
+- Fixed: ring frames of two writers could be adopted as one publication.
+  A frame is accepted by its magic, generation, length and CRC32, and
+  nothing ties the frames of a publication to each other. A writer that
+  crashed could leave frames of an unpublished generation in the ring (a
+  commit frame whose earlier frame was lost, for example); the next writer
+  started the same generation at the same place, and if it stopped before
+  its own `sync`, the following recovery could read its first frame
+  followed by the old commit frame and show the two as a publication, with
+  keyed values and cells no `sync` had published together. A writer's open
+  now looks through the free ring space for frame headers of unpublished
+  generations; when it finds one, or rejected a publication, it zeroes the
+  free ring space and pays one barrier before the writer stages anything.
+  An open that finds none writes no frame and pays no barrier, a reader
+  writes nothing, and the file format is unchanged. Not covered: pieces of
+  a frame larger than 64 KiB whose header never reached the file carry
+  nothing to find; see `docs/known-limitations.md` (#111).
 
 ## 0.13.1 - 2026-12-09
 

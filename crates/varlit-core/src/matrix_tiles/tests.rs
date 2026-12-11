@@ -1590,10 +1590,19 @@ impl PageFile {
 
 /// A file of a ring of `ring_len` bytes and sixteen pages, published once.
 fn page_file(ring_len: u64) -> PageFile {
+    page_file_of(ring_len, 16)
+}
+
+/// A file of a ring of `ring_len` bytes and `count` pages, published once.
+fn page_file_of(ring_len: u64, count: u64) -> PageFile {
     let store = MemStore::new();
     let mut engine = RingStore::create(&mut store.clone(), ring_len, 0).unwrap();
     let pages = engine
-        .place_record(&mut store.clone(), super::RecordKind::Heap, 16 * PAGE_BYTES)
+        .place_record(
+            &mut store.clone(),
+            super::RecordKind::Heap,
+            count * PAGE_BYTES,
+        )
         .unwrap();
     // The pages are fresh until a publication: one that stages a range in
     // space the file held (the stand-in file header) makes them held space.
@@ -1912,3 +1921,5 @@ fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
         }
     }
 }
+
+mod leftovers;

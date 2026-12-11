@@ -517,14 +517,35 @@ the first record. Frames are written circularly through the segments.
   holds more than 256 checks, that generation never completed (its barrier
   did not return) and the recovery shows the one before it. Before the
   writer opens, that recovery writes zeros over the magic of every frame of
-  the generation it rejected, wrap markers included, and syncs the file, so
+  the generation it rejected, wrap markers included, so
   that no later scan reads those frames even if the same bytes are written
   at the checked ranges again
   (`a_rejected_publication_of_a_page_is_not_adopted_when_the_page_is_written_again`,
-  `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`). This is
-  the only write a recovery makes to a frame, and the only sync an open
-  pays; an open that rejects nothing pays none
-  (`only_an_open_that_rejects_a_publication_pays_a_barrier`). A reader
+  `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`). The
+  frames of one publication carry nothing that ties them to each other, so
+  the same open then reads the free ring space (every frame byte outside
+  `tail..head` of the header it recovered) and looks, at every byte offset,
+  for a frame header of a generation after the published one: frames a
+  writer left without publishing them. When it rejected a publication or
+  finds such a header, it scans the ring once more to confirm what it
+  recovered (a read that fails, or a different result, fails the open and
+  nothing is written), writes zeros over every non-zero part of the free
+  ring space and syncs the file once, before the writer stages anything.
+  No frame the writer writes afterwards can then be read together with a
+  frame of another writer
+  (`a_commit_frame_is_not_adopted_after_another_writers_first_frame`,
+  `a_middle_frame_of_another_writer_is_not_adopted`,
+  `any_frames_two_crashed_writers_leave_are_one_publication_or_none`), and
+  a frame cut short over a cleared one is torn
+  (`a_frame_cut_short_over_a_rejected_frame_is_torn`). These are
+  the only writes a recovery makes to frames, and that sync is the only one
+  an open pays; an open that rejects nothing and finds no such header
+  writes no frame and pays none
+  (`only_an_open_that_rejects_a_publication_pays_a_barrier`,
+  `only_an_open_that_finds_unpublished_frames_pays_a_barrier`). The search
+  finds frame headers only: bytes of a frame larger than the 64 KiB buffer
+  whose header never reached the file are not found (see
+  [known limitations](known-limitations.md#unpublished-ring-frames)). A reader
   writes nothing: it reads no generation past the one the ring header names.
   Entries of a generation count only once its commit frame is read; frames of
   a generation that never committed are ignored
