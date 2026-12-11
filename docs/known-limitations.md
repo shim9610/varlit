@@ -303,6 +303,34 @@ own frame). A reader verifies and decodes it a chunk at a time, so it never
 holds more than one chunk of the stored record; the decoded value it fills is
 still the whole value.
 
+`max_file_len` is not enforced. `ReadLimits` carries it, `limits { file_len:
+.. }` is accepted in a format declaration and `ReadLimits::UNTRUSTED` sets it
+to 16 GiB, but no native, stream or layout handle (and so no tiled matrix or
+keyed storage file) compares a file's length with it: a longer file opens, and
+a writer appends past it. Only the experimental reuse matrix (feature
+`experimental-matrix-reuse`) checks its file against it. To refuse large
+input, declare `max_scan_bytes` and `max_records`, which the scan of an open
+does check, or compare the file's length before opening it.
+
+`max_records` on an open that starts from an anchor is the anchor's count of
+the records before it plus the records framed after it. For a format with
+non-resident blocks the anchor counts resident records only, so such an open
+can admit a file that a walk from the header, which counts every record,
+would refuse. Lazy opens that read a digest and no anchor count no records.
+The bytes of the records before the anchor are not read and are not charged
+to `max_scan_bytes`.
+
+The `max_matrix_*` limits are checked at open against the extents the file
+stores, which are those of its create. Rows a growing dimension gained later
+are not held to `max_matrix_dimension` or `max_matrix_cells`, at write or at
+open.
+
+Keyed storage checks at open that its root pages, free-list ends and current
+block start on a 4096-byte boundary inside the file, that no two block types
+share a root page, and that its page counts add up. It does not check that
+every page belongs to exactly one tree or list; a file altered to share a page
+below a root is not detected at open.
+
 Fallible buffer/owner APIs report supported allocation refusals and clean partial
 output. Existing public `Clone`, infallible constructors and convenience builders
 retain their contracts. `BTreeMap`, formatting/report construction, some extent

@@ -302,6 +302,18 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   `InvalidMatrixLayout`. The extents are taken from the record; the block
   shapes, commit categories and aux sizes come from the spec, whose schema
   hash fixes them.
+- The extent of a dimension is the one the region entries store for it: the
+  first block's two dimensions must equal the pair at bytes 16..32, and every
+  later entry naming a dimension must store the same extent for it
+  (`InvalidMatrixLayout`). The reader holds these extents, and the tile
+  record sizes they give, to the format's `max_matrix_*` limits
+  (`LimitExceeded`), as the create did; a block whose rows times columns has
+  no `u64` value is `InvalidMatrixLayout`.
+- The metadata record's payload length must be the length this layout gives
+  for the stored extents (`InvalidMatrixLayout`). When a `per_channel` commit
+  category counts over a dimension that no block spans, the file does not
+  store that extent, and the reader requires only that the layout fits inside
+  the record.
 
 ### Cells, Tiles And Slots
 
@@ -781,6 +793,12 @@ ring, the matrix's, and both engines publish through it as one generation.
   its free space; the bytes between are counted as carved and left unused.
   Tree pointers and free-list links are absolute file offsets, so a reader
   never computes a page's place from its record.
+- A reader refuses, as corrupt keyed storage, a state whose free-list head,
+  free-list tail or current block does not start on a 4096-byte boundary, a
+  root page that does not, two block types with the same root page, page
+  counts whose sum has no `u64` value or is not the total, and a page offset
+  whose end would pass `i64::MAX`. At open it also refuses any of those pages
+  that does not lie inside the file.
 - A page's first 16 bytes are its link while it is free (`next free page
   u64 | the generation that freed it u64`); the tree and overflow pages
   leave them zero.

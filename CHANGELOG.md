@@ -72,6 +72,57 @@ increment the minor version.
   `InvalidMatrixLayout`, as it does for an entry whose staged bytes lie
   outside the file. The offset arithmetic of the checkpoint's copies is
   checked.
+- Fixed: reopening a tiled matrix did not check the `max_matrix_*` limits
+  that its create checks, or that the extents its metadata record stores
+  agree with each other. An open now holds the stored extents to
+  `max_matrix_dimension` and `max_matrix_cells`, and the tile and metadata
+  sizes they give to `max_matrix_slot_region_len`, `max_matrix_crc_bytes`
+  and `max_matrix_metadata_bytes`, returning `LimitExceeded` as create
+  does, and refuses region entries that disagree about a dimension or with
+  the stored pair with `InvalidMatrixLayout`. `max_matrix_bitmap_bytes` is
+  still checked at create only. The file format is unchanged.
+- Fixed: reopening a tiled matrix did not compare the layout it computes
+  from the stored extents with the length of the metadata record, so extents
+  changed in the file could place per-channel commit flags, aux regions and
+  the keyed storage state past the record or over one another. An open now
+  refuses, with `InvalidMatrixLayout`, a metadata record whose length is not
+  the one its stored extents lay out. Every file a 0.13 create wrote has
+  that length.
+- Fixed: a tiled matrix format whose channel dimension is not one of the
+  first block's two dimensions took the first block's second extent for the
+  channel count after a reopen. A reopened handle refused the per-channel
+  commit flags of channels at or past that extent with
+  `MatrixCommitMissing`, and when the two extents need a different number
+  of 256-byte flag pages (2048 channels each) it placed the later flag
+  categories and the aux regions at other offsets than create did: it did
+  not find aux bytes the creating handle wrote, and wrote its own elsewhere
+  in the record. A reopen now takes the channel extent from the block that
+  spans it and uses the count and offsets of create; flags and aux bytes
+  that a reopened 0.13.0 or 0.13.1 handle wrote at the other offsets of
+  such a file are not found.
+- Fixed: `max_records` was not applied to the records before the anchor an
+  open started from, so a file with more records than the limit opened
+  through an anchor while an open that walked it from the header refused
+  it. The count an anchor's summary carries is now added to the records the
+  open frames and held to the limit, for native handles (reader, writer,
+  lazy writer) and for a stream writer; the open returns `LimitExceeded`
+  for "record count". A stream writer's open also reported a record count
+  over the limit as a corrupt tail, and a stream reader took it for the end
+  of the records; both now return `LimitExceeded`.
+- Fixed: keyed storage whose stored counts or page offsets were damaged
+  could overflow an addition or subtraction (a panic in a build with
+  overflow checks, a wrapped count or offset in one without) instead of
+  returning an error. Those are checked and return
+  `InvalidCanonicalEncoding`, and an open refuses root pages, free-list ends
+  and a current block that are off a 4096-byte boundary or outside the file,
+  and two block types sharing a root page. The pages 0.13.0 and 0.13.1
+  write meet these checks; a file written by 0.13.1 is among the tests.
+- Documentation: `max_file_len` is not enforced by native, stream or layout
+  handles, and the documentation now says so everywhere. The doc comment of
+  `ReadLimits::UNTRUSTED`, the API reference and `SECURITY.md` no longer
+  present its 16 GiB as a bound on the files an open accepts, and
+  [known limitations](docs/known-limitations.md#resource-and-allocation-limits)
+  has the entry the API reference refers to. Behavior is unchanged.
 
 ## 0.13.1 - 2026-12-09
 
