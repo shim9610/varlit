@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "ce075b839bd10a6d",
-    "count": 3814
+    "catalogue": "749e0c8d2c325eda",
+    "count": 3822
   },
   "schema": 1,
   "sources": {
@@ -507,14 +507,14 @@
     "crates/varlit-core/src/matrix_tiles/log_region_tests.rs": "97cc0e0847ba6927",
     "crates/varlit-core/src/matrix_tiles/mod.rs": "1dd0155e671e3b25",
     "crates/varlit-core/src/matrix_tiles/reader_lock.rs": "36114c9e65832fc9",
-    "crates/varlit-core/src/matrix_tiles/ring_store.rs": "4ca364536143cb5b",
+    "crates/varlit-core/src/matrix_tiles/ring_store.rs": "ae7fc6e446a869d2",
     "crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs": "5b49564a13d78fe0",
-    "crates/varlit-core/src/matrix_tiles/ring_store/staging.rs": "5110aad96d0d123c",
+    "crates/varlit-core/src/matrix_tiles/ring_store/staging.rs": "774c34b589c25ccb",
     "crates/varlit-core/src/matrix_tiles/store.rs": "9b8723ed8ccfb3ff",
-    "crates/varlit-core/src/matrix_tiles/tests.rs": "03355299ed5ab753",
+    "crates/varlit-core/src/matrix_tiles/tests.rs": "445a4342e95830d2",
     "crates/varlit-core/src/matrix_tiles/unit_cache.rs": "8b56ad6031af6dfa",
     "crates/varlit-core/src/matrix_tiles/view.rs": "af7efef1d9565c6b",
-    "crates/varlit-core/src/matrix_tiles/wal.rs": "0024566b8919eb03",
+    "crates/varlit-core/src/matrix_tiles/wal.rs": "2a31c45bcb9cd887",
     "crates/varlit-core/src/matrix_tiles/writer.rs": "665644f268c31c43",
     "crates/varlit-core/src/merge.rs": "48b0d775d78cab52",
     "crates/varlit-core/src/native_directory.rs": "06f98d80c69e119a",
@@ -567,7 +567,7 @@
     "crates/varlit-core/src/verification/materialization.rs": "20d0bf780a6414a7",
     "crates/varlit-core/src/verification/matrix_geometry.rs": "8d99ecc255c8bfdf",
     "crates/varlit-core/src/verification/matrix_index.rs": "9804e9e24956b01f",
-    "crates/varlit-core/src/verification/matrix_ring.rs": "0158435efac036b8",
+    "crates/varlit-core/src/verification/matrix_ring.rs": "d0fe7fc96b80f308",
     "crates/varlit-core/src/verification/record_chunks.rs": "ef2bb604ebc285f1",
     "crates/varlit-core/src/verification/record_extent.rs": "ede02ba4b88295a8",
     "crates/varlit-core/src/verification/spill.rs": "1a96c226a0019d8d",

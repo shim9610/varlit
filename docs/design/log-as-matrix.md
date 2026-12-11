@@ -601,6 +601,13 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
    hashed and refused at create and open. The refusal by 0.13 readers is
    the schema hash, with the limit described there; no fixture changed.*
 3. **Running check in `RingStore`.** With its crash tests and a harness.
+   *Status: implemented as `RingStore::append_run`, which nothing but tests
+   calls yet. A run is kept as an entry of the existing checks whose CRC is
+   still open, so the frame of checks and recovery are unchanged. Four runs
+   grow at a time; a further one takes the place of the run extended least
+   recently, which stays a check of the bytes it had. An overlap, a run past
+   4 GiB, more than 256 checks, a record appended in the same publication
+   and a staged range covering the bytes pay the barrier as before.*
 4. **A shared log region for formats with a ring**, behind an opt-in
    declaration and marked experimental. Two barriers per publication at
    first. Everything listed under Compatibility refused.

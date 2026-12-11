@@ -176,9 +176,13 @@ impl RingStore {
             return;
         }
         let end = target + u64::from(len);
-        for check in &mut self.checks[..self.checked] {
+        for index in 0..self.checked {
+            let check = self.checks[index];
             if check.0 == target && check.1 == len {
-                check.2 = crc;
+                // One write of all the bytes of a run so far replaces the
+                // run: the check is of this write, and grows no more.
+                self.forget_run(index);
+                self.checks[index].2 = crc;
                 return;
             }
             if check.0 < end && target < check.0 + u64::from(check.1) {
@@ -192,6 +196,150 @@ impl RingStore {
         }
         self.checks[self.checked] = (target, len, crc);
         self.checked += 1;
+    }
+
+    /// Writes `bytes` at `target` in place now, outside the ring, as the next
+    /// piece of a run: writes made one after another, each beginning where
+    /// the one before ended, as appends to a log region are. The store keeps
+    /// the run's start, its length and the CRC32 of its bytes so far, and
+    /// the publication records the whole run as one check, the check a
+    /// single direct write of all its bytes would have left. So a
+    /// publication whose direct writes are runs into space the file held at
+    /// the last publication pays one barrier, whatever the number and size
+    /// of the writes.
+    ///
+    /// Only for bytes no generation a reader may hold can read and no
+    /// generation stages through the ring: a region's bytes past its
+    /// published end. The range the caller stages in the same publication
+    /// (the region's new end) is what makes them visible.
+    ///
+    /// Nothing is refused and nothing held: the bytes go from the caller's
+    /// buffer to the file. What cannot be one check costs what it costs
+    /// without runs. A write that follows no open run starts one, a new
+    /// check; past [`MAX_OPEN_RUNS`] open runs it takes the place of the
+    /// run extended least recently, which keeps its check and grows no
+    /// more. The publication pays the barrier before its commit frame
+    /// instead when a write shares bytes with a run or another check, when
+    /// a run would pass the 4 GiB a check names, when there are more than
+    /// [`MAX_CHECKS`] checks, when a write reaches into a record appended
+    /// since the last publication, and when a range staged since the last
+    /// checkpoint covers any of the bytes (a checkpoint would copy it over
+    /// them, and the check would fail a recovery that needs it).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn append_run(
+        &mut self,
+        store: &mut dyn TileStore,
+        target: u64,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let len = bytes.len() as u64;
+        if !self.appended && !self.is_fresh(target, len) && self.covers(&*store, target, len)? {
+            self.appended = true;
+        }
+        store.write_at(target, bytes)?;
+        self.run_written(target, bytes);
+        Ok(())
+    }
+
+    /// Notes `bytes`, written straight to the file at `target`, as the next
+    /// piece of a run: the run that ends at `target` grows by them, else
+    /// they start one.
+    fn run_written(&mut self, target: u64, bytes: &[u8]) {
+        if self.appended {
+            return;
+        }
+        let add = bytes.len() as u64;
+        if target
+            .checked_add(add)
+            .is_none_or(|end| end > self.fresh_floor)
+        {
+            self.appended = true;
+            return;
+        }
+        // The open run that ends at `target`. A check that is not an open
+        // run is a write of its own: bytes after it start a run.
+        let mut grown = None;
+        for index in 0..self.checked {
+            let check = self.checks[index];
+            match wal::run_step(check.0, check.1, target, add) {
+                RunStep::Apart => {}
+                RunStep::Overlaps => {
+                    self.appended = true;
+                    return;
+                }
+                step @ (RunStep::Extends(_) | RunStep::Full) => {
+                    if let Some(slot) = self.run_slot(index) {
+                        grown = Some((slot, index, step));
+                    }
+                }
+            }
+        }
+        match grown {
+            Some((slot, index, RunStep::Extends(len))) => {
+                // The run extended last is first.
+                self.runs[..=slot].rotate_right(1);
+                if let Some(run) = &mut self.runs[0] {
+                    run.hasher.update(bytes);
+                }
+                self.checks[index].1 = len;
+            }
+            Some(_) => self.appended = true,
+            None => {
+                let Ok(len) = u32::try_from(add) else {
+                    self.appended = true;
+                    return;
+                };
+                if self.checked == MAX_CHECKS {
+                    self.appended = true;
+                    return;
+                }
+                // The run extended least recently, when every place is
+                // taken, is complete as far as this generation goes.
+                self.seal_run(MAX_OPEN_RUNS - 1);
+                self.runs.rotate_right(1);
+                let mut hasher = crc32fast::Hasher::new();
+                hasher.update(bytes);
+                self.runs[0] = Some(OpenRun {
+                    check: self.checked,
+                    hasher,
+                });
+                self.checks[self.checked] = (target, len, 0);
+                self.checked += 1;
+            }
+        }
+    }
+
+    /// Which open run check `index` is, if any.
+    fn run_slot(&self, index: usize) -> Option<usize> {
+        self.runs
+            .iter()
+            .position(|run| run.as_ref().is_some_and(|run| run.check == index))
+    }
+
+    /// Ends the run in place `slot`, if there is one: its check now carries
+    /// the CRC32 of its bytes and no longer grows.
+    fn seal_run(&mut self, slot: usize) {
+        if let Some(run) = self.runs[slot].take() {
+            self.checks[run.check].2 = run.hasher.finalize();
+        }
+    }
+
+    /// Ends every open run: each is one check of all its bytes.
+    pub(super) fn seal_runs(&mut self) {
+        for slot in 0..MAX_OPEN_RUNS {
+            self.seal_run(slot);
+        }
+    }
+
+    /// Stops check `index` from growing as a run, leaving its CRC alone.
+    fn forget_run(&mut self, index: usize) {
+        if let Some(slot) = self.run_slot(index) {
+            self.runs[slot] = None;
+            self.runs[slot..].rotate_left(1);
+        }
     }
 
     /// Gives up the open generation's checks (it pays the barrier instead)
@@ -704,6 +852,7 @@ impl RingStore {
         self.building = None;
         self.spilled = false;
         self.checked = 0;
+        self.runs = [const { None }; MAX_OPEN_RUNS];
         self.cursor = self.header.head;
         self.open_ring_bytes = 0;
         self.space.filling = None;
