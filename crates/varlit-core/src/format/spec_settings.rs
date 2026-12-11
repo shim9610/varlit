@@ -55,6 +55,7 @@ impl FormatSpec {
             ring_bytes: None,
             ring_growth_percent: Self::DEFAULT_RING_GROWTH_PERCENT,
             keyed_storage: None,
+            log_storage: LogStorage::Linear,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
             read_limits: ReadLimits::MISSING,
@@ -278,6 +279,16 @@ impl FormatSpec {
     /// Stores keyed blocks in place (see [`KeyedStorage`]).
     pub const fn with_keyed_storage(mut self, storage: KeyedStorage) -> Self {
         self.keyed_storage = Some(storage);
+        self
+    }
+
+    /// Declares where log records go (see [`LogStorage`]).
+    /// [`LogStorage::Region`] is experimental and changes the computed
+    /// schema hash; [`FormatSpec::validate`] refuses it until log regions
+    /// are written and read. Set it before
+    /// [`FormatSpec::with_computed_schema_hash`].
+    pub const fn with_log_storage(mut self, storage: LogStorage) -> Self {
+        self.log_storage = storage;
         self
     }
 

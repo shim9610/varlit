@@ -154,7 +154,7 @@ pub use format::{
     KeyedPlacement, KeyedStorage, KeyedStorageStats, LayoutAnchor, LayoutBytesSource,
     LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType, LayoutFinalize,
     LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec, LeadInDescriptor,
-    LivenessPolicy, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS, ManifestPolicy,
+    LivenessPolicy, LogStorage, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS, ManifestPolicy,
     MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor, MatrixCommitKind,
     MatrixDimensionDescriptor, MetadataDescriptor, RawRegionDescriptor, ReadLimit, ReadLimits,
     ReadValidation, RecoveryPolicy, ResourceLimits, SegmentDescriptor, SegmentRepeat, StorageStats,

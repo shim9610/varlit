@@ -1,0 +1,5 @@
+error: log_storage: region publishes the log through the write-ahead ring of matrix blocks or keyed_storage; this format has neither
+  --> tests/ui/fail_log_storage_region_without_ring.rs:10:22
+   |
+10 |         log_storage: region;
+   |                      ^^^^^^

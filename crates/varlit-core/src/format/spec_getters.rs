@@ -133,6 +133,12 @@ impl FormatSpec {
         self.keyed_storage
     }
 
+    /// Where log records go: [`LogStorage::Linear`] unless the format
+    /// declares a log region.
+    pub const fn log_storage(&self) -> LogStorage {
+        self.log_storage
+    }
+
     /// Whether keyed block `id` is stored in keyed storage: the format
     /// declares it ([`Self::keyed_storage`]) and the block's identity does
     /// not place the block in the append log ([`KeyedPlacement::Log`]).

@@ -4,6 +4,11 @@ Status: proposal for review (0.14.0 milestone; issues #85, #99, #101).
 Nothing here is implemented and no library code was changed. Written
 2026-12-11 against the 0.14 integration branch at `1df03ba`.
 
+Since the study: the maintainer decided four of its questions
+([Decisions](#decisions)), and step 2 of the [staged plan](#staged-plan),
+the format and its read side, is implemented. The rest of the note is the
+study as written.
+
 How to read the evidence in this note:
 
 - A `path:line` reference means the claim was checked by reading that code on
@@ -20,6 +25,29 @@ How to read the evidence in this note:
   [stream into native](stream-into-native.md) and
   [one publication](one-publication.md). Issue #101 is known here only from
   the summary given with the task.
+
+## Decisions
+
+Made by the maintainer on 2026-12-11. They settle open questions 1, 5 (its
+first half), 7 and 13 below; the text of the study is left as written.
+
+1. **One shared region first.** The log of a file that has a ring goes into
+   a region published through the ring. The first version is one region
+   shared by all log blocks of the file, in file order (option B of
+   [Global order](#global-order-a-decision)). A region per block comes
+   later, as an opt-in block setting.
+2. **Visible at publication.** In such a file a record becomes visible when
+   it is published, not once it is written.
+3. **Fixed state per region is approved**, allocated once at open.
+4. **The hash chain head lives in the tail entry.** A file with the chain
+   enabled has a tail entry that carries a further 32-byte head, staged with
+   the entry, so the published end and the head covering it can never
+   disagree. A file without the chain keeps the 32-byte entry
+   (`end u64 | records u64 | newest record start u64 | newest sequence u64`).
+
+What is implemented of them is listed under the
+[staged plan](#staged-plan); the bytes are in
+[The format of a shared log region](#the-format-of-a-shared-log-region).
 
 ## The idea
 
@@ -564,6 +592,14 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
 2. **Format, read side.** Metadata layout with log region entries and tail
    entries, the region record kind, decoding, fixtures that 0.13 files still
    open. The refusal mechanism, decided with #85 and #99.
+   *Status (2026-12-11): done, read side only, see
+   [The format of a shared log region](#the-format-of-a-shared-log-region).
+   The area, the tail entry in both forms, the record kind, the position
+   arithmetic and their validation exist in `matrix_tiles/log_region.rs`,
+   with Kani harnesses in the `matrix-tile-geometry` contract; nothing
+   writes or reads a region in a file. `log_storage: region` is declared,
+   hashed and refused at create and open. The refusal by 0.13 readers is
+   the schema hash, with the limit described there; no fixture changed.*
 3. **Running check in `RingStore`.** With its crash tests and a harness.
 4. **A shared log region for formats with a ring**, behind an opt-in
    declaration and marked experimental. Two barriers per publication at
@@ -577,6 +613,183 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
 9. **Hash chain fields**, when #99 proceeds.
 
 Step 4 is the first point at which #85's criteria can be measured.
+
+## The format of a shared log region
+
+Defined by step 2 and decoded by `matrix_tiles/log_region.rs`. No build
+writes any of it yet. All integers are little-endian. Whatever this section
+marks *provisional* was chosen so that no existing file changes and can
+still be changed before a writer exists.
+
+### Declaration
+
+```text
+log_storage: region;      // experimental
+log_storage: linear;      // the default: the append log
+```
+
+A format-level key of `varlit_format!`, `FormatSpec::with_log_storage` and
+`FormatSpec::log_storage()` in code (`LogStorage::Linear | Region`). The
+macro and `FormatSpec::validate` require a ring (matrix blocks or
+`keyed_storage`) and a pinned schema hash (`schema_hash: computed` in the
+macro). `validate` then refuses the format with "log regions are not
+implemented yet", and every create and open validates its spec, so no file
+of a declaring format exists.
+
+### Refusal by earlier readers
+
+A format that declares a log region folds the marker `log-region-v1` into
+its computed schema hash, after the keyed storage marker. A format that
+does not declare one hashes exactly as before: the hashes of four formats
+taken on the tree before the declaration existed are pinned in
+`crates/varlit/tests/log_region_declaration.rs`, and the 0.12.1 and 0.13.1
+fixture tests are unchanged.
+
+A 0.13 build cannot declare a log region, so for the same blocks it computes
+the undeclared hash and refuses a region file with `SchemaHashMismatch`.
+**This holds only for a reader that pins its schema hash.** The comparison
+is opt-in (`schema_hash: computed` or a literal); a format that leaves
+`schema_hash` at 0 compares nothing and would open a region file, find the
+linear log empty and, as a writer, append to it. The hash alone is therefore
+not a sufficient refusal. Proposed, not implemented, to be decided before
+step 4 writes a file:
+
+- for a format with a matrix, the writer of a region file stores metadata
+  layout version 4 (`LAYOUT_VERSION` is 3), which every 0.13 reader answers
+  with `StorageVersionMismatch` whatever it pins;
+- for keyed storage without a matrix, the same through the keyed metadata
+  record's version, or the container-level mechanism of the hash-chain
+  note (open question 11);
+- record kind version 8 is refused by 0.13 when framed, but an open does
+  not frame every record, so it is not a refusal to rely on.
+
+### The log region area
+
+One per file, in the metadata record. Offsets are from the start of the
+area.
+
+| At | Bytes | Field | Changes |
+| ---: | ---: | --- | --- |
+| 0 | 4 | magic `VLGR` | never |
+| 4 | 2 | area version, `1` | never |
+| 6 | 2 | flags: bit 0, the tail entry carries a hash chain head; other bits zero | never |
+| 8 | 8 | stream bytes chunk 0 holds, at least 4096 | never |
+| 16 | 8 | stream bytes per region record, 1 to 2^30 | never |
+| 24 | 8 | stride: bytes from one region record's payload to the next, at least the bytes per record plus 32 | never |
+| 32 | 4 | CRC32 of bytes 0 to 32 | never |
+| 36 | 4 | zero | never |
+| 40 | 8 | next sequence: the sequence the file's next record gets | through the ring |
+| 48 | 32 or 64 | tail entry | through the ring, whole |
+| 80 or 112 | 512 | 64 chunk offsets, 8 bytes each; 0 where the chunk is not in the file | through the ring, one at a time, once each |
+
+592 bytes without the chain, 624 with it. The fixed part (bytes 0 to 40) is
+written once when the file is created. The next sequence, the tail entry and
+each chunk offset are each always the same range at the same place, the rule
+ranges in the ring follow.
+
+An area of another version is answered with `StorageVersionMismatch`
+(`storage: "log region"`); a wrong magic, checksum, padding, flag or shape
+with `InvalidCanonicalEncoding` naming what is wrong.
+
+*Provisional:* where the area sits. In a matrix file the intended place is
+the metadata record's extra area, on a 256-byte page boundary after the
+keyed storage pointer; `plan` (`mt/api.rs`) does not lay it out yet, since
+no declaring format reaches it. For keyed storage without a matrix there is
+no metadata record with room, and the choice (a record of its own, or the
+keyed metadata record) is open. The decoder takes the area's offset from its
+caller.
+
+### The tail entry
+
+| At | Bytes | Field |
+| ---: | ---: | --- |
+| 0 | 8 | end: the stream position just past the newest published record |
+| 8 | 8 | records: published records of the region |
+| 16 | 8 | newest record start: the stream position of the newest record's header |
+| 24 | 8 | newest sequence |
+| 32 | 32 | hash chain head covering the records below the end; only in a file whose area sets flag bit 0 |
+
+A reader refuses an entry unless:
+
+- `end <= i64::MAX`;
+- with `records = 0`: `end`, `newest record start` and `newest sequence`
+  are 0 (the head is not constrained);
+- otherwise `newest record start < end` and
+  `end - newest record start >= 32` (a record is at least its header);
+  `records - 1 <= newest record start / 32`, and `records = 1` exactly when
+  `newest record start = 0`; `records - 1 <= newest sequence`; and
+  `newest sequence < next sequence`.
+
+Whether the head is the head of the chain is for the chain's verifier; the
+decoder hashes nothing.
+
+### Region records and positions
+
+A chunk of the region is region records appended back to back: in-place
+internal records of block id `0xFFFF_FFF3` and **block version 8**, appended
+as holes (`RecordKind::LogRegion`). The record validator still accepts
+versions 1 to 7 only; it starts accepting 8 with the first writer.
+
+Chunk 0 holds stream positions `[0, C)`, where `C` is the area's chunk 0
+size; chunk `k >= 1` holds `[C * 2^(k-1), C * 2^k)`, as the chunks of a
+growing matrix dimension hold tile rows. With `C >= 2`, 64 chunks hold every
+`u64` position. A chunk whose size is not a `u64` holds no byte of any file.
+
+Position `p` in chunk `k` with first payload offset `base`, at `o` bytes
+into the chunk, `P` bytes per region record and stride `S`:
+
+```text
+file offset = base + (o / P) * S + o % P
+```
+
+The last region record of a chunk holds what is left of the chunk. From
+`p`, the stream is contiguous in the file up to the end of the region
+record's payload or of the chunk, whichever comes first; a read or write
+splits there. An offset whose run would end past `i64::MAX` is refused.
+
+A reader refuses the chunk offsets unless:
+
+- the chunks present (offset not 0) are the first ones of the region, with
+  none missing between them;
+- each chunk present lies whole inside the file, and its size is a `u64`;
+- each starts at least a record framing (`S - P`) after the one before it
+  ends, since a chunk is appended after every chunk before it; so no two
+  share a byte;
+- none shares a byte, its first record header included, with storage the
+  caller names (the metadata record, the ring);
+- the chunks present hold every published byte (`end` is at most their
+  total size).
+
+*Provisional:* a region with no chunk and `end = 0` is accepted, and so is a
+chunk appended ahead of the published end. Whether chunk 0 is appended at
+create is the writer's decision.
+
+*Provisional (open question 10):* chunk 0's size. The matrix takes chunk 0
+from the extent declared at create; a log has none. The size is stored in
+the area, so a reader does not depend on how a writer chooses it; the
+minimum of 4096 bytes is this step's choice. Declared per format, or a
+constant, is not decided.
+
+### Verification
+
+- Kani, in the `matrix-tile-geometry` contract (seven harnesses,
+  `verification/log_region.rs`): every `u64` position lies in exactly one
+  of the 64 chunks for every chunk 0 of two bytes or more, found with
+  shifts only; a position's run is never empty, stays inside its region
+  record's payload and its chunk, and stops only at the end of one of them;
+  a place maps to `base + record * stride + within` with its run ending
+  within `i64::MAX`, or is refused. `tile_offset` is reused with a one-byte
+  tile, so the Verus lemma that tiles of a region never overlap covers two
+  bytes of a chunk.
+- Native tests (`matrix_tiles/log_region_tests.rs`): round trips of both
+  forms, the position arithmetic against a walk of a laid-out file, every
+  refusal by name, every byte of an area changed four ways and every staged
+  word set to edge values, and staged parts of arbitrary bytes: refused, or
+  accepted with every published byte inside the file and clear of other
+  storage.
+- A fuzz target for a damaged area (`log_region_damage`: arbitrary area
+  bytes and file bounds; no panic, and the soundness check of the native
+  test) belongs with the first reader, in step 6.
 
 ## Open questions for the maintainer
 

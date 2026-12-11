@@ -1,0 +1,5 @@
+error: log_storage: region requires schema_hash: computed so a build that reads only the append log refuses the file
+  --> tests/ui/fail_log_storage_region_unpinned.rs:10:22
+   |
+10 |         log_storage: region;
+   |                      ^^^^^^
