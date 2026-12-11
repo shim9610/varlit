@@ -186,6 +186,27 @@ ring holds the publications after it; once a checkpoint writes a newer
 generation in place, its reads return `SnapshotExpired` until it
 follows.
 
+<a id="unpublished-ring-frames"></a>
+The frames of one ring publication are not tied to each other or to the
+writer that wrote them: a frame is accepted by its magic, generation, length
+and CRC32. A writer's open therefore clears the free ring space when it
+rejected a publication or finds there a frame header of an unpublished
+generation, and pays one barrier for it. It finds frame headers only. A frame
+larger than the writer's 64 KiB buffer is written in pieces, its header last;
+when a crash keeps such a piece without the header, the next writer's open
+does not find it. If that writer then writes a frame of the same generation,
+place and entry layout, and a second crash keeps its header and loses exactly
+the piece under which the old one lies, the recovery after reads a frame made
+of both. It is accepted only when the CRC32 still matches: when the two
+pieces hold the same bytes, or every range they hold ends in its own CRC32
+(keyed pages and checksummed matrix cells do), which makes the frame CRC32
+independent of the ranges' contents. Closing this needs either a barrier at
+every writer open or a frame format that ties a publication's frames
+together; neither is part of this release line. For the same reason a torn
+frame can combine with the bytes of an older, already checkpointed frame of
+the same layout that lie under it. The open of a writer reads the free ring
+space once (2 MiB by default) to look for such headers.
+
 A primary replaced at its pathname leaves existing readers on the old file
 object. Poll `is_current()` and reopen when that replacement matters; `follow()`
 on an old object cannot discover a different object at the path. Matrix-only
@@ -227,6 +248,21 @@ ignored for regular files, and the file type is checked on the open handle,
 not on the path. Opening a FIFO for writing with no reader can instead fail
 with `ENXIO`. A symbolic link to a regular file is followed for the data file,
 as before.
+
+That applies to the path the caller names. The temporary files Varlit creates
+beside it are handled by file object, not by name. Keyed merge and compaction
+write their output through the handle that created the temporary file and
+compare its name with that file before renaming it over the output. A writer
+that publishes a replacement (`replace`, `replace_block`, `replace_rewrite`,
+`replace_fixed`, `defragment`) compares the file it reopens at its path with
+the one it published, and refuses to continue on any other: the call returns
+`PublishedButRebindFailed` and the writer is poisoned. The rename itself takes
+names, so these checks do not make a directory safe to share with a party that
+can rename entries in it: that party can still replace the output or the
+writer's file with one of its own. What the checks prevent is Varlit writing
+to, or locking, a file it did not create or open under the caller's path.
+On Windows the comparison after a replacement uses the volume serial number
+and file index without holding the file open across the replacement.
 
 Once a regular file is open, every read, write, `fsync` and lock is an ordinary
 blocking system call. Varlit assumes each call eventually returns, and does not

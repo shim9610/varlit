@@ -217,14 +217,17 @@ fn take_leaf(fuel: &mut u64) -> Option<()> {
 }
 
 /// Whether a leaf entry for `len` bytes staged at `at` and meant for `key`
-/// can be believed in a file of `available` bytes: the staged bytes lie
-/// inside the file and the target range has an end.
+/// can be believed in a file of `available` bytes: the staged bytes and the
+/// target range both lie inside the file. An entry rewrites bytes the file
+/// held when it was staged, so one whose target ends past the file was not
+/// written by a writer.
 fn entry_fits(key: u64, at: u64, len: u64, available: u64) -> bool {
-    at.checked_add(len).is_some_and(|end| end <= available) && key.checked_add(len).is_some()
+    let inside = |from: u64| from.checked_add(len).is_some_and(|end| end <= available);
+    inside(at) && inside(key)
 }
 
 /// A leaf entry read from the file, believed only as far as its staged
-/// bytes lie inside the file and its target range has an end.
+/// bytes and its target range lie inside the file.
 fn checked_leaf_entry(page: &[u8], i: usize, available: u64) -> Result<(u64, u64, u32)> {
     let (key, bytes_at, bytes_len) = leaf_entry(page, i);
     if !entry_fits(key, bytes_at, u64::from(bytes_len), available) {
@@ -892,12 +895,44 @@ mod tests {
     fn an_entry_outside_the_file_is_refused() {
         let (store, base) = region(4);
         let len = Io::Read(&store).len().unwrap();
-        for entry in [
-            (0, len - 4, 8),
-            (0, u64::MAX - 2, 8),
-            (u64::MAX - 2, base, 8),
-        ] {
-            put_leaf(&store, base, &[entry], 0);
+        entries_are_refused(
+            &store,
+            base,
+            &[
+                (0, len - 4, 8),
+                (0, u64::MAX - 2, 8),
+                (u64::MAX - 2, base, 8),
+            ],
+        );
+    }
+
+    /// An entry whose target range ends past the file is not handed to the
+    /// visitor either: put in place, it would be written past the end of
+    /// the file. One that ends at the end of the file is.
+    #[test]
+    fn an_entry_for_bytes_past_the_file_is_refused() {
+        let (store, base) = region(4);
+        let len = Io::Read(&store).len().unwrap();
+        entries_are_refused(&store, base, &[(len - 4, base, 8), (len, base, 1)]);
+        put_leaf(&store, base, &[(len - 8, base, 8)], 0);
+        let mut visited = 0;
+        let mut cache = PageCache::with_pages(8).unwrap();
+        let root = IndexRoot {
+            root: base,
+            height: 0,
+            count: 1,
+        };
+        for_each(&mut cache, Io::Read(&store), 1, root, &mut |_, _, _, _| {
+            visited += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(visited, 1);
+    }
+
+    fn entries_are_refused(store: &MemStore, base: u64, entries: &[(u64, u64, u32)]) {
+        for entry in entries.iter().copied() {
+            put_leaf(store, base, &[entry], 0);
             let mut visited = 0;
             let mut cache = PageCache::with_pages(8).unwrap();
             let root = IndexRoot {
@@ -905,7 +940,7 @@ mod tests {
                 height: 0,
                 count: 1,
             };
-            let all = for_each(&mut cache, Io::Read(&store), 1, root, &mut |_, _, _, _| {
+            let all = for_each(&mut cache, Io::Read(store), 1, root, &mut |_, _, _, _| {
                 visited += 1;
                 Ok(())
             });
@@ -913,7 +948,7 @@ mod tests {
             let mut cache = PageCache::with_pages(8).unwrap();
             let overlapping = for_each_overlapping(
                 &mut cache,
-                Io::Read(&store),
+                Io::Read(store),
                 1,
                 root,
                 0,

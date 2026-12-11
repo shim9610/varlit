@@ -522,12 +522,44 @@ the first record. Frames are written circularly through the segments.
   magic, unknown flags, a `requires` past the file's current length, a length
   under 36, not a multiple of 8 or past the end of the ring, a generation
   other than the expected next one, a CRC32 mismatch, entries that overrun the
-  frame, a check whose range lies past the file's length, or an index frame
+  frame, an entry or a check whose range lies past the file's length
+  (`a_frame_entry_aimed_past_the_file_is_not_adopted`), or an index frame
   whose length, count or descriptor is wrong. A writer's recovery then reads
   back the checks of the newest generation the ring header does not name as
   published: if any range no longer matches its CRC32, or the generation
   holds more than 256 checks, that generation never completed (its barrier
-  did not return) and the recovery shows the one before it.
+  did not return) and the recovery shows the one before it. Before the
+  writer opens, that recovery writes zeros over the magic of every frame of
+  the generation it rejected, wrap markers included, so
+  that no later scan reads those frames even if the same bytes are written
+  at the checked ranges again
+  (`a_rejected_publication_of_a_page_is_not_adopted_when_the_page_is_written_again`,
+  `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`). The
+  frames of one publication carry nothing that ties them to each other, so
+  the same open then reads the free ring space (every frame byte outside
+  `tail..head` of the header it recovered) and looks, at every byte offset,
+  for a frame header of a generation after the published one: frames a
+  writer left without publishing them. When it rejected a publication or
+  finds such a header, it scans the ring once more to confirm what it
+  recovered (a read that fails, or a different result, fails the open and
+  nothing is written), writes zeros over every non-zero part of the free
+  ring space and syncs the file once, before the writer stages anything.
+  No frame the writer writes afterwards can then be read together with a
+  frame of another writer
+  (`a_commit_frame_is_not_adopted_after_another_writers_first_frame`,
+  `a_middle_frame_of_another_writer_is_not_adopted`,
+  `any_frames_two_crashed_writers_leave_are_one_publication_or_none`), and
+  a frame cut short over a cleared one is torn
+  (`a_frame_cut_short_over_a_rejected_frame_is_torn`). These are
+  the only writes a recovery makes to frames, and that sync is the only one
+  an open pays; an open that rejects nothing and finds no such header
+  writes no frame and pays none
+  (`only_an_open_that_rejects_a_publication_pays_a_barrier`,
+  `only_an_open_that_finds_unpublished_frames_pays_a_barrier`). The search
+  finds frame headers only: bytes of a frame larger than the 64 KiB buffer
+  whose header never reached the file are not found (see
+  [known limitations](known-limitations.md#unpublished-ring-frames)). A reader
+  writes nothing: it reads no generation past the one the ring header names.
   Entries of a generation count only once its commit frame is read; frames of
   a generation that never committed are ignored
   (`unpublished_and_torn_publications_never_reach_a_reopen`). A scan streams
@@ -630,8 +662,8 @@ the first record. Frames are written circularly through the segments.
   are restaged whole, so no entry before that leaf reaches into the range.
   A page whose magic, kind, count or CRC32 does not check out, a page in a
   leaf chain that is not a leaf, a child or next-leaf offset outside the
-  file, or a leaf entry whose bytes end past the file's length or whose
-  target range has no `u64` end is `InvalidMatrixLayout`.
+  file, or a leaf entry whose bytes or whose target range end past the
+  file's length is `InvalidMatrixLayout`.
 - A leaf chain names each leaf once, and leaves are distinct pages of the
   file: a walk loads at most as many leaves as the file has whole 4096-byte
   pages, and one that would load more (a chain with a loop in it) is
