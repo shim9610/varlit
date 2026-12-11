@@ -1374,7 +1374,7 @@ fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
     // same fixed part, and a record of either layout is refused by its
     // version where the format declares the other.
     assert_eq!(super::LOG_META_VERSION, super::META_VERSION + 1);
-    assert_eq!(super::LOG_META_LEN, super::META_LEN + 592);
+    assert_eq!(super::LOG_META_LEN, super::META_LEN + 624);
     assert_eq!(bytes[4..6], super::META_VERSION.to_le_bytes());
     let mut with_area = fixed;
     with_area.log = true;

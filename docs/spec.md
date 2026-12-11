@@ -734,7 +734,7 @@ ring, the matrix's, and both engines publish through it as one generation.
 ### Metadata Record (`VKMT`)
 
 - The first record of the log, appended at create; its payload is read at
-  `append_log_start + 32`. 1224 bytes (1816 in a file of version 8, below):
+  `append_log_start + 32`. 1224 bytes (1848 in a file of version 8, below):
 
   | Bytes | Field |
   | --- | --- |
@@ -750,14 +750,15 @@ ring, the matrix's, and both engines publish through it as one generation.
   | 64..72 | overflow region list head (as the matrix metadata's bytes 72..80) |
   | 72..200 | the state: 16 `u64` fields, changed through the ring |
   | 200..1224 | the first branch: 64 type roots of 16 bytes, changed through the ring |
-  | 1224..1816 | version 8 only: the log region area (`VLGR`, 592 bytes) |
+  | 1224..1848 | version 8 only: room for the log region area (`VLGR`; 592 bytes used, 624 reserved) |
 
 - **Version 8** (`LOG_META_VERSION` in `keyed_heap/mod.rs`; experimental) is
   what a file with keyed storage, no matrix and a shared log region
   (`log_storage: region`) carries, and only such a file. The record is
   longer by the
-  [log region area](design/log-as-matrix.md#the-log-region-area), which is
-  its last 592 bytes; bytes 0..1224 are laid out as in version 7, and the
+  [log region area](design/log-as-matrix.md#the-log-region-area), which
+  starts at byte 1224 (592 bytes used, 624 reserved, as in the matrix's
+  record); bytes 0..1224 are laid out as in version 7, and the
   version is the only difference in them. The area's fixed part (its first
   40 bytes, under a CRC32 of its own) is written once at create; its next
   sequence, tail entry and chunk offsets change through the ring, as the

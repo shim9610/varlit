@@ -750,8 +750,8 @@ Where the area sits: in a matrix file, in the metadata record's extra area,
 last, on a 256-byte page boundary after the keyed storage pointer (`plan`
 in `matrix_tiles/api.rs`). 624 bytes are reserved, so a chained tail entry
 fits without moving anything. In a file with keyed storage and no matrix,
-it is the last 592 bytes of the keyed storage metadata record of version 8,
-at offset 1224 of its payload
+it is at offset 1224 of the payload of the keyed storage metadata record
+of version 8, with the same 624 bytes reserved
 ([Keyed storage without a matrix](#keyed-storage-without-a-matrix)). The
 decoder takes the area's offset from its caller.
 
@@ -1248,7 +1248,7 @@ area, its rules and its decoder are the ones above; what differs is where
 the area is and whose ring publishes it.
 
 **Layout.** The keyed storage metadata record (`VKMT`, the first record of
-the file) is 1816 bytes in place of 1224:
+the file) is 1848 bytes in place of 1224:
 
 | Payload bytes | Content |
 | ---: | --- |
@@ -1256,10 +1256,10 @@ the file) is 1816 bytes in place of 1224:
 | 64 to 72 | the ring's overflow list head |
 | 72 to 200 | the state, through the ring |
 | 200 to 1224 | the type roots, through the ring |
-| 1224 to 1816 | the log region area (`VLGR`, 592 bytes): its fixed part of 40 bytes under its own CRC32, then the next sequence, the tail entry and 64 chunk offsets, through the ring |
+| 1224 to 1848 | room for the log region area (`VLGR`; 592 bytes used, 624 reserved): its fixed part of 40 bytes under its own CRC32, then the next sequence, the tail entry and 64 chunk offsets, through the ring |
 
-No room is kept for a chained tail entry (the matrix's record reserves 624
-bytes): a file with a hash chain would be another version of the record.
+624 bytes are reserved, as in the matrix's record, so a chained tail entry
+fits without another version of the record.
 Create appends the record, then the ring, publishes the empty keyed
 storage, then appends chunk 0 of the region and writes the area's fixed
 part and chunk 0's offset in place, and syncs before the handle is handed

@@ -42,7 +42,7 @@ This release has breaking API changes; see the
   values together, with the same barrier counts as in a file with a
   matrix. In such a file keyed storage publishes at `sync` only, never by
   a round that filled the change budget or the ring. The region's area is
-  the end of the keyed storage metadata record, which is then 592 bytes
+  the end of the keyed storage metadata record, which is then 624 bytes
   longer and carries version 8; a file without a region, and a file with a
   matrix, keep version 7 and their bytes. A file whose metadata version
   does not match what the format declares is refused with

@@ -61,9 +61,11 @@ pub(crate) const META_LEN: u64 = META_ROOTS_AT + META_ROOTS_LEN;
 /// [`META_VERSION`] holds, so every other offset is the same in both.
 pub(crate) const META_LOG_AREA_AT: u64 = META_LEN;
 /// The length of a metadata record of [`LOG_META_VERSION`]: longer by the
-/// log region area.
+/// most bytes a log region area takes, as the matrix's metadata record
+/// reserves, so a tail entry with a hash chain head fits without another
+/// version of the record.
 pub(crate) const LOG_META_LEN: u64 =
-    META_LOG_AREA_AT + crate::matrix_tiles::log_region::LOG_AREA_LEN;
+    META_LOG_AREA_AT + crate::matrix_tiles::log_region::LOG_AREA_MAX_LEN;
 /// Keyed block types one file holds, and the bytes of each one's root.
 pub(crate) const MAX_TYPES: usize = 64;
 const ROOT_BYTES: usize = 16;

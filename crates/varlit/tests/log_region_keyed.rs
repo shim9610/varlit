@@ -446,10 +446,11 @@ fn keyed_meta(bytes: &[u8]) -> (usize, u64, u16) {
 }
 
 /// The keyed storage metadata record without a region is 1224 bytes of
-/// version 7; with one it is longer by the region's area and carries
+/// version 7; with one it is longer by the room kept for the region's area
+/// (624 bytes, of which an area without a hash chain uses 592) and carries
 /// version 8.
 const META_LEN: u64 = 64 + 8 + 16 * 8 + 64 * 16;
-const AREA_LEN: u64 = 592;
+const AREA_LEN: u64 = 624;
 
 #[test]
 fn only_a_region_file_without_a_matrix_carries_keyed_metadata_version_8() -> varlit::Result<()> {
@@ -491,7 +492,7 @@ fn only_a_region_file_without_a_matrix_carries_keyed_metadata_version_8() -> var
     let bytes = std::fs::read(&path)?;
     let (at, len, version) = keyed_meta(&bytes);
     assert_eq!((len, version), (META_LEN + AREA_LEN, 8));
-    assert_eq!(len, 1816);
+    assert_eq!(len, 1848);
     assert_eq!(find(&bytes, b"VLGR"), Some(at + META_LEN as usize));
     // The area's version, and chunk 0 of 64 KiB.
     let area = at + META_LEN as usize;
