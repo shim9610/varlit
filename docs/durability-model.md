@@ -519,7 +519,18 @@ once and to readers once it is published:
   being made durable first; a recovery that finds the newest publication
   unconfirmed by the ring header reads them back and drops the publication if
   any did not arrive. Such a publication never returned from its barrier, so
-  nothing acknowledged is lost. A publication that appended a record (a new
+  nothing acknowledged is lost. The writer whose open drops it makes its
+  frames unreadable and pays one barrier before it writes anything else, so
+  the dropped publication stays dropped: a later recovery cannot adopt it
+  when the same bytes are written again. No other open pays a barrier, and
+  a reader, which shows only what the ring header names, writes nothing.
+  The same holds for ring frames a writer left without publishing them (a
+  crash before the commit frame, or one that kept only some frames): the
+  next writer's open finds their headers in the free ring space, zeroes
+  that space and pays the one barrier before it writes anything else, so a
+  later recovery never reads frames of two writers as one publication. An
+  open that finds none writes no frame and pays no barrier. A
+  publication that appended a record (a new
   block of pages), wrote more than 256 such ranges, or staged a range over
   one of them in the same generation still makes them durable before its
   commit frame: two barriers.

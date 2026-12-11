@@ -28,6 +28,50 @@ increment the minor version.
   across the rename, so the comparison cannot be satisfied by a reused inode
   number; on Windows the file is closed before the replacement, as before,
   and the comparison uses the volume serial number and file index.
+- Fixed: a publication that a writer's recovery had rejected could be
+  adopted by a later recovery. A `sync` of keyed storage whose pages are
+  written into space the file already held pays one barrier, and a crash
+  can keep its ring frames and lose some of those bytes; the next writer's
+  open then reads the bytes back, finds the mismatch and shows the
+  publication before. The rejected frames stayed in the ring, so if that
+  writer wrote the same bytes at the same places (the same value put again)
+  and stopped before its own `sync`, the following open found the old
+  frames, found the bytes matching, and showed the old publication, with
+  the keyed values and cells it had staged. Nothing acknowledged was lost
+  and no torn publication was shown, but a state no `sync` had published
+  became the published one. A writer's open that rejects a publication now
+  makes its frames unreadable and pays one barrier before it returns; an
+  open that rejects nothing pays none, and a reader writes nothing. The
+  file format is unchanged. A rejection is now permanent, so a read that
+  fails inside the file while those bytes are read back fails the open
+  instead of counting as a mismatch; only bytes past the end of the file
+  count as never arrived (#109).
+- Fixed: ring frames of two writers could be adopted as one publication.
+  A frame is accepted by its magic, generation, length and CRC32, and
+  nothing ties the frames of a publication to each other. A writer that
+  crashed could leave frames of an unpublished generation in the ring (a
+  commit frame whose earlier frame was lost, for example); the next writer
+  started the same generation at the same place, and if it stopped before
+  its own `sync`, the following recovery could read its first frame
+  followed by the old commit frame and show the two as a publication, with
+  keyed values and cells no `sync` had published together. A writer's open
+  now looks through the free ring space for frame headers of unpublished
+  generations; when it finds one, or rejected a publication, it zeroes the
+  free ring space and pays one barrier before the writer stages anything.
+  An open that finds none writes no frame and pays no barrier, a reader
+  writes nothing, and the file format is unchanged. Not covered: pieces of
+  a frame larger than 64 KiB whose header never reached the file carry
+  nothing to find; see `docs/known-limitations.md` (#111).
+- Fixed: a ring frame or an overflow index entry whose target range ended
+  past the end of the file was accepted when its checksum matched. No
+  writer stages such an entry (a range staged through the ring rewrites
+  bytes the file already held), but a damaged or crafted file could hold
+  one, and a checkpoint that put it in place wrote past the end of the
+  file. A scan now takes such a frame for no frame, as it does one whose
+  check lies past the file, and an index walk reports
+  `InvalidMatrixLayout`, as it does for an entry whose staged bytes lie
+  outside the file. The offset arithmetic of the checkpoint's copies is
+  checked.
 
 ## 0.13.1 - 2026-12-09
 
