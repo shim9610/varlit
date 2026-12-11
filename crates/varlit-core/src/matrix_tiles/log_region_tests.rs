@@ -78,7 +78,14 @@ fn read_area(bytes: &[u8], at: u64, bounds: &LogBounds<'_>) -> Result<LogRegion>
 /// The message of a refusal that names damage.
 fn refusal<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
     match result {
-        Err(Error::InvalidCanonicalEncoding(what)) => what,
+        Err(Error::InvalidCanonicalEncoding(what)) => {
+            // Every refusal names the part of the region it is about.
+            assert!(
+                damage_of(&Error::InvalidCanonicalEncoding(what)).is_some(),
+                "{what:?} names no part"
+            );
+            what
+        }
         other => panic!("expected named damage, got {other:?}"),
     }
 }
@@ -894,12 +901,24 @@ fn a_damaged_area_is_refused_or_still_sound() {
         let good = area(&sample(chained));
         let mut accepted = 0u32;
         let mut refused = 0u32;
-        let mut try_area = |bytes: &[u8]| match read_area(bytes, 0, &BOUNDS) {
+        // Where the chunk offsets start: the part a refusal names is the
+        // part the changed byte is in. A changed end or next sequence is
+        // also answered by the check of the chunks or of the tail.
+        let chunks_at = layout(chained).chunk_at(0) as usize;
+        let mut try_area = |bytes: &[u8], at: usize| match read_area(bytes, 0, &BOUNDS) {
             Ok(region) => {
                 assert_sound(&region, &BOUNDS);
                 accepted += 1;
             }
-            Err(Error::InvalidCanonicalEncoding(_) | Error::StorageVersionMismatch { .. }) => {
+            Err(
+                error @ (Error::InvalidCanonicalEncoding(_) | Error::StorageVersionMismatch { .. }),
+            ) => {
+                let part = damage_of(&error).unwrap_or_else(|| panic!("{error:?} names no part"));
+                match part {
+                    LogDamage::Area | LogDamage::Version => assert!(at < 40, "{error:?} at {at}"),
+                    LogDamage::Tail => assert!((40..chunks_at).contains(&at), "{error:?} at {at}"),
+                    LogDamage::Chunks => assert!(at >= 40, "{error:?} at {at}"),
+                }
                 refused += 1;
             }
             Err(other) => panic!("unexpected error {other:?}"),
@@ -908,14 +927,14 @@ fn a_damaged_area_is_refused_or_still_sound() {
             for mask in [0x01, 0x10, 0x80, 0xFF] {
                 let mut bytes = good.clone();
                 bytes[at] ^= mask;
-                try_area(&bytes);
+                try_area(&bytes, at);
             }
         }
         for at in (40..good.len()).step_by(8) {
             for value in edges {
                 let mut bytes = good.clone();
                 put(&mut bytes, at, value);
-                try_area(&bytes);
+                try_area(&bytes, at);
             }
         }
         // Both happen: a change that leaves a consistent region (a lower
@@ -967,7 +986,15 @@ fn arbitrary_staged_bytes_are_refused_or_sound() {
                 assert_sound(&region, bounds);
                 accepted += 1;
             }
-            Err(Error::InvalidCanonicalEncoding(_)) => {}
+            Err(error @ Error::InvalidCanonicalEncoding(_)) => {
+                assert!(
+                    matches!(
+                        damage_of(&error),
+                        Some(LogDamage::Tail | LogDamage::Chunks | LogDamage::Area)
+                    ),
+                    "{error:?} names no part"
+                );
+            }
             Err(other) => panic!("unexpected error {other:?}"),
         }
     }

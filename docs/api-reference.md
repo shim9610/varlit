@@ -2356,3 +2356,31 @@ A tiled matrix never removes a range that holds data (the only blocks it gives
 back are those of a region's unwritten hole, on Apple systems), so `diagnose_file` reports no storage warnings for a matrix file.
 `matrix_storage_diagnostics()`, `MatrixStorageDiagnostics` and the zero-range
 and sparse-zeroing accessors on `MatrixRecoveryReport` were removed in 0.13.0.
+
+### A file with a shared log region
+
+For a format that declares `log_storage: region` (experimental),
+`diagnose_file` reports the region as the info diagnostic
+`file.log_region.area` (area version, chunk 0 size, chunks present,
+published end, record count, newest sequence, hash chain flag) and walks
+the region's records in place of the append log: `file.records.scanned`
+counts "log region records", and `file.record.payload_invalid` names a
+record by its position in the region.
+
+| Code | Domain | Meaning |
+| --- | --- | --- |
+| `file.log_region.area_invalid` | `FileData` | the fixed part of the region area is damaged |
+| `file.log_region.version_unsupported` | `CallerUsage` | the area is intact and of a version this build does not read |
+| `file.log_region.tail_invalid` | `FileData` | the tail entry or the next sequence is not one a writer publishes |
+| `file.log_region.chunks_invalid` | `FileData` | a chunk offset is damaged, or the published end is past the chunks in the file |
+| `file.log_region.tail_mismatch` | `FileData` | the file opened, and the tail entry does not describe the records below its end |
+| `file.log_region.record_invalid` | `FileData` | the region's stream does not frame as a record below the published end |
+| `file.log_region.undeclared` | `FormatDefinition` | the file has a region and the supplied format does not declare one; the file is not damaged by this |
+| `file.log_region.absent` | `FormatDefinition` | the supplied format declares a region and the file keeps its records in the append log |
+| `file.log_region.chained_unsupported` | `FeatureGate` | the area declares a hash chain, which this build does not read |
+
+The first four and the last three follow `file.open_readonly.failed`, which
+carries the error itself. `check_file` runs its structure, integrity and
+typed payload checks over the region's records; its `file.published_extent`
+check stays `Unverified` and carries no offset, since a record's end in a
+region is not a file offset.

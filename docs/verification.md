@@ -444,7 +444,7 @@ the byte-order-sensitive safe code (native layout, format, anchors, row packers,
 snapshots, sync markers and keyed storage's layouts and tree pages, selected
 with `--prefix`), the fallible-ownership and codec-array Miri tests, ASan with
 leak detection, and a 90-second smoke run for every declared fuzz target
-(currently 15).
+(currently 16).
 The bounded smoke run is not a sustained fuzz campaign. It starts from the
 corpus the scheduled `fuzz-corpus.yml` workflow saves: every five days that
 workflow fuzzes each target for ten minutes on the default branch, minimizes

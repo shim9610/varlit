@@ -77,12 +77,12 @@
       "callers": {
         "default": [
           {
-            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ab37ef0b3494bdd2]",
+            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ccd0c1088252ea9c]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ab37ef0b3494bdd2]",
+            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ccd0c1088252ea9c]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -99,6 +99,11 @@
           {
             "caller": "derive_index_state(_1: impl Iterator<Item = Result<RecordIndexEntry>>, _2: bool) -> std::result::Result<DerivedIndexState, error::Error> [body:33ec8c9909ec15fa]",
             "target": "file::RecordIndexEntry::physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "diagnose_file(_1: format::FormatSpec, _2: P) -> FormatDiagnostics [body:34b988afde80a419]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
@@ -264,12 +269,12 @@
         ],
         "all": [
           {
-            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ab37ef0b3494bdd2]",
+            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ccd0c1088252ea9c]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ab37ef0b3494bdd2]",
+            "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:ccd0c1088252ea9c]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -286,6 +291,11 @@
           {
             "caller": "derive_index_state(_1: impl Iterator<Item = Result<RecordIndexEntry>>, _2: bool) -> std::result::Result<DerivedIndexState, error::Error> [body:33ec8c9909ec15fa]",
             "target": "file::RecordIndexEntry::physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "diagnose_file(_1: format::FormatSpec, _2: P) -> FormatDiagnostics [body:34b988afde80a419]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {

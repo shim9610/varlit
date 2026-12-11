@@ -610,6 +610,54 @@ pub(crate) fn read_log_region(
     LogRegion::decode(layout, staged, bounds)
 }
 
+/// The part of a log region a refusal is about, for reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogDamage {
+    /// The fixed part of the area: magic, checksum, padding, flags, shape.
+    Area,
+    /// An intact area of a version this build does not read.
+    Version,
+    /// The tail entry or the next sequence.
+    Tail,
+    /// The chunk offsets, or a published end the chunks do not hold.
+    Chunks,
+}
+
+/// Which part of a log region `error` refuses, `None` for an error that is
+/// not a refusal of [`read_log_region`]. Every refusal of the decoders above
+/// is named here; the test beside them holds the two together.
+pub(crate) fn damage_of(error: &Error) -> Option<LogDamage> {
+    match error {
+        Error::StorageVersionMismatch {
+            storage: "log region",
+            ..
+        } => Some(LogDamage::Version),
+        Error::InvalidCanonicalEncoding(what) => match *what {
+            "log region area is damaged"
+            | "log region area has unknown flags"
+            | "log region shape is not one a file may declare"
+            | "log region area has the wrong length"
+            | "log region area is not inside the file" => Some(LogDamage::Area),
+            "log region tail entry has the wrong length"
+            | "log region end is past every file offset"
+            | "an empty log region names a record"
+            | "log region newest record does not end at the region's end"
+            | "log region record count does not fit below its newest record"
+            | "log region record count is past its newest sequence"
+            | "log region newest sequence is not below the file's next sequence" => {
+                Some(LogDamage::Tail)
+            }
+            "log region has a chunk after a missing one"
+            | "log region chunk is not inside the file"
+            | "log region chunk does not start after the one before it"
+            | "log region chunk overlaps other storage"
+            | "log region end is past its chunks" => Some(LogDamage::Chunks),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[cfg(kani)]
 #[path = "../verification/log_region.rs"]
 mod log_region_proofs;

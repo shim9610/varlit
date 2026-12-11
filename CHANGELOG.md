@@ -35,6 +35,24 @@ This release has breaking API changes; see the
   A format that does not declare it keeps its schema hash and its files
   unchanged
   ([design](docs/design/log-as-matrix.md#what-step-4-writes-and-reads)).
+- Changed: `diagnose_file` knows a file with a shared log region. It reports
+  the region (`file.log_region.area`), walks the region's records in place
+  of the append log, holds the region's tail entry to the records it finds,
+  and names damage by its part with the new codes
+  `file.log_region.area_invalid`, `version_unsupported`, `tail_invalid`,
+  `chunks_invalid`, `tail_mismatch` and `record_invalid`. A file with a
+  region read with a format that does not declare one, and the reverse, are
+  named as that (`file.log_region.undeclared`, `file.log_region.absent`)
+  and not as damage. For such files `file.records.scanned` says "log region
+  records" and `file.record.payload_invalid` gives a position in the region
+  ([codes](docs/api-reference.md#a-file-with-a-shared-log-region)).
+  Reports of files without a region are unchanged.
+- Changed: `check_file` on a file with a shared log region no longer puts a
+  position of the region into the `offset` of its `file.published_extent`
+  check, which stays `Unverified` as for any matrix file.
+- Added: a fuzz target, `log_region_damage`, for files with a shared log
+  region whose area, tail entry, chunk offsets, records or ring are
+  damaged.
 - Changed: integrity checking is always compiled in. A format that declares
   `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
   `header_tails` index and the verified copy of `defragment` no longer need

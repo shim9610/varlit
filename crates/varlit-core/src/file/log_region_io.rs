@@ -25,7 +25,7 @@
 use super::matrix_tiles_io::{FileTiles, FileTilesRead};
 use super::*;
 use crate::matrix_tiles::log_io::{LogWriter, StreamMap};
-use crate::matrix_tiles::log_region::{LogBounds, read_log_region};
+use crate::matrix_tiles::log_region::{LogBounds, LogRegion, read_log_region};
 use crate::matrix_tiles::store::TileSource;
 use crate::snapshot::WrittenThrough;
 
@@ -200,13 +200,10 @@ impl VarlitFile {
         self.with_log_writer(|writer, ring, store| writer.stage_tail(ring, store, next_sequence))
     }
 
-    /// Moves a reader's view of the region to its matrix's generation, after
-    /// that followed a publication. Returns the stream bytes the view grew
-    /// by.
-    pub(super) fn follow_log_region(&mut self) -> Result<u64> {
-        let Some(log) = self.log.as_ref() else {
-            return Ok(0);
-        };
+    /// The file's log region as this handle's generation shows it, read
+    /// again from the region area: what a follow adopts and what
+    /// `diagnose_file` reports. Two reads into buffers on the stack.
+    fn read_log_region_now(&self) -> Result<LogRegion> {
         let tiles = self.tiles.get().ok_or(Error::MatrixLayoutMissing)?;
         let area = tiles.log_area().ok_or(Error::InvalidMatrixLayout)?;
         let taken = [tiles.meta_extent()];
@@ -215,11 +212,34 @@ impl VarlitFile {
             file_len: source.len()?,
             taken: &taken,
         };
-        let region = read_log_region(
+        read_log_region(
             area,
             &mut |at, buf| tiles.read_generation(&source, at, buf),
             &bounds,
-        )?;
+        )
+    }
+
+    /// The log region of this handle's file, `None` when the file has none:
+    /// the region as last published for a reader, and with the chunks staged
+    /// since for the writer. For reports; nothing is kept.
+    pub(crate) fn log_region_state(&self) -> Result<Option<LogRegion>> {
+        match self.log.as_ref() {
+            None => Ok(None),
+            Some(log) => match log.writer.as_ref() {
+                Some(writer) => Ok(Some(*writer.region())),
+                None => self.read_log_region_now().map(Some),
+            },
+        }
+    }
+
+    /// Moves a reader's view of the region to its matrix's generation, after
+    /// that followed a publication. Returns the stream bytes the view grew
+    /// by.
+    pub(super) fn follow_log_region(&mut self) -> Result<u64> {
+        let Some(log) = self.log.as_ref() else {
+            return Ok(0);
+        };
+        let region = self.read_log_region_now()?;
         let from = self.snapshot.len();
         if region.tail.end < from {
             return Err(Error::InvalidCanonicalEncoding("log region end moved back"));

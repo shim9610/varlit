@@ -129,6 +129,7 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
                 Diagnostic::error(domain, "file.open_readonly.failed", error.to_string())
                     .with_hint(hint),
             );
+            diagnose_log_region_refusal(&mut report, spec, &error);
             return report;
         }
     };
@@ -143,6 +144,23 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
         "file opened with the supplied format spec",
     ));
 
+    // A file with a shared log region keeps its log records in the region:
+    // the walk below is a walk of the region's stream up to its published
+    // end, and the area is reported first so a reader of the report knows
+    // which log it describes.
+    let region = match file.log_region_state() {
+        Ok(region) => region,
+        Err(error) => {
+            // The open read the same area; it can only differ if the file
+            // changed under the inspection.
+            push_log_region_refusal(&mut report, &error);
+            return report;
+        }
+    };
+    if let Some(region) = &region {
+        report.push(log_region_report(region));
+    }
+
     let records = match file.record_entries() {
         Ok(records) => records,
         Err(error) => {
@@ -155,6 +173,10 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
         }
     };
     let mut scanned = 0usize;
+    // Where the newest record walked starts, its sequence and where it ends,
+    // to hold the region's tail entry to the records it names.
+    let mut newest = None;
+    let mut walked_to = 0u64;
     for entry in records.iter() {
         let entry = match entry {
             Ok(entry) => entry,
@@ -165,10 +187,16 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
                         .with_hint(hint),
                 );
                 // An unreadable directory entry is a failed scan, never EOF.
+                if let Some(region) = &region {
+                    report.push(log_region_walk_failure(region, scanned, walked_to));
+                }
                 return report;
             }
         };
         scanned += 1;
+        newest = Some((entry.record_offset, entry.sequence));
+        // An end past every offset is no end the tail entry can name.
+        walked_to = entry.checked_physical_end().unwrap_or(u64::MAX);
         let validation = (|| {
             // The payload dies at the end of this iteration. Bound the live
             // allocation, not the bytes validated over the file's lifetime.
@@ -186,19 +214,41 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
                     domain,
                     "file.record.payload_invalid",
                     format!(
-                        "record block {} at offset {} failed logical payload validation: {}",
-                        entry.block_id, entry.record_offset, error
+                        "record block {} at {} {} failed logical payload validation: {}",
+                        entry.block_id,
+                        // A record of a log region is at a stream position.
+                        if region.is_some() {
+                            "log region position"
+                        } else {
+                            "offset"
+                        },
+                        entry.record_offset,
+                        error
                     ),
                 )
                 .with_hint(hint),
             );
         }
     }
-    report.push(Diagnostic::info(
-        DiagnosticDomain::FileData,
-        "file.records.scanned",
-        format!("{scanned} append-log records validated"),
-    ));
+    match &region {
+        None => report.push(Diagnostic::info(
+            DiagnosticDomain::FileData,
+            "file.records.scanned",
+            format!("{scanned} append-log records validated"),
+        )),
+        Some(region) => {
+            report.push(Diagnostic::info(
+                DiagnosticDomain::FileData,
+                "file.records.scanned",
+                format!("{scanned} log region records validated"),
+            ));
+            let tail = &region.tail;
+            let named = (tail.records != 0).then_some((tail.newest_start, tail.newest_sequence));
+            if scanned as u64 != tail.records || newest != named || walked_to != tail.end {
+                report.push(log_region_tail_mismatch(region, scanned, walked_to));
+            }
+        }
+    }
 
     match file.schema_manifest() {
         Ok(Some(manifest)) => {
@@ -286,6 +336,189 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
     }
 
     report
+}
+
+/// What `diagnose_file` reports of a shared log region it opened.
+fn log_region_report(region: &crate::matrix_tiles::log_region::LogRegion) -> Diagnostic {
+    use crate::matrix_tiles::log_region::{LOG_CHUNKS, LOG_REGION_VERSION};
+    // The chunks in the file are the first ones of the region; the open
+    // refused anything else. At most 64.
+    let chunks = (0..LOG_CHUNKS)
+        .take_while(|k| region.chunk(*k) != 0)
+        .count();
+    let tail = &region.tail;
+    let newest = if tail.records == 0 {
+        "none".to_string()
+    } else {
+        tail.newest_sequence.to_string()
+    };
+    Diagnostic::info(
+        DiagnosticDomain::FileData,
+        "file.log_region.area",
+        format!(
+            "shared log region: area version {LOG_REGION_VERSION}, chunk 0 holds {} stream bytes, {chunks} chunks present, published end {}, {} records, newest sequence {newest}, hash chain {}",
+            region.layout.geom.chunk0,
+            tail.end,
+            tail.records,
+            if region.layout.chained { "yes" } else { "no" },
+        ),
+    )
+}
+
+/// The tail entry of `region` does not describe the `scanned` records a
+/// walk of its stream framed, the last of them ending at `walked_to`.
+fn log_region_tail_mismatch(
+    region: &crate::matrix_tiles::log_region::LogRegion,
+    scanned: usize,
+    walked_to: u64,
+) -> Diagnostic {
+    let tail = &region.tail;
+    Diagnostic::error(
+        DiagnosticDomain::FileData,
+        "file.log_region.tail_mismatch",
+        format!(
+            "the log region's tail entry names {} records up to position {}, the newest starting at {} with sequence {}; the walk framed {scanned} records up to position {walked_to}",
+            tail.records, tail.end, tail.newest_start, tail.newest_sequence
+        ),
+    )
+    .with_hint(
+        "the tail entry does not describe the records below the published end; the file bytes are damaged",
+    )
+}
+
+/// A walk of `region`'s stream stopped after `scanned` records, the last
+/// ending at `walked_to`. Records that end where the published end is mean
+/// the tail entry counts records that are not there; anything else is a
+/// record that does not frame.
+fn log_region_walk_failure(
+    region: &crate::matrix_tiles::log_region::LogRegion,
+    scanned: usize,
+    walked_to: u64,
+) -> Diagnostic {
+    if walked_to == region.tail.end {
+        return log_region_tail_mismatch(region, scanned, walked_to);
+    }
+    Diagnostic::error(
+        DiagnosticDomain::FileData,
+        "file.log_region.record_invalid",
+        format!(
+            "the log region's stream does not frame as a record at position {walked_to}, after {scanned} records; the published end is {}",
+            region.tail.end
+        ),
+    )
+    .with_hint(
+        "a record below the published end is damaged, or the tail entry's end is; the records before it are intact as far as they were validated",
+    )
+}
+
+/// Names the part of a shared log region `error` refuses, when it is one of
+/// the region's own refusals. Returns whether it was.
+fn push_log_region_refusal(report: &mut FormatDiagnostics, error: &Error) -> bool {
+    use crate::matrix_tiles::log_region::{LogDamage, damage_of};
+    let (code, hint) = match damage_of(error) {
+        Some(LogDamage::Area) => (
+            "file.log_region.area_invalid",
+            "the fixed part of the log region area (magic, checksum, flags or shape) is damaged",
+        ),
+        Some(LogDamage::Version) => (
+            "file.log_region.version_unsupported",
+            "the log region area is intact but of a version this build does not read",
+        ),
+        Some(LogDamage::Tail) => (
+            "file.log_region.tail_invalid",
+            "the log region's tail entry or next sequence is not one a writer publishes",
+        ),
+        Some(LogDamage::Chunks) => (
+            "file.log_region.chunks_invalid",
+            "a chunk offset of the log region is damaged, or the published end is past the chunks in the file",
+        ),
+        None => return false,
+    };
+    report.push(Diagnostic::error(classify_error(error), code, error.to_string()).with_hint(hint));
+    true
+}
+
+/// After a refused open: says what the refusal has to do with a shared log
+/// region, so a region file is not left looking like a damaged file of the
+/// append log, nor a file of the append log like a damaged region file.
+fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec, error: &Error) {
+    use crate::LogStorage;
+    use crate::matrix_tiles::geometry::{LAYOUT_VERSION, LOG_LAYOUT_VERSION};
+    if matches!(spec.log_storage(), LogStorage::Region) {
+        if push_log_region_refusal(report, error) {
+            return;
+        }
+        if matches!(
+            error,
+            Error::InvalidFormatSpec(
+                "the file's log region carries a hash chain, which this build does not read"
+            )
+        ) {
+            report.push(
+                Diagnostic::error(
+                    DiagnosticDomain::FeatureGate,
+                    "file.log_region.chained_unsupported",
+                    "the file's log region area declares a hash chain",
+                )
+                .with_hint("this build reads log regions without a hash chain only"),
+            );
+            return;
+        }
+        let absent = match error {
+            // The layout version of a file without a region.
+            Error::StorageVersionMismatch {
+                storage: "matrix",
+                expected: LOG_LAYOUT_VERSION,
+                actual: LAYOUT_VERSION,
+            } => true,
+            // The hash this format computes without the declaration.
+            Error::SchemaHashMismatch { actual, .. } => {
+                *actual
+                    == spec
+                        .with_log_storage(LogStorage::Linear)
+                        .computed_schema_hash()
+            }
+            _ => false,
+        };
+        if absent {
+            report.push(
+                Diagnostic::error(
+                    DiagnosticDomain::FormatDefinition,
+                    "file.log_region.absent",
+                    "the format declares log_storage: region, but the file has no log region: its log records are in the append log",
+                )
+                .with_hint("read the file with the format that wrote it, without log_storage: region"),
+            );
+        }
+        return;
+    }
+    let undeclared = match error {
+        Error::StorageVersionMismatch {
+            storage: "matrix",
+            expected: LAYOUT_VERSION,
+            actual: LOG_LAYOUT_VERSION,
+        } => true,
+        // The hash the file carries is the one this format computes once it
+        // declares a log region.
+        Error::SchemaHashMismatch { actual, .. } => {
+            spec.has_matrix_blocks()
+                && *actual
+                    == spec
+                        .with_log_storage(LogStorage::Region)
+                        .computed_schema_hash()
+        }
+        _ => false,
+    };
+    if undeclared {
+        report.push(
+            Diagnostic::error(
+                DiagnosticDomain::FormatDefinition,
+                "file.log_region.undeclared",
+                "the file keeps its log records in a shared log region, which the supplied format does not declare",
+            )
+            .with_hint("the file is not damaged by this; read it with the format that wrote it, which declares log_storage: region"),
+        );
+    }
 }
 
 pub fn classify_error(error: &Error) -> DiagnosticDomain {

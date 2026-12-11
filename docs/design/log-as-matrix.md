@@ -625,6 +625,13 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
    byte of the file format changed: a run is an ordinary check entry.*
 6. **Readers:** follow from the ring, `verify_all`, `diagnose_file`,
    conformance.
+   *Status: done; see [What step 6 adds: the checks around the
+   library](#what-step-6-adds-the-checks-around-the-library).
+   `diagnose_file` reports the region and names damage by its part,
+   `check_file` and the self-test handle a region file, a fuzz target
+   damages region files, and the tests of `verify_all`, `follow`, the
+   remaining refusals and a publication cut short at file level exist.
+   Nothing in the file format changed.*
 7. **A region of its own per block**, as a block setting; the merge.
 8. **Log-only formats:** the minimal ring, reader memory, lazy checkpoints;
    then the decision on the stream handles.
@@ -824,9 +831,12 @@ constant, is not decided.
   word set to edge values, and staged parts of arbitrary bytes: refused, or
   accepted with every published byte inside the file and clear of other
   storage.
-- A fuzz target for a damaged area (`log_region_damage`: arbitrary area
-  bytes and file bounds; no panic, and the soundness check of the native
-  test) belongs with the first reader, in step 6.
+- A fuzz target, `log_region_damage`, since step 6: region files with a
+  damaged area, tail entry, chunk offsets, records and ring, through both
+  opens and every read (see [What step 6 adds](#what-step-6-adds-the-checks-around-the-library)).
+  It works on files, not on the decoder alone: the decoder is not public,
+  and its own soundness under arbitrary bytes is what the native test
+  above checks.
 
 ### What step 4 writes and reads
 
@@ -910,8 +920,8 @@ walk of the region starts at one. `mmap_matrix` is not a record view and
 works.
 
 **Not done in this step:** `diagnose_file` and the conformance checks for
-regions (step 6); a region per block (step 7); keyed storage without a
-matrix; the hash chain.
+regions (done in step 6); a region per block (step 7); keyed storage
+without a matrix; the hash chain.
 
 ### What step 5 changes: one barrier
 
@@ -1064,6 +1074,128 @@ publication streams into an index, where it also walks index pages.
 so the gain of this step; the time to open after a kill with an
 unconfirmed run of 32 MiB on a real disk.
 
+### What step 6 adds: the checks around the library
+
+Nothing in the file format and nothing on a data path: a report, tests and
+a fuzz target.
+
+**`diagnose_file`.** On a file it opened with a format that declares a
+region, the report carries the info diagnostic `file.log_region.area`: the
+area version, the stream bytes chunk 0 holds, the chunks present, the
+published end, the record count, the newest sequence and whether the area
+declares a hash chain. The record walk that follows is a walk of the
+region's stream up to its published end (`file.records.scanned` says "log
+region records"; a record that fails its checksum is
+`file.record.payload_invalid` at its stream position). The walk is then
+held to the tail entry. All but the second carry the `FileData` domain:
+
+| Code | When |
+| --- | --- |
+| `file.log_region.area_invalid` | the open refused the area's fixed part: magic, checksum, padding, flags or shape |
+| `file.log_region.version_unsupported` | the area is intact and of another version (not damage; classified as the version mismatch it is) |
+| `file.log_region.tail_invalid` | the open refused the tail entry or the next sequence |
+| `file.log_region.chunks_invalid` | the open refused a chunk offset, or the published end is past the chunks in the file |
+| `file.log_region.tail_mismatch` | the file opened, and the tail entry does not describe the records below its end: another count, another newest record, or an end that is not where the newest record ends |
+| `file.log_region.record_invalid` | the stream does not frame as a record below the published end |
+
+Three more say what a refusal has to do with a region, so that a region
+file is never reported as an append log, nor as damaged for being a region
+file. They are not errors of the file's data:
+
+| Code | When |
+| --- | --- |
+| `file.log_region.undeclared` | the format does not declare a region and the file has one: the file carries layout version 4, or the schema hash this format computes once it declares a region |
+| `file.log_region.absent` | the format declares a region and the file has none: layout version 3, or the hash of the format without the declaration |
+| `file.log_region.chained_unsupported` | the area declares a hash chain, which this build refuses |
+
+The part a refusal names comes from `log_region::damage_of`, which maps
+each refusal of the decoder to a part; the decoder's tests hold the two
+together, so a refusal added later without a part fails them. The report
+reads the area again through the handle (two reads into buffers on the
+stack) and allocates what a diagnostic allocates, its message; nothing
+else was added. Its loops are the handle's record walk, bounded by the
+region's published end and record count, and a count of at most 64 chunks.
+
+**Why the tail entry is held to the records.** The area's fixed part has a
+checksum; the next sequence, the tail entry and the chunk offsets do not.
+They are changed through the ring, whose frames are checksummed, but once a
+checkpoint has put them in place they are guarded by their own rules only
+(see [The tail entry](#the-tail-entry)). A changed entry that still obeys
+the rules opens. Tested on a file whose ring was checkpointed: a record
+count one higher or lower, a moved newest record start and a moved end all
+open; `record_count` then answers what the entry says, `verify_all` walks
+by the end and does not compare its count with the entry, and
+`diagnose_file` reports `tail_mismatch` or `record_invalid`. Open question
+18 asks whether the library should refuse such a file itself.
+
+**`check_file`.** Works on a region file: the structure, integrity
+(`verify_all`) and typed payload checks run over the region's records. Its
+`file.published_extent` check stays `Unverified`, as for any matrix file,
+and no longer carries an offset: a record's end in a region is a stream
+position, not a file offset. `FormatSelfTest` creates, writes and reads a
+region file like any other.
+
+**Tools under `tools/`.** None opens a file it did not write: the two
+benchmark crates create their own files from their own formats, none of
+which declares a region; `rename-fixture` and `public-api-fixture` are
+compile fixtures; `verification`, `verus` and `varlit-test-runner` do not
+read varlit files. There is no dump, convert or inspect tool, so nothing
+there needed a refusal.
+
+**Tests** (`crates/varlit/tests/log_region_tools.rs`,
+`log_region_crash.rs`):
+
+- `verify_all`, from a reader and from a writer that reopened the file: a
+  flipped payload byte of each record answers `ChecksumMismatch` at the
+  record's stream position, also in a record that crosses into a chunk
+  appended later; a header zeroed or with one bit changed answers the same
+  at the torn record; a header of set bits names a record longer than any
+  file and answers `ResourceArithmeticOverflow`. No open repairs or changes
+  the file.
+- `follow`: several publications inside chunk 0, publications that append
+  chunks 1 to 3, a writer that leaves unpublished records (one in a chunk
+  of its own) and is replaced by a second and a third; after each
+  publication the reader shows what a reader opened then shows, and it
+  grew by every stream byte published since it opened.
+- A reader opened while the writer holds 41 unpublished records, a matrix
+  cell and a keyed value for the same `sync` sees none of them through
+  `record_count`, `verify_all`, the index, `scan`, typed reads, keyed log
+  blocks, keyed storage and the matrix.
+- The refusals step 4 left untested: `push_op`, `replace_block`, and a file
+  whose area sets the chained flag (made by setting the flag, sealing the
+  fixed part again and moving chunk 0's offset to where a chained area
+  keeps it), refused by both opens with the file unchanged.
+- At file level, with the harnesses that exist for a matrix with keyed
+  storage: a writer process killed 16 times while it publishes steps of 64
+  cells, 64 keyed values and two log records leaves a step that is whole in
+  all three; and a step whose `n`th in-place write fails
+  (`inject_in_place_write_failure`, for every `n` until the step goes
+  through, 42 failures over two steps, one of which appends a chunk) leaves
+  the step before or the whole step. Neither harness keeps an arbitrary
+  subset of the pending writes; that is tested on the ring (step 5).
+
+One thing these tests show that is the ring's and not new: a reader goes by
+the ring header's published generation, a recovering writer by the frames.
+When every frame of a publication reached the file and the header did not
+(2 of the 42 failed writes), a reader opened then shows the step before,
+and the next writer's open adopts the publication after checking its runs.
+Both are whole steps; the `sync` that wrote them returned an error.
+
+**Fuzz target** `log_region_damage` (`fuzz/src/log_region.rs`). The valid
+file is the fixture format grown to three chunks, with the ring
+checkpointed after the last record, so the tail entry and the chunk
+offsets a reader goes by are in place, where only their rules guard them.
+An input damages a copy: bytes over the file, bit flips, a cut, bytes over
+the area, words of the area set to values near the ones the file means
+something by, flips in the region's chunks, flips at the start of the ring;
+optionally with the fixed part's checksum put right. An input can also be
+a whole file: the committed fixture, where the tail entry is in the ring,
+and mutations of it are seeds. Each file goes through a reader (count,
+`verify_all`, index, typed reads, scan, cells, a follow, all of it again),
+`diagnose_file`, `check_file` and a writer (recovery, the same reads, a
+record and a cell, a publication). Every call must end, every walk within
+a bound, and an event a read returns must be one that was written.
+
 ## Open questions for the maintainer
 
 1. Global order: a region per block (A), one shared region (B), or shared by
@@ -1110,3 +1242,11 @@ unconfirmed run of 32 MiB on a real disk.
     barrier), so that the publication cannot be adopted later if the same
     bytes are written again? It costs a write and a barrier on a recovery
     that rejected something.
+18. A tail entry in place that obeys its rules and does not describe the
+    records (a changed count, start or end) opens, and only `diagnose_file`
+    says so (step 6). Should the staged part of the area carry a checksum,
+    or should `verify_all` on a region file compare its walk with the tail
+    entry? Related: a typed read or a paged `index_entries` over a region
+    whose published record header is damaged can end early without an
+    error, where `verify_all` and `record_entries` report it; the walks
+    are those of any file without a kept record list.
