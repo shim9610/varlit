@@ -377,6 +377,35 @@ impl Ring {
         Some(if next == area { 0 } else { next })
     }
 
+    /// The logical offset of the frame header at ring offset `at`, when a
+    /// frame may start there: inside the frame area, with room for the
+    /// smallest frame before the end of its segment. `None` otherwise: the
+    /// ring goes on at [`Self::next_start`], as a scan does there.
+    pub(crate) const fn frame_at(&self, at: u64) -> Option<u64> {
+        if at < self.area() && self.seg_end(at) - at >= FRAME_MIN {
+            Some(self.at(at))
+        } else {
+            None
+        }
+    }
+
+    /// Where a walk over the frames of a rejected publication goes after
+    /// the frame at ring offset `at`, whose header says it is `len` bytes
+    /// long and a wrap marker or not: after a marker where the ring goes on
+    /// after `at`'s segment, else just past the frame. `None` when the
+    /// header describes no frame that fits there.
+    pub(crate) const fn after_retired(&self, at: u64, wrap: bool, len: u64) -> Option<u64> {
+        if wrap {
+            if at < self.area() {
+                Some(self.next_start(at))
+            } else {
+                None
+            }
+        } else {
+            self.after_frame(at, len)
+        }
+    }
+
     /// Contiguous room for one frame from ring offset `from` while the
     /// frames from `tail` up to `cursor` are kept: up to the end of `from`'s
     /// segment and short of the kept frames, 0 inside them. One byte always

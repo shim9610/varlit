@@ -182,5 +182,11 @@ the matrix.
 - `matrix_recovery_clear_category_and_cell_actions_are_applied`
   (`crates/varlit/tests/matrix.rs`): clear-category and `ClearCell` hide
   committed cells; the resume signal afterwards is `Clean`.
+- `a_rejected_publication_of_a_page_is_not_adopted_when_the_page_is_written_again`
+  and `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`
+  (`crates/varlit-core/src/matrix_tiles/tests.rs`): a publication a
+  writer's open dropped, because bytes it wrote in place did not arrive,
+  stays dropped when those bytes are written again, whatever a crash
+  inside that open keeps.
 - The ring crash tests in `crates/varlit-core/src/matrix_tiles/tests.rs`,
   listed in the [durability model](durability-model.md#crash-and-reopen).

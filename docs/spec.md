@@ -515,7 +515,17 @@ the first record. Frames are written circularly through the segments.
   back the checks of the newest generation the ring header does not name as
   published: if any range no longer matches its CRC32, or the generation
   holds more than 256 checks, that generation never completed (its barrier
-  did not return) and the recovery shows the one before it.
+  did not return) and the recovery shows the one before it. Before the
+  writer opens, that recovery writes zeros over the magic of every frame of
+  the generation it rejected, wrap markers included, and syncs the file, so
+  that no later scan reads those frames even if the same bytes are written
+  at the checked ranges again
+  (`a_rejected_publication_of_a_page_is_not_adopted_when_the_page_is_written_again`,
+  `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`). This is
+  the only write a recovery makes to a frame, and the only sync an open
+  pays; an open that rejects nothing pays none
+  (`only_an_open_that_rejects_a_publication_pays_a_barrier`). A reader
+  writes nothing: it reads no generation past the one the ring header names.
   Entries of a generation count only once its commit frame is read; frames of
   a generation that never committed are ignored
   (`unpublished_and_torn_publications_never_reach_a_reopen`). A scan streams

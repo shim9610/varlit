@@ -506,6 +506,13 @@ impl RingStore {
     /// written in place; a publication whose frames are torn or uncommitted
     /// never happened. The ring header is rewritten only when the frames show
     /// a newer publication than the header records.
+    ///
+    /// The newest publication, when the header does not confirm it, counts
+    /// only if the bytes it wrote in place match the checks its frames
+    /// record. One that does not is rejected for good: its frames are made
+    /// unreadable and a barrier is paid before this returns, so nothing the
+    /// writer does afterwards can make a later recovery adopt it. An open
+    /// that rejects nothing writes no frame and pays no barrier.
     pub(crate) fn open(store: &mut dyn TileStore, ring: (u64, u64), head_at: u64) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, store)?;
         let header = ring.read_header(store)?;
