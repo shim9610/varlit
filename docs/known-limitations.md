@@ -122,8 +122,30 @@ An entry changed to point at other well-formed tiles is not detected.
   ([design](design/log-as-matrix.md#what-step-5-changes-one-barrier)).
 - **After a crash inside a publication, opening the writer reads back the
   log records that publication wrote**, at most 32 MiB.
-- **`diagnose_file` and the conformance checks do not know the region.**
-  `verify_all` on a handle checks its records.
+- **The tail entry in place is not checksummed.** The region's published
+  end, record count and chunk offsets are changed through the ring, whose
+  frames are checksummed; once a checkpoint has put them in the metadata
+  record, they are guarded by consistency rules only. A changed entry that
+  still obeys the rules opens: `record_count` answers what it says, and
+  `verify_all` walks to its end without comparing its count with it.
+  `diagnose_file` walks the records and reports the difference
+  (`file.log_region.tail_mismatch`, `file.log_region.record_invalid`)
+  ([design](design/log-as-matrix.md#what-step-6-adds-the-checks-around-the-library)).
+- **A typed read can end early on a damaged record header.** `blocks` and
+  the paged `index_entries` over a region whose published record has a
+  damaged header may return the records before it and no error.
+  `verify_all`, `check_file` and `diagnose_file` report the record.
+- **`check_file` does not verify the physical extent of a region file.**
+  Its `file.published_extent` check stays `Unverified`, as for any matrix
+  file; the bytes of the region's chunks past the published end are not
+  inspected.
+- **After a crash, a reader may show the publication before the last one
+  until a writer opens.** A reader goes by the ring header; when a
+  publication's frames reached the file and the header did not, the next
+  writer's open adopts it. Either is a whole publication. This is how the
+  ring works for any matrix file.
+- **No tool under `tools/` reads a region file.** None of them opens a file
+  it did not write; there is no dump or convert tool.
 
 ## Keyed storage
 

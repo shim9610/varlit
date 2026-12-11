@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "9674f98939c15fe6",
-    "count": 3863
+    "catalogue": "753755fcfa3f6564",
+    "count": 3871
   },
   "schema": 1,
   "sources": {
@@ -380,11 +380,11 @@
     "crates/varlit-core/src/collections.rs": "5f9d67cd6896da98",
     "crates/varlit-core/src/compression_buffers.rs": "8fe677a4d13babd6",
     "crates/varlit-core/src/compression_steps.rs": "e52a53a6498a325c",
-    "crates/varlit-core/src/conformance.rs": "7018e01e2ef85f72",
+    "crates/varlit-core/src/conformance.rs": "1e4341533ebf765e",
     "crates/varlit-core/src/decode_state.rs": "c9c4d05e6ef86f32",
     "crates/varlit-core/src/diagnostics.rs": "804f95719eea443c",
     "crates/varlit-core/src/diagnostics/cleanup.rs": "5ce6807691d0959d",
-    "crates/varlit-core/src/diagnostics/diagnose.rs": "2e49afdf46ac395e",
+    "crates/varlit-core/src/diagnostics/diagnose.rs": "99e51a964aa9cd32",
     "crates/varlit-core/src/diagnostics/tests.rs": "5a01d9adc2b14e5e",
     "crates/varlit-core/src/durability.rs": "6e896719a43084d1",
     "crates/varlit-core/src/error.rs": "0e356fd0dfb0bccd",
@@ -416,7 +416,7 @@
     "crates/varlit-core/src/file/keyed_batch.rs": "83a8cffbe42a050f",
     "crates/varlit-core/src/file/lifecycle.rs": "1c906ae57ad7e517",
     "crates/varlit-core/src/file/locks.rs": "0823d9436ce9adc2",
-    "crates/varlit-core/src/file/log_region_io.rs": "0e918ede04a6b417",
+    "crates/varlit-core/src/file/log_region_io.rs": "3d618e3ba908843d",
     "crates/varlit-core/src/file/mapped_access.rs": "5bc850544207e40d",
     "crates/varlit-core/src/file/matrix_access.rs": "205bbf41cd1a4444",
     "crates/varlit-core/src/file/matrix_numeric.rs": "710f20dd04132376",
@@ -506,8 +506,8 @@
     "crates/varlit-core/src/matrix_tiles/index.rs": "6316fde982cbe576",
     "crates/varlit-core/src/matrix_tiles/log_io.rs": "fc054f06e8cd3e68",
     "crates/varlit-core/src/matrix_tiles/log_io_tests.rs": "c5d108f9fe1d6578",
-    "crates/varlit-core/src/matrix_tiles/log_region.rs": "af9adae67602b018",
-    "crates/varlit-core/src/matrix_tiles/log_region_tests.rs": "97cc0e0847ba6927",
+    "crates/varlit-core/src/matrix_tiles/log_region.rs": "d3e02729e3b5d754",
+    "crates/varlit-core/src/matrix_tiles/log_region_tests.rs": "90bcf633a32b08f1",
     "crates/varlit-core/src/matrix_tiles/mod.rs": "bca5789899efee63",
     "crates/varlit-core/src/matrix_tiles/reader_lock.rs": "36114c9e65832fc9",
     "crates/varlit-core/src/matrix_tiles/ring_store.rs": "beb3c49e1e6e4406",

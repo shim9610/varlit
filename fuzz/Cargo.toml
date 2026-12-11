@@ -126,3 +126,10 @@ path = "fuzz_targets/published_end_damage.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "log_region_damage"
+path = "fuzz_targets/log_region_damage.rs"
+test = false
+doc = false
+bench = false

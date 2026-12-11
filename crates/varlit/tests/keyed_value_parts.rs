@@ -2,8 +2,6 @@
 //! (`read_keyed_value_parts`): a value of any length through a buffer of
 //! any size, from any offset, on readers and writers, with a damaged
 //! overflow chain refused.
-// The test formats declare `integrity: crc32`.
-#![cfg(feature = "integrity")]
 
 use varlit::{
     Error, FormatSpec, KeyedValuePart, ReadLimits, ReadValidation, VarlitEmpty, VarlitFile,
