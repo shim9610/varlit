@@ -6,6 +6,8 @@
 //! stored extents are changed and the fixed part's CRC32 is put right, so
 //! only the checks under test can refuse them.
 
+#![cfg(feature = "integrity")]
+
 use varlit::{Error, FormatSpec, MatrixDimensions, MatrixKey, ReadLimits, varlit_format};
 
 varlit_format! {
