@@ -78,10 +78,49 @@ impl VarlitFile {
         } else {
             options.create(true);
         }
-        let mut file = PrimaryFile::new(
+        let file = PrimaryFile::new(
             crate::primary_file::open_data_file(&mut options, &path)?,
             None,
         );
+        Self::create_on_open_file(spec, path, file, lock)
+    }
+
+    /// Creates on the rewrite temp of a keyed merge or compaction, through the
+    /// handle that created it.
+    ///
+    /// `file` is the handle [`create_rewrite_temp_file`] opened with
+    /// `create_new`, so the object written is the one this operation created
+    /// whatever `path` names by now. Opening `path` a second time instead would
+    /// follow a symbolic link left under that name in the meantime and truncate
+    /// the file it points at. `path` still names the lock marker and is what
+    /// the caller later renames; the caller checks it against the object before
+    /// publishing.
+    pub(super) fn create_on_rewrite_temp(
+        spec: FormatSpec,
+        path: &Path,
+        file: PrimaryFile,
+    ) -> Result<Self> {
+        let spec = spec.resolve_entrypoint();
+        spec.validate()?;
+        ensure_native_write_limits(spec)?;
+        if spec.has_matrix_blocks() {
+            return Err(Error::MatrixDimensionsRequired);
+        }
+        let path = path.to_path_buf();
+        let lock = WriterLock::acquire(&path)?;
+        with_writer_lock(lock, |lock| {
+            Self::create_on_open_file(spec, path, file, lock)
+        })
+    }
+
+    /// Everything a create does once it holds the file open: lock, truncate,
+    /// header, handle state. It never opens `path`.
+    fn create_on_open_file(
+        spec: FormatSpec,
+        path: PathBuf,
+        mut file: PrimaryFile,
+        lock: &mut WriterLock,
+    ) -> Result<Self> {
         // bind the single-writer object lock before any destructive
         // initialization. Opening with `.truncate(true)` would clear the new
         // object inside the pre-bind window where a concurrent creator that

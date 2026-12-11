@@ -208,7 +208,9 @@ impl VarlitFile {
             let _ = remove_file(&temp_path);
             return Err(error);
         }
-        drop(temp_file);
+        // Closes the temp, keeping what ties the reopen after the rename to
+        // this object rather than to whatever the path names by then.
+        let published = seal_replacement_temp(temp_file, &temp_path)?;
         // All chain links and replacement coverage have been validated. The
         // remap is no longer needed; release its heap and spill file before
         // adopting (and optionally compacting) the new private directory.
@@ -230,10 +232,10 @@ impl VarlitFile {
         };
         match replace_path_atomically(&temp_path, &self.path, self.spec.device_flush) {
             Ok(ReplaceDurability::Durable) => {
-                self.rebind_replacement_generation(info, new_index)?;
+                self.rebind_replacement_generation(info, new_index, &published)?;
             }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
-                return match self.rebind_replacement_generation(info, new_index) {
+                return match self.rebind_replacement_generation(info, new_index, &published) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,
