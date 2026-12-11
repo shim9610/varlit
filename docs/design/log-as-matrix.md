@@ -5,9 +5,9 @@ Nothing here is implemented and no library code was changed. Written
 2026-12-11 against the 0.14 integration branch at `1df03ba`.
 
 Since the study: the maintainer decided four of its questions
-([Decisions](#decisions)), and step 2 of the [staged plan](#staged-plan),
-the format and its read side, is implemented. The rest of the note is the
-study as written.
+([Decisions](#decisions)), and steps 2 to 5 of the [staged
+plan](#staged-plan) are implemented; each step's status is noted there.
+The rest of the note is the study as written.
 
 How to read the evidence in this note:
 
@@ -618,6 +618,11 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
    plan lists under step 6, is included: the region's end is part of the
    matrix generation a reader already follows.*
 5. **One barrier**, through the running check, with the read-back bound.
+   *Status: implemented; see [What step 5 changes: one
+   barrier](#what-step-5-changes-one-barrier). The region's appends are
+   runs of the ring (`RingStore::append_run`), so a publication whose log
+   records went into chunks the file already held pays one barrier. No
+   byte of the file format changed: a run is an ordinary check entry.*
 6. **Readers:** follow from the ring, `verify_all`, `diagnose_file`,
    conformance.
 7. **A region of its own per block**, as a block setting; the merge.
@@ -863,7 +868,9 @@ written and never published are not in the file for anyone after a
 reopen: the next writer continues at the published end and writes over
 them. A chunk appended by a publication that never committed stays in the
 file as a record nothing names; the next writer appends its own. A
-publication with new log records pays two barriers (step 5 removes one).
+publication with new log records paid two barriers in step 4; since step 5
+it pays one when the records went into chunks the file already held (see
+[What step 5 changes: one barrier](#what-step-5-changes-one-barrier)).
 `flush` writes nothing more and publishes nothing; a publication made
 outside `sync` does not carry the tail.
 
@@ -902,9 +909,160 @@ after open.
 walk of the region starts at one. `mmap_matrix` is not a record view and
 works.
 
-**Not done in this step:** one barrier (step 5); `diagnose_file` and the
-conformance checks for regions (step 6); a region per block (step 7);
-keyed storage without a matrix; the hash chain.
+**Not done in this step:** `diagnose_file` and the conformance checks for
+regions (step 6); a region per block (step 7); keyed storage without a
+matrix; the hash chain.
+
+### What step 5 changes: one barrier
+
+Nothing in the file format: the bytes of a region, of the area and of the
+ring's frames are what step 4 wrote. A run is recorded as an ordinary check
+entry, which the ring has carried for keyed pages since keyed storage, and
+recovery reads it back as it reads any check.
+
+**The write path.** `LogWriter::write` hands each piece of a record (the
+part of it inside one region record) to `RingStore::append_run` in place of
+`write_fresh`. The bytes still go from the caller's buffer straight to the
+file. The ring keeps, for the run that ends where the piece begins, its
+start, its length and a CRC32 state; at publication each run is one entry
+of the frame of checks written before the commit frame. Nothing is held
+and nothing is allocated.
+
+**Barriers per publication**, counted by `StorageStats::barriers` across a
+`sync` (`crates/varlit/tests/log_region.rs`,
+`a_publication_of_log_records_into_held_chunks_pays_one_barrier` and
+`a_publication_past_the_read_back_bound_pays_two_barriers`; the format has
+a matrix, keyed storage and a region, with the default limits):
+
+| Publication | Step 4 | Step 5 |
+| --- | ---: | ---: |
+| matrix cell alone, keyed value alone, both (no log record) | 1 | 1 |
+| log records into chunks the file held | 2 | 1 |
+| the same with a matrix cell, with a keyed value, with both | 2 | 1 |
+| a record across two chunks, both held (two runs) | 2 | 1 |
+| a batch push into chunks the file held | 2 | 1 |
+| records for which a chunk is appended | 2 | 2 |
+| a batch push whose reserved room reaches a chunk not yet in the file | 2 | 2 |
+| more than 32 MiB of log records into held chunks | 2 | 2 |
+| the first publication after a writer reopens, into held chunks | 2 | 1 |
+
+A batch push reserves room for as much as its buffer can stage before it
+takes sequences (step 4), so it appends the next chunk as soon as the
+region's end is within a buffer length of it. That moves the two-barrier
+publication of a chunk earlier; it does not add one, since a chunk is
+appended once.
+
+**When the second barrier is still paid.** Each case only costs the
+barrier before the commit frame, as in step 4. Nothing is refused, cut
+short or held.
+
+- A chunk of the region, or any other record, was appended since the last
+  publication. Chunk `k` holds as much as all chunks before it together, so
+  a region that grows to `n` bytes has appended about `log2(n / 64 KiB)`
+  chunks.
+- The publication would record more than 256 checks, runs and keyed pages
+  together (`MAX_CHECKS`).
+- The publication put more than 32 MiB under running checks (the read-back
+  bound, below).
+- A piece was written over bytes this publication already wrote. An append
+  never does that; a record written again after a write that failed does.
+- A range staged through the ring covers bytes of a run. No caller stages
+  into a region's payload, so this is a guard, not a case that occurs.
+
+**Check entries a publication uses.** A run ends where a region record's
+payload ends, because the framing between two payloads (32 bytes: one
+record's footer and the next one's header) is not written by the append.
+So a publication uses one check for each region record its log records
+touch, plus one for each keyed page written in place. A region record
+holds as many stream bytes as the format's record payload limit, at most
+1 GiB:
+
+| Record payload limit | Region record | Checks for 1 MiB of log records | Log bytes at 256 checks |
+| ---: | ---: | ---: | ---: |
+| 64 MiB (the default) | 64 MiB | 1 or 2 | 32 MiB (the read-back bound comes first) |
+| 1 MiB | 1 MiB | 1 or 2 | 32 MiB (the read-back bound comes first) |
+| 128 KiB | 128 KiB | 8 or 9 | about 32 MiB |
+| 4 KiB | 4 KiB | 256 or 257 | about 1 MiB |
+| 1 KiB | 1 KiB | 1024 or 1025 | about 256 KiB |
+
+With the default limits a publication uses one check for its log records,
+two when they cross into the next held chunk. A format that declares a
+record payload limit below about 128 KiB reaches 256 checks before the
+read-back bound, and one with a limit of a few KiB pays two barriers for
+every publication of more than a few hundred KiB of records. At most four
+runs grow at a time (`MAX_OPEN_RUNS`); the log appends to one, so that
+bound is not reached by one region.
+
+*Proposal, not implemented (open question 16):* let a run go on across the
+framing between two region records of the same chunk, by feeding the 32
+framing bytes to the run's CRC without writing them. This would be sound:
+the framing is written once, when the chunk is appended, by the same
+writer; the chunk counts as held only after a publication whose barrier
+followed that append, so the framing is durable before any run covers it;
+nothing rewrites it (a region file refuses liveness flags, offset chains
+and replacement); and recovery would read it back with the run and adopt
+the publication only if it is intact, which a reader of the region needs
+anyway. The costs are one 32-byte read per boundary on the write path, or
+the same bytes built again from the record's fields, and a second entry
+point beside `append_run`. A chunk boundary still ends a run: other
+records may lie between two chunks. Then a publication uses one check for
+each chunk it touches, whatever the record payload limit.
+
+**The read-back bound.** A recovery that finds the newest publication
+unconfirmed by the ring header reads every checked byte back, 4 KiB at a
+time, before the writer opens. `RUN_READ_BACK_LIMIT`
+(`matrix_tiles/ring_store.rs`, `pub(crate)`) bounds what that is for runs:
+**32 MiB** for one publication. Past it the publication pays the barrier
+before its commit frame and records no checks, so recovery reads nothing
+back. 32 MiB is 0.32 s at 100 MiB/s, the sequential read speed of a slow
+disk, in about 8,000 reads; a publication that writes more than 32 MiB
+spends longer writing than the second barrier takes. The bound counts the
+bytes of runs only; the single direct writes of keyed pages are bounded by
+their number (256). It is a constant, not a declaration (open question
+15). This answers one-publication's open question 9 for a region file.
+
+**Crash behaviour.** With one barrier the log bytes, the frame of checks
+and the commit frame are pending at the same time, and a crash keeps any
+subset of them. Recovery adopts the publication only when its commit frame
+is whole and every run reads back with its CRC32; otherwise it adopts the
+generation before, whose tail entry names the previous end, and the next
+writer writes over what lies past it. Tested on a store that keeps any
+subset of the pending writes (`matrix_tiles/log_io_tests.rs`): a
+publication of three runs, every subset of its 11 pending writes and
+single damaged bytes; and a publication of log records, a range staged
+through the ring and a page written in place, every subset of its 10; the
+next writer continues after each kind of outcome.
+
+One case found while testing, which is not new with step 5 (keyed pages
+have it too) but is more likely for a log (open question 17): when
+recovery rejects a publication because a run does not match, the frames of
+that publication stay in the ring until the next publication overwrites
+them. If the next writer writes the same bytes at the same place (the same
+records replayed) and stops before its own publication, a later recovery
+finds the old frames, finds that the bytes now match, and adopts the old
+publication. What is then shown is that whole publication, never a torn
+one, and nothing acknowledged is lost; but a publication a writer saw
+rejected becomes visible without a `sync` of the writer that completed its
+bytes.
+
+**The guard on each append.** `append_run` asks, for each piece, whether
+a range staged since the last checkpoint covers it (`covers`), unless the
+publication already pays the barrier. Measured on this tree, release
+build: 24 ns a probe with an empty overlay, 31 ns with 16 ranges in it,
+68 ns after 1000 ranges were staged over 20 publications. A single push
+is two or three pieces (header, payload, and a footer where the format
+has one), so 50 to 200 ns of about 2.3 µs for a 100-byte record, 2 to
+9 %; a batch push is one piece per staged chunk. In whole-append runs (200,000
+records of 100 bytes and 50,000 of 4000 bytes, three runs each, with the
+probe, without it and on step 4's path) the difference stayed inside the
+run-to-run spread of about 15 %. The machine's file system is mounted
+`nobarrier`, so these figures show CPU and write cost only and say nothing
+about what a saved barrier is worth. Not measured: the probe while a
+publication streams into an index, where it also walks index pages.
+
+**Not measured:** the time a barrier takes on a device that has one, and
+so the gain of this step; the time to open after a kill with an
+unconfirmed run of 32 MiB on a real disk.
 
 ## Open questions for the maintainer
 
@@ -940,3 +1098,15 @@ keyed storage without a matrix; the hash chain.
     or still one chain per file?
 14. May step 4 ship in 0.14 as experimental with two barriers, before the
     measurements of step 5?
+15. The read-back bound: is 32 MiB for one publication right as a constant,
+    or should a format declare it (as it declares the ring's size)? Should
+    it also count the keyed pages a publication writes in place?
+16. May a run cover the framing between two region records of a chunk
+    (described under step 5), so that a format with a small record payload
+    limit does not run out of checks? The alternative is to leave such
+    formats at two barriers for large publications.
+17. Should recovery make the frames of a publication it rejected
+    unreadable (for example by writing over the first of them, with a
+    barrier), so that the publication cannot be adopted later if the same
+    bytes are written again? It costs a write and a barrier on a recovery
+    that rejected something.

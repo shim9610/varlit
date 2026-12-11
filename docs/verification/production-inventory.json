@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "99e8019a639b36ec",
-    "count": 3858
+    "catalogue": "7aa76226a94c76db",
+    "count": 3859
   },
   "schema": 1,
   "sources": {
@@ -504,17 +504,17 @@
     "crates/varlit-core/src/matrix_tiles/geometry.rs": "73990233db4a6654",
     "crates/varlit-core/src/matrix_tiles/host.rs": "9145ae6000d3c2d2",
     "crates/varlit-core/src/matrix_tiles/index.rs": "6316fde982cbe576",
-    "crates/varlit-core/src/matrix_tiles/log_io.rs": "49f175903668d23f",
-    "crates/varlit-core/src/matrix_tiles/log_io_tests.rs": "b3737a927e44e88d",
+    "crates/varlit-core/src/matrix_tiles/log_io.rs": "fc054f06e8cd3e68",
+    "crates/varlit-core/src/matrix_tiles/log_io_tests.rs": "796a9513a4ff9b78",
     "crates/varlit-core/src/matrix_tiles/log_region.rs": "af9adae67602b018",
     "crates/varlit-core/src/matrix_tiles/log_region_tests.rs": "97cc0e0847ba6927",
     "crates/varlit-core/src/matrix_tiles/mod.rs": "bca5789899efee63",
     "crates/varlit-core/src/matrix_tiles/reader_lock.rs": "36114c9e65832fc9",
-    "crates/varlit-core/src/matrix_tiles/ring_store.rs": "ae7fc6e446a869d2",
+    "crates/varlit-core/src/matrix_tiles/ring_store.rs": "4b846892abe1ce15",
     "crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs": "5b49564a13d78fe0",
-    "crates/varlit-core/src/matrix_tiles/ring_store/staging.rs": "774c34b589c25ccb",
+    "crates/varlit-core/src/matrix_tiles/ring_store/staging.rs": "a4fe2fb3b6d59b6c",
     "crates/varlit-core/src/matrix_tiles/store.rs": "9b8723ed8ccfb3ff",
-    "crates/varlit-core/src/matrix_tiles/tests.rs": "2e4967fef9f18273",
+    "crates/varlit-core/src/matrix_tiles/tests.rs": "ae8801dc945cde92",
     "crates/varlit-core/src/matrix_tiles/unit_cache.rs": "8b56ad6031af6dfa",
     "crates/varlit-core/src/matrix_tiles/view.rs": "af7efef1d9565c6b",
     "crates/varlit-core/src/matrix_tiles/wal.rs": "2a31c45bcb9cd887",

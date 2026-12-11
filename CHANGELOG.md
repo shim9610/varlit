@@ -24,9 +24,16 @@ This release has breaking API changes; see the
   segments, digests, header tails, offset chains, an embedded manifest,
   liveness flags) and the calls it does not serve (deletes, ops and metadata
   entries in the log, `seek_sequence`, mmap record views, the rewrite and
-  replace calls, stream handles) are refused. Publications that append log
-  records pay two barriers. A format that does not declare it keeps its
-  schema hash and its files unchanged
+  replace calls, stream handles) are refused. A publication whose log
+  records went into chunks of the region the file already held pays one
+  barrier: the ring records a CRC32 of their bytes, and a recovery that
+  finds the publication unconfirmed reads them back and keeps the
+  publication before it when they did not all arrive. A publication that
+  appends a chunk of the region, writes more than 32 MiB of log records or
+  touches more than 256 region records pays two
+  ([one barrier](docs/design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+  A format that does not declare it keeps its schema hash and its files
+  unchanged
   ([design](docs/design/log-as-matrix.md#what-step-4-writes-and-reads)).
 - Changed: integrity checking is always compiled in. A format that declares
   `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
