@@ -16,7 +16,7 @@ the code path named; nothing else is checked.
 | --- | --- | --- | --- |
 | Metadata record (extents, ring position and length, creation nonce) | magic, layout version, block count, growing flag, CRC32, ring length within the format bounds | every matrix open | `InvalidMatrixLayout` |
 | Ring header (two slots) | magic, version, CRC32 per slot; the valid slot with the higher sequence is used | every open, follow and read | `InvalidMatrixLayout` when neither slot is valid after retries |
-| Ring frame | magic, generation sequence, length, CRC32 over the whole frame, the file length it depends on | every scan of the ring (writer open, reader open, follow, checkpoint) | the scan stops there; that generation and later ones are not adopted |
+| Ring frame | magic, generation sequence, length, the file length it depends on, and a four-byte check: by ring version, a CRC32 over the frame (1, 2), also over the check of the frame before it in its generation (3), or a CRC32 over the link, the frame header and the XXH3-64 digest of the rest of the frame (4, what this build creates; [spec](spec.md#write-ahead-ring)) | every scan of the ring (writer open, reader open, follow, checkpoint) | the scan stops there; that generation and later ones are not adopted |
 | Tile commit bitmap | CRC32 over the bitmap | every read that consults it, every commit-bit change, `matrix_resume_signal` | `InvalidMatrixLayout` |
 | Tile header (magic, layout version, block id, tile coordinates) | CRC32 | `verify_matrix_metadata()` only | a `Recoverable` finding |
 | Cell slot (payload and its CRC32) | CRC32 of the payload | cell reads when the read-validation policy checks data CRCs (by default unless the format declares `integrity: none`); `commit_matrix_cell()` always | `MatrixChecksumMismatch` |
@@ -184,3 +184,12 @@ the matrix.
   committed cells; the resume signal afterwards is `Clean`.
 - The ring crash tests in `crates/varlit-core/src/matrix_tiles/tests.rs`,
   listed in the [durability model](durability-model.md#crash-and-reopen).
+- `a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted` and
+  `a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted`
+  (`crates/varlit-core/src/matrix_tiles/tests/chain.rs`): a ring frame larger
+  than 64 KiB, written in pieces, whose crash kept its header and last piece
+  over a stale piece of another frame of the same layout, is not adopted in
+  a ring of version 4 (issue #121);
+  `any_cut_of_a_frame_of_self_checked_ranges_is_one_publication_or_none`
+  and the three tests beside it cut every piece of such a frame, of one
+  writer and then of a second one, whole, lost or halved.

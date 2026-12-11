@@ -1070,18 +1070,29 @@ through the ring: a publication a writer saw rejected became visible
 without a `sync` of the writer that completed its bytes.
 
 A writer's recovery that rejects a publication now retires it before the
-writer opens (`RingStore::retire_rejected`): it writes zeros over the frame
-magic of every frame of the publication and pays one barrier. A scan ends
-at a frame without the magic as it ends at ring space never written, so
-the format is unchanged and a reader of any version sees the ring end
-after the publication before.
+writer opens (`RingStore::retire_rejected`): it writes the bitwise
+complement of each frame's four-byte check over it, for every frame of the
+publication, and pays one barrier. A scan that reaches such a frame finds
+its bytes do not match its check and ends there, as at a torn frame, so the
+format is unchanged and a reader of any version sees the ring end after the
+publication before. A frame's own bytes never match the complement of
+their check, whatever a later writer writes around them. The first version
+of this fix zeroed the frame magic instead; a later writer that wrote a
+frame of the same shape at the same place, and whose write a crash cut after
+its 32-byte header, restored the magic over the rejected frame's bytes, and
+the next recovery adopted the rejected publication again (issue #121,
+`a_rejected_publication_is_not_revived_by_frames_cut_short_over_it`).
 
 - **A crash during it** keeps any subset of those writes. With none, the
   file is as the recovery found it and nothing was written in place since
   (the open had not returned), so the next recovery rejects the publication
   again by the same mismatch. With any one, whole or cut short, a frame of
-  the publication is no longer a frame and no scan reaches its commit
-  frame.
+  the publication no longer matches its check (every byte of the
+  complement differs from the byte it replaces), and no scan of a chained
+  ring reaches its commit frame: the frames after it follow only its check.
+  In a ring of version 1 or 2, whose frames are not chained, a later
+  writer's frame in its place can be followed by the publication's later
+  frames (issue #111, `docs/known-limitations.md`).
 - **Order.** The engine is handed to the writer after the barrier, and
   bytes are written in place only through it: none can reach the disk
   before the rejection is durable. A failed barrier fails the open.
@@ -1420,10 +1431,10 @@ damages files with a matrix only.
     limit does not run out of checks? The alternative is to leave such
     formats at two barriers for large publications.
 17. Resolved: recovery makes the frames of a publication it rejected
-    unreadable. A writer's open that rejects one writes zeros over the
-    magic of each of its frames and pays one barrier before it returns
-    (described under step 5, crash behaviour); the format is unchanged, and
-    no other open pays for it.
+    unreadable. A writer's open that rejects one writes the complement of
+    each of its frames' checks over it and pays one barrier before it
+    returns (described under step 5, crash behaviour); the format is
+    unchanged, and no other open pays for it.
 18. A tail entry in place that obeys its rules and does not describe the
     records (a changed count, start or end) opens, and only `diagnose_file`
     says so (step 6). Should the staged part of the area carry a checksum,
