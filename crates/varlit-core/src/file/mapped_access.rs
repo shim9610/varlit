@@ -25,6 +25,9 @@ impl VarlitFile {
         &self,
         entry: &RecordIndexEntry,
     ) -> Result<MmapPayloadWindow> {
+        self.refuse_with_log_region(
+            "mmap record views are not supported on a file with a log region: a record of the region is not one run of the file's bytes",
+        )?;
         if entry.record_offset < append_log_start_for_file(self)? {
             return Err(Error::MmapEntryNotInSnapshot);
         }
@@ -135,6 +138,9 @@ impl VarlitFile {
         reason = "memory mapping; the caller accepts that the file is not modified while mapped"
     )]
     pub unsafe fn mmap_payloads(&self) -> Result<MmapPayloads> {
+        self.refuse_with_log_region(
+            "mmap record views are not supported on a file with a log region: a record of the region is not one run of the file's bytes",
+        )?;
         // The handle's record list when it keeps one, the file walked when it
         // does not: either way every record of the snapshot is mapped.
         let list = self.resident_directory("mmap_payloads")?;
@@ -187,6 +193,9 @@ impl VarlitFile {
         &self,
         records: std::ops::Range<usize>,
     ) -> Result<MmapPayloads> {
+        self.refuse_with_log_region(
+            "mmap record views are not supported on a file with a log region: a record of the region is not one run of the file's bytes",
+        )?;
         let list = self.resident_directory("mmap_payload_range")?;
         let total = list.len();
         if records.start > records.end || records.end > total {
@@ -475,8 +484,8 @@ impl VarlitFile {
         let captured = self
             .file
             .anchor_layout()
-            .map_or(Some(self.snapshot.len()), |layout| {
-                layout.physical_end(self.snapshot.len())
+            .map_or(Some(self.linear_len()), |layout| {
+                layout.physical_end(self.linear_len())
             })
             .ok_or(Error::InvalidMatrixLayout)?;
         if captured > physical_len {

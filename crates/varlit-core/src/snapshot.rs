@@ -15,6 +15,12 @@ use crate::{
 pub(crate) struct SnapshotFile {
     file: Arc<PrimaryFile>,
     bounds: SnapshotBounds,
+    /// For a view of a shared log region: the map its offsets are read
+    /// through. Such a snapshot's offsets are stream positions of the
+    /// region and its length is the region's end; every read is split at
+    /// region record and chunk boundaries. `None` for a snapshot of the
+    /// file itself.
+    stream: Option<Arc<crate::matrix_tiles::log_io::StreamMap>>,
 }
 
 /// Proof that the backing file physically reaches an offset.
@@ -67,7 +73,23 @@ impl SnapshotFile {
         Ok(Self {
             file: crate::fallible::try_arc(file)?,
             bounds,
+            stream: None,
         })
+    }
+
+    /// A view of the log region `map` reads, `len` stream bytes long: its
+    /// offsets are stream positions. The map was allocated when the handle
+    /// opened; making the view allocates nothing.
+    pub(crate) fn stream_view(
+        &self,
+        map: &Arc<crate::matrix_tiles::log_io::StreamMap>,
+        len: u64,
+    ) -> Self {
+        Self {
+            file: Arc::clone(&self.file),
+            bounds: SnapshotBounds::new(ByteLength::new(len)),
+            stream: Some(Arc::clone(map)),
+        }
     }
 
     pub(crate) fn same_file_object(&self, other: &Self) -> bool {
@@ -98,6 +120,7 @@ impl SnapshotFile {
         Ok(Self {
             file: Arc::clone(&self.file),
             bounds,
+            stream: self.stream.clone(),
         })
     }
 
@@ -139,6 +162,7 @@ impl SnapshotFile {
         Ok(Self {
             file: Arc::clone(&self.file),
             bounds: SnapshotBounds::new(ByteLength::new(len)),
+            stream: self.stream.clone(),
         })
     }
 
@@ -151,6 +175,11 @@ impl SnapshotFile {
     }
 
     pub(crate) fn cursor_at(&self, offset: u64) -> Result<SnapshotCursor> {
+        if self.stream.is_some() {
+            return Err(Error::InvalidFormatSpec(
+                "a buffered cursor does not read a log region",
+            ));
+        }
         self.check_range(offset, 0)?;
         let mut reader = BufReader::with_capacity(64 * 1024, self.file.try_clone()?);
         // A cloned handle's cursor starts at zero; position it explicitly.
@@ -183,7 +212,7 @@ impl SnapshotFile {
     /// [`PrimaryFile::will_need`] for a range inside this snapshot; a range
     /// outside it is ignored, since the read that follows reports it.
     pub(crate) fn will_need(&self, offset: u64, len: u64) {
-        if self.check_range(offset, len).is_ok() {
+        if self.stream.is_none() && self.check_range(offset, len).is_ok() {
             self.file.will_need(offset, len);
         }
     }
@@ -199,23 +228,15 @@ impl SnapshotFile {
             s.set((calls + 1, bytes + len));
         });
 
-        let mut consumed = 0usize;
-        while consumed < buffer.len() {
-            let Some(current_offset) = offset.checked_add(
-                u64::try_from(consumed).map_err(|_| Error::LengthOverflow { value: u64::MAX })?,
-            ) else {
-                return Err(Error::ResourceArithmeticOverflow {
-                    resource: "snapshot read offset",
-                });
-            };
-            match self.file.read_at(&mut buffer[consumed..], current_offset) {
-                Ok(0) => return Err(Error::UnexpectedEof),
-                Ok(read) => consumed += read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error.into()),
-            }
+        // A log region's stream: each piece is one run of bytes in the file.
+        if let Some(map) = &self.stream {
+            return map.read(
+                &mut |at, piece| read_file_exact(&self.file, at, piece),
+                offset,
+                buffer,
+            );
         }
-        Ok(())
+        read_file_exact(&self.file, offset, buffer)
     }
 
     /// **This allocates.** [`read_into_at`](Self::read_into_at) takes the
@@ -363,6 +384,27 @@ impl SnapshotFile {
 }
 
 /// A private seek position over positional I/O, never the shared OS file offset.
+/// Fills `buffer` from `file` at `offset`.
+fn read_file_exact(file: &PrimaryFile, offset: u64, buffer: &mut [u8]) -> Result<()> {
+    let mut consumed = 0usize;
+    while consumed < buffer.len() {
+        let Some(current_offset) = offset.checked_add(
+            u64::try_from(consumed).map_err(|_| Error::LengthOverflow { value: u64::MAX })?,
+        ) else {
+            return Err(Error::ResourceArithmeticOverflow {
+                resource: "snapshot read offset",
+            });
+        };
+        match file.read_at(&mut buffer[consumed..], current_offset) {
+            Ok(0) => return Err(Error::UnexpectedEof),
+            Ok(read) => consumed += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub(crate) struct SnapshotReader {
     snapshot: SnapshotFile,
@@ -384,6 +426,13 @@ impl Read for SnapshotReader {
             .min(usize::try_from(available).unwrap_or(usize::MAX));
         if len == 0 {
             return Ok(0);
+        }
+        if self.snapshot.stream.is_some() {
+            self.snapshot
+                .read_exact_at(self.position, &mut buffer[..len])
+                .map_err(std::io::Error::other)?;
+            self.position += len as u64;
+            return Ok(len);
         }
         let read = self
             .snapshot

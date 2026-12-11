@@ -620,7 +620,15 @@ impl FileMutationPermit<'_> {
             })?,
         )?;
         let (start, at, first_sequence) = if chunk.records() == 0 {
-            (self.snapshot.len(), 0, self.sequence_state.available()?)
+            let start = self.snapshot.len();
+            if self.has_log_region() {
+                // Room in the log region for as much as the buffer can
+                // stage, before the chunk's first sequence is taken: a
+                // chunk of the region is a record of the file and takes a
+                // sequence of its own.
+                self.reserve_log_region(start, buffer.len() as u64)?;
+            }
+            (start, 0, self.sequence_state.available()?)
         } else {
             (chunk.start, chunk.len, chunk.first_sequence)
         };
@@ -750,6 +758,21 @@ impl FileMutationPermit<'_> {
             ));
         }
         let footer_len = crate::width::small(record_footer_len(self.spec));
+        let region = self.has_log_region();
+        if region {
+            // The log region takes the chunk in place of the file's end.
+            // Nothing is rolled back when the write fails: the region's
+            // end has not moved, and the next append writes over the bytes.
+            let (mut at, mut records) = (0usize, 0u64);
+            let mut newest = (start, first_sequence);
+            while at < bytes.len() {
+                let (fields, len) = staged_record(bytes, at, footer_len)?;
+                newest = (start + at as u64, fields.sequence);
+                records += 1;
+                at += len;
+            }
+            self.write_log_region_chunk(start, bytes, records, newest.0, newest.1)?;
+        }
         let snapshot = AppendSnapshot {
             eof: start,
             sequence_state: self.sequence_state,
@@ -777,21 +800,26 @@ impl FileMutationPermit<'_> {
             previous: None,
             spanning: None,
         };
-        let write_result =
-            writer
-                .file
-                .append_records_at_end(&reserved, start, bytes, &mut anchors, || {
-                    #[cfg(test)]
-                    fail_append_after_header_if_requested()?;
-                    Ok(())
-                });
-        let written = match write_result {
-            Ok(written) => written,
-            Err(error) => return Err(self.rollback_append(snapshot, error)),
-        };
-        let new_snapshot = match self.snapshot.with_written_len(written) {
-            Ok(snapshot) => snapshot,
-            Err(error) => return Err(self.rollback_append(snapshot, error)),
+        let new_snapshot = if region {
+            // Written above; the view already ends after the chunk.
+            writer.snapshot.clone()
+        } else {
+            let write_result =
+                writer
+                    .file
+                    .append_records_at_end(&reserved, start, bytes, &mut anchors, || {
+                        #[cfg(test)]
+                        fail_append_after_header_if_requested()?;
+                        Ok(())
+                    });
+            let written = match write_result {
+                Ok(written) => written,
+                Err(error) => return Err(self.rollback_append(snapshot, error)),
+            };
+            match self.snapshot.with_written_len(written) {
+                Ok(snapshot) => snapshot,
+                Err(error) => return Err(self.rollback_append(snapshot, error)),
+            }
         };
 
         let committed = !self.spec.commit_policy.is_transaction_marker();
@@ -838,13 +866,17 @@ impl FileMutationPermit<'_> {
             };
             self.index.install_row_boundary(record_offset, record_end);
             self.index.install_row(&mut reserved, resident, &entry);
-            if resident {
+            // A region keeps no segment and no per-block chain; its
+            // offsets are stream positions, which neither may hold.
+            if resident && !region {
                 self.last_resident_block_id = Some(block_id);
                 let ordinal = self.index.len() - 1;
                 self.segment_cursor
                     .note_appended(ordinal, block_id, record_end);
             }
-            self.block_tails.note_appended(block_id, record_offset);
+            if !region {
+                self.block_tails.note_appended(block_id, record_offset);
+            }
             if single_barrier {
                 self.commit_scope.note(&entry);
             }

@@ -524,6 +524,8 @@ pub use keyed_access::KeyedValuePart;
 #[path = "file/keyed_batch.rs"]
 mod keyed_batch;
 pub use keyed_batch::{KeyedBatch, KeyedBatchEntry};
+#[path = "file/log_region_io.rs"]
+mod log_region_io;
 #[path = "file/matrix_tiles_io.rs"]
 mod matrix_tiles_io;
 /// Mechanical enforcement for shape A/B on the primary file handle: the record
@@ -753,6 +755,10 @@ pub struct VarlitFile {
     /// writer never allocates one, never grows it, and holds `None` until
     /// one is lent.
     batch_buffer: Option<Vec<u8>>,
+    // The file's shared log region, when the format declares one: attached
+    // once the matrix is open. While it is attached, `snapshot` is a view of
+    // the region's stream and `log.linear` is the file itself.
+    log: Option<log_region_io::LogHandle>,
 }
 
 include!("file/reader.rs");

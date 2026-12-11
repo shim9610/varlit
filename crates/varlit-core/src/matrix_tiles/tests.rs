@@ -19,6 +19,7 @@ fn geometry(growing: bool) -> Geometry {
         growing,
         blocks: vec![BlockGeom { growing, ..BLOCK }],
         extra_len: 0,
+        log: false,
     }
 }
 
@@ -281,6 +282,7 @@ fn a_publication_larger_than_a_frame_spills_and_commits_whole() {
         growing: false,
         blocks: vec![WIDE],
         extra_len: 0,
+        log: false,
     };
     let cell = |value: u8| {
         let mut out = vec![value; 1028];
@@ -804,6 +806,7 @@ fn wide_geometry() -> Geometry {
             ..WIDE_CELLS
         }],
         extra_len: 0,
+        log: false,
     }
 }
 

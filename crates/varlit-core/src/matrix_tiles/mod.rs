@@ -41,8 +41,9 @@ pub(crate) mod fresh;
 pub(crate) mod geometry;
 pub(crate) mod host;
 pub(crate) mod index;
-// Format and read side of a shared log region; nothing outside its tests
-// calls it until a writer and a reader exist.
+pub(crate) mod log_io;
+// The format of a shared log region. Some of it (the chained tail entry)
+// has no caller outside its tests yet.
 #[allow(dead_code)]
 pub(crate) mod log_region;
 mod reader_lock;
@@ -82,9 +83,7 @@ pub(crate) enum RecordKind {
     KeyedMeta,
     Heap,
     /// One record of a chunk of a shared log region: a hole that log records
-    /// are written into ([`log_region`]). Never appended yet: no build
-    /// writes a log region, and record framing still refuses this version.
-    #[allow(dead_code)]
+    /// are written into ([`log_region`]).
     LogRegion,
 }
 

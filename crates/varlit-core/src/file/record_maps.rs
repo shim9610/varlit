@@ -232,7 +232,7 @@ impl<'a> RecordMap<'a> {
         // in place.
         window.start = 0;
         window.len = 0;
-        let start = append_log_start_for_file(file)?;
+        let start = file.record_log_start()?;
         entries.clear();
         let mut accounting = ScanAccounting::default();
         // The header bytes the walk skips are charged the way the open scan
@@ -560,7 +560,7 @@ pub(crate) struct WalkedRecords {
 
 impl WalkedRecords {
     pub(crate) fn new(file: &VarlitFile) -> Result<Self> {
-        let start = append_log_start_for_file(file)?;
+        let start = file.record_log_start()?;
         // A handle that already knows how many records the file holds skips
         // the counting pass.
         if let Some(count) = file.index.whole_file_count() {
