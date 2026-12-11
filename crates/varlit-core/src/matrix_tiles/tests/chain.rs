@@ -1083,3 +1083,232 @@ fn a_frame_entry_aimed_past_the_file_is_not_adopted() {
         assert_eq!(writer_sees(&f, &crafted), (published, 0), "{rule:?}");
     }
 }
+
+// ---- a frame written in pieces, mixed from two writes ----
+//
+// Known and not fixed: the chain ties a frame to the frames before it in
+// its generation, not the pieces of one frame to each other. A frame
+// larger than the 64 KiB buffer is written in pieces, its 32-byte header
+// last, and its CRC32 is a CRC32 of its bytes: when every range it holds
+// ends in its own CRC32 (keyed pages and checksummed matrix cells do), the
+// frame's CRC32 is the same whatever the ranges hold. So a crash that
+// keeps the header and the last piece of such a frame (the session number
+// is in the last piece) and loses a piece between them leaves a frame that
+// checks out over whatever lay in the ring under the lost piece, if that
+// was a piece of a frame of the same layout. The two tests below build
+// that state, in a ring of header version 3, and assert what a recovery
+// should show; they fail, and are ignored for that reason.
+
+/// A [`RunFile`] whose ring is `ring_len` bytes, so that one frame can be
+/// larger than the 64 KiB buffer frames are written through.
+fn run_file_with_ring(len: u64, id: u8, ring_len: u64) -> RunFile {
+    let store = MemStore::new();
+    let mut w =
+        TileWriter::create(&mut store.clone(), wide_geometry(), ring_len, [id; 16]).unwrap();
+    w.engine.set_session(0x5E55_0000 | u32::from(id));
+    let (region, _) = w
+        .engine
+        .append_hole_record(
+            &mut store.clone(),
+            crate::matrix_tiles::RecordKind::Tile,
+            len,
+        )
+        .unwrap();
+    let page = w
+        .engine
+        .place_record(
+            &mut store.clone(),
+            crate::matrix_tiles::RecordKind::Heap,
+            crate::matrix_tiles::ring_store::PAGE_ALIGN,
+        )
+        .unwrap();
+    w.engine
+        .write_fresh(&mut store.clone(), region, &[0; 16])
+        .unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    RunFile {
+        store,
+        w,
+        region,
+        page,
+    }
+}
+
+/// `len` bytes that end in their own CRC32: `value` repeated, then the
+/// CRC32 of those bytes, as a keyed page or a checksummed cell ends.
+fn self_checked(value: u8, len: usize) -> Vec<u8> {
+    let mut bytes = vec![value; len - 4];
+    let crc = crc32fast::hash(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+/// Where the two ranges of [`stage_two_checked`] go, and their lengths: the
+/// first with its 12-byte entry header is exactly the 64 KiB a frame's
+/// first piece holds.
+const CHECKED: [(u64, usize); 2] = [(8192, 65524), (131_072, 3000)];
+
+fn stage_two_checked(engine: &mut RingStore, store: &MemStore, region: u64, value: u8) {
+    for (at, len) in CHECKED {
+        engine
+            .stage(&mut store.clone(), region + at, &self_checked(value, len))
+            .unwrap();
+    }
+}
+
+/// The pending writes of a frame written in pieces: `(index, offset,
+/// length)` of its first piece (the 64 KiB after the header), of its last
+/// piece and of its header, which is written last.
+fn pieces(store: &MemStore, ring: (u64, u64)) -> [(usize, u64, usize); 3] {
+    let shared = store.0.borrow();
+    let in_ring = |at: u64| at >= ring.0 && at < ring.0 + ring.1;
+    let writes: Vec<(usize, u64, usize)> = shared
+        .since_sync
+        .iter()
+        .enumerate()
+        .filter(|(_, (at, _))| in_ring(*at))
+        .map(|(index, (at, bytes))| (index, *at, bytes.len()))
+        .collect();
+    let header = *writes
+        .iter()
+        .find(|(index, _, len)| {
+            *len == FRAME_HEADER as usize
+                && shared.since_sync[*index].1.starts_with(wal::FRAME_MAGIC)
+        })
+        .expect("a header written on its own");
+    let body = *writes
+        .iter()
+        .find(|(_, at, _)| *at == header.1 + FRAME_HEADER)
+        .expect("the piece after the header");
+    let tail = *writes
+        .iter()
+        .find(|(_, at, _)| *at == body.1 + body.2 as u64)
+        .expect("the piece after the first");
+    [body, tail, header]
+}
+
+/// What the writer that opens `store` shows: its generation and the first
+/// byte of each range of [`stage_two_checked`].
+fn two_checked(f: &RunFile, store: &MemStore) -> (u64, [u8; 2]) {
+    let engine = f.reopened(store);
+    let mut seen = [0u8; 2];
+    for (index, (at, _)) in CHECKED.iter().enumerate() {
+        engine
+            .read(store, f.region + at, &mut seen[index..=index])
+            .unwrap();
+    }
+    (engine.published(), seen)
+}
+
+/// Two writers. The first stages two ranges that end in their own CRC32
+/// and crashes inside its publication; of its frame only the first piece
+/// reaches the file, without the header. The second writer opens (it finds
+/// no frame), stages ranges of the same lengths at the same places with
+/// other bytes, and crashes inside its own publication, which keeps the
+/// header and the last piece of its frame and loses the first piece. The
+/// frame the next open reads is the second writer's with the first
+/// writer's first piece in it.
+///
+/// What it shows today: the generation is adopted with the first range as
+/// the first writer staged it and the second as the second writer did,
+/// which no `sync` published.
+#[test]
+#[ignore = "known limitation: a frame larger than 64 KiB mixed from the pieces of two writers is adopted"]
+fn a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted() {
+    let f = run_file_with_ring(1 << 18, 60, 1 << 20);
+    let rule = f.w.engine.ring.read_header(&f.store).unwrap().rule;
+    assert_eq!(rule, FrameRule::Chained);
+    let published = f.w.engine.published();
+    let mut one = f.reopened(&f.store);
+    stage_two_checked(&mut one, &f.store, f.region, 0xA1);
+    f.store.fail_sync_in(1);
+    assert!(one.publish(&mut f.store.clone()).is_err());
+    let [body, tail, header] = pieces(&f.store, f.ring());
+    assert_eq!(body.2, 64 * 1024);
+    let first = f.store.crashed_keeping(&|index| index == body.0);
+    assert_eq!(two_checked(&f, &first), (published, [0, 0]));
+
+    let mut two = f.reopened(&first);
+    stage_two_checked(&mut two, &first, f.region, 0xB2);
+    first.fail_sync_in(1);
+    assert!(two.publish(&mut first.clone()).is_err());
+    let again = pieces(&first, f.ring());
+    assert_eq!(
+        again.map(|(_, at, len)| (at, len)),
+        [body, tail, header].map(|(_, at, len)| (at, len)),
+        "the second writer's frame lies where the first writer's did"
+    );
+    // The second writer's publication whole is its own, and without its
+    // header it is none.
+    let whole = first.crashed_keeping(&|_| true);
+    assert_eq!(two_checked(&f, &whole), (published + 1, [0xB2, 0xB2]));
+    let headless = first.crashed_keeping(&|index| index != again[2].0);
+    assert_eq!(two_checked(&f, &headless), (published, [0, 0]));
+    // Its header and last piece over the first writer's first piece.
+    let mixed = first.crashed_keeping(&|index| index != again[0].0);
+    assert_eq!(
+        two_checked(&f, &mixed),
+        (published, [0, 0]),
+        "ranges of two writers were adopted as one publication"
+    );
+}
+
+/// One writer. It publishes the same two ranges again and again, with other
+/// bytes each time, and puts every publication in place, so the ring is
+/// empty before each. The ring comes round: a later frame lies where the
+/// frame of an earlier, checkpointed publication lay. A crash inside that
+/// publication keeps the header and the last piece of its frame and loses
+/// the first piece, under which the old frame's first piece still lies.
+///
+/// What it shows today: the generation is adopted with the first range as
+/// that earlier publication wrote it, though publications since replaced
+/// it, and the second range new.
+#[test]
+#[ignore = "known limitation: a torn frame larger than 64 KiB is adopted over the piece of an older frame under it"]
+fn a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted() {
+    // Where the first frame of each publication lies in the ring, found
+    // on one file, then the same publications on another up to the one
+    // whose frame lies where an earlier one lay.
+    let publish = |f: &mut RunFile, round: u8| -> u64 {
+        stage_two_checked(&mut f.w.engine, &f.store, f.region, 0x10 + round);
+        f.publish();
+        let (ring, frames) = newest_frames(&f.store, f.ring());
+        let frame = frames.iter().find(|frame| !frame.is_marker()).unwrap();
+        f.w.engine.checkpoint_all(&mut f.store.clone()).unwrap();
+        ring.at(frame.at)
+    };
+    let mut f = run_file_with_ring(1 << 18, 61, 1 << 20);
+    let mut laid: Vec<u64> = Vec::new();
+    let (rounds, under) = loop {
+        let round = laid.len() as u8;
+        let at = publish(&mut f, round);
+        if let Some(before) = laid.iter().position(|old| *old == at) {
+            break (round, before as u8);
+        }
+        laid.push(at);
+        assert!(laid.len() < 200, "the ring never came round: {laid:?}");
+    };
+    assert!(under + 1 < rounds, "publications lie between the two");
+
+    let mut f = run_file_with_ring(1 << 18, 61, 1 << 20);
+    for round in 0..rounds {
+        assert_eq!(publish(&mut f, round), laid[usize::from(round)]);
+    }
+    let published = f.w.engine.published();
+    let last = 0x10 + rounds - 1;
+    stage_two_checked(&mut f.w.engine, &f.store, f.region, 0x10 + rounds);
+    f.publish_into_a_crash();
+    let [body, _, header] = pieces(&f.store, f.ring());
+    assert_eq!(header.1, laid[usize::from(under)]);
+    let whole = f.store.crashed_keeping(&|_| true);
+    assert_eq!(two_checked(&f, &whole), (published + 1, [0x10 + rounds; 2]));
+    let headless = f.store.crashed_keeping(&|index| index != header.0);
+    assert_eq!(two_checked(&f, &headless), (published, [last; 2]));
+    // The header and last piece over the first piece of the old frame.
+    let torn = f.store.crashed_keeping(&|index| index != body.0);
+    assert_eq!(
+        two_checked(&f, &torn),
+        (published, [last; 2]),
+        "a range of publication {under} was adopted in place of the one published last"
+    );
+}
