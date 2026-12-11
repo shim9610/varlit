@@ -370,6 +370,196 @@ fn a_reader_follows_into_new_chunks() -> varlit::Result<()> {
 }
 
 /// Every record a handle shows, in file order.
+/// The barriers `sync` pays for what `write` wrote.
+fn barriers_of(
+    writer: &mut varlit::VarlitWriter,
+    write: impl FnOnce(&mut varlit::VarlitWriter) -> varlit::Result<()>,
+) -> varlit::Result<u64> {
+    write(writer)?;
+    let before = writer.file().storage_stats()?.barriers;
+    writer.sync()?;
+    Ok(writer.file().storage_stats()?.barriers - before)
+}
+
+/// A publication whose log records went into chunks the file already held
+/// pays one barrier: the ring checks their bytes instead of making them
+/// durable first. Matrix and keyed changes in the same publication cost
+/// what they cost without the log records. A chunk appended for the
+/// records costs the second barrier, as any appended record does.
+#[test]
+fn a_publication_of_log_records_into_held_chunks_pays_one_barrier() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("barriers");
+    let mut writer = spec().create_writer_with_dims(&path, dims())?;
+    assert!(writer.lend_batch_buffer(vec![0u8; 64 * 1024]).is_none());
+    let cell = |writer: &mut varlit::VarlitWriter, step: u64| {
+        writer.put_matrix_cell(MatrixKey::new(step % 64, 0), &Field { rho: step as f64 })
+    };
+    let keyed = |writer: &mut varlit::VarlitWriter, step: u64| {
+        writer.put_keyed(&Particles {
+            cell: step % 64,
+            xs: vec![step as f32; 9],
+        })
+    };
+    let log = |writer: &mut varlit::VarlitWriter, step: u64| -> varlit::Result<()> {
+        writer.push(&Tick { step, at: step })?;
+        writer.push(&Event {
+            step,
+            what: body(step, 700),
+        })?;
+        Ok(())
+    };
+    // Every tile and keyed page written once, so the rounds below change
+    // what the file holds.
+    for step in 0..64 {
+        cell(&mut writer, step)?;
+        keyed(&mut writer, step)?;
+    }
+    writer.sync()?;
+    let mut step = 100u64;
+    let mut next = || {
+        step += 1;
+        step
+    };
+    // Without log records.
+    let s = next();
+    let matrix_alone = barriers_of(&mut writer, |w| cell(w, s))?;
+    let s = next();
+    let keyed_alone = barriers_of(&mut writer, |w| keyed(w, s))?;
+    let s = next();
+    let both_alone = barriers_of(&mut writer, |w| {
+        cell(w, s)?;
+        keyed(w, s)
+    })?;
+    assert_eq!((matrix_alone, keyed_alone, both_alone), (1, 1, 1));
+    // Log records alone, into chunk 0.
+    let s = next();
+    assert_eq!(barriers_of(&mut writer, |w| log(w, s))?, 1, "log alone");
+    // With matrix and keyed changes: what those cost alone.
+    let s = next();
+    let with_matrix = barriers_of(&mut writer, |w| {
+        log(w, s)?;
+        cell(w, s)
+    })?;
+    assert_eq!(with_matrix, matrix_alone, "log and matrix");
+    let s = next();
+    let with_keyed = barriers_of(&mut writer, |w| {
+        keyed(w, s)?;
+        log(w, s)
+    })?;
+    assert_eq!(with_keyed, keyed_alone, "log and keyed");
+    let s = next();
+    let with_both = barriers_of(&mut writer, |w| {
+        log(w, s)?;
+        cell(w, s)?;
+        keyed(w, s)?;
+        log(w, s + 1000)
+    })?;
+    assert_eq!(with_both, both_alone, "log, matrix and keyed");
+    // A batch push reserves room for as much as its buffer can stage, 64
+    // KiB here, which reaches past chunk 0: chunk 1 is appended. The batch
+    // after it stays in the chunks held.
+    let batch: Vec<Event> = (0..20u64)
+        .map(|at| Event {
+            step: at,
+            what: body(at, 100 + at as usize * 37),
+        })
+        .collect();
+    let mut batched = [0u64; 2];
+    for barriers in &mut batched {
+        *barriers = barriers_of(&mut writer, |w| {
+            w.file_mut()
+                .push_iter::<Event, _>(&batch, varlit::BatchOptions::default())?;
+            Ok(())
+        })?;
+    }
+    assert_eq!(batched, [2, 1], "batch pushes");
+    // A record from chunk 0 into chunk 1, both held: two runs, one barrier.
+    let mut at = 0;
+    let crossing = barriers_of(&mut writer, |w| {
+        at = w
+            .push_info(&Event {
+                step: 0,
+                what: body(1, 70_000),
+            })?
+            .record_offset;
+        Ok(())
+    })?;
+    assert!(at < 64 * 1024, "the record starts at {at}");
+    assert_eq!(crossing, 1, "a record across two held chunks");
+    // A record that reaches chunk 2: the chunk is appended.
+    let grown = barriers_of(&mut writer, |w| {
+        w.push(&Event {
+            step: 0,
+            what: body(2, 70_000),
+        })
+        .map(drop)
+    })?;
+    assert_eq!(grown, 2, "a new chunk");
+    // And the publication after it, inside that chunk.
+    let s = next();
+    assert_eq!(
+        barriers_of(&mut writer, |w| log(w, s))?,
+        1,
+        "after the chunk"
+    );
+    // A reopened writer continues the same way.
+    drop(writer);
+    let mut writer = spec().open_writer(&path)?;
+    let s = next();
+    assert_eq!(
+        barriers_of(&mut writer, |w| log(w, s))?,
+        1,
+        "after a reopen"
+    );
+    let reader = spec().open_reader(&path)?;
+    assert_eq!(writer.file().record_count()?, reader.file().record_count()?);
+    Ok(())
+}
+
+/// A recovery reads the checked bytes of an unconfirmed publication back,
+/// so a publication checks at most 32 MiB of log records: with more it
+/// pays the barrier before its commit frame instead. Nothing is refused.
+#[test]
+fn a_publication_past_the_read_back_bound_pays_two_barriers() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bound");
+    let mut writer = spec().create_writer_with_dims(&path, dims())?;
+    let mut step = 0u64;
+    let mut push = |writer: &mut varlit::VarlitWriter, len: usize| {
+        step += 1;
+        writer
+            .push(&Event {
+                step,
+                what: vec![step as u8; len],
+            })
+            .map(drop)
+    };
+    // Past stream position 64 MiB: the chunk from there holds 64 MiB.
+    for _ in 0..9 {
+        push(&mut writer, 8 << 20)?;
+    }
+    writer.sync()?;
+    let under = barriers_of(&mut writer, |w| {
+        push(w, 8 << 20)?;
+        push(w, 8 << 20)
+    })?;
+    assert_eq!(under, 1, "16 MiB into a held chunk");
+    let over = barriers_of(&mut writer, |w| {
+        for _ in 0..4 {
+            push(w, 8 << 20)?;
+        }
+        push(w, 1 << 20)
+    })?;
+    assert_eq!(over, 2, "33 MiB into a held chunk");
+    let after = barriers_of(&mut writer, |w| push(w, 1000))?;
+    assert_eq!(after, 1, "the publication after");
+    drop(writer);
+    let reader = spec().open_reader(&path)?;
+    assert_eq!(reader.file().record_count()?, 17);
+    Ok(())
+}
+
 fn entries(file: &varlit::VarlitFile) -> varlit::Result<Vec<varlit::RecordIndexEntry>> {
     let mut out = Vec::new();
     let mut page = vec![varlit::RecordIndexEntry::EMPTY; 5];

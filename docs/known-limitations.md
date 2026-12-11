@@ -110,7 +110,18 @@ An entry changed to point at other well-formed tiles is not detected.
   handles refuse the format as they refuse any matrix format.
 - **Record offsets are positions in the region**, not file offsets, in
   `AppendInfo`, `RecordIndexEntry` and the cursors of paged reads.
-- **Two barriers for a publication that appended log records.**
+- **One barrier for a publication whose log records went into chunks the
+  file already held, two otherwise.** The second barrier is paid when a
+  chunk of the region is appended (a region that has grown to `n` bytes
+  has appended about `log2(n / 64 KiB)` chunks), when the records of one
+  publication take more than 32 MiB, and when they touch more than 256
+  region records together with the keyed pages written in place. A region
+  record holds as much as the format's record payload limit, so a format
+  with a limit of a few KiB pays two barriers for a publication of more
+  than a few hundred KiB of records
+  ([design](design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+- **After a crash inside a publication, opening the writer reads back the
+  log records that publication wrote**, at most 32 MiB.
 - **`diagnose_file` and the conformance checks do not know the region.**
   `verify_all` on a handle checks its records.
 

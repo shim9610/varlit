@@ -12,8 +12,9 @@
 //!   end reaches them (their offsets staged through the ring, as a growing
 //!   matrix dimension stages its chunk offsets), and stages the tail entry
 //!   for the next publication. Bytes past the published end are written in
-//!   place: no publication points at them, and after a crash the next
-//!   writer continues at the published end and writes over them.
+//!   place, as runs the ring checks: no publication points at them, and
+//!   after a crash the next writer continues at the published end and
+//!   writes over them.
 //! - [`StreamMap`] is what a handle reads the stream through: the region's
 //!   shape and its 64 chunk offsets, allocated once when the handle opens.
 //!   A chunk's offset is written once and never changes, so a map that
@@ -257,8 +258,19 @@ impl LogWriter {
     /// Writes `bytes` at stream position `position`, at or past the
     /// published end, in place: split at region record and chunk
     /// boundaries, appending the chunks the range reaches. The bytes are
-    /// there for no reader until a publication's tail entry covers them,
-    /// and that publication makes them durable before its commit frame.
+    /// there for no reader until a publication's tail entry covers them.
+    ///
+    /// Each piece is the next piece of a run of the ring
+    /// ([`RingStore::append_run`]): adjacent pieces in one region record
+    /// are one check of the publication, and a run ends where a region
+    /// record's payload or a chunk ends, since the framing between two
+    /// payloads is not written here. A publication whose log bytes all went
+    /// into chunks the file held at the last publication pays one barrier;
+    /// recovery reads the runs of an unconfirmed publication back and
+    /// adopts the end before it when one does not match. A chunk appended
+    /// since, more checks than a publication records, or more bytes than
+    /// it lets a recovery read back cost the barrier before the commit
+    /// frame, as before; nothing is refused.
     pub(crate) fn write(
         &mut self,
         engine: &mut RingStore,
@@ -281,7 +293,7 @@ impl LogWriter {
                     .ok_or(damaged("log region position is not in the file"))?;
                 let from = crate::width::index(done)?;
                 let to = from + crate::width::index(n)?;
-                engine.write_fresh(store, at, &bytes[from..to])
+                engine.append_run(store, at, &bytes[from..to])
             },
         )
     }

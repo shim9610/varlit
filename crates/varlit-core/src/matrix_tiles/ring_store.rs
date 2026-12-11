@@ -44,6 +44,20 @@ const MAX_CHECKS: usize = 256;
 /// state, 24 bytes on a 64-bit host, held inline in the store.
 const MAX_OPEN_RUNS: usize = 4;
 
+/// The most bytes one publication puts under running checks. Past it the
+/// publication pays the barrier before its commit frame instead, as it does
+/// for any direct write it cannot check: nothing is refused.
+///
+/// A recovery that finds the newest publication unconfirmed reads every
+/// checked byte back, 4 KiB at a time, before the writer opens. This bound
+/// is what that read costs at most for runs: 32 MiB is a third of a second
+/// at 100 MiB/s, the sequential speed of a slow disk, and about 8,000 reads.
+/// A publication that writes more than this spends longer writing its
+/// bytes than the barrier it then pays. The single direct writes of a
+/// publication (keyed pages) are not counted: they are at most
+/// [`MAX_CHECKS`] writes.
+pub(crate) const RUN_READ_BACK_LIMIT: u64 = 32 * 1024 * 1024;
+
 /// A run of adjacent direct writes still growing: which entry of
 /// [`RingStore::checks`] names its start and its length so far, and the
 /// CRC32 state of the bytes written to it so far.
@@ -466,9 +480,16 @@ pub(crate) struct RingStore {
     /// not in `checks` until the run is sealed: when the generation is
     /// published, or when another run takes its place here.
     runs: [Option<OpenRun>; MAX_OPEN_RUNS],
+    /// Bytes the open generation wrote as pieces of runs: past
+    /// [`RUN_READ_BACK_LIMIT`] it pays the barrier instead of recording
+    /// checks a recovery would read back.
+    run_bytes: u64,
     /// A fixed most of segments instead (tests).
     #[cfg(test)]
     fixed_max: Option<usize>,
+    /// Another bound in place of [`RUN_READ_BACK_LIMIT`] (tests).
+    #[cfg(test)]
+    fixed_read_back: Option<u64>,
 }
 
 /// A checkpoint that finishes on later barriers instead of its own two: its
@@ -582,8 +603,11 @@ impl RingStore {
             stats: WriterStats::default(),
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
             runs: [const { None }; MAX_OPEN_RUNS],
+            run_bytes: 0,
             #[cfg(test)]
             fixed_max: None,
+            #[cfg(test)]
+            fixed_read_back: None,
         })
     }
 
@@ -656,6 +680,7 @@ impl RingStore {
             self.appended = false;
         }
         self.checked = 0;
+        self.run_bytes = 0;
         if let Some(building) = self.building.take() {
             let frame = wal::index_frame(
                 FRAME_COMMIT,
@@ -734,6 +759,22 @@ impl RingStore {
     #[cfg(test)]
     pub(crate) fn set_max_segments(&mut self, max_segments: usize) {
         self.fixed_max = Some(max_segments.clamp(1, wal::MAX_SEGMENTS));
+    }
+
+    /// Bounds the bytes a publication puts under running checks by `limit`
+    /// instead of [`RUN_READ_BACK_LIMIT`].
+    #[cfg(test)]
+    pub(crate) fn set_run_read_back_limit(&mut self, limit: u64) {
+        self.fixed_read_back = Some(limit);
+    }
+
+    /// The most bytes the open generation puts under running checks.
+    fn run_read_back_limit(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(fixed) = self.fixed_read_back {
+            return fixed;
+        }
+        RUN_READ_BACK_LIMIT
     }
 
     /// Lets the ring grow to `percent` of what the file holds.
