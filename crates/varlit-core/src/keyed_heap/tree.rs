@@ -245,7 +245,10 @@ fn overflow_header(ctx: &mut Ctx<'_>, page: u64) -> Result<(u64, u64)> {
         return Err(corrupt("keyed overflow chain"));
     }
     let mut header = [0u8; OVERFLOW_AT - 16];
-    ctx.read(page + 16, &mut header)?;
+    let at = page
+        .checked_add(16)
+        .ok_or(corrupt("keyed overflow chain"))?;
+    ctx.read(at, &mut header)?;
     overflow_fields(&header)
 }
 

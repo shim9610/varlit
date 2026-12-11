@@ -1,6 +1,6 @@
 # Known limitations
 
-This describes Varlit 0.13.1. Choose the storage path and budgets for the actual
+This describes Varlit 0.13.2. Choose the storage path and budgets for the actual
 workload; [API reference](api-reference.md) gives the supported options.
 
 <a id="1-matrix-opening-a-matrix-is-not-o1-because-opening-it-verifies-it"></a>
@@ -186,6 +186,27 @@ ring holds the publications after it; once a checkpoint writes a newer
 generation in place, its reads return `SnapshotExpired` until it
 follows.
 
+<a id="unpublished-ring-frames"></a>
+The frames of one ring publication are not tied to each other or to the
+writer that wrote them: a frame is accepted by its magic, generation, length
+and CRC32. A writer's open therefore clears the free ring space when it
+rejected a publication or finds there a frame header of an unpublished
+generation, and pays one barrier for it. It finds frame headers only. A frame
+larger than the writer's 64 KiB buffer is written in pieces, its header last;
+when a crash keeps such a piece without the header, the next writer's open
+does not find it. If that writer then writes a frame of the same generation,
+place and entry layout, and a second crash keeps its header and loses exactly
+the piece under which the old one lies, the recovery after reads a frame made
+of both. It is accepted only when the CRC32 still matches: when the two
+pieces hold the same bytes, or every range they hold ends in its own CRC32
+(keyed pages and checksummed matrix cells do), which makes the frame CRC32
+independent of the ranges' contents. Closing this needs either a barrier at
+every writer open or a frame format that ties a publication's frames
+together; neither is part of this release line. For the same reason a torn
+frame can combine with the bytes of an older, already checkpointed frame of
+the same layout that lie under it. The open of a writer reads the free ring
+space once (2 MiB by default) to look for such headers.
+
 A primary replaced at its pathname leaves existing readers on the old file
 object. Poll `is_current()` and reopen when that replacement matters; `follow()`
 on an old object cannot discover a different object at the path. Matrix-only
@@ -228,6 +249,21 @@ not on the path. Opening a FIFO for writing with no reader can instead fail
 with `ENXIO`. A symbolic link to a regular file is followed for the data file,
 as before.
 
+That applies to the path the caller names. The temporary files Varlit creates
+beside it are handled by file object, not by name. Keyed merge and compaction
+write their output through the handle that created the temporary file and
+compare its name with that file before renaming it over the output. A writer
+that publishes a replacement (`replace`, `replace_block`, `replace_rewrite`,
+`replace_fixed`, `defragment`) compares the file it reopens at its path with
+the one it published, and refuses to continue on any other: the call returns
+`PublishedButRebindFailed` and the writer is poisoned. The rename itself takes
+names, so these checks do not make a directory safe to share with a party that
+can rename entries in it: that party can still replace the output or the
+writer's file with one of its own. What the checks prevent is Varlit writing
+to, or locking, a file it did not create or open under the caller's path.
+On Windows the comparison after a replacement uses the volume serial number
+and file index without holding the file open across the replacement.
+
 Once a regular file is open, every read, write, `fsync` and lock is an ordinary
 blocking system call. Varlit assumes each call eventually returns, and does not
 time it out. A hung network mount, a stalled FUSE server or a failing disk can
@@ -266,6 +302,34 @@ stored in 64 KiB chunks, each with its own checksum (and, when compressed, its
 own frame). A reader verifies and decodes it a chunk at a time, so it never
 holds more than one chunk of the stored record; the decoded value it fills is
 still the whole value.
+
+`max_file_len` is not enforced. `ReadLimits` carries it, `limits { file_len:
+.. }` is accepted in a format declaration and `ReadLimits::UNTRUSTED` sets it
+to 16 GiB, but no native, stream or layout handle (and so no tiled matrix or
+keyed storage file) compares a file's length with it: a longer file opens, and
+a writer appends past it. Only the experimental reuse matrix (feature
+`experimental-matrix-reuse`) checks its file against it. To refuse large
+input, declare `max_scan_bytes` and `max_records`, which the scan of an open
+does check, or compare the file's length before opening it.
+
+`max_records` on an open that starts from an anchor is the anchor's count of
+the records before it plus the records framed after it. For a format with
+non-resident blocks the anchor counts resident records only, so such an open
+can admit a file that a walk from the header, which counts every record,
+would refuse. Lazy opens that read a digest and no anchor count no records.
+The bytes of the records before the anchor are not read and are not charged
+to `max_scan_bytes`.
+
+The `max_matrix_*` limits are checked at open against the extents the file
+stores, which are those of its create. Rows a growing dimension gained later
+are not held to `max_matrix_dimension` or `max_matrix_cells`, at write or at
+open.
+
+Keyed storage checks at open that its root pages, free-list ends and current
+block start on a 4096-byte boundary inside the file, that no two block types
+share a root page, and that its page counts add up. It does not check that
+every page belongs to exactly one tree or list; a file altered to share a page
+below a root is not detected at open.
 
 Fallible buffer/owner APIs report supported allocation refusals and clean partial
 output. Existing public `Clone`, infallible constructors and convenience builders

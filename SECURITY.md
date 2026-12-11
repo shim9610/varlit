@@ -114,6 +114,11 @@ consume space. Genuine filesystem-full and partial-write errors still propagate.
 
 This policy does not cap database size or require spills beside the database.
 `ReadLimits::STANDARD` sets total file length and scan bytes to `u64::MAX`.
+`max_file_len` is not enforced at any value, the 16 GiB of
+`ReadLimits::UNTRUSTED` included; `max_scan_bytes` and `max_records` are what
+bound the work on a long file.
+`max_records` counts the whole file whether or not the open started from an
+anchor.
 A hostile but admissible file can therefore consume substantial CPU, I/O and
 temporary storage even while working buffers stay bounded. Applications accepting
 untrusted files should select work limits, concurrent-job budgets and aggregate
@@ -121,7 +126,12 @@ storage quotas for their environment before opening or explicitly scanning them.
 Strict lazy open never substitutes a full scan after a metadata error; select
 `*_lazy_or_scan` only when automatic reconstruction is intended.
 Publication/replacement files that must be atomically renamed remain beside their
-destination and are outside this disposable-spill policy. Temporary storage on
+destination and are outside this disposable-spill policy. They are written through
+the handle that created them, their name is compared with that file before a keyed
+merge or compaction renames it, and a writer compares the file it reopens after a
+replacement with the one it published. A destination directory in which another
+party can rename entries is still not protected: that party can replace the
+destination directly. Temporary storage on
 `tmpfs` consumes system memory that process resident-set size (RSS) does not fully
 reflect. Choose a disk-backed directory when that distinction matters.
 

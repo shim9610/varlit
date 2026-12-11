@@ -4,6 +4,126 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## 0.13.2 - 2026-12-11
+
+- Fixed: `merge_keyed_files`, `compact_keyed_files`, their
+  `_with_key_limit` forms and `compact_keyed_file` created the temporary
+  file for their output, closed it, and opened the same name again to write
+  it. If the name had been replaced in between by a symbolic link, the file
+  the link pointed at was emptied and written with the merged records, and
+  the link was renamed over the output. The output is now written through
+  the handle that created the temporary file, and the name is compared with
+  that file before it is renamed over the output. If it names anything else
+  the call fails with an `Io` error of kind `NotFound`, the output stays as
+  it was and nothing is written through the name.
+- Fixed: after `replace`, `replace_block`, `replace_rewrite`,
+  `replace_fixed` or `defragment` renamed the new generation over the
+  writer's path, the writer reopened the path and accepted whatever file of
+  the same format it found there: it moved its writer lock to that file and,
+  on the `replace_block` and `defragment` routes, wrote header state to it
+  at once. The writer now compares the reopened file with the one it
+  published before it locks or writes. If they differ the call returns
+  `PublishedButRebindFailed`, the writer is poisoned and nothing is written
+  to the file found at the path. On Unix the published file is held open
+  across the rename, so the comparison cannot be satisfied by a reused inode
+  number; on Windows the file is closed before the replacement, as before,
+  and the comparison uses the volume serial number and file index.
+- Fixed: a publication that a writer's recovery had rejected could be
+  adopted by a later recovery. A `sync` of keyed storage whose pages are
+  written into space the file already held pays one barrier, and a crash
+  can keep its ring frames and lose some of those bytes; the next writer's
+  open then reads the bytes back, finds the mismatch and shows the
+  publication before. The rejected frames stayed in the ring, so if that
+  writer wrote the same bytes at the same places (the same value put again)
+  and stopped before its own `sync`, the following open found the old
+  frames, found the bytes matching, and showed the old publication, with
+  the keyed values and cells it had staged. Nothing acknowledged was lost
+  and no torn publication was shown, but a state no `sync` had published
+  became the published one. A writer's open that rejects a publication now
+  makes its frames unreadable and pays one barrier before it returns; an
+  open that rejects nothing pays none, and a reader writes nothing. The
+  file format is unchanged. A rejection is now permanent, so a read that
+  fails inside the file while those bytes are read back fails the open
+  instead of counting as a mismatch; only bytes past the end of the file
+  count as never arrived (#109).
+- Fixed: ring frames of two writers could be adopted as one publication.
+  A frame is accepted by its magic, generation, length and CRC32, and
+  nothing ties the frames of a publication to each other. A writer that
+  crashed could leave frames of an unpublished generation in the ring (a
+  commit frame whose earlier frame was lost, for example); the next writer
+  started the same generation at the same place, and if it stopped before
+  its own `sync`, the following recovery could read its first frame
+  followed by the old commit frame and show the two as a publication, with
+  keyed values and cells no `sync` had published together. A writer's open
+  now looks through the free ring space for frame headers of unpublished
+  generations; when it finds one, or rejected a publication, it zeroes the
+  free ring space and pays one barrier before the writer stages anything.
+  An open that finds none writes no frame and pays no barrier, a reader
+  writes nothing, and the file format is unchanged. Not covered: pieces of
+  a frame larger than 64 KiB whose header never reached the file carry
+  nothing to find; see `docs/known-limitations.md` (#111).
+- Fixed: a ring frame or an overflow index entry whose target range ended
+  past the end of the file was accepted when its checksum matched. No
+  writer stages such an entry (a range staged through the ring rewrites
+  bytes the file already held), but a damaged or crafted file could hold
+  one, and a checkpoint that put it in place wrote past the end of the
+  file. A scan now takes such a frame for no frame, as it does one whose
+  check lies past the file, and an index walk reports
+  `InvalidMatrixLayout`, as it does for an entry whose staged bytes lie
+  outside the file. The offset arithmetic of the checkpoint's copies is
+  checked.
+- Fixed: reopening a tiled matrix did not check the `max_matrix_*` limits
+  that its create checks, or that the extents its metadata record stores
+  agree with each other. An open now holds the stored extents to
+  `max_matrix_dimension` and `max_matrix_cells`, and the tile and metadata
+  sizes they give to `max_matrix_slot_region_len`, `max_matrix_crc_bytes`
+  and `max_matrix_metadata_bytes`, returning `LimitExceeded` as create
+  does, and refuses region entries that disagree about a dimension or with
+  the stored pair with `InvalidMatrixLayout`. `max_matrix_bitmap_bytes` is
+  still checked at create only. The file format is unchanged.
+- Fixed: reopening a tiled matrix did not compare the layout it computes
+  from the stored extents with the length of the metadata record, so extents
+  changed in the file could place per-channel commit flags, aux regions and
+  the keyed storage state past the record or over one another. An open now
+  refuses, with `InvalidMatrixLayout`, a metadata record whose length is not
+  the one its stored extents lay out. Every file a 0.13 create wrote has
+  that length.
+- Fixed: a tiled matrix format whose channel dimension is not one of the
+  first block's two dimensions took the first block's second extent for the
+  channel count after a reopen. A reopened handle refused the per-channel
+  commit flags of channels at or past that extent with
+  `MatrixCommitMissing`, and when the two extents need a different number
+  of 256-byte flag pages (2048 channels each) it placed the later flag
+  categories and the aux regions at other offsets than create did: it did
+  not find aux bytes the creating handle wrote, and wrote its own elsewhere
+  in the record. A reopen now takes the channel extent from the block that
+  spans it and uses the count and offsets of create; flags and aux bytes
+  that a reopened 0.13.0 or 0.13.1 handle wrote at the other offsets of
+  such a file are not found.
+- Fixed: `max_records` was not applied to the records before the anchor an
+  open started from, so a file with more records than the limit opened
+  through an anchor while an open that walked it from the header refused
+  it. The count an anchor's summary carries is now added to the records the
+  open frames and held to the limit, for native handles (reader, writer,
+  lazy writer) and for a stream writer; the open returns `LimitExceeded`
+  for "record count". A stream writer's open also reported a record count
+  over the limit as a corrupt tail, and a stream reader took it for the end
+  of the records; both now return `LimitExceeded`.
+- Fixed: keyed storage whose stored counts or page offsets were damaged
+  could overflow an addition or subtraction (a panic in a build with
+  overflow checks, a wrapped count or offset in one without) instead of
+  returning an error. Those are checked and return
+  `InvalidCanonicalEncoding`, and an open refuses root pages, free-list ends
+  and a current block that are off a 4096-byte boundary or outside the file,
+  and two block types sharing a root page. The pages 0.13.0 and 0.13.1
+  write meet these checks; a file written by 0.13.1 is among the tests.
+- Documentation: `max_file_len` is not enforced by native, stream or layout
+  handles, and the documentation now says so everywhere. The doc comment of
+  `ReadLimits::UNTRUSTED`, the API reference and `SECURITY.md` no longer
+  present its 16 GiB as a bound on the files an open accepts, and
+  [known limitations](docs/known-limitations.md#resource-and-allocation-limits)
+  has the entry the API reference refers to. Behavior is unchanged.
+
 ## 0.13.1 - 2026-12-09
 
 A bug-fix release for keyed storage. Update the Cargo dependency requirement

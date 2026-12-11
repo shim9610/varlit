@@ -32,12 +32,18 @@ impl ReadLimits {
         is_trusted_api: false,
     };
     /// Finite companion to [`Self::STANDARD`] for input from untrusted
-    /// sources. Every aggregate dimension that `STANDARD` leaves effectively
-    /// unbounded (total file length, record count, scan bytes, resident index
-    /// bytes, segment count) is finite here, so a hostile file cannot choose
-    /// the reader's CPU, I/O, or memory. This is the recommended default when
-    /// opening files from untrusted sources with the resident API; large
-    /// trusted files should use the scalable APIs or explicit wider limits.
+    /// sources. The aggregate dimensions that `STANDARD` leaves effectively
+    /// unbounded and that an open or scan checks (record count, scan bytes,
+    /// segment count) are finite here, and resident index bytes are capped as
+    /// in `STANDARD`, so a hostile file cannot choose the reader's CPU, I/O,
+    /// or memory. This is the recommended default when opening files from
+    /// untrusted sources with the resident API; large trusted files should
+    /// use the scalable APIs or explicit wider limits.
+    ///
+    /// `max_file_len` is set to 16 GiB here, but native, stream and layout
+    /// handles do not check a file's length against it: the value is
+    /// accepted and has no effect on them. What bounds the work on a long
+    /// file is `max_scan_bytes` and `max_records`.
     pub const UNTRUSTED: Self = Self {
         max_file_len: ReadLimit::Finite(16 * 1024 * 1024 * 1024),
         max_records: ReadLimit::Finite(16_000_000),

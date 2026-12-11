@@ -182,5 +182,20 @@ the matrix.
 - `matrix_recovery_clear_category_and_cell_actions_are_applied`
   (`crates/varlit/tests/matrix.rs`): clear-category and `ClearCell` hide
   committed cells; the resume signal afterwards is `Clean`.
+- `a_rejected_publication_of_a_page_is_not_adopted_when_the_page_is_written_again`
+  and `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`
+  (`crates/varlit-core/src/matrix_tiles/tests.rs`): a publication a
+  writer's open dropped, because bytes it wrote in place did not arrive,
+  stays dropped when those bytes are written again, whatever a crash
+  inside that open keeps.
+- `a_commit_frame_is_not_adopted_after_another_writers_first_frame`,
+  `a_middle_frame_of_another_writer_is_not_adopted`,
+  `any_frames_two_crashed_writers_leave_are_one_publication_or_none` and
+  `a_crash_while_frames_are_cleared_leaves_nothing_to_adopt`
+  (`crates/varlit-core/src/matrix_tiles/tests/leftovers.rs`): frames a
+  writer left in the ring without publishing them are cleared by the next
+  writer's open, so they are never adopted together with frames of a later
+  writer; `a_read_that_fails_once_does_not_clear_published_frames` holds
+  that the clearing never touches a published frame.
 - The ring crash tests in `crates/varlit-core/src/matrix_tiles/tests.rs`,
   listed in the [durability model](durability-model.md#crash-and-reopen).

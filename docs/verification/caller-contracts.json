@@ -121,7 +121,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:8565532d04b4f29b]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:6f492f2d2d21120d]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -176,7 +176,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: &mut impl Track) -> std::result::Result<u64, error::Error> [body:5888881e7051b73e]",
+            "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: &mut impl Track) -> std::result::Result<u64, error::Error> [body:a4dfd37888966e74]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -318,7 +318,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:8565532d04b4f29b]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:6f492f2d2d21120d]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -373,7 +373,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: &mut impl Track) -> std::result::Result<u64, error::Error> [body:5888881e7051b73e]",
+            "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: &mut impl Track) -> std::result::Result<u64, error::Error> [body:a4dfd37888966e74]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -572,7 +572,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:987ed96d4fb38e1c]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:beacba39010f0ec5]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -594,7 +594,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:987ed96d4fb38e1c]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:beacba39010f0ec5]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -1035,7 +1035,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:8565532d04b4f29b]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:6f492f2d2d21120d]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
@@ -1237,7 +1237,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:8565532d04b4f29b]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:6f492f2d2d21120d]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
@@ -2346,38 +2346,40 @@
         "Ring::room",
         "Ring::plan_frame",
         "stream_entry",
-        "overlap"
+        "overlap",
+        "Ring::frame_at",
+        "Ring::after_retired"
       ],
       "result_policy": {},
       "callers": {
         "default": [
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:0601b89a6ea389a4]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:f1da54020242a954]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:0601b89a6ea389a4]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:f1da54020242a954]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:190491d082356d90]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:cffaaf55bafc7089]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:190491d082356d90]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:cffaaf55bafc7089]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64) -> std::result::Result<ring_store::RingStore, error::Error> [body:deae8790f2218b1f]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64) -> std::result::Result<ring_store::RingStore, error::Error> [body:5fdb8909928d5877]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64) -> std::result::Result<ring_store::RingStore, error::Error> [body:deae8790f2218b1f]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64) -> std::result::Result<ring_store::RingStore, error::Error> [body:5fdb8909928d5877]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
@@ -2394,6 +2396,16 @@
           {
             "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::checkpoint_choice::{closure#0}(_1: &mut {closure@crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs}, _2: &mut dyn store::TileStore, _3: ScanEvent) -> std::result::Result<(), error::Error> [body:d51fa2c8928c9b47]",
             "target": "Ring::room",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:435c1c3556340163]",
+            "target": "Ring::after_retired",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:435c1c3556340163]",
+            "target": "Ring::frame_at",
             "result": "model/caller-specific"
           },
           {
@@ -2414,6 +2426,16 @@
           {
             "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::rebuild(_1: &mut RingReader, _2: &dyn store::TileSource) -> std::result::Result<(), error::Error> [body:296b6340ef1faad6]",
             "target": "RingHeader::fits",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::after_retired(_1: &Ring, _2: u64, _3: bool, _4: u64) -> Option<u64> [CTFE] [body:c249fedfb09ee823]",
+            "target": "Ring::after_frame",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::after_retired(_1: &Ring, _2: u64, _3: bool, _4: u64) -> Option<u64> [body:c575ce67d2e9aeea]",
+            "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
@@ -2439,32 +2461,32 @@
         ],
         "all": [
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:0601b89a6ea389a4]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:f1da54020242a954]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:0601b89a6ea389a4]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: u64, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:f1da54020242a954]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:190491d082356d90]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:cffaaf55bafc7089]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:190491d082356d90]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:cffaaf55bafc7089]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64) -> std::result::Result<ring_store::RingStore, error::Error> [body:deae8790f2218b1f]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64) -> std::result::Result<ring_store::RingStore, error::Error> [body:5fdb8909928d5877]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64) -> std::result::Result<ring_store::RingStore, error::Error> [body:deae8790f2218b1f]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64) -> std::result::Result<ring_store::RingStore, error::Error> [body:5fdb8909928d5877]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
@@ -2481,6 +2503,16 @@
           {
             "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::checkpoint_choice::{closure#0}(_1: &mut {closure@crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs}, _2: &mut dyn store::TileStore, _3: ScanEvent) -> std::result::Result<(), error::Error> [body:d51fa2c8928c9b47]",
             "target": "Ring::room",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:435c1c3556340163]",
+            "target": "Ring::after_retired",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::retire_rejected(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64, _4: u64, _5: u64) -> std::result::Result<(), error::Error> [body:435c1c3556340163]",
+            "target": "Ring::frame_at",
             "result": "model/caller-specific"
           },
           {
@@ -2501,6 +2533,16 @@
           {
             "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::rebuild(_1: &mut RingReader, _2: &dyn store::TileSource) -> std::result::Result<(), error::Error> [body:296b6340ef1faad6]",
             "target": "RingHeader::fits",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::after_retired(_1: &Ring, _2: u64, _3: bool, _4: u64) -> Option<u64> [CTFE] [body:c249fedfb09ee823]",
+            "target": "Ring::after_frame",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::after_retired(_1: &Ring, _2: u64, _3: bool, _4: u64) -> Option<u64> [body:c575ce67d2e9aeea]",
+            "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
@@ -2533,6 +2575,7 @@
         "matrix_tiles::wal::ring_proofs::room_promised_by_a_checkpoint_is_room_placement_finds",
         "matrix_tiles::wal::ring_proofs::a_streamed_entry_lies_inside_the_frame_body",
         "matrix_tiles::wal::ring_proofs::a_read_through_the_frame_buffer_copies_exactly_the_overlap",
+        "matrix_tiles::wal::ring_proofs::a_retired_frame_lies_inside_the_ring_and_the_walk_moves_on",
         "matrix_tiles::index::index_proofs::a_walk_loads_no_more_leaves_than_the_file_holds",
         "matrix_tiles::index::index_proofs::a_believed_leaf_entry_lies_inside_the_file"
       ]
@@ -2633,17 +2676,17 @@
       "callers": {
         "default": [
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:374324ccbbe564fc]",
             "target": "local_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:374324ccbbe564fc]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:374324ccbbe564fc]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
@@ -2695,17 +2738,17 @@
         ],
         "all": [
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:374324ccbbe564fc]",
             "target": "local_len",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:374324ccbbe564fc]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },
           {
-            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:c8d209aa88f14dc9]",
+            "caller": "heap::<impl at crates/varlit-core/src/keyed_heap/heap.rs>::put(_1: &mut heap::KeyedHeap, _2: &mut dyn store::TileStore, _3: &mut ring_store::RingStore, _4: u32, _5: &[u8], _6: &[u8]) -> std::result::Result<(), error::Error> [body:374324ccbbe564fc]",
             "target": "write_varint",
             "result": "model/caller-specific"
           },

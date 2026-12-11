@@ -566,10 +566,9 @@ impl VarlitFile {
             mmap,
             layout,
         };
+        let (meta, record_len) = self.matrix_meta_record()?;
         let tiles = crate::matrix_tiles::api::TiledMatrix::open_reader(
-            self.spec,
-            &source,
-            self.matrix_meta_offset()?,
+            self.spec, &source, meta, record_len,
         )?;
         Ok(MmapMatrix {
             spec: self.spec,

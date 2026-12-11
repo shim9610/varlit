@@ -377,6 +377,35 @@ impl Ring {
         Some(if next == area { 0 } else { next })
     }
 
+    /// The logical offset of the frame header at ring offset `at`, when a
+    /// frame may start there: inside the frame area, with room for the
+    /// smallest frame before the end of its segment. `None` otherwise: the
+    /// ring goes on at [`Self::next_start`], as a scan does there.
+    pub(crate) const fn frame_at(&self, at: u64) -> Option<u64> {
+        if at < self.area() && self.seg_end(at) - at >= FRAME_MIN {
+            Some(self.at(at))
+        } else {
+            None
+        }
+    }
+
+    /// Where a walk over the frames of a rejected publication goes after
+    /// the frame at ring offset `at`, whose header says it is `len` bytes
+    /// long and a wrap marker or not: after a marker where the ring goes on
+    /// after `at`'s segment, else just past the frame. `None` when the
+    /// header describes no frame that fits there.
+    pub(crate) const fn after_retired(&self, at: u64, wrap: bool, len: u64) -> Option<u64> {
+        if wrap {
+            if at < self.area() {
+                Some(self.next_start(at))
+            } else {
+                None
+            }
+        } else {
+            self.after_frame(at, len)
+        }
+    }
+
     /// Contiguous room for one frame from ring offset `from` while the
     /// frames from `tail` up to `cursor` are kept: up to the end of `from`'s
     /// segment and short of the kept frames, 0 inside them. One byte always
@@ -734,6 +763,16 @@ fn check_frame<S: TileSource + ?Sized>(
             let Some((target, n)) = stream_entry(&entry, stream.end - stream.pos) else {
                 return Ok(None);
             };
+            // An entry rewrites bytes the file held when it was staged, so
+            // its range lies inside the file. One that does not was never
+            // written by a writer: replayed, it would be written past the
+            // end of the file.
+            if target
+                .checked_add(u64::from(n))
+                .is_none_or(|end| end > available)
+            {
+                return Ok(None);
+            }
             let bytes_at = stream.pos;
             if !stream.advance(&*source, u64::from(n), None) {
                 return Ok(None);
@@ -1101,7 +1140,7 @@ pub(crate) fn copy_committed<S: TileSource + ?Sized>(
                 }
                 let take = crate::width::bounded(u64::from(n) - done, stream.hi - stream.lo);
                 let piece = &stream.buf[stream.lo..stream.lo + take];
-                copy(source, target + done, piece)?;
+                copy(source, target.checked_add(done).ok_or_else(bad)?, piece)?;
                 stream.lo += take;
                 stream.pos += take as u64;
                 done += take as u64;

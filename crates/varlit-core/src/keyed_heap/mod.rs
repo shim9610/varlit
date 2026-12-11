@@ -266,18 +266,45 @@ impl State {
             interiors: word(12),
             overflow: word(13),
         };
+        // The counts come from the file: added up checked, so counts that
+        // pass a `u64` are damage and not a sum that wraps.
+        let counted = state
+            .leaves
+            .checked_add(state.interiors)
+            .and_then(|pages| pages.checked_add(state.overflow))
+            .and_then(|pages| pages.checked_add(state.free));
         if word(0) != 0
             || word(1) != 0
             || state.block_used > state.block_pages
             || state.block_pages > MAX_BLOCK_PAGES
-            || state.leaves + state.interiors + state.overflow + state.free != state.pages
+            || counted != Some(state.pages)
             || (state.free == 0) != (state.free_head == NO_PAGE)
+            || !on_page_boundary(state.free_head)
+            || !on_page_boundary(state.free_tail)
+            || !on_page_boundary(state.block_at)
             || word(14) != 0
             || word(15) != 0
         {
             return Err(corrupt("keyed storage state"));
         }
         Ok(state)
+    }
+
+    /// Refuses a state whose free list or open block is not inside a file
+    /// of `file_len` bytes: checked where the state is read with the file's
+    /// length at hand, when keyed storage is opened.
+    pub(crate) fn check_within(&self, file_len: u64) -> Result<()> {
+        let block_end = self
+            .block_pages
+            .checked_mul(PAGE_BYTES)
+            .and_then(|bytes| self.block_at.checked_add(bytes));
+        if !page_within(self.free_head, file_len)
+            || !page_within(self.free_tail, file_len)
+            || block_end.is_none_or(|end| end > file_len)
+        {
+            return Err(corrupt("keyed storage state names pages past the file"));
+        }
+        Ok(())
     }
 }
 
@@ -354,13 +381,16 @@ impl Roots {
         }
         let used = roots.used();
         for (index, slot) in roots.slots.iter().enumerate() {
+            // Used slots hold distinct block ids, and distinct root pages on
+            // page boundaries: two trees never share a page.
             let valid = if index < used {
                 slot.page != NO_PAGE
+                    && on_page_boundary(slot.page)
                     && slot.height as usize <= tree::MAX_HEIGHT
                     && slot.block_id != RESERVED_BLOCK
                     && roots.slots[..index]
                         .iter()
-                        .all(|other| other.block_id != slot.block_id)
+                        .all(|other| other.block_id != slot.block_id && other.page != slot.page)
             } else {
                 *slot == TypeRoot::default()
             };
@@ -369,6 +399,43 @@ impl Roots {
             }
         }
         Ok(roots)
+    }
+
+    /// Refuses roots that are not inside a file of `file_len` bytes; see
+    /// [`State::check_within`].
+    pub(crate) fn check_within(&self, file_len: u64) -> Result<()> {
+        if self.slots[..self.used()]
+            .iter()
+            .any(|slot| !page_within(slot.page, file_len))
+        {
+            return Err(corrupt("keyed storage roots name pages past the file"));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `page` is where a page may start: every page of keyed storage
+/// starts on a [`PAGE_BYTES`] boundary of the file ([`NO_PAGE`] is one).
+pub(crate) const fn on_page_boundary(page: u64) -> bool {
+    page.is_multiple_of(PAGE_BYTES)
+}
+
+/// Whether `page` names no page, or a page that ends inside a file of
+/// `file_len` bytes.
+const fn page_within(page: u64, file_len: u64) -> bool {
+    match page.checked_add(PAGE_BYTES) {
+        Some(end) => page == NO_PAGE || end <= file_len,
+        None => false,
+    }
+}
+
+/// Refuses a read of `len` bytes at `at` that ends past the largest file
+/// offset: page offsets come from the file, and one near the top of a
+/// `u64` is damage, never an offset to add to.
+pub(crate) fn check_offset(at: u64, len: usize) -> Result<()> {
+    match at.checked_add(len as u64) {
+        Some(end) if end <= i64::MAX as u64 => Ok(()),
+        _ => Err(corrupt("keyed page offset")),
     }
 }
 

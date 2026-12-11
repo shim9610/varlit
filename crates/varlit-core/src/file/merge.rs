@@ -244,14 +244,25 @@ fn write_keyed_values_atomically(
     if let Ok(metadata) = std::fs::metadata(output) {
         temp.file().set_permissions(metadata.permissions())?;
     }
-    temp.close();
     let temp_path = temp.path().to_path_buf();
+    // Read from the handle that created the temp. The handle then moves into
+    // the writer below and stays open until the check that uses this value, so
+    // the bytes name that one object throughout.
+    let temp_identity = opened_file_identity_array(temp.file())?;
+    publication_window("rewrite_temp.created", &temp_path);
 
     let result = (|| {
-        let mut out = VarlitFile::create(spec, &temp_path)?;
+        // The temp is written through the handle that created it and is never
+        // opened by name again: a name is only as good as the directory it is
+        // in, and reopening it would follow whatever was put there since.
+        let mut out = VarlitFile::create_on_rewrite_temp(spec, &temp_path, temp.take_file())?;
         populate(&mut out)?;
         out.flush()?;
-        out.sync()
+        out.sync()?;
+        // The rename below takes a name, not a handle, so the name is checked
+        // against the object while `out` still holds it open. `out` is dropped
+        // at the end of this closure, before the rename, which Windows needs.
+        ensure_path_names_object(&temp_path, &temp_identity)
     })();
     if let Err(error) = result {
         // Delete eagerly rather than at drop: the marker cleanup below is only
@@ -301,7 +312,7 @@ fn write_keyed_values_atomically(
 /// Removes the writer-lock marker that an internal rewrite temp left behind
 ///
 ///
-/// Opening the temp through [`VarlitFile::create`] creates `<temp>.lock`.
+/// Writing the temp through a [`VarlitFile`] creates `<temp>.lock`.
 /// Dropping that writer clears the marker's *contents* but deliberately keeps
 /// the file: for a real user path the marker is a stable identity, and
 /// unlinking it while another process may already hold the OS lock on that

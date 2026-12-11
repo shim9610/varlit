@@ -56,6 +56,12 @@ impl KeyedReader {
             cache: PageCache::new()?,
         };
         keyed.load_state(source, reader)?;
+        // Every page the metadata names is inside the file. A follow
+        // adopts what a live writer published after this and decodes it
+        // with the same checks but this one.
+        let file_len = source.len()?;
+        keyed.state.check_within(file_len)?;
+        keyed.roots.check_within(file_len)?;
         Ok(keyed)
     }
 
