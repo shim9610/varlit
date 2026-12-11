@@ -161,13 +161,17 @@ format's). They are the
 same in `pub format` and `pub struct` declarations, except that matrix
 settings, finite keys and the generated typed API need inline blocks.
 
-`log_storage: region;` is experimental and declares only an intent: the log
-of a format with a write-ahead ring (matrix blocks or `keyed_storage`) goes
-into a shared region published through the ring
-([design](design/log-as-matrix.md)). It needs `schema_hash: computed` and
-changes the hash. No build writes or reads a log region yet, so creating or
-opening a file of a format that declares it is refused. `log_storage:
-linear;`, the default, is the append log.
+`log_storage: region;` is experimental: the log records of a format with
+matrix blocks go into a shared region published through the matrix's ring,
+so one `sync` publishes log records, matrix cells and keyed values
+together, and a record is visible to readers from that `sync` on
+([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). It needs
+`schema_hash: computed` and changes the hash; releases before this
+declaration refuse such a file. A format without matrix blocks that
+declares it is refused, as are the policies and calls a region does not
+hold (commit markers, segments, digests, offset chains, deletes and
+metadata entries in the log, mmap record views, among others; the design
+note lists them). `log_storage: linear;`, the default, is the append log.
 
 ### Naming the facade: `crate`
 

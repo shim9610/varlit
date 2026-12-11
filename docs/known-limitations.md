@@ -90,6 +90,30 @@ An entry changed to point at other well-formed tiles is not detected.
 <a id="3-streamindexed-api-status"></a>
 <a id="3-stream-api-status"></a>
 
+## Shared log region (experimental)
+
+- **`log_storage: region` is experimental and for formats with matrix
+  blocks.** Its file layout may still change, and a file written before
+  such a change would not be read after it. A format with keyed storage
+  and no matrix that declares it is refused: the region's description has
+  no record to live in there yet
+  ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)).
+- **A record is visible to readers from the next `sync`.** `flush` does not
+  publish it. Records pushed and not synced before the writer closes or
+  crashes are not in the file for anyone afterwards.
+- **A region file holds user records only.** `delete` of a keyed block
+  placed in the log, `push_op`, `write_metadata`, commit markers, segments,
+  digests, header tails, index checkpoints, offset chains, an embedded
+  manifest and liveness flags are refused, at validation or by the call.
+  `seek_sequence` and the mmap record views are refused; `anchor` answers
+  `None`. `replace_block`, `replace_rewrite`, `defragment` and stream
+  handles refuse the format as they refuse any matrix format.
+- **Record offsets are positions in the region**, not file offsets, in
+  `AppendInfo`, `RecordIndexEntry` and the cursors of paged reads.
+- **Two barriers for a publication that appended log records.**
+- **`diagnose_file` and the conformance checks do not know the region.**
+  `verify_all` on a handle checks its records.
+
 ## Keyed storage
 
 - **Opt-in for now.** Formats keep appending keyed blocks to the log unless

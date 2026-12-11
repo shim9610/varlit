@@ -122,6 +122,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         // Keyed storage's metadata is the first record of the log, where an
         // open looks for it.
@@ -254,10 +255,14 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         file.create_tiles(&dims, creation_nonce)?;
         // Keyed storage in the same format shares the matrix's ring.
         file.create_keyed_storage_on_matrix()?;
+        // The log region was laid out with the matrix: from here on the
+        // handle's records are the region's.
+        file.attach_log_region()?;
         file.write_embedded_manifest_if_needed()?;
         file.mark_writer_open()?;
         file.open_published_end()?;
@@ -422,6 +427,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.check_keyed_storage_created()?;
         opened.mark_writer_open()?;
@@ -430,7 +436,11 @@ impl VarlitFile {
         }
         // Keyed storage on the matrix's ring reads through the matrix
         // writer's ring: both open now.
-        if opened.spec.keyed_storage.is_some() && opened.spec.has_matrix_blocks() {
+        // So does a log region: its end is what the matrix's ring published.
+        if (opened.spec.keyed_storage.is_some()
+            || matches!(opened.spec.log_storage(), crate::LogStorage::Region))
+            && opened.spec.has_matrix_blocks()
+        {
             opened.open_tiles_now()?;
         }
         opened.open_published_end()?;
@@ -604,6 +614,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.open_tiles_now()?;
         // Read-only opens return at once; a writer takes over the end.
@@ -899,6 +910,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.open_tiles_now()?;
         // Read-only opens return at once; a writer takes over the end.
@@ -973,6 +985,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.open_tiles_now()?;
         // Read-only opens return at once; a writer takes over the end.
@@ -1082,6 +1095,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.open_tiles_now()?;
         opened.open_published_end()?;

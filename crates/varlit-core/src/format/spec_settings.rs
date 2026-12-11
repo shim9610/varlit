@@ -284,8 +284,8 @@ impl FormatSpec {
 
     /// Declares where log records go (see [`LogStorage`]).
     /// [`LogStorage::Region`] is experimental and changes the computed
-    /// schema hash; [`FormatSpec::validate`] refuses it until log regions
-    /// are written and read. Set it before
+    /// schema hash; [`FormatSpec::validate`] refuses it without matrix
+    /// blocks and with the policies a region does not hold. Set it before
     /// [`FormatSpec::with_computed_schema_hash`].
     pub const fn with_log_storage(mut self, storage: LogStorage) -> Self {
         self.log_storage = storage;

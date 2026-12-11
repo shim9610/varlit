@@ -601,10 +601,11 @@ impl FormatSpec {
         Ok(())
     }
 
-    /// A declared log region: what it needs of the format, and then the
-    /// refusal that stands until log regions are written and read. Every
-    /// create and open validates its spec, so no file of such a format
-    /// exists.
+    /// A declared log region: what it needs of the format, and what this
+    /// build does not offer with one. A region file's log records are
+    /// published by the matrix's ring and found through the region's tail
+    /// entry, so every setting that describes or publishes the append log
+    /// another way is refused by name rather than ignored.
     fn validate_log_storage(self) -> Result<()> {
         match self.log_storage {
             LogStorage::Linear => Ok(()),
@@ -623,9 +624,69 @@ impl FormatSpec {
                         "a log region requires a pinned schema hash",
                     ));
                 }
-                Err(Error::InvalidFormatSpec(
-                    "log regions are not implemented yet: this build cannot create or open a file whose format declares log_storage: region",
-                ))
+                // The region's area lives in the matrix metadata record,
+                // whose layout version tells earlier builds to refuse the
+                // file. Keyed storage alone has no such record with room.
+                if !self.has_matrix_blocks() {
+                    return Err(Error::InvalidFormatSpec(
+                        "a log region needs matrix blocks in this build: keyed storage without a matrix is not supported yet",
+                    ));
+                }
+                let refusals = [
+                    (
+                        self.commit_policy.is_transaction_marker(),
+                        "a log region publishes through the ring: transaction-marker commit policies are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.checkpoint_on_flush,
+                        "index checkpoints are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.segment_on_flush,
+                        "segments are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.open_digest_on_flush,
+                        "open digests are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.header_tails,
+                        "header tails are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.keyed_offset_chain,
+                        "keyed offset chains are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.block_offset_chain,
+                        "block offset chains are not supported with log_storage: region",
+                    ),
+                    (
+                        self.manifest_policy != ManifestPolicy::None,
+                        "an embedded manifest is not supported with log_storage: region",
+                    ),
+                    (
+                        matches!(self.liveness_policy, LivenessPolicy::FooterFlags),
+                        "record liveness flags are not supported with log_storage: region",
+                    ),
+                ];
+                for (declared, refusal) in refusals {
+                    if declared {
+                        return Err(Error::InvalidFormatSpec(refusal));
+                    }
+                }
+                // The region counts every record it holds; a block left out
+                // of the record list has no chain to be reached through.
+                let mut index = 0;
+                while index < self.block_residency.len() {
+                    if !self.block_residency[index].resident {
+                        return Err(Error::InvalidFormatSpec(
+                            "non-resident blocks are not supported with log_storage: region",
+                        ));
+                    }
+                    index += 1;
+                }
+                Ok(())
             }
         }
     }

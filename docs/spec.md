@@ -210,11 +210,12 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   | 6 | keyed metadata | the `VKMT` record (see Keyed Storage Wire Contract) |
   | 7 | keyed block | 4 KiB pages of keyed storage: tree, overflow or free pages |
 
-  Block version 8 is reserved for a record of a shared log region
-  ([design](design/log-as-matrix.md#the-format-of-a-shared-log-region)). No
-  build appends one, the validator below still refuses it, and a format that
-  declares `log_storage: region` (which folds `log-region-v1` into its schema
-  hash) is refused when a file is created or opened.
+  Block version 8 is a record of a shared log region
+  ([design](design/log-as-matrix.md#the-format-of-a-shared-log-region)):
+  a hole that log records are written into. Experimental: only a file of a
+  format that declares `log_storage: region` (which folds `log-region-v1`
+  into its schema hash) holds one, and that file's `VMTA` record carries
+  layout version 4 in place of the version below.
 
 - Each record is appended once and its payload is then rewritten in place. For
   a record with `RECORD_FLAG_IN_PLACE` the record checksum leaves the payload
@@ -238,8 +239,14 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   the range reads as zeros whether or not it takes space.
 - The matrix tile layout version is **3** (`LAYOUT_VERSION` in
   `matrix_tiles/geometry.rs`). It is stored in the metadata record and in
-  every tile header. The schema hash of a matrix block folds `matrix-tile-v1`
-  and the block's effective tile shape. A 0.12.x file stores its matrix in a
+  every tile header. The metadata record of a file with a shared log region
+  (`log_storage: region`, experimental) stores 4 instead
+  (`LOG_LAYOUT_VERSION`), with the log region area last in its extra area;
+  its tile headers store 3, and nothing else in the record differs. A build
+  that knows only version 3 refuses such a file with
+  `StorageVersionMismatch`; this build refuses a file whose version does not
+  match what the format declares. The schema hash of a matrix block folds
+  `matrix-tile-v1` and the block's effective tile shape. A 0.12.x file stores its matrix in a
   `VMAT` region and cannot be read by this layout; with a declared schema hash
   its open is refused with `SchemaHashMismatch`, because a matrix spec no
   longer hashes as the `VMAT` build did

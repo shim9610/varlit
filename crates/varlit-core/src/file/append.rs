@@ -695,6 +695,14 @@ impl VarlitFile {
             // is what holds that to a count.
             self.close_commit_point();
         }
+        // A log region's records are published with the ring: its tail entry
+        // joins the generation the publication below commits.
+        if self.mode == OpenMode::ReadWrite
+            && let Err(error) = self.stage_log_region_tail()
+        {
+            self.poison.poison();
+            return Err(error);
+        }
         // A matrix publication ends in a full barrier of this same file, which
         // makes every record appended before it durable too: one barrier, not
         // a second one for the records alone.

@@ -117,7 +117,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:ebaf2a3aec422254]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:e86231826a4bcb55]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -304,7 +304,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:ebaf2a3aec422254]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:e86231826a4bcb55]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -314,7 +314,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mapped_access.rs>::mmap_payload_range(_1: &file::VarlitFile, _2: std::ops::Range<usize>) -> std::result::Result<MmapPayloads, error::Error> [body:50e1c58b00393b23]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mapped_access.rs>::mmap_payload_range(_1: &file::VarlitFile, _2: std::ops::Range<usize>) -> std::result::Result<MmapPayloads, error::Error> [body:da40c440c7718900]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -1873,7 +1873,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:ebaf2a3aec422254]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:e86231826a4bcb55]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -1898,6 +1898,11 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:0f98ef40f8e4fde0]",
+            "target": "try_arc",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "scan::<impl at crates/varlit-core/src/file/scan/progress.rs>::new(_1: &mut PrimaryFile) -> std::result::Result<WindowedReader<'_>, error::Error> [body:13623b9d16e0c4ec]",
             "target": "try_box",
             "result": "model/caller-specific"
@@ -1918,7 +1923,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "snapshot::<impl at crates/varlit-core/src/snapshot.rs>::from_file_with_len(_1: impl Into<PrimaryFile>, _2: u64) -> std::result::Result<snapshot::SnapshotFile, error::Error> [body:6fc27498b660c521]",
+            "caller": "snapshot::<impl at crates/varlit-core/src/snapshot.rs>::from_file_with_len(_1: impl Into<PrimaryFile>, _2: u64) -> std::result::Result<snapshot::SnapshotFile, error::Error> [body:9da979370c6ad23f]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2010,7 +2015,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:ebaf2a3aec422254]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:e86231826a4bcb55]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2035,6 +2040,11 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:0f98ef40f8e4fde0]",
+            "target": "try_arc",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "scan::<impl at crates/varlit-core/src/file/scan/progress.rs>::new(_1: &mut PrimaryFile) -> std::result::Result<WindowedReader<'_>, error::Error> [body:13623b9d16e0c4ec]",
             "target": "try_box",
             "result": "model/caller-specific"
@@ -2055,7 +2065,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "snapshot::<impl at crates/varlit-core/src/snapshot.rs>::from_file_with_len(_1: impl Into<PrimaryFile>, _2: u64) -> std::result::Result<snapshot::SnapshotFile, error::Error> [body:6fc27498b660c521]",
+            "caller": "snapshot::<impl at crates/varlit-core/src/snapshot.rs>::from_file_with_len(_1: impl Into<PrimaryFile>, _2: u64) -> std::result::Result<snapshot::SnapshotFile, error::Error> [body:9da979370c6ad23f]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2595,17 +2605,22 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:f35df63110ddc106]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:6b44293abca369c0]",
             "target": "after_pages",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:f35df63110ddc106]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:6b44293abca369c0]",
             "target": "after_pages",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:f35df63110ddc106]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:6b44293abca369c0]",
+            "target": "after_pages",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(Geometry, Names), error::Error> [body:6b44293abca369c0]",
             "target": "after_pages",
             "result": "model/caller-specific"
           }
@@ -2637,17 +2652,22 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:bb7d0f4af50428a8]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:4a47aa6507b7f1ca]",
             "target": "after_pages",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:bb7d0f4af50428a8]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:4a47aa6507b7f1ca]",
             "target": "after_pages",
             "result": "model/caller-specific"
           },
           {
-            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:bb7d0f4af50428a8]",
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:4a47aa6507b7f1ca]",
+            "target": "after_pages",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "plan(_1: format::FormatSpec, _2: [u64; 2], _3: &[u64]) -> std::result::Result<(geometry::Geometry, Names), error::Error> [body:4a47aa6507b7f1ca]",
             "target": "after_pages",
             "result": "model/caller-specific"
           }

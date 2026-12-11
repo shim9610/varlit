@@ -1,8 +1,7 @@
 //! A shared log region: where its bytes are, and what a file says about it.
 //!
-//! Format and read side only. Nothing writes a log region yet, and a format
-//! that declares one is refused when a file is created or opened
-//! ([`crate::FormatSpec::validate`]); see `docs/design/log-as-matrix.md`.
+//! The format and its decoding; [`super::log_io`] writes and reads the
+//! region's bytes. See `docs/design/log-as-matrix.md`.
 //!
 //! A log region is a byte stream of records. Stream position `p` lies in a
 //! **chunk**: chunk 0 holds the first `chunk0` bytes and chunk `k >= 1` holds
@@ -51,6 +50,9 @@ pub(crate) const TAIL_HEAD_LEN: u64 = 32;
 /// next sequence, a tail entry with a head, and the chunk offsets.
 pub(crate) const LOG_STAGED_MAX: usize =
     crate::width::small(8 + TAIL_ENTRY_LEN + TAIL_HEAD_LEN + 8 * LOG_CHUNKS);
+/// The most bytes a log region area takes: its fixed part and
+/// [`LOG_STAGED_MAX`] bytes after it.
+pub(crate) const LOG_AREA_MAX_LEN: u64 = LOG_FIXED_LEN + LOG_STAGED_MAX as u64;
 /// The fewest stream bytes chunk 0 holds. Provisional: how a format or a
 /// writer chooses chunk 0's size is not decided; a reader takes the size
 /// from the file and refuses one below this.

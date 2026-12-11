@@ -1,8 +1,9 @@
 //! `log_storage: region` is an experimental declaration: it reaches the
-//! spec and its schema hash, and nothing else. No build writes or reads a
-//! log region yet, so a format that declares one is refused when a file is
-//! created or opened, and a format that declares none behaves and hashes
-//! exactly as before the declaration existed.
+//! spec and its schema hash, and a format that declares none behaves and
+//! hashes exactly as before the declaration existed. A format with matrix
+//! blocks that declares one keeps its log blocks in a shared log region
+//! (`log_region.rs` tests that); a format without matrix blocks is still
+//! refused when a file is created or opened.
 // The test formats declare `integrity: crc32`.
 
 use varlit::*;
@@ -119,7 +120,7 @@ const KEYED_ONLY_HASH: u64 = 0x8d6d_2cef_9d2e_2cff;
 const GRID_HASH: u64 = 0xca47_0f1d_30d9_279e;
 const GRID_GROWING_HASH: u64 = 0x9292_c0f3_218d_e731;
 
-const REFUSAL: &str = "log regions are not implemented yet";
+const REFUSAL: &str = "a log region needs matrix blocks in this build";
 
 fn refused<T>(result: varlit::Result<T>) -> bool {
     matches!(result, Err(Error::InvalidFormatSpec(message)) if message.contains(REFUSAL))
@@ -188,7 +189,8 @@ fn a_declared_log_region_is_carried_and_changes_the_hash() {
 }
 
 #[test]
-fn a_declared_log_region_is_refused_at_create_and_open() -> varlit::Result<()> {
+fn a_declared_log_region_without_matrix_blocks_is_refused_at_create_and_open() -> varlit::Result<()>
+{
     let dir = tempfile::tempdir().expect("tempdir");
     let declared = region::KeyedOnly::spec();
     assert!(refused(declared.validate()));
@@ -199,8 +201,9 @@ fn a_declared_log_region_is_refused_at_create_and_open() -> varlit::Result<()> {
     assert!(refused(region::KeyedOnly::create_writer(&path)));
     assert!(refused(region::KeyedOnly::create(&path)));
     assert!(refused(VarlitFile::create(declared, &path)));
-    assert!(refused(region::Grid::create(&path)));
     assert!(!path.exists(), "a refused create leaves no file");
+    // With matrix blocks the declaration is accepted.
+    region::Grid::spec().validate()?;
 
     // A file of the undeclared format is not opened as a region file, for
     // reading or for writing, and is left as it was.
@@ -257,8 +260,9 @@ fn a_log_region_needs_a_ring_and_a_pinned_hash() {
 /// The refusal by a reader that knows only the append log: a file whose
 /// header carries the hash of the declared format does not open with the
 /// undeclared format, whose hash is what an earlier release computes for
-/// the same declaration. No build can write a region file, so the file
-/// here is an ordinary one created under the declared format's hash.
+/// the same declaration. This format has no matrix blocks, so no build
+/// writes a region file of it: the file here is an ordinary one created
+/// under the declared format's hash.
 #[test]
 fn a_reader_of_the_append_log_refuses_the_declared_hash() -> varlit::Result<()> {
     let dir = tempfile::tempdir().expect("tempdir");

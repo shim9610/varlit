@@ -199,10 +199,12 @@ impl VarlitFile {
             self.ensure_tiles_writer()?;
             // Keyed storage on the matrix's ring is opened with it: a
             // writer's keyed reads go through the ring it shares.
-            self.ensure_keyed_writer_on_matrix()
+            self.ensure_keyed_writer_on_matrix()?;
         } else {
-            self.tiles_read().map(drop)
+            self.tiles_read().map(drop)?;
         }
+        // A log region is read as the matrix's generation shows it.
+        self.attach_log_region()
     }
 
     /// Opens the matrix as its writer, replaying the ring, when this is a
