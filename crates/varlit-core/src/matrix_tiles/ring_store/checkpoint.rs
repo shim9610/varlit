@@ -464,6 +464,7 @@ impl RingStore {
         // A generation records at most `MAX_CHECKS` checks: more than that
         // was not written by a writer, and is not read.
         let mut seen = 0usize;
+        let file_len = store.len()?;
         wal::scan(
             store,
             self.ring,
@@ -480,15 +481,24 @@ impl RingStore {
                         hold = false;
                         return Ok(());
                     }
+                    // Bytes past the end of the file never arrived: the
+                    // publication is rejected. A read inside the file that
+                    // fails says nothing about the bytes, and a rejection is
+                    // made durable, so such an error fails the open instead
+                    // of dropping a publication that may be whole.
+                    if target
+                        .checked_add(u64::from(len))
+                        .is_none_or(|end| end > file_len)
+                    {
+                        hold = false;
+                        return Ok(());
+                    }
                     let mut hasher = crc32fast::Hasher::new();
                     let mut buf = [0u8; 4096];
                     let mut done = 0u64;
                     while done < u64::from(len) {
                         let n = crate::width::bounded(u64::from(len) - done, buf.len());
-                        if source.read_at(target + done, &mut buf[..n]).is_err() {
-                            hold = false;
-                            return Ok(());
-                        }
+                        source.read_at(target + done, &mut buf[..n])?;
                         hasher.update(&buf[..n]);
                         done += n as u64;
                     }

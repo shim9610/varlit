@@ -53,6 +53,9 @@ This release has breaking API changes; see the
   is unchanged. Keyed storage files of 0.13 are affected and are covered
   by the same open
   ([crash behaviour](docs/design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+  A rejection is now permanent, so a read that fails inside the file while
+  those bytes are read back fails the open instead of counting as a
+  mismatch; only bytes past the end of the file count as never arrived.
 - Changed: integrity checking is always compiled in. A format that declares
   `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
   `header_tails` index and the verified copy of `defragment` no longer need
