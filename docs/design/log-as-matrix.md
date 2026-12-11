@@ -1,0 +1,614 @@
+# Log blocks in regions of their own
+
+Status: proposal for review (0.14.0 milestone; issues #85, #99, #101).
+Nothing here is implemented and no library code was changed. Written
+2026-12-11 against the 0.14 integration branch at `1df03ba`.
+
+How to read the evidence in this note:
+
+- A `path:line` reference means the claim was checked by reading that code on
+  this branch. Paths without a crate are under `crates/varlit-core/src`; `mt/`
+  abbreviates `matrix_tiles/`.
+- *Inferred* marks a conclusion drawn from code that was read but not run.
+  *Not checked* marks what was not read. *Estimate* marks a size that was not
+  measured.
+- Not read: the Kani harness bodies; `docs/spec.md`, the durability and
+  recovery models and the other design notes (searched only); the macro's
+  emit side; the mmap read paths; the 0.13.1 tag (what a 0.13 reader does is
+  *inferred* from this branch).
+- No test, build or benchmark was run. Measurements are quoted from
+  [stream into native](stream-into-native.md) and
+  [one publication](one-publication.md). Issue #101 is known here only from
+  the summary given with the task.
+
+## The idea
+
+Log records never change once written. Today they are appended at the end of
+the file, between ring segments, tile regions and keyed pages. The proposal:
+give log data a region, as a matrix block has one, and keep appending inside
+it, "in effect a special, log-only matrix". The
+[matrix layout](matrix-computed-tile-positions.md) already has the parts:
+chunks that double, 64 chunk offsets per block, chunks appended as holes, a
+chunk's offset staged through the ring, and writes into space no publication
+points at going straight into place.
+
+Six hypotheses, each tested below:
+
+| # | Hypothesis | Result |
+| --- | --- | --- |
+| 1 | The ring publication is the log publication | **Holds.** The log end is one more staged range, like a chunk offset. No new frame kind, no ring header change |
+| 2 | Nothing at the file tail needs truncating; open question 12 of one-publication goes | **Holds, on two conditions**: tombstones, ops and metadata entries move into a region too, and a region file writes no commit markers. A torn last record is still cut, but nothing published refers to it |
+| 3 | Per-block tails fall out | **Holds for new files**, and does not need a region per block: it comes from the publication carrying a fixed tail entry per block. It does nothing for existing stream files |
+| 4 | Appends use the CRC-checked one-barrier path | **Holds partly.** The path exists in the engine, but matrix tiles written in place do not use it, a check cannot grow with a run today, and three cases still pay two barriers |
+| 5 | Stream and native logs become one structure | **Holds partly.** One structure and one rule (visible at publication) for new files. "Visible once written" cannot be offered, a log-only file needs a ring, and existing stream files stay as they are |
+| 6 | A hash chain per block is natural | **Holds**, as fields of the publication. It replaces the "one chain per file in log order" of the hash-chain proposal with per-block chains under one publication head |
+
+## Today
+
+### What the matrix machinery does
+
+- **Regions and chunks.** A region is hole records appended back to back;
+  `append_region` checks that they are adjacent and returns the base and the
+  stride (`mt/writer.rs:301`). A growing block has 64 chunk offsets
+  (`mt/geometry.rs:38`); chunk `k >= 1` holds twice what came before
+  (`geometry.rs:468`); a tile's place is arithmetic over base, stride and
+  index (`geometry.rs:75`, `:509`).
+- **A chunk joins the file with its data.** The first write that reaches a
+  missing chunk appends it and stages its 8-byte offset through the ring
+  (`mt/writer.rs:228` to `:240`). An appended record sets `appended`, so the
+  publication pays a barrier before its commit frame
+  (`mt/ring_store/staging.rs:620`, `mt/ring_store.rs:627`).
+- **Hole records.** `AppendPayload::Hole` writes the header, the anchors the
+  range reaches and the footer, marks the file sparse on Windows and gives
+  the blocks back on Apple systems (`file/record_file.rs:366` to `:397`).
+  They are in-place records of block id `0xFFFF_FFF3`
+  (`file/mutation_permit.rs:135`, `file.rs:75`), whose record checksum leaves
+  the payload out (`file/record_checksum.rs:32`).
+- **Direct writes.** `write_fresh` writes outside the ring and sets
+  `appended` (`staging.rs:594`). `write_unreferenced` and a stage into a
+  record appended since the last publication also write directly, and record
+  a *check* `(target, len u32, crc32)` when the space was in the file at the
+  last publication (`staging.rs:145`, `:166`). Up to 256 checks go into a
+  frame before the commit frame (`ring_store.rs:34`, `staging.rs:215`); a
+  recovery that finds the publication unconfirmed reads the bytes back
+  (`mt/ring_store/checkpoint.rs:301`, `:360`). The check's CRC does not
+  depend on the format's integrity policy (`mt/wal.rs:50`).
+- **Visibility.** A tile written in place names its generation and session in
+  its header; a reader ignores a tile newer than its snapshot
+  (`mt/fresh.rs:140`). A writer records the session in the fresh-tile area
+  and syncs before the first such write of a generation
+  (`mt/writer.rs:137`).
+- **Readers.** `RingReader` holds a snapshot generation, an overlay, a page
+  cache and a scan buffer, all allocated at open (`mt/view.rs:380`, `:398`).
+  `follow` reads the ring header and scans the new frames (`view.rs:489`).
+  A reader caches chunk offsets in a box of `blocks x 64` words allocated at
+  open (`view.rs:670`).
+- **Larger than the ring.** Past half the ring a publication streams into
+  overflow space under an on-disk index (`staging.rs:474`, `:498`).
+- **Proofs.** Kani: seven ring harnesses (`verification/matrix_ring.rs:24`
+  to `:237`), seven geometry harnesses (`verification/matrix_geometry.rs:21`
+  to `:163`), two index harnesses (`verification/matrix_index.rs:11`,
+  `:32`). Verus: `tile_offset` and `lemma_tiles_never_overlap`
+  (`geometry.rs:75`, `:728`). The harness bodies were *not checked*, only
+  their names.
+
+### What the native log does
+
+- A push frames one record at the end of the file: header (32 bytes), payload,
+  optional footer (32) (`file/mutation_permit.rs:292` to `:349`,
+  `file.rs:95`). The header holds block id, version, flags, sequence, payload
+  length, checksum and a length hint (`native_layout.rs:132`); none of them
+  is a position. The footer holds the offsets of the previous record of the
+  block and of the key (`mutation_permit.rs:272` to `:288`).
+- Sequences are one gapless series for the whole file
+  (`mutation_permit.rs:395`).
+- The writer keeps a tail per block id, a sorted vector that grows once per
+  distinct id (`file/tails.rs:149`, `:346`). A block is walked newest first
+  through the footer chain (`file/directory.rs:276`).
+- Open resumes at the newest anchor that carries a summary (record count,
+  sequence high-water, tails) and frames from there to the end
+  (`file/scan/anchored.rs:31`, `anchor.rs:396`); anchors are every 4 MiB
+  (`anchor.rs:58`). A stream summary is another encoding that a native open
+  ignores (`anchor.rs:509`).
+- `follow` compares the file's length with the handle's and frames the new
+  bytes (`file/follow.rs:243` to `:291`).
+- A marker format bounds readers by `VPUB` (`published_end.rs:47`,
+  `file/lifecycle.rs:514`); a writer open cuts an uncommitted tail
+  (`lifecycle.rs:378`); a native writer of another policy withdraws the
+  published end (`file/append/durability.rs:255`).
+- A variable record over 64 KiB is stored chunked, table inside the payload
+  (`file/record_chunks.rs:1` to `:24`).
+- Replacement, rewrite and defragment are refused for matrix files, and
+  replace, rewrite, defragment, merge and compaction for keyed storage
+  (`file/mutation.rs:21`, `:26`, `:267`, `file/mutation/defragment.rs:52`,
+  `:59`, `file/mutation/rewrite.rs:38`, `:43`, `file/merge.rs:223`).
+
+## What is reused as it is
+
+| Part | Code | For a log region |
+| --- | --- | --- |
+| Chunk allocation, 64 offsets, doubling | `mt/geometry.rs:38`, `:422`, `:468`; `mt/writer.rs:228` | Unchanged in mechanism. `locate_tile` assumes tile rows and columns (`geometry.rs:444`); a log needs the same arithmetic over bytes |
+| Hole records | `mt/writer.rs:301`, `file/record_file.rs:366`, `file/mutation_permit.rs:135` | Unchanged. A new record kind next to `Tile` (`mt/mod.rs:66`) |
+| Offset through the ring | `mt/writer.rs:240`, `staging.rs:13` | Unchanged |
+| Position arithmetic | `tile_offset` (`geometry.rs:75`) | Unchanged, with a byte as the tile: `tile_offset(base, stride, 1, p / per_record, p % per_record)`. The Verus lemma has no lower bound on `tile_bytes` (`geometry.rs:738`) |
+| Staging, frames, publish, barrier | `mt/ring_store.rs:608`, `staging.rs:22` | Unchanged |
+| Checks and their recovery | `staging.rs:166`, `:215`; `checkpoint.rs:360` | Reused; one addition, see [hypothesis 4](#hypothesis-4-one-barrier) |
+| Recovery | `checkpoint.rs:294` | Unchanged. It decides the log end because the end is a staged range |
+| Reader snapshot, follow, expiry | `mt/view.rs:447`, `:489`, `:539` | Unchanged |
+| Checkpoints | `checkpoint.rs:61`, `:101` | Unchanged. Log bytes never enter the ring; the metadata page that holds ends and offsets is one more page a checkpoint writes |
+| Publications larger than the ring | `staging.rs:474` | Not involved for log data: a run of any size costs one staged entry |
+| File store | `file/matrix_tiles_io.rs:84`, `:99`, `:123` | Unchanged. In-place writes step around anchors (`primary_file.rs:707`) |
+| Kani and Verus | above | The ring and index harnesses and the offset lemma cover a log region as they are (*inferred* from what they are about). The slot and tile-shape harnesses do not apply. The running check and the log position arithmetic need new ones |
+
+## Where the matrix code assumes fixed cells
+
+| Assumption | Code | A log needs |
+| --- | --- | --- |
+| A tile is a header, a commit bitmap and equal slots | `geometry.rs:13`, `:150` to `:219` | No tile at all: a region is a byte stream of records |
+| A cell is found by row and column | `geometry.rs:250`, `:444` | A record is found by a stream position or by framing forward |
+| A write knows its length (`stride`) | `mt/api/write.rs:22`, `:62` | Any length |
+| Commit state is a bit per cell, read with the tile header | `api/write.rs:454`, `:572` | One published end per region |
+| A tile's header says which generation wrote it | `mt/fresh.rs:129`, `mt/writer.rs:147` | Nothing per record: a record below the published end is published |
+| Walks read every tile header of a chunk | `mt/view.rs:321` | Forward framing up to the end |
+| One growing dimension for all blocks of a format | `geometry.rs:366` to `:373`, `:408` | Each log region grows on its own |
+| The metadata record exists only with a matrix block, and its shape starts from the first one | `mt/api.rs:312`, `file/matrix_tiles_io.rs:231` | A metadata record for a format with no matrix |
+| Scratch sized by tile shape | `mt/api.rs:116` | A read window and a tail entry per region |
+
+None of `mt/api.rs`, `api/read.rs`, `api/write.rs`, `api/flags.rs`,
+`fresh.rs` or `unit_cache.rs` (about 2,900 lines) applies to a log.
+
+### The log tile kind
+
+**Records keep their framing.** A region holds records back to back, each
+with today's header and footer. The header has no position in it, so
+decoding, the record checksum, chunked records and compression apply as they
+are; the chunk table sits inside the payload (`record_chunks.rs:16`).
+
+**A region is addressed as a stream.** Position `p` of a region maps to the
+file through the chunk and the stride, as a tile index does. A record may
+cross from one region record to the next and from one chunk to the next: it
+has to, because a region record's payload is at most the record payload
+limit (`geometry.rs:496`) and a user record of that payload length is 64
+bytes longer. Reads and writes go through one helper that splits at those
+boundaries, as the anchor layer splits at anchors (`anchor.rs:3`). A record
+larger than a chunk runs into the next chunks, which are appended as needed;
+64 doubling chunks cover any `u64` position, so no size is refused.
+
+The price: code that reads a record as contiguous logical bytes at an offset
+(`file/record_read.rs`, `file/record_io.rs`, `file/mmap_views.rs`) must read
+through the helper. A mapped view of a record that crosses a boundary is not
+one slice; how the mmap paths would cope was *not checked*.
+
+**What replaces the commit bitmap.** One *tail entry* per region, in the
+metadata record, staged whole through the ring by every publication that
+appended to the region:
+
+```text
+end u64 | records u64 | newest record start u64 | newest sequence u64
+```
+
+32 bytes, plus the 12-byte entry header (`mt/wal.rs:44`): 44 bytes in the
+commit frame per region that advanced. The file also stages one
+`next sequence u64`. Always the same range at the same place, which is the
+rule ranges in the ring follow (`mt/view.rs:144`). A reader reads the entry
+through its snapshot like a chunk offset (`view.rs:738`).
+
+**Unpublished bytes.** Bytes at or past the published end are not there for
+anyone. After a crash the next writer continues at the end the recovered
+generation names and writes over whatever is there. No fresh-tile area, no
+session and no clearing are needed, and the barrier `begin_fresh` pays
+(`mt/writer.rs:137`) is not paid.
+
+## The six hypotheses
+
+### Hypothesis 1: one publication
+
+Holds. The tail entry is staged like a chunk offset
+(`mt/writer.rs:240`), so the commit frame that publishes matrix and keyed
+changes publishes the log ends, and recovery adopts both or neither
+(`checkpoint.rs:294`). A reader gets the generation and every end from one
+snapshot. Rows 1 to 7 of one-publication's table have no equivalent in a
+region file.
+
+It needs no frame flag `16` and no ring header version 3. Log bytes still do
+not pass through the ring, which was the objection to that note's option C.
+
+### Hypothesis 2: no truncation
+
+Holds on two conditions.
+
+1. Every record a publication commits lives in a region. Tombstones, ops and
+   application metadata entries are appended to the linear log today
+   (`file/append.rs:471`, `:494`). If they stay there, a marker format still
+   cuts them at open (`lifecycle.rs:378`).
+2. A region file writes no commit markers and has no `VPUB` end. Then the
+   marker a store sync writes (`file/matrix_tiles_io.rs:127`, row 5) has no
+   reason to exist.
+
+What remains at the tail is in-place storage records and the manifest. A
+crash can still tear the last appended record, and framing cuts it. That is
+safe: a ring segment is synced before its table entry is written
+(`ring_store.rs:752` to `:757`), and a chunk is reached only through an
+offset in a commit frame that the barrier precedes (`ring_store.rs:627`).
+So one-publication's open question 12 has no case left.
+
+New cost: a chunk appended by a publication that never committed stays in
+the file with no offset pointing at it. On a sparse file system it costs
+what was written into it; elsewhere its whole size. The next writer could
+adopt a trailing hole record of the right size instead of appending another
+(open question 9).
+
+### Hypothesis 3: tails
+
+Holds for region files. The tail entry is what a native open takes from an
+anchor summary today: count, newest record, sequence. It is published
+atomically and cannot be stale, so the three problems of #101 step 1 (no
+tails in a stream summary, a different count, a stale next sequence after an
+in-place replace) do not arise.
+
+Two limits. It comes from the publication carrying a fixed entry per block,
+not from blocks being apart: one shared region with a table of per-block
+tails gives the same. And it changes nothing for files stream writers have
+already written.
+
+### Hypothesis 4: one barrier
+
+Holds partly.
+
+- `write_fresh`, the call matrix tiles use, always costs the first barrier
+  (`staging.rs:601`). The check path is `written_direct`, used for keyed
+  pages and fresh records.
+- A check is one write of one range. A second write of the same range
+  replaces it; an overlapping one gives the checks up (`staging.rs:179` to
+  `:188`). A log run is many adjacent writes. It needs a **running check**:
+  per region, the start of the open run and a CRC hasher, emitted as one
+  entry at publication. This is the one change to `RingStore`, about 100
+  lines (*estimate*).
+- Still two barriers: a publication that appended a chunk
+  (`staging.rs:631`); a run piece over 4 GiB (`staging.rs:170`); more than
+  256 pieces (`staging.rs:189`), a piece being a run within one region
+  record.
+- Recovery reads an unconfirmed run back 4 KiB at a time
+  (`checkpoint.rs:387`). One-publication's open question 9 (a size above
+  which the writer pays the barrier instead) stays.
+- Its open question 8 goes: the check does not use the record checksum.
+
+### Hypothesis 5: one structure
+
+Holds partly. See [formats without a ring](#formats-without-a-ring). A
+region log publishes at `sync`, which is the stream rule. It cannot make a
+record visible once written, which is what a native handle gives a `none` or
+`record_footer` format today (`durability.rs:255`).
+
+### Hypothesis 6: hash chain
+
+Holds. See [log hash chain](#log-hash-chain-99).
+
+## Global order: a decision
+
+Today file order is write order across blocks. Stream `events()` walks the
+file (`stream/reader.rs:198`); native scans, `follow` and `seek_sequence`
+(`file/reader.rs:329`, through anchors, `anchor.rs:14`) rely on it. With
+regions, order across regions exists only as sequence numbers. The
+maintainer has not said which form is meant.
+
+| | A: a region per block | B: one shared region | C: shared by default, own region per block on request |
+| --- | --- | --- | --- |
+| Global scan, `events()` | `k`-way merge by sequence over `k` regions; one 32-byte header held per region; `k` read streams | Forward framing, as today | Merge over the shared region and the few own regions |
+| Read one block | Sequential, oldest first, no footer chain | Footer chain, newest first, or a scan, as today | Either, per block |
+| `follow` | New range per region, merged if order is wanted | One new range | Both |
+| Tails | Tail entry | A tail table of the same entries | Both |
+| Tombstones, ops, metadata entries | Need a home: the block's region or a region for internal ids | In the shared region | In the shared region |
+| Hash chain | Per block; cross-block order bound by the sequence in each leaf | One chain in log order, as proposed in #99 | Shared chain plus per-block chains |
+| Audit reading | "All records of block X" is one read; "what happened in order" is a merge | The reverse | Both |
+| Space | A chunk 0 and a wasted tail per block | One | One, plus one per own region |
+| Fixed state | Per declared log block | One region, tails per block | Per declared block |
+
+**Recommended: C, built as B first.** The shared region keeps every
+order-dependent reader meaning and test, costs one chunk, gives tombstones
+and ops a place, and already delivers hypotheses 1 to 4. A region of its own
+is then a block setting for blocks that are read alone or chained alone,
+which is the maintainer's picture. Building A first would put the merge, the
+per-block space cost and the question of internal records on the critical
+path of #85 for a benefit (sequential per-block reads) that #85 does not
+need.
+
+`seek_sequence` has no answer in any option: anchors inside a region are
+written with the hole and describe the region record
+(`record_file.rs:374`). It would need sequence marks in the region
+(open question 8).
+
+## Formats without a ring
+
+A log-only format has no ring today. Where is its publication point?
+
+| | Minimal ring | `VPUB`-style table of ends | A publication record in the region |
+| --- | --- | --- | --- |
+| Authority | commit frame | header slot | newest record that verifies past the slot |
+| Barriers per publication | 1 (2 in the cases above) | 2: a slot is not synced today (`durability.rs:274`), so an acknowledged sync could be lost | 1 |
+| New machinery | none | slot codec | the stream root and recovery walk, rebuilt for regions |
+| One rule for all files | yes | no | no |
+
+**Recommended: a minimal ring.** The smallest is 68 KiB
+(`mt/wal.rs:63`). Publications cost about `40 + 44 x regions` bytes of ring,
+so it holds some hundreds of them between checkpoints. Only keyed storage
+starts lazy checkpoints today (one-publication, "Checkpoint cost"); a
+log-only writer should too, or it pays two barriers each time the ring
+fills.
+
+Against the measured figures (stream-into-native, section 2), all
+*inferred*, none measured:
+
+| | Stream today | Native today | Region log, minimal ring |
+| --- | --- | --- | --- |
+| Reader open | 9 reads, 142 B, 7 to 11 µs | 135 to 144 reads, 2.1 MB, 0.2 to 5 ms | Metadata, ring header and table, the frames since the last checkpoint (at most the ring): a few reads, under 70 KiB. Nothing is framed |
+| Reader heap | 176 B | 148 KB | 64 KiB scan buffer, the overlay, and a 1 MiB page cache as opened today (`view.rs:405`, `mt/index.rs:46`). A log-only reader needs the 8-page minimum (`index.rs:239`); that is a parameter to add |
+| Writer open | 6.2 ms (100 B records) | 3.2 ms | Ring recovery only; no log bytes read unless the last publication is unconfirmed |
+| Writer heap | 6.8 MB | 148 KB + 131 KB | Ring engine (overlay, 1 MiB cache, two 64 KiB buffers, `ring_store.rs:530`) plus the record buffer |
+| Barriers per sync | 1 | 1 | 1; 2 when a chunk is appended |
+| Idle follow | 1 read, 48 B | no read | 1 read of the ring header slots |
+| Smallest file | header and records | header and records | plus metadata record, 68 KiB ring and chunk 0 |
+
+So a region log frames nothing at open, like a stream reader, but costs
+memory and a floor on file size.
+
+## Readers and writers
+
+- **Open** reads the metadata record, the ring, and the tail entries. No
+  record is framed. Count, newest record and next sequence are known.
+- **`follow`** follows the ring (`view.rs:489`), re-reads the tail entries,
+  and frames `[old end, new end)` of each region that moved. It does not
+  look at the file's length.
+- **Expiry.** A log reader holds ends, and bytes below an end never change,
+  so log reads cannot return `SnapshotExpired`.
+- **Random access.** A record's file offset is stable, because regions never
+  move; `AppendInfo` offsets and the keyed offset chain keep their meaning.
+  Reading at an offset needs the region's geometry to step over region
+  record framing.
+- **Reading one block** in a region of its own is a forward sequential read.
+- **Writer resume.** Recovery of the ring gives every end. The writer reads
+  back only the checked run of an unconfirmed last publication.
+- **Memory.** Fixed state: per region, the geometry (three words), a tail
+  entry, the open run's start and hasher, a held header for the merge; for
+  readers, 64 cached chunk offsets per region. Sized by the declared log
+  blocks, allocated once at open. Each of these is a new or widened heap
+  container in library code (the reader's chunk-offset box, `view.rs:670`,
+  would grow to cover log regions) and **needs the maintainer's approval**,
+  or a fixed inline bound such as the 64 keyed block types keyed storage
+  allows (`format/spec_validation.rs:270`). After open nothing allocates:
+  appends go from the caller's buffer to the file, scans stream through the
+  handle's read window, and a record or run of any size is never held whole.
+
+## Compatibility
+
+- **0.13.x files** keep their linear form and open as today. Nothing in this
+  proposal reads them differently.
+- **Both forms are read for as long as the linear log exists.** This note
+  does not propose removing it; for formats without a ring it stays the
+  default.
+- **What makes 0.13 refuse a region file.** For a format with a matrix:
+  metadata layout version 4, answered with `StorageVersionMismatch`
+  (`geometry.rs:588`). A region record kind of version 8 is refused when
+  framed, as "unsupported internal record version"
+  (`file/header_codec/payloads.rs:476`), but an anchored open frames only
+  from the newest anchor (`anchored.rs:31`), so a 0.13 reader of a format
+  without a matrix could open the file and show an empty log (*inferred*).
+  A region file therefore needs the container-level refusal the hash-chain
+  note proposes (a new marker with a required-features block; its open
+  question 4). One mechanism should serve #85, #87 and #99.
+- **Conversion.** A linear file's records are interleaved, so moving them
+  into regions is a rewrite into a new file. A hybrid (the linear prefix
+  stays, new appends go to regions) is possible without copying, but that
+  file then needs both readers for good. Not proposed for 0.14.
+- **`keyed_storage = log` blocks** are log blocks and go into a region.
+  `keyed_offset_chain` keeps its meaning, since offsets are stable. The
+  keyed tail map is built today by walking the block chain
+  (`file/append.rs:146`); in a region it is a forward read.
+- **Tombstones and `delete`, `push_op`**: appended like any record; they need
+  the shared region, or the region of the block they concern.
+- **`replace_*`, `defragment`, `mark_record_dead`, keyed merge and
+  compaction**: refused for a region file at first, as for matrix and keyed
+  storage today. Records in a region are immutable, and nothing ever drops
+  one. Merge and compaction could later read region files as inputs.
+- **`segment_on_flush`, `open_digest_on_flush`, `header_tails`,
+  `checkpoint_on_flush`, transaction-marker policies**: refused with a
+  region log, or accepted and ignored for the log
+  (open question 6). The tail entries carry what they exist to carry.
+
+## Code that walks the file linearly
+
+| Walker | Code | With log data in region records |
+| --- | --- | --- |
+| Record scan | `file/scan.rs`, `native_scan.rs` | Frames a region record as one in-place record and steps over its payload. It sees no user record. Its duplicate-sequence check (`native_scan.rs:341`) no longer sees them either; the region reader checks that sequences rise |
+| Anchored open | `file/scan/anchored.rs:31` | Works and is cheap: the linear tail is a few storage records. Its summary no longer describes the log |
+| Recovery scan and tail cut | `anchored.rs:53`, `file/lifecycle.rs:378` | Touch only linear records. Whether a scan charges a hole's length to the scan-bytes limit was *not checked* |
+| `verify_all` | `file/directory/scan.rs:94` | Checks a region record's header and footer only (`record_checksum.rs:32`). Needs a pass per region: frame to the published end, check each record |
+| `diagnose_file`, conformance | `diagnostics/diagnose.rs:245`, `conformance.rs:430` | Need a log region check beside the matrix one. The conformance report already says bytes beyond the inspected publication are unverified for matrix files |
+| Sync marker links | `sync_marker.rs:24`, `:139` | Leave in-place payloads out, so a link says nothing about region content |
+| Segments, open digests, header tails | `file.rs:46`, `:148`, `:409` | Describe linear records only |
+| `seek_sequence` | `file/reader.rs:329` | Finds nothing in a region |
+| `block_chain` | `file/directory.rs:276` | Still works if footers keep the previous-record offset; a forward read is cheaper |
+
+## What this changes in the three proposals
+
+### One publication (#85)
+
+For a region file the ring commit is the only commit point, as in that
+note's option A, but without its format change and without its two risks.
+
+- **Not needed:** the log frame, ring header version 3, option B's joint
+  slot, option D. Option C stays rejected.
+- **Risks that go:** the recovery order (seven call sites of
+  `open_published_end`), since no log cut waits on the ring; ring records
+  cut with the log; the marker a store sync writes.
+- **Open questions that go:** 8 (integrity policy for one barrier) and 12
+  (segment table entry).
+- **That change:** 1 (the stream handles: now "does a log-only format get a
+  ring"); 5 (switching a 0.13 file on open: not without the hybrid form);
+  6 (the refusal: metadata version for matrix formats, a container
+  mechanism otherwise).
+- **That remain:** 2 (rule or opt-in), 3 (`none` and `record_footer` lose
+  visible-once-written; sharper here, because a region cannot offer it at
+  all), 4 (`commit()` and on-flush `flush()`), 7, 9, 10, 11, 13.
+- Its plan steps 1 and 2 (pin today's behaviour, the benchmark, one source
+  for the reader's log bound) are needed either way.
+
+### Log hash chain (#99)
+
+- Option B's link record becomes fields of the publication: a 32-byte head
+  in each chained region's tail entry, staged with it. No record id
+  `0xFFFF_FFF2`, no header-tail entry, and a head is durable exactly with
+  its publication.
+- The leaf does not change: it is built from header fields and the stored
+  payload, none of which depends on position.
+- "A commit boundary is required" is met by every region file, whatever its
+  policy, so that note's open question 5 has no case here.
+- Per block or per file: per-block chains become natural, and each leaf
+  already holds the sequence, so a verifier that merges by sequence and
+  checks that sequences are gapless sees cross-block reordering and removal.
+  A publication head over the region heads and the next sequence gives the
+  one value to export. With option B above (shared region) the chain is the
+  per-file chain as proposed.
+- Unchanged: the external head, the dependency and feature questions, the
+  refusals, and that in-place storage is not covered.
+
+### Stream into native
+
+| Step | Under this proposal |
+| --- | --- |
+| 1. Native reads stream summaries | Unchanged, and still needed if existing stream files are to open natively in bounded time. Nothing here fixes what #101 found; that state exists only in files of the new form |
+| 2. Native batch push | **Survives, confirmed.** A staged chunk of prepared records is one positional write into the region (split only at a region record boundary) and one update of the running check. Per-record duties shrink to count, newest start and sequence; no anchor summary is written per crossed anchor, because anchors in a region were written with the hole. The keyed tail map still needs an update per keyed record. The branch that implements it was *not checked*; it is not in this tree (`push_iter` exists only in `stream/writer.rs:303`) |
+| 3. Sync-marker mode on native handles | For new files, replaced by ring publication. Still needed to keep writing existing stream files, unless they become read-only or are converted |
+| 4. Reader API equivalents | Remain. `events` is the forward read of the shared region, or the merge |
+| 5. Remove the stream handles | Remains, and still depends on what happens to existing files |
+| Gap 4, reader open in microseconds | Mostly closed: nothing is framed at open |
+
+## Costs and risks
+
+- **Space for small files.** A region file has a metadata record, a ring and
+  a chunk 0 per region before its first record. With a region per block and
+  many declared blocks this multiplies. Holes help only on file systems with
+  sparse files; FAT, and any copy that does not keep holes, pay the
+  apparent size ([known limitations](../known-limitations.md#matrix-io-and-storage)).
+- **Doubling.** The last chunk is on average half empty, so apparent size is
+  up to twice the data. Tools that count apparent size (quotas, plain
+  copies, some backups) see that. Capping chunk size would need more than 64
+  offsets.
+- **Leaked chunks** after a crash (hypothesis 2).
+- **Fragmentation.** Regions that fill at the same time take disk blocks in
+  write order, so their extents interleave on disk even though each is
+  contiguous in the file (*inferred*; depends on the file system).
+- **Read-ahead.** A merged scan is `k` sequential streams instead of one.
+- **Reader and writer memory** for log-only files rises from the stream and
+  native figures unless the ring's caches are sized down.
+- **Lost functions:** `seek_sequence`, visible-once-written, replace and
+  defragment, the linear derived records.
+- **Size of the change.** About 5,600 lines of engine are used unchanged
+  (`ring_store.rs` and its two parts, `wal.rs`, `view.rs`, `index.rs`,
+  `arena.rs`, the file store). About 2,900 matrix lines do not apply. New
+  (*estimate*): 2,500 to 4,000 lines of library code and 2,000 to 3,000 of
+  tests: region geometry and metadata (150), the running check (100),
+  writer (400 to 600), reader and follow (400 to 600), merge (200 to 300),
+  declaration and refusals (250), and the largest part, routing the native
+  record API (push, typed reads, verify, diagnose, keyed log blocks) to
+  regions (800 to 1,500).
+- **Verification.** New Kani harnesses for stream position arithmetic and
+  the running check; the crash tests of the ring on stores that keep any
+  subset of writes, with log runs; allocation tests for the new paths;
+  inventories re-recorded; fuzz targets for a damaged tail entry and a
+  damaged region.
+- **Where it is worse than the linear log:** small files, many blocks,
+  non-sparse file systems, log-only workloads, and two forms of log to
+  maintain for as long as both exist.
+
+### What to measure before committing
+
+On one machine, interleaved, three runs each, with a device that has real
+barriers (the stream-into-native machine was mounted `nobarrier`):
+
+- `tools/format-bench` `mixed` (the log-only path; `vl_native`, `vl_stream`
+  and a new region candidate): throughput, publish p99, file size, apparent
+  size, extents of the file.
+- `tools/format-bench` `sim` with a log record per step (the scenario
+  one-publication's step 1 asks for): steps a second, publish p99, barriers
+  a step, inconsistent views, checkpoint counts.
+- `crates/varlit/examples/stream_native_gap.rs` `open` and `append` with a
+  region handle beside `stream` and `native`: reader and writer open (reads,
+  bytes, time), heap held, single and batch append, follow.
+- Small files: size of a file with 1, 10 and 100 records, for 1, 8 and 64
+  log blocks, on ext4, NTFS, APFS and a FAT volume.
+- Time to open after a kill with a large unconfirmed run.
+
+## Verdict
+
+**Is it "mostly existing function"?** For storage, publication, recovery and
+reader snapshots, yes: that machinery is used as it is, with one small
+addition. For the log itself, no: nothing of the cell and tile code carries
+over, and the native log's own code (append, scan, tails, anchors, follow)
+does not apply inside a region. Of the code a region log would run through,
+about three fifths exists (*estimate*).
+
+**Is it right for 0.14?** As the form of the log in files that already have
+a ring, it is a better answer to #85 than option A: the same single commit
+point, no ring format change, no recovery-order change, and two of that
+note's open questions gone. As a replacement for the linear log everywhere,
+not in 0.14: the costs for small and log-only files are not measured, and
+0.13 files keep the linear form in any case.
+
+### Staged plan
+
+Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
+
+1. **Pin and measure.** One-publication's step 1, and the measurements above
+   on the unchanged code.
+2. **Format, read side.** Metadata layout with log region entries and tail
+   entries, the region record kind, decoding, fixtures that 0.13 files still
+   open. The refusal mechanism, decided with #85 and #99.
+3. **Running check in `RingStore`.** With its crash tests and a harness.
+4. **A shared log region for formats with a ring**, behind an opt-in
+   declaration and marked experimental. Two barriers per publication at
+   first. Everything listed under Compatibility refused.
+5. **One barrier**, through the running check, with the read-back bound.
+6. **Readers:** follow from the ring, `verify_all`, `diagnose_file`,
+   conformance.
+7. **A region of its own per block**, as a block setting; the merge.
+8. **Log-only formats:** the minimal ring, reader memory, lazy checkpoints;
+   then the decision on the stream handles.
+9. **Hash chain fields**, when #99 proceeds.
+
+Step 4 is the first point at which #85's criteria can be measured.
+
+## Open questions for the maintainer
+
+1. Global order: a region per block (A), one shared region (B), or shared by
+   default with own regions on request (C, recommended, built as B first)?
+2. Is the region log the rule for new files whose format has ring storage
+   and log blocks, or an opt-in declaration? (One-publication's question 2.)
+3. Do tombstones, ops and application metadata entries move into a region,
+   so that nothing committed is in the linear log?
+4. Does a log-only format get a minimal ring, or does it keep the linear log
+   and the stream rule?
+5. May a region file drop visible-once-written for `none` and
+   `record_footer` formats, and what do `commit()` and on-flush `flush()`
+   do in it? (One-publication's questions 3 and 4.)
+6. Are transaction markers, segments, digests, header tails and index
+   checkpoints refused with a region log, or accepted and ignored?
+7. Are these allocations at open approved under `AGENTS.md`: per-region
+   writer state (tail entry, run start, hasher), per-region reader state
+   (64 chunk offsets, a held header), each sized by the declared log
+   blocks? Or should the number of log regions have a fixed bound so the
+   state is inline?
+8. Is `seek_sequence` needed on a region log? If so, sequence marks in the
+   region are a further format element.
+9. May a writer adopt a trailing chunk left by a publication that never
+   committed, or is the leaked space accepted?
+10. Chunk 0 size: declared per format, per block, or a constant; and is
+    doubling without a cap acceptable for apparent file size?
+11. The refusal by 0.13 readers: one container-level mechanism for #85, #87
+    and #99?
+12. Existing files: rebuilt only, or is the hybrid form (linear prefix, new
+    appends in regions) wanted later?
+13. Hash chain: with regions, per-block chains under one publication head,
+    or still one chain per file?
+14. May step 4 ship in 0.14 as experimental with two barriers, before the
+    measurements of step 5?
