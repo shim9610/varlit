@@ -1,8 +1,7 @@
 //! A shared log region: where its bytes are, and what a file says about it.
 //!
-//! Format and read side only. Nothing writes a log region yet, and a format
-//! that declares one is refused when a file is created or opened
-//! ([`crate::FormatSpec::validate`]); see `docs/design/log-as-matrix.md`.
+//! The format and its decoding; [`super::log_io`] writes and reads the
+//! region's bytes. See `docs/design/log-as-matrix.md`.
 //!
 //! A log region is a byte stream of records. Stream position `p` lies in a
 //! **chunk**: chunk 0 holds the first `chunk0` bytes and chunk `k >= 1` holds

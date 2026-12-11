@@ -118,13 +118,52 @@ fn records_round_trip_across_sizes_and_reopen() -> varlit::Result<()> {
         step: 99,
         what: body(99, 10),
     })?;
+    // The second session also grows the region by chunks and the file by
+    // keyed pages and matrix tiles, after the region's own records.
+    writer.push(&Event {
+        step: 100,
+        what: body(100, 3_000_000),
+    })?;
+    for cell in 0..64 {
+        writer.put_keyed(&Particles {
+            cell,
+            xs: vec![cell as f32; 2000],
+        })?;
+        writer.put_matrix_cell(MatrixKey::new(cell, 0), &Field { rho: cell as f64 })?;
+    }
     writer.sync()?;
     drop(writer);
+    for session in 0..3u64 {
+        let mut writer = spec().open_writer(&path)?;
+        writer.push(&Event {
+            step: 200 + session,
+            what: body(session, 1_000),
+        })?;
+        writer.close()?;
+    }
     let reader = spec().open_reader(&path)?;
     let seen = events(reader.file())?;
-    assert_eq!(seen.len(), sizes.len() + 1);
-    check(&seen[..sizes.len()], "after a second session");
+    assert_eq!(seen.len(), sizes.len() + 5);
+    check(&seen[..sizes.len()], "after later sessions");
     assert_eq!(seen[sizes.len()].step, 99);
+    assert!(seen[sizes.len() + 1].what == body(100, 3_000_000));
+    assert_eq!(seen[sizes.len() + 4].step, 202);
+    assert_eq!(reader.file().verify_all()?, seen.len());
+    let mut list = Particles::empty();
+    let mut field = Field::empty();
+    for cell in 0..64 {
+        assert!(reader.get_keyed(&cell, &mut list)?);
+        assert_eq!(list.xs, vec![cell as f32; 2000]);
+        reader.read_matrix_cell(MatrixKey::new(cell, 0), &mut field)?;
+        assert_eq!(field.rho, cell as f64);
+    }
+    // Sequences rise across sessions.
+    let walked = entries(reader.file())?;
+    assert!(
+        walked
+            .windows(2)
+            .all(|pair| pair[0].sequence() < pair[1].sequence())
+    );
     Ok(())
 }
 
@@ -255,6 +294,43 @@ fn a_region_file_carries_layout_version_4() -> varlit::Result<()> {
             actual: 4
         })
     ));
+    // And a file without a region is not opened as one, whatever hash the
+    // declaring format is given.
+    let path = dir.path().join("linear");
+    let undeclared = spec()
+        .with_log_storage(varlit::LogStorage::Linear)
+        .with_computed_schema_hash();
+    drop(undeclared.create_writer_with_dims(&path, dims())?);
+    let bytes = std::fs::read(&path)?;
+    assert!(!bytes.windows(4).any(|window| window == b"VLGR"));
+    assert!(matches!(
+        spec().open_reader(&path),
+        Err(Error::SchemaHashMismatch { .. })
+    ));
+    for opened in [
+        spec()
+            .with_schema_hash(undeclared.schema_hash())
+            .open_reader(&path)
+            .map(drop),
+        spec()
+            .with_schema_hash(undeclared.schema_hash())
+            .open_writer(&path)
+            .map(drop),
+    ] {
+        assert!(matches!(
+            opened,
+            Err(Error::StorageVersionMismatch {
+                storage: "matrix",
+                expected: 4,
+                actual: 3
+            })
+        ));
+    }
+    assert_eq!(
+        std::fs::read(&path)?,
+        bytes,
+        "a refused open changes nothing"
+    );
     Ok(())
 }
 

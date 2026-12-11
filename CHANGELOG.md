@@ -12,11 +12,22 @@ This release has breaking API changes; see the
 - Added (experimental): `log_storage: region;` in `varlit_format!`,
   `LogStorage`, `FormatSpec::with_log_storage` and `FormatSpec::log_storage`
   declare that a format's log goes into a shared region published through
-  the write-ahead ring. Only the declaration exists: it changes the computed
-  schema hash, and `FormatSpec::validate` refuses it ("log regions are not
-  implemented yet"), so no file of such a format can be created or opened.
-  A format that does not declare it keeps its schema hash and its files
-  unchanged ([design](docs/design/log-as-matrix.md)).
+  the write-ahead ring. For a format with matrix blocks, pushes (single and
+  batched) write their records into the region, `sync` publishes them with
+  the matrix and keyed changes of the same generation, so a reader sees all
+  of them or none, and the record reads of reader and writer handles walk
+  the region. A record is visible to readers from that `sync` on, and its
+  offset is its position in the region. The declaration changes the
+  computed schema hash, and such a file carries matrix layout version 4,
+  which earlier releases refuse. A format without matrix blocks, the
+  policies a region does not hold (commit markers, index checkpoints,
+  segments, digests, header tails, offset chains, an embedded manifest,
+  liveness flags) and the calls it does not serve (deletes, ops and metadata
+  entries in the log, `seek_sequence`, mmap record views, the rewrite and
+  replace calls, stream handles) are refused. Publications that append log
+  records pay two barriers. A format that does not declare it keeps its
+  schema hash and its files unchanged
+  ([design](docs/design/log-as-matrix.md#what-step-4-writes-and-reads)).
 - Changed: integrity checking is always compiled in. A format that declares
   `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
   `header_tails` index and the verified copy of `defragment` no longer need

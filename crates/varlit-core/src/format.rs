@@ -1049,11 +1049,11 @@ pub struct FormatSpec {
 
 /// Where a format's log records go.
 ///
-/// **Experimental.** [`LogStorage::Region`] is declared, validated and part
-/// of the schema hash, but no build writes or reads a log region yet:
-/// [`FormatSpec::validate`] refuses a format that declares one, so no file of
-/// such a format can be created or opened. The declaration exists so the
-/// format of log regions can be settled before they are written
+/// **Experimental.** [`LogStorage::Region`] is part of the schema hash. A
+/// format with matrix blocks that declares it keeps its log records in a
+/// shared log region published through the matrix's ring;
+/// [`FormatSpec::validate`] refuses the declaration without matrix blocks
+/// and with the policies a region does not hold
 /// (`docs/design/log-as-matrix.md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]

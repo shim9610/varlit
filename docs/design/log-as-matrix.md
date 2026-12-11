@@ -611,6 +611,12 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
 4. **A shared log region for formats with a ring**, behind an opt-in
    declaration and marked experimental. Two barriers per publication at
    first. Everything listed under Compatibility refused.
+   *Status: implemented for formats with matrix blocks, experimental; see
+   [What step 4 writes and reads](#what-step-4-writes-and-reads). A format
+   with keyed storage and no matrix is still refused (the area has no
+   record to live in there; open question 11). Reader follow, which the
+   plan lists under step 6, is included: the region's end is part of the
+   matrix generation a reader already follows.*
 5. **One barrier**, through the running check, with the read-back bound.
 6. **Readers:** follow from the ring, `verify_all`, `diagnose_file`,
    conformance.
@@ -623,10 +629,12 @@ Step 4 is the first point at which #85's criteria can be measured.
 
 ## The format of a shared log region
 
-Defined by step 2 and decoded by `matrix_tiles/log_region.rs`. No build
-writes any of it yet. All integers are little-endian. Whatever this section
-marks *provisional* was chosen so that no existing file changes and can
-still be changed before a writer exists.
+Defined by step 2 and decoded by `matrix_tiles/log_region.rs`; written and
+read since step 4 (`matrix_tiles/log_io.rs`, `file/log_region_io.rs`) for
+formats with matrix blocks, as an experimental declaration. All integers are
+little-endian. Whatever this section marks *provisional* may still change
+while the declaration is experimental; a file written before such a change
+would not be read after it.
 
 ### Declaration
 
@@ -639,9 +647,11 @@ A format-level key of `varlit_format!`, `FormatSpec::with_log_storage` and
 `FormatSpec::log_storage()` in code (`LogStorage::Linear | Region`). The
 macro and `FormatSpec::validate` require a ring (matrix blocks or
 `keyed_storage`) and a pinned schema hash (`schema_hash: computed` in the
-macro). `validate` then refuses the format with "log regions are not
-implemented yet", and every create and open validates its spec, so no file
-of a declaring format exists.
+macro). `validate` also requires matrix blocks ("a log region needs matrix
+blocks in this build") and refuses, by name, every declaration a region
+does not hold (see [What step 4 writes and
+reads](#what-step-4-writes-and-reads)). Every create and open validates its
+spec, so a refused format has no file.
 
 ### Refusal by earlier readers
 
@@ -658,17 +668,33 @@ the undeclared hash and refuses a region file with `SchemaHashMismatch`.
 is opt-in (`schema_hash: computed` or a literal); a format that leaves
 `schema_hash` at 0 compares nothing and would open a region file, find the
 linear log empty and, as a writer, append to it. The hash alone is therefore
-not a sufficient refusal. Proposed, not implemented, to be decided before
-step 4 writes a file:
+not a sufficient refusal:
 
 - for a format with a matrix, the writer of a region file stores metadata
-  layout version 4 (`LAYOUT_VERSION` is 3), which every 0.13 reader answers
-  with `StorageVersionMismatch` whatever it pins;
-- for keyed storage without a matrix, the same through the keyed metadata
-  record's version, or the container-level mechanism of the hash-chain
-  note (open question 11);
+  layout version 4 (`LOG_LAYOUT_VERSION`; `LAYOUT_VERSION` stays 3 and is
+  what a file without a region carries, bit for bit as before). Every 0.13
+  reader answers version 4 with `StorageVersionMismatch` whatever it pins.
+  This build reads both and requires the version to match the declaration;
+- for keyed storage without a matrix nothing is decided, and such a format
+  is refused when it declares a region. The keyed metadata record (`VKMT`)
+  has a version a 0.13 reader checks the same way, but the record has a
+  fixed length with no room for the area. The choices are a new version of
+  that record with the area in a record of its own that it points to, a
+  longer keyed metadata record for new files, or the container-level
+  mechanism of the hash-chain note (open question 11);
 - record kind version 8 is refused by 0.13 when framed, but an open does
   not frame every record, so it is not a refusal to rely on.
+
+Checked against the published 0.13.1 crate with three region files
+(`crates/varlit/tests/fixtures/log-region/README.md` has the program and
+the files): a reader or writer that pins its hash answers
+`SchemaHashMismatch`; one that does not answers `StorageVersionMismatch {
+storage: "matrix", expected: 3, actual: 4 }` for the two files whose open
+resumes at an anchor, and `InvalidCanonicalEncoding("unsupported internal
+record version")` for the small file, whose open frames every record and
+meets the region's chunk before the metadata. No open changed a file. The
+repository cannot run 0.13.1; its test pins the bytes those answers rest
+on.
 
 ### The log region area
 
@@ -698,13 +724,12 @@ An area of another version is answered with `StorageVersionMismatch`
 (`storage: "log region"`); a wrong magic, checksum, padding, flag or shape
 with `InvalidCanonicalEncoding` naming what is wrong.
 
-*Provisional:* where the area sits. In a matrix file the intended place is
-the metadata record's extra area, on a 256-byte page boundary after the
-keyed storage pointer; `plan` (`mt/api.rs`) does not lay it out yet, since
-no declaring format reaches it. For keyed storage without a matrix there is
-no metadata record with room, and the choice (a record of its own, or the
-keyed metadata record) is open. The decoder takes the area's offset from its
-caller.
+Where the area sits: in a matrix file, in the metadata record's extra area,
+last, on a 256-byte page boundary after the keyed storage pointer (`plan`
+in `matrix_tiles/api.rs`). 624 bytes are reserved, so a chained tail entry
+fits without moving anything. For keyed storage without a matrix there is
+no metadata record with room, and the choice is open (see above). The
+decoder takes the area's offset from its caller.
 
 ### The tail entry
 
@@ -797,6 +822,89 @@ constant, is not decided.
 - A fuzz target for a damaged area (`log_region_damage`: arbitrary area
   bytes and file bounds; no panic, and the soundness check of the native
   test) belongs with the first reader, in step 6.
+
+### What step 4 writes and reads
+
+For a format with matrix blocks that declares `log_storage: region`.
+Experimental: the points marked *provisional* are choices of this step, not
+decisions.
+
+**Layout.** Create lays the area out and appends chunk 0 before the first
+sync. Chunk 0 holds 64 KiB of stream (*provisional*; the size is in the
+file, so a reader does not depend on it). A region record holds as many
+stream bytes as the format's record payload limit allows, at most 1 GiB.
+Chunk `k >= 1` is appended, as hole records, when a record first reaches
+it; its offset is staged through the ring and published with the records.
+
+**Append.** `push`, `push_info`, `push_keyed` of a keyed block placed in
+the log, and the batch pushes write whole framed records (the header, the
+payload and the footer the append log would write) at the region's written
+end, split at region record and chunk boundaries from the caller's buffer.
+No record is refused for its length beyond what the format's limits refuse
+in any file. A record's offset, in `AppendInfo` and in a
+`RecordIndexEntry`, is its **stream position** in the region, and the
+checksum of a record that covers its offset covers that position
+(*provisional*; the alternative is the file offset of its first byte,
+which would make a record's identity depend on where its chunk was
+appended).
+
+**Sequences.** One counter for the file, as before. A chunk of the region
+is a storage record and takes a sequence, so the room a record needs is
+reserved before its sequence is taken; a batch reserves room for as much
+as its buffer can stage. Sequences of log records rise in file order and
+have gaps where storage records took one.
+
+**Publication.** `sync` stages the tail entry and the next sequence into
+the generation that carries the matrix and keyed changes made since the
+last one: a reader sees all of them or none. A record is visible to
+readers from that publication on, not once written; the writer's own
+handle also reads what it has written and not yet published. Records
+written and never published are not in the file for anyone after a
+reopen: the next writer continues at the published end and writes over
+them. A chunk appended by a publication that never committed stays in the
+file as a record nothing names; the next writer appends its own. A
+publication with new log records pays two barriers (step 5 removes one).
+`flush` writes nothing more and publishes nothing; a publication made
+outside `sync` does not carry the tail.
+
+**Reads.** The record reads of a handle (`blocks`, `blocks_from`,
+`decode_blocks_into`, `index_entries`, `record_map`, `scan`,
+`read_payload_into`, `read_record_into`, `record_count`, `verify_all`,
+`keyed_blocks` of a log-placed keyed block) walk the region's stream in
+place of the append log, up to the end the handle's generation shows,
+through the caller's buffers and the handle's read window. A reader's
+`follow` adopts the new end with the matrix's generation and returns the
+stream bytes it grew by.
+
+**Memory.** One allocation per handle at open: the map a handle reads the
+stream through (the region's shape and the 64 chunk offsets, 536 bytes).
+The writer's state of the region is held inline. Nothing is allocated
+after open.
+
+**Refused.**
+
+| What | Where | Answer |
+| --- | --- | --- |
+| a region without matrix blocks | `validate` | `InvalidFormatSpec`: a log region needs matrix blocks in this build |
+| transaction-marker commit policies | `validate` | `InvalidFormatSpec` |
+| `checkpoint_on_flush`, `segment_on_flush`, `open_digest_on_flush`, `header_tails` | `validate` | `InvalidFormatSpec` |
+| `block_offset_chain`, `keyed_offset_chain` | `validate` | `InvalidFormatSpec` |
+| an embedded manifest, `liveness: footer_flags`, a block left out of the record list | `validate` | `InvalidFormatSpec` |
+| `delete` of a log-placed keyed block, `push_op`, `write_metadata` | the call | `InvalidFormatSpec`: a file with a log region holds user records only |
+| `commit`, `commit_durable` | the call | `InvalidFormatSpec`, as without a marker policy |
+| `replace_block`, `replace_rewrite`, `defragment`, `mark_record_dead` | the call | `InvalidFormatSpec`, as for any matrix file |
+| `seek_sequence` | the call | `InvalidFormatSpec` |
+| `mmap_payloads`, `mmap_payload_window`, `mmap_payload_range` | the call | `InvalidFormatSpec`: a record of the region is not one run of the file's bytes |
+| stream handles | open | `StreamingUnsupported`, as for any matrix format |
+| a file whose area declares a hash chain | open | `InvalidFormatSpec` |
+
+`anchor(k)` answers `None`: the file's anchors mark storage records, and no
+walk of the region starts at one. `mmap_matrix` is not a record view and
+works.
+
+**Not done in this step:** one barrier (step 5); `diagnose_file` and the
+conformance checks for regions (step 6); a region per block (step 7);
+keyed storage without a matrix; the hash chain.
 
 ## Open questions for the maintainer
 

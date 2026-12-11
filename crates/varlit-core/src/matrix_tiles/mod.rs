@@ -42,8 +42,8 @@ pub(crate) mod geometry;
 pub(crate) mod host;
 pub(crate) mod index;
 pub(crate) mod log_io;
-// The format of a shared log region. Some of it (the chained tail entry)
-// has no caller outside its tests yet.
+// The format of a shared log region. Some of it (building a region to
+// encode, the chained tail entry) has no caller outside its tests yet.
 #[allow(dead_code)]
 pub(crate) mod log_region;
 mod reader_lock;
