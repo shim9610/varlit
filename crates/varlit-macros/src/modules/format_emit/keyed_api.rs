@@ -186,6 +186,58 @@ pub(super) fn writer_methods(block: &InlineBlock) -> Vec<TokenStream2> {
     }
 }
 
+/// The batch pushes of a log block on the native writer: through the lent
+/// buffer, in the shape of the stream writer's `push_<blocks>`, and through
+/// a buffer the caller passes.
+pub(super) fn writer_batch_methods(block: &InlineBlock) -> Vec<TokenStream2> {
+    let ty = &block.name;
+    let push_many = format_ident!("push_{}", plural_method_name(ty));
+    let push_many_in = format_ident!("push_{}_in", plural_method_name(ty));
+    vec![
+        quote! {
+            /// Appends every value, staging the records in the buffer lent
+            /// with `lend_batch_buffer` and writing each full chunk with one
+            /// write. The file ends up as after the same values pushed one
+            /// by one. `BatchBufferNotLent` when no buffer is lent.
+            pub fn #push_many<I>(
+                &mut self,
+                values: I,
+                options: ::varlit::__core::BatchOptions,
+            ) -> ::core::result::Result<
+                ::varlit::__core::BatchAppendInfo,
+                ::varlit::__core::BatchAppendError,
+            >
+            where
+                I: ::core::iter::IntoIterator,
+                I::Item: ::core::borrow::Borrow<#ty>,
+            {
+                self.inner.push_iter::<#ty, _>(values, options)
+            }
+        },
+        quote! {
+            /// Appends every value, staging the records in `buffer` and
+            /// writing each full buffer with one write. The file ends up as
+            /// after the same values pushed one by one. A record longer than
+            /// the buffer is written on its own; no buffer size refuses
+            /// anything.
+            pub fn #push_many_in<I>(
+                &mut self,
+                values: I,
+                buffer: &mut [u8],
+            ) -> ::core::result::Result<
+                ::varlit::__core::BatchAppendInfo,
+                ::varlit::__core::BatchAppendError,
+            >
+            where
+                I: ::core::iter::IntoIterator,
+                I::Item: ::core::borrow::Borrow<#ty>,
+            {
+                self.inner.push_batch::<#ty, _>(values, buffer)
+            }
+        },
+    ]
+}
+
 pub(super) fn writer_trait_methods(block: &InlineBlock) -> Vec<TokenStream2> {
     let ty = &block.name;
     let push = format_ident!("push_{}", singular_method_name(ty));

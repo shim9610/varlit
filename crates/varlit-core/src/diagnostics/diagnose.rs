@@ -350,7 +350,9 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
 
         Error::StreamingUnsupported => DiagnosticDomain::FeatureGate,
 
-        Error::InvalidBatchOptions { .. } | Error::ScanCancelled { .. } => {
+        Error::InvalidBatchOptions { .. }
+        | Error::BatchBufferNotLent
+        | Error::ScanCancelled { .. } => {
             DiagnosticDomain::CallerUsage
         }
 

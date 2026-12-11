@@ -706,6 +706,12 @@ pub enum Error {
 
     #[error("adapter diagnostic: {0}")]
     AdapterDiagnostic(&'static str),
+
+    #[error(
+        "no batch buffer is lent to this writer: lend one with lend_batch_buffer, or pass a \
+         buffer to push_batch"
+    )]
+    BatchBufferNotLent,
 }
 
 impl Error {

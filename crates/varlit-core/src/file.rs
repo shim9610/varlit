@@ -572,7 +572,7 @@ use record_file::{AppendPayload, RecordFile};
 #[path = "native_directory.rs"]
 pub(crate) mod resident_index;
 
-use resident_index::{ReservedIndexSlot, ResidentIndex};
+use resident_index::{ReservedIndexRows, ReservedIndexSlot, ResidentIndex};
 #[path = "native_scan.rs"]
 mod native_scan;
 use native_scan::{BufferedScan, FollowScan, ScanBuffer};
@@ -748,6 +748,11 @@ pub struct VarlitFile {
     // Keep pending discovery private to this reader; committed state above
     // remains usable after a failed follow or a discarded tentative scan.
     follow_scan: Option<Box<FollowScan>>,
+    /// A staging buffer the caller lent for batch pushes
+    /// ([`VarlitFile::lend_batch_buffer`]). The caller allocated it; the
+    /// writer never allocates one, never grows it, and holds `None` until
+    /// one is lent.
+    batch_buffer: Option<Vec<u8>>,
 }
 
 include!("file/reader.rs");
@@ -770,6 +775,7 @@ impl GuardedWriter for VarlitFile {
 // These implementation files share one module to preserve privacy and code generation.
 include!("file/lifecycle.rs");
 include!("file/append.rs");
+include!("file/append_batch.rs");
 include!("file/directory.rs");
 include!("file/mutation.rs");
 include!("file/follow.rs");

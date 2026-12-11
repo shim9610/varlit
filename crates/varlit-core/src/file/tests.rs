@@ -778,4 +778,5 @@ include!("tests/checkpoints.rs");
 include!("tests/digest.rs");
 include!("tests/residency.rs");
 include!("tests/replacement.rs");
+include!("tests/batch.rs");
 include!("tests/windows.rs");

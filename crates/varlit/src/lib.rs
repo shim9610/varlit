@@ -154,6 +154,57 @@
 //! The bytes are the value as keyed storage keeps it: the block's fields but
 //! its key fields.
 //!
+//! # Appending many records with one write
+//!
+//! A writer's `push_<block>` makes one write per record. The batch forms
+//! stage records in a buffer you own and write each full buffer once
+//! ([`VarlitWriter::push_batch`], generated as `push_<blocks>_in`). The file
+//! and the writer end up exactly as after the same single pushes; the buffer
+//! only sets how many bytes one write carries, and no size of it refuses a
+//! record. The writer allocates no staging buffer of its own.
+//!
+//! ```
+//! use varlit::{BatchOptions, varlit_format};
+//!
+//! varlit_format! {
+//!     pub format Samples {
+//!         magic: b"DOCBATCH";
+//!         version: 1;
+//!         blocks {
+//!             variable Sample(id = 1) {
+//!                 n: u64,
+//!                 bytes: Vec<u8>,
+//! }
+//! }
+//! }
+//! }
+//!
+//! # fn main() -> varlit::Result<()> {
+//! # let dir = std::env::temp_dir().join(format!("varlit-doctest-batch-{}", std::process::id()));
+//! # std::fs::create_dir_all(&dir).unwrap();
+//! # let path = dir.join("samples.varlit");
+//! let samples: Vec<Sample> = (0..1000).map(|n| Sample { n, bytes: vec![7; 100] }).collect();
+//! let mut writer = Samples::create_writer(&path)?;
+//!
+//! // Stage in a buffer passed with the call.
+//! let mut buffer = vec![0u8; 64 * 1024];
+//! let info = writer.push_samples_in(&samples, &mut buffer).map_err(|error| error.source)?;
+//! assert_eq!(info.records, 1000);
+//! assert!(info.write_calls < 10); // about two 64 KiB writes, not 1000
+//!
+//! // Or lend the buffer once and push without naming it. The writer keeps
+//! // the allocation as it is and gives the same one back.
+//! writer.lend_batch_buffer(buffer);
+//! writer.push_samples(&samples, BatchOptions::default()).map_err(|error| error.source)?;
+//! let buffer = writer.take_batch_buffer().expect("the lent buffer");
+//! assert_eq!(buffer.capacity(), 64 * 1024);
+//! writer.sync()?;
+//! # drop(writer);
+//! # std::fs::remove_dir_all(&dir).unwrap();
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Cargo features
 //!
 //! All features are off by default; the default build is the pure-Rust core

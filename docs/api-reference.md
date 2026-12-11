@@ -528,6 +528,72 @@ another handle appends afterwards are not visible until it advances with
   There is no companion file. See
   [scalable I/O](scalable-io.md#durability-and-recovery).
 
+### Appending many records with one write
+
+`push_<block>` makes one positional write per record. A native writer also
+appends a batch, staging the records in a buffer the caller owns and writing
+each full buffer once:
+
+| Method | Meaning |
+| --- | --- |
+| `VarlitWriter::push_batch::<T, _>(values, &mut [u8])`, generated `push_<blocks>_in(values, &mut [u8])` | append every value, staging in the given buffer |
+| `VarlitWriter::lend_batch_buffer(Vec<u8>) -> Option<Vec<u8>>` | lend the writer a buffer for `push_iter`; returns the one lent before |
+| `VarlitWriter::take_batch_buffer() -> Option<Vec<u8>>` | take the lent buffer back: the same allocation |
+| `VarlitWriter::push_iter::<T, _>(values, BatchOptions)`, generated `push_<blocks>(values, BatchOptions)` | append every value, staging in the lent buffer |
+
+```rust
+let mut buffer = vec![0u8; 4 << 20];
+let info = writer.push_frames_in(&frames, &mut buffer).map_err(|e| e.source)?;
+
+writer.lend_batch_buffer(buffer);
+writer.push_frames(&frames, BatchOptions::default()).map_err(|e| e.source)?;
+let buffer = writer.take_batch_buffer();
+```
+
+- **Same file, same writer.** The bytes, sequences, block offset chain,
+  anchors and their open summaries, and the writer's state (directory rows,
+  block tails, commit accounting, immediate policy) are those the same values
+  leave when pushed one by one. Only the number of writes differs.
+  `BatchAppendInfo::write_calls` counts them.
+- **The buffer is the caller's.** The writer allocates no staging buffer and a
+  batch push allocates nothing. A lent buffer is stored as it is: never
+  allocated, grown or shrunk by the writer, and returned as the same
+  allocation with its length raised to its capacity. A writer that was lent
+  nothing holds nothing extra.
+- **No size is refused.** A batch longer than the buffer goes through it a
+  buffer at a time. A record that does not fit the buffer is written on its
+  own, as `push_<block>` writes it. An empty buffer still appends everything,
+  one write per record.
+- **`BatchOptions`.** `push_<blocks>_in` takes none: the buffer's length is the
+  byte bound, and nothing is kept per record that a count would have to bound.
+  `push_<blocks>` takes it for the shape it shares with the stream writer:
+  one write carries at most `max_bytes` bytes (and never more than the lent
+  buffer holds) and at most `max_records` records. Both only split the batch
+  into more writes.
+- **No buffer lent.** `push_iter` / `push_<blocks>` appends nothing and
+  returns `Error::BatchBufferNotLent`; it does not allocate one. The lent
+  buffer is back in the writer after every call, failed or not, and after a
+  panic of the iterator unwinds through the call.
+- **Immediate.** A record marked immediate, or one the writer's
+  `ImmediatePolicy` selects, ends its chunk and is synced before the next
+  value is taken, at the same records as with single pushes.
+- **Errors.** `BatchAppendError::written` says how many records were appended
+  before the error; they are in the file as after that many single pushes. A
+  failed write appends none of the records staged with it and leaves the
+  writer usable, as a failed single push does; the writer is poisoned only
+  if cutting the file back fails or an immediate sync fails. When a value
+  fails to encode, the records staged before it are written first. Unlike
+  the stream writer, a partly appended batch does not poison the writer.
+- **Keyed blocks.** Refused as `push_<block>` refuses them:
+  `KeyedChainRequiresKeyedApi` in a `keyed_offset_chain` format (the batch
+  keeps no previous-key chain) and `KeyedStorageRequiresPut` in keyed
+  storage. The generated wrapper has no batch method for a keyed block of a
+  `keyed_offset_chain` format.
+- **Generated names.** `push_<blocks>` and `push_<blocks>_in` use the block's
+  plural name. A block whose plural equals another block's `push_<block>`
+  name, or another block's plural, gets no generated batch method; use
+  `push_batch::<T, _>` / `push_iter::<T, _>` on the handle.
+
 ### Reads that fill a buffer you own
 
 Every typed read decodes into a value you own. `get`, `cursor().next_into`,

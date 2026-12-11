@@ -1002,6 +1002,54 @@ mod tests {
     }
 
     #[test]
+    fn native_writer_batch_methods_skip_keyed_chains_and_name_clashes() {
+        let block = |tokens| parse_inline_test_block(tokens).expect("block should parse");
+        let api = |blocks: &[InlineBlock], keyed_offset_chain| {
+            typed_api_tokens(
+                &syn::parse_quote!(pub),
+                &format_ident!("Test"),
+                blocks,
+                None,
+                &[],
+                false,
+                keyed_offset_chain,
+            )
+            .to_string()
+        };
+
+        let frame = || block(quote! { variable Frame(id = 1) { payload: Vec<u8> } });
+        let tokens = api(&[frame()], false);
+        assert!(tokens.contains("fn push_frames <"));
+        assert!(tokens.contains("fn push_frames_in <"));
+        assert!(tokens.contains("push_iter :: < Frame , _ >"));
+        assert!(tokens.contains("push_batch :: < Frame , _ >"));
+        assert!(tokens.contains("fn lend_batch_buffer"));
+        assert!(tokens.contains("fn take_batch_buffer"));
+
+        // A keyed block keeps its batch methods unless the format chains
+        // records by key.
+        let item = block(quote! { variable Item(id = 2, key = [id]) { id: u64 } });
+        assert!(api(std::slice::from_ref(&item), false).contains("fn push_items_in <"));
+        let chained = api(&[frame(), item], true);
+        assert!(chained.contains("fn push_frames_in <"));
+        assert!(!chained.contains("fn push_items"));
+
+        // `push_frames` is the single push of a block named `Frames`, and
+        // `push_frames_in` the single push of a block named `FramesIn`.
+        let frames = block(quote! { variable Frames(id = 3) { payload: Vec<u8> } });
+        let clash = api(&[frame(), frames], false);
+        // The single push: write trait, its implementation, inherent method.
+        assert_eq!(clash.matches("fn push_frames (").count(), 3);
+        assert!(!clash.contains("fn push_frames <"));
+        assert!(!clash.contains("fn push_frames_in <"));
+        let frames_in = block(quote! { variable FramesIn(id = 4) { payload: Vec<u8> } });
+        let clash = api(&[frame(), frames_in], false);
+        assert_eq!(clash.matches("fn push_frames_in (").count(), 3);
+        assert!(!clash.contains("fn push_frames <"));
+        assert!(!clash.contains("fn push_frames_in <"));
+    }
+
+    #[test]
     fn keyed_blocks_generate_a_stream_reader() {
         let block = parse_inline_test_block(quote! {
             variable Item(id = 1, key = [id]) { id: u64 }
