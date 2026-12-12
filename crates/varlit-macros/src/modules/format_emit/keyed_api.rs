@@ -16,8 +16,11 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
     let remove_many = format_ident!("remove_{}_many", name);
     let get = format_ident!("get_{}", name);
     let get_method = quote! {
-        /// Decodes the record of `key` into `out`; `false` when there is
-        /// none. Reads through a buffer the handle reserved at open.
+        /// Decodes the record of `key` into `out`; `false` (and `out`
+        /// untouched) when there is none. Reads through a buffer the handle
+        /// reserved at open. A reader the writer's ring has moved past gets
+        /// `Error::SnapshotExpired` and must `follow`; see
+        /// `VarlitFile::get_keyed`.
         pub fn #get(
             &self,
             key: &<#ty as ::varlit::__core::VarlitKeyedBlock>::Key,
@@ -30,7 +33,11 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
     let range_method = quote! {
         /// Visits the records whose keys lie in `range`, in key order,
         /// decoding each into `out` before `visit` sees it; `visit` returns
-        /// `false` to stop. Returns the records visited.
+        /// `false` to stop. Returns the records visited. A reader the
+        /// writer's ring moves past during the read gets
+        /// `Error::SnapshotExpired` and must `follow`; `visit` must not read
+        /// this handle's keyed storage (`Error::KeyedStorageBusy`). See
+        /// `VarlitFile::range_keyed` for the key order.
         pub fn #range<R>(
             &self,
             range: R,
@@ -49,7 +56,12 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
         /// key fields) from byte `offset` on, in parts through `buf`, each
         /// passed to `visit`; `visit` returns `false` to stop. Returns the
         /// value's length, `None` when there is no record. One call reads
-        /// one value, of any length, and allocates nothing.
+        /// one value, of any length, and allocates nothing. A reader the
+        /// writer's ring moves past during the call gets
+        /// `Error::SnapshotExpired`; a damaged page is an error, never a
+        /// part; `visit` must not read this handle's keyed storage
+        /// (`Error::KeyedStorageBusy`). See
+        /// `VarlitFile::read_keyed_value_parts`.
         pub fn #value_parts(
             &self,
             key: &<#ty as ::varlit::__core::VarlitKeyedBlock>::Key,
@@ -68,7 +80,12 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
     }
     vec![
         quote! {
-            /// Stores `value` as the one record of its key, in place.
+            /// Stores `value` as the one record of its key, in place,
+            /// replacing the one there is. Visible to this handle at once
+            /// and to readers after `sync`, or after the round it ends is
+            /// published. A value longer than the record payload limit is
+            /// refused with `Error::LimitExceeded` before anything is
+            /// written. See `VarlitFile::put_keyed`.
             pub fn #put(&mut self, value: &#ty) -> ::varlit::__core::Result<()> {
                 self.inner.put_keyed(value)
             }
