@@ -9,6 +9,21 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Added: `VarlitFile::checkpoint`, `VarlitWriter::checkpoint` and
+  `checkpoint` on the writers `varlit_format!` generates. The call syncs, then
+  puts everything published in place and empties the write-ahead ring now,
+  instead of in the `sync` or put that next finds the ring full, so the caller
+  chooses when that pause happens. It pays two barriers; a reader older than
+  the newest publication gets `SnapshotExpired` on its next read that needs
+  the file, as after an automatic checkpoint. A format with no ring (no
+  matrix, no keyed storage) only syncs. In the 1 GB `sim` benchmark a call
+  after every step did not lower steps a second and halved the slowest
+  steps and the followers' lag
+  ([benchmarks](docs/benchmarks.md#sim)). The automatic checkpoint is
+  unchanged: the lazy checkpoint, early ring growth and write-back hint tried
+  for #73 were measured and not adopted
+  ([design note](docs/design/one-publication.md#outcome)).
+
 - Added (experimental): `log_storage: region;` in `varlit_format!`,
   `LogStorage`, `FormatSpec::with_log_storage` and `FormatSpec::log_storage`
   declare that a format's log goes into a shared region published through
@@ -420,19 +435,6 @@ This release has breaking API changes; see the
   may leave some items of the batch stored and others not, in no
   particular order, where it used to leave a prefix of the batch. Each key
   or cell holds its old value or its new one.
-- Write-ahead ring: the ring grows to its declared size before it wraps,
-  and keyed storage starts its lazy checkpoint from the ring it has: when
-  publications fill half of it, the older half goes in place and settles
-  on the next publications' barriers, the newer half stays readable. In
-  the 1 GB `sim` benchmark, checkpoints that sync on their own fell from
-  278 to 1 and the slowest stage from 257 ms to 70 ms; publish p99 rose
-  from 13.5 ms to 331 ms ([benchmarks](docs/benchmarks.md)).
-- Checkpoints take the generations to put in place from a fixed table of
-  publication ends, allocated at open, instead of reading the ring back;
-  past the table they read the ring as before.
-- On Linux, a lazy checkpoint starts write-back of the pages it wrote
-  (`sync_file_range`) so the next barrier waits for less.
-- The matrix tile unit cache holds 1 MiB (256 KiB before).
 
 ## 0.13.1 - 2026-12-09
 

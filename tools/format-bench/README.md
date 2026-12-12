@@ -176,6 +176,7 @@ scripts set them; set them by hand for a single `bench` run.
 | `FB_BATCHES` | `cells` | 2000 | atomic updates to run |
 | `FB_READERS` | `cells`, `sim` | 4 (`cells`), 2 (`sim`) | follower processes |
 | `FB_STEPS` | `sim` | 1000 | steps to run |
+| `FB_CHECKPOINT_EVERY` | `sim` | unset | Varlit matrix candidates: `VarlitFile::checkpoint` after every K-th step's publish; the results add `checkpoint_sum_s` and `checkpoint_max_ms`, and `step_p50_ms`/`step_p99_ms` count it in the step |
 | `FB_OBJECTS` | `sim` | unset | `seq` or `scatter`: objects also appear and disappear (see `sim`) |
 | `FB_KEYED_STATS` | `sim` | unset | the Varlit `keyed` writer prints its `KeyedStorageStats` (keys, bytes, leaf and index page counts, height, lookups and pages visited) and its `StorageStats` (ring frames and checkpoints, splits, shifts, merges) after the load, every 250 steps and at the end; every Varlit result also records them (`load_stats`, `end_stats`) |
 | `FB_PHASE_MARK` | all | unset | stats a nonexistent `/fb-phase-mark` at each phase boundary, so a syscall trace can be split by phase |

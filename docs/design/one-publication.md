@@ -1,6 +1,6 @@
 # One publication over the ring and the log
 
-Status: proposal for review (issue #85, with the checkpoint cost of #73).
+Status: proposal for review (issue #85, with the checkpoint cost of #73; the #73 changes were reverted, see [Outcome](#outcome)).
 Nothing here is implemented. Written 2026-12-10 against the 0.14 integration
 branch at `91f595b`.
 
@@ -265,6 +265,39 @@ Three consequences:
 2. Log records need no checkpoint. They are appended where they stay.
 3. What a publication design can change is the number of barriers, and which
    barrier a lazy checkpoint's pages ride on.
+
+### Outcome
+
+The lazy checkpoint, early ring growth and the write-back hint of
+`wip/i73-checkpoint` were merged into the 0.14 branch (#130) and then
+reverted. Measured on Linux at 1 GB (cloud VM, `sim`, 1,000 steps), against
+the branch before the merge:
+
+| Measure | Before | With the #73 changes |
+| --- | --- | --- |
+| Publish p99 | 5.3 ms | 217.5 ms |
+| Whole step (stage and publish) p99 | 113-134 ms | 245 ms |
+| File growth during steps | 308 MB | 413 MB |
+| `cells` file growth | 35 MB | 102 MB |
+
+The pause moved from staging to publishing and grew: a lazy checkpoint ran
+about every 8 steps, copied about 48 MB (72 ms median), and the write-back
+hint then blocked for a median of 121 ms. Variants (no hint; copying a half,
+a quarter or an eighth of the ring) traded step p99 against follower lag and
+throughput, and none beat the branch before the merge on all three. Smaller
+rings made it worse (step p99 130-134 ms at 16 MiB, 146-156 at 8 MiB,
+202-206 at 4 MiB).
+
+What did help is letting the caller choose the moment.
+`VarlitFile::checkpoint` runs the synchronous checkpoint between steps. A
+call after every step brought the whole step p99, the checkpoint included,
+from 113-134 ms to 47-60 ms and follower lag p99 from 18-26 ms to 8-15 ms,
+without lowering steps a second (27.6-28.4 against 24.9-27.1 for the same
+build without the call, in separate runs): the step median rose from 15 to
+35-38 ms, because every step now pays its share instead of one in four
+paying all of it. A call every 2 steps gave 81-84 ms, every 4 steps
+128-159 ms. The automatic checkpoint is unchanged; the call is the caller's
+choice ([API reference](../api-reference.md#matrix-api)).
 
 ## Design options
 

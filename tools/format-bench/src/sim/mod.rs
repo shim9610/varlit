@@ -238,6 +238,10 @@ pub trait SimWriter {
     }
     /// One step: atomic and durable.
     fn publish(&mut self) -> Result<()>;
+    /// Puts what is published in place now (`FB_CHECKPOINT_EVERY`).
+    fn checkpoint(&mut self) -> Result<()> {
+        Err("explicit checkpoints are not supported by this adapter".into())
+    }
     /// Stores object `key` (`FB_OBJECTS`), replacing the one there is.
     fn put_object(&mut self, _key: u64, _data: &[u8]) -> Result<()> {
         Err("objects are not supported by this adapter".into())
@@ -379,6 +383,13 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
 
     let mut pubs = Vec::new();
     let mut stages = Vec::new();
+    let mut checkpoints = Vec::new();
+    // FB_CHECKPOINT_EVERY=K: an explicit checkpoint after every K-th step.
+    let every: u64 = std::env::var("FB_CHECKPOINT_EVERY")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(0);
     let ph = Phase::start();
     let start = std::time::Instant::now();
     let mut write = || -> Result<()> {
@@ -410,6 +421,13 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
             let t = Timer::start();
             w.publish()?;
             pubs.push(t.secs() * 1e3);
+            if every > 0 && s % every == 0 {
+                let t = Timer::start();
+                w.checkpoint()?;
+                checkpoints.push(t.secs() * 1e3);
+            } else {
+                checkpoints.push(0.0);
+            }
         }
         Ok(())
     };
@@ -427,13 +445,32 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     set_stats(&mut m, "end", w.stats());
     drop(w);
     m.set("write_s", wall);
-    // FB_STEP_LOG=<file>: every step's staging and publish time, in order.
+    // FB_STEP_LOG=<file>: every step's staging, publish and explicit
+    // checkpoint time, in order.
     if let Some(log) = std::env::var_os("FB_STEP_LOG") {
         let mut text = String::new();
-        for (stage, publish) in stages.iter().zip(&pubs) {
-            text.push_str(&format!("{stage:.3} {publish:.3}\n"));
+        for ((stage, publish), checkpoint) in stages.iter().zip(&pubs).zip(&checkpoints) {
+            text.push_str(&format!("{stage:.3} {publish:.3} {checkpoint:.3}\n"));
         }
         std::fs::write(log, text)?;
+    }
+    // Whole steps: staging, publish and the explicit checkpoint after it.
+    let mut whole: Vec<f64> = stages
+        .iter()
+        .zip(&pubs)
+        .zip(&checkpoints)
+        .map(|((stage, publish), checkpoint)| stage + publish + checkpoint)
+        .collect();
+    whole.sort_by(f64::total_cmp);
+    m.set("step_p50_ms", percentile(&whole, 0.5));
+    m.set("step_p99_ms", percentile(&whole, 0.99));
+    if every > 0 {
+        m.set("checkpoint_sum_s", checkpoints.iter().sum::<f64>() / 1e3);
+        checkpoints.sort_by(f64::total_cmp);
+        m.set(
+            "checkpoint_max_ms",
+            checkpoints.last().copied().unwrap_or(0.0),
+        );
     }
     m.set("steps_per_s", steps() as f64 / wall);
     pubs.sort_by(f64::total_cmp);

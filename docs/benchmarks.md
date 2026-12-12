@@ -335,29 +335,20 @@ Where a `sim` step's time goes, measured on Linux at 1 GB on 2026-12-08
 - The batch calls did not change throughput either: single puts, a batch
   and a batch sorted by key all ran within each other's range. They are a
   convenience (see the [API reference](api-reference.md)).
-
-After the checkpoint changes of 2026-12-09 (unreleased), measured on a shared
-4-core Linux VM at 1 GB, three runs each, median [min-max]; the machine ran
-other jobs (load 5 to 6), so the spread is wide:
-
-- Checkpoints: 278 that synced on their own and 2 that rode on later
-  barriers before; 1 and 115 after. Barriers a step fell from about 1.63
-  to 1.08. The ring now grows to its declared size before it wraps, and a
-  keyed checkpoint fires when publications fill half of it, keeping the
-  newer half.
-- Steps a second: 20.4 [18.5-21.6] before, 22.9 [15.6-26.0] after. Stage
-  p99 152 ms before, 44 ms after; slowest stage 257 ms before, 70 ms after.
-  Publish p99 rose from 13.5 ms to 331 ms [237-449]: the checkpoint now
-  runs at publication instead of in the next round's staging. Follower lag
-  p99 41 and 48 ms. No retries either way.
-- Putting the oldest publications in place after every publication
-  instead (a few pages at a time) ran slower: 13.3 [7.2-22.4] steps a
-  second in the same series.
-- A 1 MiB tile unit cache (256 KiB before) raised a quieter series from 24.2
-  to 26.2 steps a second; a keyed page pool of 256 pages (64 before) lowered
-  it from 25.0 to 23.1 and was not kept.
-- `oltp` showed no difference outside the noise. The 10 GB runs were not
-  repeated.
+- A checkpoint the caller times (`VarlitFile::checkpoint`, run with
+  `FB_CHECKPOINT_EVERY=1`) moves the pause out of the full-ring steps.
+  Measured on Linux at 1 GB on 2026-12-12, three runs each, against the same
+  build without the call: steps a second 27.6 to 28.4 (24.9 to 27.1
+  without), the whole step p99 with the checkpoint 47 to 52 ms (113 to
+  134 ms measured on 2026-12-11), follower lag p99 8.5 to 9.4 ms (19 to
+  26 ms), publish p99 5.1 to 6.0 ms (5.2 to 6.7 ms), the step median 34 to
+  35 ms (about 15 ms), no torn or corrupt reads. The checkpoints took 22 to
+  23 s of the 35 to 36 s. A call every 2 steps gave a step p99 of 81 to
+  84 ms, every 4 steps 128 to 159 ms.
+- The lazy checkpoint, early ring growth and write-back hint tried for #73
+  were reverted: they raised publish p99 from 5.3 to 217.5 ms and file
+  growth from 308 to 413 MB
+  ([design note](design/one-publication.md#outcome)).
 
 ## Where Varlit is behind
 
