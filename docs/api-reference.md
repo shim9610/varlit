@@ -1710,6 +1710,30 @@ keyed storage has no ring: the call only syncs. A failed checkpoint poisons
 the writer, as a failed publication does, and the next writer's open finishes
 it. The [sim benchmark](benchmarks.md#sim) measures a call after every step.
 
+When to call it:
+
+- **Steady step times matter** (a simulation step, a frame, a request with a
+  deadline): call it after each step's `sync()`, or while computing the next
+  step. In the 1 GB `sim` benchmark a call after every step brought the
+  slowest steps from 113-134 ms to 47-52 ms and follower lag p99 from
+  19-26 ms to 8.5-9.4 ms, without lowering steps a second; the typical step
+  rose from about 15 to about 35 ms, because every step pays its own share.
+- **Spacing the calls** trades the two: every 2 steps gave a step p99 of
+  81-84 ms, every 4 steps 128-159 ms. Calling it less often than the ring
+  fills on its own changes nothing.
+- **Throughput only, or idle moments are rare:** leave it out. The automatic
+  checkpoint does the same work when the ring is full.
+- **Before a long pause or a hand-off** (end of a run, before readers open
+  the file): one call leaves the ring empty, so the next writer's open and
+  the readers have no ring generations to lay over the file.
+- **Readers that hold old snapshots** must expect `SnapshotExpired` after it
+  and `follow()`; frequent calls expire lagging readers sooner.
+
+Why the writer does not do this itself: the lazy checkpoint, early ring
+growth and write-back hint tried for #73 raised publish p99 from 5.3 to
+217.5 ms and file growth from 308 to 413 MB, and were reverted
+([design note](design/one-publication.md#outcome)).
+
 | API | Meaning |
 | --- | --- |
 | `create_writer_with_dims(path, dims)` | create matrix file with runtime dimensions |
