@@ -287,10 +287,8 @@ fn open_follow_marker(path: &Path) -> Option<File> {
     }
     #[cfg(windows)]
     {
+        use crate::win32::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-        };
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         let file = options.open(path).ok()?;
         let metadata = file.metadata().ok()?;

@@ -504,14 +504,25 @@ small, medium, and large data before integrating.
 
 0.13 cannot open a matrix file written by 0.12.x, and ships no converter. A
 file can be converted by reading it with 0.12.1 and writing a new file with
-0.13: an application program that depends on both versions at once, under
+a later release (0.14 or later, see below): an application program that depends on both versions at once, under
 different names, and copies what the format declares.
 
 ```toml
 [dependencies]
+varlit = { git = "https://github.com/shim9610/varlit", tag = "<0.14 or later tag>" }
 varlit_012 = { package = "varlit", version = "=0.12.1" }
-varlit = { git = "https://github.com/shim9610/varlit", tag = "<0.13 tag>" }
 ```
+
+The order of the two lines matters, and so does the new side's version. The
+0.12.1 macros (and the 0.13.0 ones) find the facade by reading the program's
+`Cargo.toml` for the dependency whose package is `varlit`. Both lines name that
+package, and the one listed last is the one they find, so `varlit_012` goes
+last. With 0.13.0 on the new side, both macro sets read the same answer, so
+one of them names the wrong crate whichever order is used.
+From 0.14 the macros read no manifest and name `::varlit` (or the path given
+with `crate`), so the two sides no longer compete. This combination, 0.12.1
+listed last and the 0.14 macros, was checked by building a program that
+declares a format and a derived block with each version.
 
 Each version's derive macros implement only that version's traits, so every
 block type is declared twice, once per crate, with the same ids, versions and

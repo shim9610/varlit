@@ -1,5 +1,3 @@
-#![cfg(feature = "integrity")]
-
 //! Stabilization gates for stream handles: strict model histories, pinned
 //! concurrent snapshots, and repeated external process termination with a
 //! live reader across each crash. No operation error is discarded.

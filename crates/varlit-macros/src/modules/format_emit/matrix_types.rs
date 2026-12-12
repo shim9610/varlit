@@ -261,8 +261,12 @@ pub(super) fn inline_block_tokens(
     vis: &Visibility,
     block: &InlineBlock,
     dims: &[MatrixDim],
+    facade: Option<&syn::Path>,
 ) -> TokenStream2 {
     let name = &block.name;
+    // The nested derive generates code of its own; it needs the facade path
+    // the format declared.
+    let crate_attr = facade.map(|path| quote!(#[varlit(crate = #path)]));
     let finite_key = block
         .finite_key
         .as_ref()
@@ -274,14 +278,23 @@ pub(super) fn inline_block_tokens(
         InlineBlockKind::Variable => LitStr::new("variable", name.span()),
         InlineBlockKind::Matrix(_) => LitStr::new("matrix", name.span()),
     };
-    let durability_attr = block
-        .durability
-        .as_ref()
-        .map(|value| quote!(#[varlit(durability = #value)]));
+    let docs = &block.docs;
+    let endian_attr = block.endian.map(|endian| {
+        let endian = endian.name();
+        quote!(#[varlit(endian = #endian)])
+    });
+    let durability_attr = block.durability.map(|immediate| {
+        let value = if immediate { "immediate" } else { "deferred" };
+        quote!(#[varlit(durability = #value)])
+    });
     let immediate_if_attr = block
         .immediate_if
         .as_ref()
         .map(|value| quote!(#[varlit(immediate_if = #value)]));
+    let keyed_placement_attr = block.keyed_placement.as_ref().map(|(placement, _)| {
+        let placement = placement.name();
+        quote!(#[varlit(keyed_storage = #placement)])
+    });
     let key_attr = if block.key_fields.is_empty() {
         quote!()
     } else {
@@ -298,12 +311,14 @@ pub(super) fn inline_block_tokens(
         let name = &field.name;
         let ty = &field.ty;
         let field_id = field.field_id;
+        let docs = &field.docs;
         let default = if field.default {
             quote!(#[varlit(default)])
         } else {
             quote!()
         };
         quote! {
+            #(#docs)*
             #[varlit(field_id = #field_id)]
             #default
             #vis #name: #ty,
@@ -333,9 +348,13 @@ pub(super) fn inline_block_tokens(
     };
     quote! {
         #finite_key
+        #(#docs)*
         #[derive(Clone, Debug, PartialEq, ::varlit::VarlitBlock)]
         #[varlit(id = #id, version = #version, kind = #kind)]
+        #crate_attr
         #key_attr
+        #keyed_placement_attr
+        #endian_attr
         #durability_attr
         #immediate_if_attr
         #vis struct #name {

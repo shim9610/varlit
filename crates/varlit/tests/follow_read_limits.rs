@@ -15,7 +15,7 @@
 //! exemption is why a follow costs the tail rather than the file, and
 //! `reader_follow.rs` pins it.
 
-#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
+#![cfg(feature = "__test-fault-injection")]
 #[path = "support/pages.rs"]
 mod pages;
 

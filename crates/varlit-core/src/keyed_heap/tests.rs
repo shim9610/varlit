@@ -95,7 +95,7 @@ struct KeyedReader {
 
 impl KeyedReader {
     fn open(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
-        let (keyed, ring) = super::reader::KeyedReader::open(store, meta)?;
+        let (keyed, ring) = super::reader::KeyedReader::open(store, meta, false)?;
         Ok(Self { keyed, ring })
     }
     fn trusted(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
@@ -135,7 +135,7 @@ const BUDGET: u64 = super::DEFAULT_BUDGET;
 /// largest cells still fit a page.
 const SMALL_PAGES: Tuning = Tuning {
     node_bytes: 2400,
-    verify: true,
+    ..Tuning::DEFAULT
 };
 
 type Model = BTreeMap<(u32, Vec<u8>), Vec<u8>>;
@@ -621,6 +621,146 @@ fn read(reader: &mut KeyedReader, store: &MemStore, key: &[u8]) -> crate::Result
         Ok(())
     })?;
     Ok(found.then_some(out))
+}
+
+/// A handle's read of one key's value in parts: from an offset, through a
+/// buffer.
+type PartsRead<'a> =
+    dyn FnMut(u64, &mut [u8], &mut super::tree::Part<'_>) -> crate::Result<Option<u64>> + 'a;
+
+/// The parts a handle gives of `key`'s value from `from` through a buffer
+/// of `buf` bytes, joined, at most `most` of them, and the length it
+/// returned.
+fn parts(
+    read: &mut PartsRead<'_>,
+    from: u64,
+    buf: usize,
+    most: usize,
+) -> crate::Result<(Option<u64>, Vec<u8>)> {
+    let mut buf = vec![0u8; buf];
+    let mut out = Vec::new();
+    let mut taken = 0usize;
+    let len = read(from, &mut buf, &mut |len, at, bytes| {
+        assert_eq!(at, from + out.len() as u64);
+        assert!(at + bytes.len() as u64 <= len);
+        out.extend_from_slice(bytes);
+        taken += 1;
+        Ok(taken < most)
+    })?;
+    Ok((len, out))
+}
+
+/// A value read in parts is the value, from every offset around the bytes
+/// a leaf keeps and the pages of its chain, for a key the leaf holds whole
+/// and for one long enough that the value starts inside the chain; on the
+/// writer and on a reader. A reader refuses a value past its limit before
+/// any part.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of page reads; run natively")]
+fn a_value_is_read_in_parts_from_any_offset() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let data = super::tree::OVERFLOW_DATA as usize;
+    let long_key = vec![b'k'; 5000];
+    let cases: [(&[u8], usize); 5] = [
+        (b"none", 0),
+        (b"short", 700),
+        (b"edge", data + 256),
+        (b"long", 5 * data + 300),
+        (&long_key, 3 * data + 17),
+    ];
+    for (index, (key, len)) in cases.iter().enumerate() {
+        heap.put(&mut store, 1, key, &value(*len, index as u64))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
+    for (index, (key, len)) in cases.iter().enumerate() {
+        let expected = value(*len, index as u64);
+        let of = |max_payload| super::tree::ValueOf {
+            block_id: 1,
+            key,
+            max_payload,
+        };
+        let mut from_writer = |from: u64, buf: &mut [u8], visit: &mut super::tree::Part<'_>| {
+            heap.heap
+                .value_parts(&store, &heap.ring, of(u64::MAX), from, buf, visit)
+        };
+        let mut from_reader = |from: u64, buf: &mut [u8], visit: &mut super::tree::Part<'_>| {
+            reader
+                .keyed
+                .value_parts(&store, &mut reader.ring, of(*len as u64), from, buf, visit)
+        };
+        let reads: [&mut PartsRead<'_>; 2] = [&mut from_writer, &mut from_reader];
+        for read in reads {
+            for buf in [1, 100, data - 1, data, data + 1, 3 * data, 1 << 16] {
+                // Offsets around what a leaf keeps, each page's ends
+                // (wherever the chain starts) and the value's end.
+                let around = [0, 1, 255, 256, 257, 1023, 1024, 1025];
+                let offsets = (0..=*len + 2).filter(|from| {
+                    around.contains(from)
+                        || around.iter().any(|at| (from + at) % data < 3)
+                        || from + 3 > *len
+                });
+                // A byte at a time for two pages' worth from each offset.
+                let most = if buf == 1 { 2 * data } else { usize::MAX };
+                for from in offsets {
+                    let (seen, bytes) = parts(read, from as u64, buf, most).unwrap();
+                    assert_eq!(seen, Some(*len as u64));
+                    let start = from.min(*len);
+                    let end = (*len).min(start.saturating_add(most.saturating_mul(buf)));
+                    assert!(
+                        bytes == expected[start..end],
+                        "value of {len} bytes from {from} through {buf}"
+                    );
+                }
+                let (seen, bytes) = parts(read, 0, buf, usize::MAX).unwrap();
+                assert_eq!(seen, Some(*len as u64));
+                assert!(bytes == expected, "value of {len} bytes through {buf}");
+            }
+            // An empty buffer reads no part and still gives the length.
+            let seen = read(0, &mut [], &mut |_, _, _| panic!("no part")).unwrap();
+            assert_eq!(seen, Some(*len as u64));
+        }
+        if *len > 0 {
+            let refused = reader.keyed.value_parts(
+                &store,
+                &mut reader.ring,
+                of(*len as u64 - 1),
+                0,
+                &mut [0u8; 8],
+                &mut |_, _, _| panic!("no part of a value past the limit"),
+            );
+            assert!(
+                matches!(refused, Err(crate::Error::LimitExceeded { .. })),
+                "{refused:?}"
+            );
+        }
+    }
+    let absent = super::tree::ValueOf {
+        block_id: 1,
+        key: b"absent",
+        max_payload: u64::MAX,
+    };
+    let mut buf = [0u8; 8];
+    let mut none = |_: u64, _: u64, _: &[u8]| -> crate::Result<bool> { panic!("no record") };
+    assert_eq!(
+        heap.heap
+            .value_parts(&store, &heap.ring, absent, 0, &mut buf, &mut none)
+            .unwrap(),
+        None
+    );
+    let other = super::tree::ValueOf {
+        block_id: 9,
+        ..absent
+    };
+    assert_eq!(
+        reader
+            .keyed
+            .value_parts(&store, &mut reader.ring, other, 0, &mut buf, &mut none)
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -1272,7 +1412,9 @@ fn overflow_pages(store: &MemStore) -> Vec<(u64, Vec<u8>)> {
     while at + 4096 <= store.len() {
         let mut page = vec![0u8; 4096];
         store.read_at(at, &mut page).unwrap();
-        if &page[16..20] == super::tree::OVERFLOW_MAGIC && super::tree::check(&page).is_ok() {
+        if &page[16..20] == super::tree::OVERFLOW_MAGIC
+            && super::tree::check(&page, at, true).is_ok()
+        {
             found.push((at, page));
         }
         at += 8;
@@ -1307,7 +1449,7 @@ fn freeing_an_overflow_chain_that_loops_or_ends_early_is_an_error() {
             .unwrap();
         let link = if looped { head } else { super::NO_PAGE };
         page[24..32].copy_from_slice(&link.to_le_bytes());
-        super::tree::seal(&mut page);
+        super::tree::seal(&mut page, head, true);
         store.write_at(head, &page).unwrap();
         let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
         assert!(
@@ -1331,7 +1473,53 @@ fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
     fixed.creation = [0; 16];
     assert_eq!(super::Fixed::decode(&fixed.encode()).unwrap(), fixed);
 
-    let other = super::META_VERSION + 1;
+    // A record that ends in a log region area carries the next version: the
+    // same fixed part, and a record of either layout is refused by its
+    // version where the format declares the other. Storage this build
+    // creates carries the versions whose pages have an identity; a record
+    // of the versions before them reads as one whose pages have none.
+    assert_eq!(super::LOG_META_VERSION, super::META_VERSION + 1);
+    assert_eq!(super::ID_META_VERSION, super::LOG_META_VERSION + 1);
+    assert_eq!(super::ID_LOG_META_VERSION, super::ID_META_VERSION + 1);
+    assert_eq!(super::LOG_META_LEN, super::META_LEN + 624);
+    assert!(fixed.identity);
+    assert_eq!(bytes[4..6], super::ID_META_VERSION.to_le_bytes());
+    for identity in [true, false] {
+        let mut plain = fixed;
+        plain.identity = identity;
+        let mut with_area = plain;
+        with_area.log = true;
+        let plain_version = if identity {
+            super::ID_META_VERSION
+        } else {
+            super::META_VERSION
+        };
+        let area_version = if identity {
+            super::ID_LOG_META_VERSION
+        } else {
+            super::LOG_META_VERSION
+        };
+        assert_eq!(plain.encode()[4..6], plain_version.to_le_bytes());
+        assert_eq!(super::Fixed::decode(&plain.encode()).unwrap(), plain);
+        let mut area_bytes = with_area.encode();
+        assert_eq!(area_bytes[4..6], area_version.to_le_bytes());
+        assert_eq!(super::Fixed::decode(&area_bytes).unwrap(), with_area);
+        // The version is the only difference, and it is under the checksum.
+        area_bytes[4..6].copy_from_slice(&plain_version.to_le_bytes());
+        assert!(super::Fixed::decode(&area_bytes).is_err());
+        assert_eq!(area_bytes[6..56], plain.encode()[6..56]);
+        for (record, declared) in [(with_area, false), (plain, true)] {
+            assert!(matches!(
+                record.require_log(declared),
+                Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", expected, actual })
+                    if expected == super::Fixed::version_for(declared, identity)
+                        && actual == super::Fixed::version_for(record.log, identity)
+            ));
+            assert_eq!(record.require_log(record.log).unwrap(), record);
+        }
+    }
+
+    let other = super::ID_LOG_META_VERSION + 1;
     bytes[4..6].copy_from_slice(&other.to_le_bytes());
     assert!(matches!(
         super::Fixed::decode(&bytes),
@@ -1344,4 +1532,443 @@ fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
         Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", actual, .. })
             if actual == other
     ));
+}
+
+/// The memory store with records framed as a file frames them (32 bytes
+/// besides the payload), which a log region's chunks need.
+struct Framed(MemStore);
+
+impl TileSource for Framed {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> crate::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn len(&self) -> crate::Result<u64> {
+        TileSource::len(&self.0)
+    }
+}
+
+impl TileStore for Framed {
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> crate::Result<()> {
+        self.0.write_at(offset, bytes)
+    }
+    fn append_zeroed(
+        &mut self,
+        kind: crate::matrix_tiles::RecordKind,
+        prefix: &[u8],
+        len: u64,
+    ) -> crate::Result<u64> {
+        self.0.append_zeroed(kind, prefix, len)
+    }
+    fn append_hole(
+        &mut self,
+        kind: crate::matrix_tiles::RecordKind,
+        len: u64,
+    ) -> crate::Result<(u64, u64)> {
+        // The memory store's 16-byte header, then 16 more bytes of framing.
+        let at = self.0.append_zeroed(kind, &[], len + 16)?;
+        Ok((at + 16, 32))
+    }
+    fn record_limit(&self) -> u64 {
+        1 << 20
+    }
+    fn sync(&mut self) -> crate::Result<()> {
+        self.0.sync()
+    }
+}
+
+/// Keyed storage that holds its file's log region area: the metadata record
+/// is longer by the area and carries the next version, the region is laid
+/// out with it, no round publishes by itself, and one publication of the
+/// ring carries the region's tail entry and the keyed changes. A record of
+/// either layout is refused where the other is declared.
+#[test]
+fn storage_with_a_log_region_area_publishes_with_the_region() {
+    use crate::matrix_tiles::log_io::LogWriter;
+    const WITH_AREA: Tuning = Tuning {
+        log_region: true,
+        ..Tuning::DEFAULT
+    };
+    let mut store = Framed(MemStore::new());
+    let mut heap = KeyedHeap::create(&mut store, RING, 50, MIN_BUDGET, WITH_AREA).unwrap();
+    let meta = heap.meta;
+    let mut fixed = [0u8; 64];
+    store.read_at(meta, &mut fixed).unwrap();
+    assert_eq!(fixed[4..6], super::ID_LOG_META_VERSION.to_le_bytes());
+    let area = meta + super::META_LOG_AREA_AT;
+    let taken = [(meta - 16, meta + super::LOG_META_LEN)];
+    let mut log = LogWriter::open(&heap.ring, &store, area, &taken).unwrap();
+    assert_eq!(log.region().tail.records, 0);
+    assert_ne!(log.region().chunk(0), 0, "chunk 0 is laid out at create");
+    assert!(log.region().chunk(0) >= meta + super::LOG_META_LEN);
+
+    // More keyed changes than the budget of a round, and a log record.
+    let generation = heap.ring.published();
+    for key in 0..40_000u64 {
+        heap.put(&mut store, 1, &key.to_be_bytes(), &value(44, key))
+            .unwrap();
+    }
+    assert_eq!(heap.stats.rounds, 0, "{:?}", heap.stats);
+    assert_eq!(heap.ring.published(), generation);
+    let record = [7u8; 100];
+    log.write(&mut heap.ring, &mut store, 0, &record).unwrap();
+    log.note_appended(100, 1, 0, 5).unwrap();
+    log.stage_tail(&mut heap.ring, &mut store, 6).unwrap();
+    heap.publish(&mut store).unwrap();
+    assert_eq!(heap.ring.published(), generation + 1);
+
+    // Both are there for the next writer and for a reader.
+    let heap = KeyedHeap::open(&mut store, meta, WITH_AREA).unwrap();
+    let log = LogWriter::open(&heap.ring, &store, area, &taken).unwrap();
+    assert_eq!((log.region().tail.end, log.region().tail.records), (100, 1));
+    assert_eq!(log.region().next_sequence, 6);
+    assert_eq!(
+        heap.find(&store, 1, &39_999u64.to_be_bytes())
+            .unwrap()
+            .map(|found| found.payload_len()),
+        Some(value(44, 39_999).len() as u64)
+    );
+    let (reader, mut ring) = super::reader::KeyedReader::open(&store, meta, true).unwrap();
+    assert_eq!(reader.state().keys, 40_000);
+    let region = crate::matrix_tiles::log_region::read_log_region(
+        area,
+        &mut |at, buf| ring.read(&store, at, buf),
+        &crate::matrix_tiles::log_region::LogBounds {
+            file_len: TileSource::len(&store).unwrap(),
+            taken: &taken,
+        },
+    )
+    .unwrap();
+    assert_eq!(region.tail, log.region().tail);
+
+    // The record is refused where no area is declared, and a record
+    // without one where it is.
+    let mismatch = |result: crate::Result<()>, expected: u16, actual: u16| {
+        assert!(
+            matches!(
+                result,
+                Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", expected: e, actual: a })
+                    if e == expected && a == actual
+            ),
+            "{result:?}"
+        );
+    };
+    mismatch(
+        KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).map(drop),
+        super::ID_META_VERSION,
+        super::ID_LOG_META_VERSION,
+    );
+    mismatch(
+        super::reader::KeyedReader::open(&store, meta, false).map(drop),
+        super::ID_META_VERSION,
+        super::ID_LOG_META_VERSION,
+    );
+    let mut plain = MemStore::new();
+    let without = create(&mut plain, BUDGET, Tuning::DEFAULT).meta;
+    mismatch(
+        KeyedHeap::open(&mut plain, without, WITH_AREA).map(drop),
+        super::ID_LOG_META_VERSION,
+        super::ID_META_VERSION,
+    );
+    mismatch(
+        super::reader::KeyedReader::open(&plain, without, true).map(drop),
+        super::ID_LOG_META_VERSION,
+        super::ID_META_VERSION,
+    );
+}
+
+/// Keyed storage with a free list of several pages, every publication in
+/// place: the store, the metadata offset and the state as it is stored.
+fn settled_with_free_pages() -> (MemStore, u64, State) {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, super::MAX_BUDGET, SMALL_PAGES);
+    for key in 0..2_000u64 {
+        heap.put(&mut store, 1, &key.to_be_bytes(), &value(20, key))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    for key in 0..2_000u64 {
+        if key % 50 != 0 {
+            assert!(heap.delete(&mut store, 1, &key.to_be_bytes()).unwrap());
+        }
+    }
+    heap.publish(&mut store).unwrap();
+    heap.ring.checkpoint_all(&mut store).unwrap();
+    let state = stored_state(&store, heap.meta);
+    assert_eq!(state, *heap.state());
+    assert!(state.free >= 4, "{state:?}");
+    (store, heap.meta, state)
+}
+
+fn stored_state(store: &MemStore, meta: u64) -> State {
+    let mut raw = [0u8; State::FIELDS * 8];
+    store
+        .read_at(meta + super::META_STATE_AT, &mut raw)
+        .unwrap();
+    State::decode(&raw).unwrap()
+}
+
+/// Writes `fields` over the state in place, without decoding them.
+fn store_state(store: &MemStore, meta: u64, fields: &State) {
+    let at = (meta + super::META_STATE_AT) as usize;
+    let encoded = fields.encode();
+    store.0.borrow_mut().bytes[at..at + encoded.len()].copy_from_slice(&encoded);
+}
+
+fn stored_roots(store: &MemStore, meta: u64) -> super::Roots {
+    let mut raw = [0u8; super::META_ROOTS_LEN as usize];
+    store
+        .read_at(meta + super::META_ROOTS_AT, &mut raw)
+        .unwrap();
+    super::Roots::decode(&raw).unwrap()
+}
+
+fn store_roots(store: &MemStore, meta: u64, roots: &super::Roots) {
+    let at = (meta + super::META_ROOTS_AT) as usize;
+    let encoded = roots.encode();
+    store.0.borrow_mut().bytes[at..at + encoded.len()].copy_from_slice(&encoded);
+}
+
+fn is_corrupt<T>(result: crate::Result<T>) -> bool {
+    matches!(result, Err(crate::Error::InvalidCanonicalEncoding(_)))
+}
+
+/// Page counts that add up past a `u64` are refused as damage: they are
+/// not added up into a number that wraps to the pages carved.
+#[test]
+fn page_counts_that_overflow_are_refused() {
+    let state = State {
+        leaves: u64::MAX,
+        interiors: 1,
+        ..State::default()
+    };
+    assert!(is_corrupt(State::decode(&state.encode())));
+    let state = State {
+        leaves: u64::MAX - 1,
+        overflow: 1,
+        free: 1,
+        free_head: PAGE_BYTES,
+        free_tail: PAGE_BYTES,
+        pages: 0,
+        ..State::default()
+    };
+    assert!(is_corrupt(State::decode(&state.encode())));
+}
+
+/// A state whose pages are not on page boundaries is refused.
+#[test]
+fn state_pages_off_a_page_boundary_are_refused() {
+    let good = State {
+        pages: 3,
+        leaves: 2,
+        free: 1,
+        free_head: 2 * PAGE_BYTES,
+        free_tail: 2 * PAGE_BYTES,
+        block_at: 4 * PAGE_BYTES,
+        block_pages: 16,
+        block_used: 3,
+        ..State::default()
+    };
+    assert_eq!(State::decode(&good.encode()).unwrap(), good);
+    for damaged in [
+        State {
+            free_head: 2 * PAGE_BYTES + 8,
+            ..good
+        },
+        State {
+            free_tail: 2 * PAGE_BYTES - 1,
+            ..good
+        },
+        State {
+            block_at: 4 * PAGE_BYTES + 512,
+            ..good
+        },
+    ] {
+        assert!(is_corrupt(State::decode(&damaged.encode())), "{damaged:?}");
+    }
+}
+
+/// Roots off a page boundary, and two block types sharing a root page, are
+/// refused.
+#[test]
+fn roots_off_a_page_boundary_or_shared_are_refused() {
+    let mut roots = super::Roots::default();
+    roots.slots[0] = super::TypeRoot {
+        block_id: 1,
+        height: 1,
+        page: 2 * PAGE_BYTES,
+    };
+    roots.slots[1] = super::TypeRoot {
+        block_id: 2,
+        height: 2,
+        page: 5 * PAGE_BYTES,
+    };
+    assert_eq!(super::Roots::decode(&roots.encode()).unwrap(), roots);
+    let mut shared = roots;
+    shared.slots[1].page = 2 * PAGE_BYTES;
+    assert!(is_corrupt(super::Roots::decode(&shared.encode())));
+    let mut unaligned = roots;
+    unaligned.slots[1].page = 5 * PAGE_BYTES + 16;
+    assert!(is_corrupt(super::Roots::decode(&unaligned.encode())));
+}
+
+/// A free list that holds more pages than the state counts ends in an
+/// error when the pages are taken, not in a count below zero.
+#[test]
+fn a_free_list_longer_than_its_count_is_an_error() {
+    let (store, meta, state) = settled_with_free_pages();
+    let short = State {
+        free: 1,
+        pages: state.pages - (state.free - 1),
+        ..state
+    };
+    store_state(&store, meta, &short);
+    let mut store = store;
+    let mut heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
+    let mut refused = false;
+    for key in 10_000..14_000u64 {
+        match heap.put(&mut store, 1, &key.to_be_bytes(), &value(20, key)) {
+            Ok(()) => {}
+            Err(error) => {
+                assert!(is_corrupt::<()>(Err(error)));
+                refused = true;
+                break;
+            }
+        }
+    }
+    assert!(refused, "the pages past the count were taken");
+}
+
+/// Counts at the top of a `u64` end a change in an error.
+#[test]
+fn counts_at_the_top_of_their_range_are_an_error() {
+    let (store, meta, state) = settled_with_free_pages();
+    // Every page a leaf but the free ones, as many as a `u64` holds.
+    let full = State {
+        leaves: u64::MAX - state.free,
+        interiors: 0,
+        overflow: 0,
+        pages: u64::MAX,
+        ..state
+    };
+    store_state(&store, meta, &full);
+    let mut store = store;
+    let mut heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
+    let mut refused = false;
+    for key in 10_000..30_000u64 {
+        if let Err(error) = heap.put(&mut store, 1, &key.to_be_bytes(), &value(20, key)) {
+            assert!(is_corrupt::<()>(Err(error)));
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused);
+
+    // Record bytes below what a removed record held.
+    let (store, meta, state) = settled_with_free_pages();
+    store_state(
+        &store,
+        meta,
+        &State {
+            record_bytes: 3,
+            ..state
+        },
+    );
+    let mut store = store;
+    let mut heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
+    assert!(is_corrupt(heap.delete(&mut store, 1, &0u64.to_be_bytes())));
+    let mut heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
+    assert!(is_corrupt(heap.put(
+        &mut store,
+        1,
+        &50u64.to_be_bytes(),
+        &value(20, 1)
+    )));
+}
+
+/// Roots, free pages and the open block have to lie inside the file: a
+/// writer and a reader refuse, when they open, a state that names pages
+/// past its end.
+#[test]
+fn pages_past_the_end_of_the_file_are_refused_at_open() {
+    let (store, meta, state) = settled_with_free_pages();
+    let past = store.len().next_multiple_of(PAGE_BYTES);
+    let opens = |store: &MemStore| {
+        let mut copy = store.truncated(store.len());
+        (
+            KeyedHeap::open(&mut copy, meta, SMALL_PAGES).map(drop),
+            KeyedReader::open(store, meta).map(drop),
+        )
+    };
+    let (writer, reader) = opens(&store);
+    writer.unwrap();
+    reader.unwrap();
+
+    let roots = stored_roots(&store, meta);
+    let mut moved = roots;
+    moved.slots[0].page = past;
+    store_roots(&store, meta, &moved);
+    let (writer, reader) = opens(&store);
+    assert!(is_corrupt(writer));
+    assert!(is_corrupt(reader));
+    // The last page that fits is not refused for where it is.
+    moved.slots[0].page = past - 2 * PAGE_BYTES;
+    assert!(moved.slots[0].page + PAGE_BYTES <= store.len());
+    store_roots(&store, meta, &roots);
+
+    for damaged in [
+        State {
+            free_head: past,
+            ..state
+        },
+        State {
+            free_tail: past,
+            ..state
+        },
+        State {
+            block_at: past - PAGE_BYTES,
+            block_pages: state.block_pages.max(2),
+            ..state
+        },
+        State {
+            block_at: u64::MAX - PAGE_BYTES + 1,
+            ..state
+        },
+    ] {
+        store_state(&store, meta, &damaged);
+        let (writer, reader) = opens(&store);
+        assert!(is_corrupt(writer), "{damaged:?}");
+        assert!(is_corrupt(reader), "{damaged:?}");
+    }
+    store_state(&store, meta, &state);
+    let (writer, reader) = opens(&store);
+    writer.unwrap();
+    reader.unwrap();
+}
+
+/// An overflow page named at the top of the offset range is an error where
+/// it is followed, in a read and in a removal.
+#[test]
+fn an_overflow_page_at_the_top_of_the_offset_range_is_an_error() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let data = super::tree::OVERFLOW_DATA as usize;
+    heap.put(&mut store, 1, b"long", &value(3 * data, 1))
+        .unwrap();
+    heap.publish(&mut store).unwrap();
+    heap.ring.checkpoint_all(&mut store).unwrap();
+    let pages = overflow_pages(&store);
+    let next = |page: &[u8]| u64::from_le_bytes(page[24..32].try_into().unwrap());
+    let (head, mut page) = pages
+        .iter()
+        .find(|(at, _)| pages.iter().all(|(_, other)| next(other) != *at))
+        .cloned()
+        .unwrap();
+    page[24..32].copy_from_slice(&(u64::MAX - 7).to_le_bytes());
+    super::tree::seal(&mut page, head, true);
+    store.write_at(head, &page).unwrap();
+    let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
+    let found = heap.find(&store, 1, b"long").unwrap().unwrap();
+    let mut out = vec![0u8; found.payload_len() as usize];
+    assert!(heap.read_payload(&store, &found, &mut out).is_err());
+    assert!(heap.delete(&mut store, 1, b"long").is_err());
 }

@@ -38,6 +38,10 @@ spreadsheet to grow its file without limit, and varlit should not either.
 
 ## What goes away
 
+This section describes keyed storage. It no longer describes every keyed
+block: a block placed in the log (`keyed_storage = log`) keeps its history,
+see [Implementation order](#implementation-order), step 4.
+
 - **History of keyed records.** `keyed_chain`, `prev_same_key_offset` and the
   `keyed_offset_chain` index policy. A key has one current value.
 - **The keyed tail map** of native writers, which existed to maintain that
@@ -164,9 +168,16 @@ occupied is reused only after its generation is reclaimed.
    space, see below), slot buckets, free list, ratio compaction, a per-key
    `get`.
 3. Sorted runs for `key_order = increasing`.
-4. Remove keyed history (`keyed_offset_chain`, `keyed_chain`, tombstone
-   accumulation, `merge_keyed_files` and `compact_keyed_files`) in one change,
-   with a one-time converter for existing files. Until then both paths exist.
+4. Revised. The plan was to remove keyed history (`keyed_offset_chain`,
+   `keyed_chain`, tombstone accumulation, `merge_keyed_files` and
+   `compact_keyed_files`) in one change, with a one-time converter for
+   existing files. Keyed blocks in the log stay instead, as a declared
+   choice: a block whose history is the information (an audit trail) is
+   placed in the log with `keyed_storage = log`, every version kept, and
+   nothing in keyed storage replaces that. What remains open is making
+   keyed storage the default placement, and which of the log's keyed
+   machinery (the offset chain, merge and compaction) a format that mixes
+   both placements may use; today it refuses them.
 
 ## Placement within the heap
 

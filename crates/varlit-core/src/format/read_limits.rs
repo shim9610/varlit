@@ -303,6 +303,31 @@ impl ReadLimits {
         }
     }
 
+    /// The longest file a handle may open or write, if one is declared.
+    ///
+    /// Unlike [`Self::require`], an undeclared `max_file_len` is no limit and
+    /// no error: the length bounds no allocation, so a format is not refused
+    /// for leaving it out.
+    pub(crate) const fn file_len_limit(self) -> Option<u64> {
+        match self.max_file_len {
+            // No length is past `u64::MAX`: the standard default is no limit.
+            ReadLimit::Finite(u64::MAX) | ReadLimit::Missing | ReadLimit::TrustedUnbounded => None,
+            ReadLimit::Finite(limit) => Some(limit),
+        }
+    }
+
+    /// Refuses a file length past [`Self::file_len_limit`].
+    pub(crate) fn check_file_len(self, len: u64) -> Result<()> {
+        match self.file_len_limit() {
+            Some(limit) if len > limit => Err(Error::LimitExceeded {
+                resource: ReadLimitKey::FileLen.resource(),
+                actual: len,
+                limit,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn check(self, key: ReadLimitKey, actual: u64) -> Result<()> {
         if let Some(limit) = self.require(key)?
             && actual > limit

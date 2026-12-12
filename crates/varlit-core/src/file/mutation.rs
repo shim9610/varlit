@@ -85,7 +85,9 @@ impl VarlitFile {
         let mut segment_start = 0usize;
         let mut segment_covered_start: Option<u64> = None;
         let (temp_path, temp_file) = create_rewrite_temp_file(&self.path)?;
-        let mut temp_file = temp_file.with_device_flush(self.spec.device_flush);
+        let mut temp_file = temp_file
+            .with_device_flush(self.spec.device_flush)
+            .with_len_limit(self.spec.read_limits.file_len_limit());
         let prepare_result = (|| -> Result<()> {
             if let Ok(permissions) = self.file.permissions() {
                 temp_file.raw().set_permissions(permissions)?;
@@ -201,10 +203,14 @@ impl VarlitFile {
             let _ = remove_file(&temp_path);
             return Err(error);
         }
-        drop(temp_file);
+        // Closes the temp, keeping what ties the reopen after the rename to
+        // this object rather than to whatever the path names by then.
+        let published = seal_replacement_temp(temp_file, &temp_path)?;
 
         match replace_path_atomically(&temp_path, &self.path, self.spec.device_flush) {
-            Ok(ReplaceDurability::Durable) => self.rebind_replacement_generation(info, new_index),
+            Ok(ReplaceDurability::Durable) => {
+                self.rebind_replacement_generation(info, new_index, &published)
+            }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
                 // Publication already happened: the pathname resolves to the
                 // new generation, so the writer must move there regardless.
@@ -213,7 +219,7 @@ impl VarlitFile {
                 // too, and `PublishedButRebindFailed` alone cannot say that
                 // the published pathname is not yet durable. Both facts are
                 // preserved instead.
-                match self.rebind_replacement_generation(info, new_index) {
+                match self.rebind_replacement_generation(info, new_index, &published) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,

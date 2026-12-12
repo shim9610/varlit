@@ -6,6 +6,406 @@ increment the minor version.
 
 ## Unreleased
 
+This release has breaking API changes; see the
+[upgrade notes](docs/api-changes.md#0140-unreleased).
+
+- Added (experimental): `log_storage: region;` in `varlit_format!`,
+  `LogStorage`, `FormatSpec::with_log_storage` and `FormatSpec::log_storage`
+  declare that a format's log goes into a shared region published through
+  the write-ahead ring. For a format with matrix blocks, pushes (single and
+  batched) write their records into the region, `sync` publishes them with
+  the matrix and keyed changes of the same generation, so a reader sees all
+  of them or none, and the record reads of reader and writer handles walk
+  the region. A record is visible to readers from that `sync` on, and its
+  offset is its position in the region. The declaration changes the
+  computed schema hash, and such a file carries matrix layout version 4,
+  which earlier releases refuse. A format without matrix blocks, the
+  policies a region does not hold (commit markers, index checkpoints,
+  segments, digests, header tails, offset chains, an embedded manifest,
+  liveness flags) and the calls it does not serve (deletes, ops and metadata
+  entries in the log, `seek_sequence`, mmap record views, the rewrite and
+  replace calls, stream handles) are refused. A publication whose log
+  records went into chunks of the region the file already held pays one
+  barrier: the ring records a CRC32 of their bytes, and a recovery that
+  finds the publication unconfirmed reads them back and keeps the
+  publication before it when they did not all arrive. A publication that
+  appends a chunk of the region, writes more than 32 MiB of log records or
+  touches more than 256 region records pays two
+  ([one barrier](docs/design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+  A format that does not declare it keeps its schema hash and its files
+  unchanged
+  ([design](docs/design/log-as-matrix.md#what-step-4-writes-and-reads)).
+- Added (experimental): `log_storage: region;` is accepted for a format
+  with keyed storage and no matrix blocks, which was refused ("a log region
+  needs matrix blocks in this build"). The region is published through
+  keyed storage's ring, so one `sync` publishes log records and keyed
+  values together, with the same barrier counts as in a file with a
+  matrix. In such a file keyed storage publishes at `sync` only, never by
+  a round that filled the change budget or the ring. The region's area is
+  the end of the keyed storage metadata record, which is then 624 bytes
+  longer and carries version 8; a file without a region, and a file with a
+  matrix, keep version 7 and their bytes. A file whose metadata version
+  does not match what the format declares is refused with
+  `StorageVersionMismatch` (`storage: "keyed storage"`), and
+  `diagnose_file` names it `file.log_region.undeclared` or
+  `file.log_region.absent`. Earlier builds refuse a version 8 file: with
+  `SchemaHashMismatch` when the format pins its hash, otherwise with an
+  `InvalidCanonicalEncoding` that words it as an unfinished create. A
+  format with neither matrix blocks nor keyed storage is still refused
+  ([design](docs/design/log-as-matrix.md#keyed-storage-without-a-matrix)).
+- Changed: opening a file whose keyed storage metadata record is intact and
+  of a version this build does not read answers `StorageVersionMismatch`
+  (`storage: "keyed storage"`); it answered `InvalidCanonicalEncoding`
+  ("keyed storage metadata is missing: the file's creation did not
+  finish"), which is still the answer for a record that is missing or
+  damaged.
+- Changed: keyed storage pages carry an identity, and pages whose checksums
+  hold but that are not the pages their parents named are refused as
+  `InvalidCanonicalEncoding` instead of trusted. A tree page's first 16
+  bytes (zero while in use until now) hold the generation in which it was
+  last written and the one in which it was taken, and a page taken after
+  the page that names it was written is refused, as is an overflow page
+  stamped after the cell that heads its chain: a parent left stale by a
+  lost write, or put back by a recovery, that names a page freed and taken
+  again no longer leads a lookup to another record's bytes, nor the writer
+  to free or change a page through it. Every page's checksum also covers
+  its file offset (and a tree page's checksum its link), so a page written
+  at another page's offset is refused when data checksums are verified.
+  The stamps change only with pages already written: pages staged and ring
+  bytes per publication, barriers and the tree's fan-out are unchanged.
+  Keyed storage created by this build carries metadata version 9 (10 with
+  a log region area), which earlier builds refuse (`StorageVersionMismatch`
+  from earlier 0.14 builds); a file of version 7 or 8 keeps its version and
+  its pages' layout when written, and is not checked
+  ([spec](docs/spec.md#page-identity),
+  [limits](docs/known-limitations.md#keyed-storage)).
+- Changed: `diagnose_file` knows a file with a shared log region. It reports
+  the region (`file.log_region.area`), walks the region's records in place
+  of the append log, holds the region's tail entry to the records it finds,
+  and names damage by its part with the new codes
+  `file.log_region.area_invalid`, `version_unsupported`, `tail_invalid`,
+  `chunks_invalid`, `tail_mismatch` and `record_invalid`. A file with a
+  region read with a format that does not declare one, and the reverse, are
+  named as that (`file.log_region.undeclared`, `file.log_region.absent`)
+  and not as damage. For such files `file.records.scanned` says "log region
+  records" and `file.record.payload_invalid` gives a position in the region
+  ([codes](docs/api-reference.md#a-file-with-a-shared-log-region)).
+  Reports of files without a region are unchanged.
+- Changed: `check_file` on a file with a shared log region no longer puts a
+  position of the region into the `offset` of its `file.published_extent`
+  check, which stays `Unverified` as for any matrix file.
+- Added: a fuzz target, `log_region_damage`, for files with a shared log
+  region whose area, tail entry, chunk offsets, records or ring are
+  damaged.
+- Fixed: ring frames of two writers could be adopted as one publication.
+  A publication larger than one frame writes several frames, and a crash
+  before its barrier can keep the commit frame and lose an earlier one. If
+  the next writer then wrote a frame of the same generation and length in
+  the lost frame's place and crashed before its own commit frame was
+  durable, the following open found a first frame and a commit frame that
+  each checked out and showed a publication holding ranges of both writers,
+  which no `sync` had published. Nothing acknowledged was lost. The frames
+  of a publication are now chained: the first holds a session number drawn
+  when the writer handle opens, and the CRC32 of every later frame covers
+  the CRC32 of the frame before it, so a commit frame is accepted only
+  after the frames it was written after. Publishing pays the same barriers
+  as before. **Format:** files created by this release have ring header
+  version 4 (see the next entry); 0.13.1 and earlier refuse them with
+  `InvalidMatrixLayout` on every open and leave them unchanged. Files created by earlier releases
+  keep their ring version (1 or 2): they open, read and write as before,
+  the ring stays one 0.13 reads after this release wrote to it, and they stay
+  exposed to the case above
+  ([limitations](docs/known-limitations.md#concurrency-and-publication),
+  [ring format](docs/spec.md#write-ahead-ring)). The ring bytes of two
+  runs that write the same data now differ by the session number.
+- Fixed: a ring frame written in pieces could be adopted over a piece of
+  another frame (#121). A frame larger than the 64 KiB buffer is written in
+  pieces, its header last, and its CRC32 did not depend on what its ranges
+  held when each ended in its own CRC32 (keyed pages, checksummed matrix
+  cells): a CRC32 over such bytes is the same whatever they hold. A crash
+  that kept the header and the last piece of such a frame and lost a piece
+  between them left a frame that checked out over a piece of another frame
+  of the same layout lying there: of a second writer's frame of the same
+  generation, or of an older frame of the same writer that the ring came
+  round to. The next open showed ranges no `sync` had published. Nothing
+  acknowledged was lost. A frame's check now covers the XXH3-64 digest of
+  everything after its header instead of those bytes, so no structure in
+  them cancels out of it; the chain and the session number are as before.
+  Publishing pays the same barriers and writes the same ring bytes as before;
+  the writer digests each frame's body instead of taking its CRC32.
+  **Format:** files created by this release have ring header version 4,
+  which builds that know versions up to 3 (0.13.1 and earlier, and earlier
+  builds of the 0.14 line) refuse with `InvalidMatrixLayout`. Rings of
+  version 1 to 3 keep their version and rule and stay exposed to this case
+  ([limitations](docs/known-limitations.md#concurrency-and-publication),
+  [frame check](docs/spec.md#write-ahead-ring)).
+- Fixed: a writer handle of a format with keyed storage and no matrix
+  blocks read keyed storage through a reader's view until its first write.
+  After a crash that kept a `sync`'s ring frames and lost the ring header
+  update, its reads showed the publication before that `sync`, and its
+  first write then adopted the newer one; a value read before that write
+  and written back undid the acknowledged change. The writer now replays
+  the ring when the handle opens, so its reads show the publication its
+  recovery adopts. Readers still show what the ring header names.
+- Fixed: a publication that a writer's recovery had rejected could be
+  adopted by a later recovery. A `sync` whose pages or log records are
+  written into space the file already held pays one barrier, and a crash
+  can keep its ring frames and lose some of those bytes; the next writer's
+  open then reads the bytes back, finds the mismatch and shows the
+  publication before. The rejected frames stayed in the ring, so if that
+  writer wrote the same bytes at the same places (the same log records
+  pushed again, a keyed page written again) and stopped before its own
+  `sync`, the following open found the old frames, found the bytes
+  matching, and showed the old publication, with the cells and keyed
+  values it had staged. Nothing acknowledged was lost and no torn
+  publication was shown, but a state no `sync` had published became the
+  published one. A writer's open that rejects a publication now makes its
+  frames unreadable and pays one barrier before it returns; an open that
+  rejects nothing pays none, and a reader writes nothing. It writes the
+  bitwise complement of each frame's check over it: zeroing the frame
+  magic, as builds of the 0.14 line did before, was undone by a later
+  writer that wrote frames of the same shape at the same place and crashed
+  with only their headers durable, and the rejected publication was adopted
+  again. The file format is unchanged. Keyed storage files of 0.13 are
+  affected and are covered by the same open
+  ([crash behaviour](docs/design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+  A rejected publication is not adopted again; in a ring of version 1 or 2,
+  whose frames are not chained, its frames after one a later writer
+  replaced can still pass for part of a publication mixed from two writers
+  (the case of the entry before). Because a rejection is meant to be final,
+  a read that fails inside the file while those bytes are read back fails
+  the open instead of counting as a mismatch; only bytes past the end of the
+  file count as never arrived.
+- Changed: a declared `max_file_len` is enforced. It was accepted and did
+  nothing since the checks were removed. Every open (native writer and
+  reader, lazy, recovery, layout and stream handles, and through them matrix,
+  keyed storage and log region files) now refuses a file whose append log is
+  longer than the limit with `LimitExceeded { resource: "file length" }`; a
+  writer refuses the append that would make the file longer, before writing
+  anything, so it does not leave a file its own limits refuse; a `follow`
+  that finds the file grown past the limit returns the error and keeps its
+  snapshot. `ReadLimits::STANDARD` (`u64::MAX`) is no limit and a format
+  need not declare one; `ReadLimits::UNTRUSTED` now refuses files over
+  16 GiB. A format that declared a small `file_len` it never meant to hold
+  must raise or drop it.
+- Fixed: `max_records` was not applied to the records before the anchor an
+  open started from, so a file with more records than the limit opened
+  through an anchor. The count an anchor's summary carries is now added to
+  the records the open frames and held to the limit, for native handles and
+  for a stream writer. A stream writer's open also reported a record count
+  over the limit as a corrupt tail; it now returns `LimitExceeded`.
+- Fixed: reopening a tiled matrix did not check the `max_matrix_*` limits
+  that its create checks, or that the stored extents agree with each other
+  and with the length of the metadata record. An open now holds the stored
+  extents to the limits and refuses a metadata record of another length
+  with `InvalidMatrixLayout`.
+- Fixed: a tiled matrix format whose channel dimension is not one of the
+  first block's two dimensions placed its per-channel commit flags and aux
+  regions at a different offset after a reopen than at create.
+- Fixed: keyed storage whose stored counts or page offsets were damaged
+  could overflow an addition or subtraction instead of returning an error.
+  Those are checked, and an open refuses root pages, free-list ends and a
+  current block that are off a 4096-byte boundary or outside the file, and
+  two block types sharing a root page.
+- Fixed: `merge_keyed_files`, `compact_keyed_files`, their
+  `_with_key_limit` forms and `compact_keyed_file` created the temporary
+  file for their output, closed it, and opened the same name again to write
+  it. If the name had been replaced in between by a symbolic link, the file
+  the link pointed at was emptied and written with the merged records, and
+  the link was renamed over the output. The output is now written through
+  the handle that created the temporary file, and the name is compared with
+  that file before it is renamed over the output. If it names anything else
+  the call fails with an `Io` error of kind `NotFound`, the output stays as
+  it was and nothing is written through the name.
+- Fixed: after `replace`, `replace_block`, `replace_rewrite`,
+  `replace_fixed` or `defragment` renamed the new generation over the
+  writer's path, the writer reopened the path and accepted whatever file of
+  the same format it found there: it moved its writer lock to that file and,
+  on the `replace_block` and `defragment` routes, wrote header state to it
+  at once. The writer now compares the reopened file with the one it
+  published before it locks or writes. If they differ the call returns
+  `PublishedButRebindFailed`, the writer is poisoned and nothing is written
+  to the file found at the path. On Unix the published file is held open
+  across the rename, so the comparison cannot be satisfied by a reused inode
+  number; on Windows the file is closed before the replacement, as before,
+  and the comparison uses the volume serial number and file index.
+  The tests that swap the path are Unix-only: the Windows comparison is
+  compiled there and has not been executed against a swapped file.
+- Fixed: a ring frame or an overflow index entry whose target range ended
+  past the end of the file was accepted when its checksum matched. No
+  writer stages such an entry (a range staged through the ring rewrites
+  bytes the file already held), but a damaged or crafted file could hold
+  one, and a checkpoint that put it in place wrote past the end of the
+  file. A scan now takes such a frame for no frame, as it does one whose
+  check lies past the file, and an index walk reports
+  `InvalidMatrixLayout`, as it does for an entry whose staged bytes lie
+  outside the file. The offset arithmetic of the checkpoint's copies is
+  checked.
+- Changed: an open of a file with a shared log region refuses a chunk that
+  overlaps the write-ahead ring's records, the first chunk of a tile region
+  or the keyed block in use, besides the metadata record.
+- Changed: integrity checking is always compiled in. A format that declares
+  `integrity: crc32` or `crc32_with_header`, a `ChunkedBytes` value, the
+  `header_tails` index and the verified copy of `defragment` no longer need
+  the `integrity` cargo feature, so a format behaves the same whatever
+  features the rest of the dependency graph selects. Until now a build
+  without the feature refused these with `Error::IntegrityFeatureDisabled`.
+  The `integrity` feature of `varlit` and `varlit-core` is deprecated: it
+  enables nothing and stays for one release so that `features = ["integrity"]`
+  keeps building. `Error::IntegrityFeatureDisabled` is deprecated and no
+  longer returned, and `diagnose_spec` no longer reports
+  `feature.integrity.disabled`. No dependency is added: `crc32fast` was
+  already built in every configuration for the matrix, keyed-storage and
+  sync-marker checksums (#90).
+- Changed: the macros no longer read the calling crate's `Cargo.toml` to find
+  a renamed `varlit` dependency, and `varlit-macros` no longer depends on
+  `proc-macro-crate` (nor, through it, on `toml_edit`, `toml_parser`,
+  `toml_datetime`, `winnow`, `indexmap`, `hashbrown` and `equivalent`).
+  Generated code names the facade `::varlit` unless the declaration says
+  otherwise with `#[varlit(crate = vv)]` on a derived block or `crate: vv;` in
+  `varlit_format!`; a format's setting also reaches the blocks it declares
+  inline. A crate that renames the dependency must add the setting, or
+  `extern crate vv as varlit;` at its root (issue #80).
+- Added: a batch push on the native writer. `VarlitWriter::push_batch`
+  (generated `push_<blocks>_in(values, &mut [u8])`) stages records in a
+  buffer the caller passes and writes each full buffer with one positional
+  write instead of one per record. The file and the writer end up exactly as
+  after the same single pushes: same bytes, sequences, block offset chain,
+  anchors and anchor summaries, commit accounting and immediate syncs. The
+  writer allocates no staging buffer and a batch push allocates nothing. No
+  buffer size refuses anything: a longer batch streams through the buffer, a
+  record that does not fit is written on its own, an empty buffer gives one
+  write per record. `lend_batch_buffer(Vec<u8>)` / `take_batch_buffer()` lend
+  the writer a caller-allocated buffer, which it never allocates, grows or
+  shrinks and returns as the same allocation; `push_iter` (generated
+  `push_<blocks>(values, BatchOptions)`) stages in it and returns the new
+  `Error::BatchBufferNotLent` when none is lent. Results are the existing
+  `BatchAppendInfo` / `BatchAppendError`. Keyed blocks are refused as a
+  single push refuses them. No on-disk change (issue #101).
+- Added: an inline block of `varlit_format!` and `#[derive(VarlitBlock)]` now
+  take the same block and field settings, read by one parser. An inline block
+  gains `endian = little|big`, `#[varlit(field_id = N)]` and
+  `#[varlit(default)]` on its fields, and doc comments on the block and its
+  fields. The derive gains the bare value spellings (`kind = variable`,
+  `key = [id]`, `endian = big`, `durability = immediate`,
+  `immediate_if = path`), and an inline block the string ones. The format
+  author guide has the table of declarations (issue #89).
+- Added: keyed placement per block. In a format that declares
+  `keyed_storage`, a keyed block declares `keyed_storage = log` (inline or
+  `#[varlit(keyed_storage = "log")]` on the derive) to keep its records in
+  the append log, every version kept, while the format's other keyed blocks
+  stay in keyed storage; `keyed_storage = in_place` restates the format's
+  choice. Manual specs set it on the block's identity with
+  `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)`; new API:
+  `KeyedPlacement`, `BlockIdentity::with_keyed_placement` /
+  `keyed_placement`, `VarlitBlock::KEYED_PLACEMENT` and
+  `FormatSpec::keyed_block_in_place`. Only block types in keyed storage
+  count toward its 64 types. `FormatSpec::validate` refuses a placement on a
+  block without a key and `in_place` in a format without keyed storage
+  (`InvalidFormatSpec`); the keyed storage calls refuse a block placed in
+  the log. A block placed in the log changes the computed schema hash; a
+  format that declares no placement hashes as before, and a keyed-storage
+  file written by 0.13.1 is now a test fixture (#87).
+- Changed: a block setting given twice (`id`, `version`, `kind`, `key`,
+  `endian`, `dims`, `category`, a field's `field_id` or `default`) is a
+  compile error in both forms; the last one used to win. A derived block with
+  `version = 0` is a compile error, as it already was inline; such a block
+  could not be registered (issue #89).
+- Changed: `varlit-core` no longer depends on `tempfile` at run time (and with
+  it `fastrand`, `getrandom` and `rustix`). Scratch files and adapter input
+  files are created by a small internal module on the standard library: an
+  unnamed `O_TMPFILE` file on Linux, a file created with `O_EXCL` and mode
+  0600 and unlinked at once on other Unix systems, and an unshared
+  delete-on-close file on Windows. Adapter input files keep their
+  `varlit-adapter-input-` names in the system temporary directory and are
+  removed when the last owner drops them. `tempfile` remains a
+  dev-dependency (#79).
+- Changed: `varlit-core` no longer depends on `windows-sys`. The fourteen
+  kernel32 functions it calls and their types and constants are declared in
+  the crate, with layout checks for 32-bit and 64-bit targets. CI now also
+  tests, lints and runs the bounded-I/O checks for 32-bit Windows
+  (`i686-pc-windows-msvc`), and `cargo-deny` checks that target (#76).
+- Added: `read_keyed_value_parts(key, offset, buf, visit)` on `VarlitFile`,
+  `VarlitReader` and `VarlitWriter` (generated: `read_<block>_value_parts`
+  on a keyed-storage format's reader and writer) reads a keyed record's
+  encoded value in parts through a buffer of the caller's, of any size,
+  from any offset: each part is passed to `visit` as a `KeyedValuePart`
+  (the value's length, the part's offset and its bytes), and the call
+  returns the value's length, or `None` for a key with no record. The
+  bytes are the value as stored: the block's fields but its key fields,
+  what `get_keyed` decodes. A value up to the record payload limit (64 MiB
+  by default) no longer needs a buffer of its size: the overflow chain is
+  walked once, a page at a time, and nothing is allocated. The parts of
+  one call are one value (a reader's generation; a reader the ring moves
+  past gets `SnapshotExpired`). Every page from the chain's start to the
+  last part taken is read once and checked, so a damaged chain is an
+  error, never a part; pages past the part `visit` stops at are not read
+  (#91).
+- Added: `storage_stats()` on `VarlitFile`, `VarlitReader` and `VarlitWriter`
+  returns `StorageStats`, cumulative counters of the write-ahead ring
+  (barriers, checkpoints, frames, in-place writes, segments), the keyed
+  storage writer (splits, shifts, merges, rounds, checkpoints) and matrix
+  reader tile reads. `KeyedStorageStats` adds `height`, `lookups`,
+  `page_hits` and `page_loads`. Both are for measurement (see
+  [API reference](docs/api-reference.md#storage-engine-counters)); reading
+  them allocates nothing.
+- Changed: `put_keyed_many` and `remove_keyed_many` (and the generated
+  `put_<block>_many`, `remove_<block>_many`) apply a batch in key order a
+  chunk at a time instead of in the order given: each chunk of
+  `KeyedStorage::batch_order()` items (16,384 by default) is sorted by the
+  first 12 bytes of its keys, so keys sharing tree pages are stored one
+  after another. The result is the same as before (a key given twice keeps
+  its later value). On Linux, two batches of 100,000 puts of random keys
+  into 1,000,000 records made 153,173 read and 75,483 write calls instead
+  of 380,746 and 203,311, and took 2.0 to 2.2 s instead of 3.6 to 10.0 s
+  (three runs). The writer reserves the order, 16 bytes per entry, when it
+  opens; a batch still allocates nothing. New:
+  `KeyedStorage::with_batch_order(entries)` (0 keeps the order given),
+  `batch_order()`, `DEFAULT_BATCH_ORDER` and `MAX_BATCH_ORDER`.
+- Added: `KeyedBatch<T>`, a batch of keyed puts and removes held in two
+  buffers the caller allocates and owns (encoded keys and values, and one
+  `KeyedBatchEntry` per operation), and `put_keyed_batch` on `VarlitFile`
+  and `VarlitWriter` (generated: `put_<block>_batch`). `push` and `remove`
+  encode and check an operation when it is added and refuse one that does
+  not fit (`Error::LimitExceeded`) instead of growing the buffers; `clear`
+  reuses them. `put_keyed_batch` sorts the whole batch in place by its
+  full encoded keys, applies the last operation on each key in key order,
+  and stores the keys that fall in one tree leaf without another search
+  from the root. Filling and storing a batch allocate nothing. On Linux,
+  two batches of 100,000 puts of random keys into 1,000,000 records made
+  46,061 read and 6,325 write calls and took 0.62 to 0.79 s, against
+  153,173, 75,483 and 1.93 to 2.12 s for `put_keyed_many` with its default
+  chunks and 0.71 to 0.84 s for `put_keyed_many` of the same batch sorted
+  by the caller (three runs each).
+- Changed: `put_matrix_cells` puts a batch in tile order 4096 keys at a
+  time: a tile is found and its commit bitmap read once per visit, adjacent
+  cells are staged as one range and the bitmap is staged once per visit
+  instead of once per cell. Two batches of 100,000 random cells of a
+  4096 x 4096 matrix made 259,815 read and 390,309 write calls instead of
+  346,601 and 548,330 (0.8 to 1.2 s instead of 1.3 to 1.8 s); sorted by
+  tile, 112,561 and 247,172 instead of 126,594 and 434,150.
+- Added: `put_matrix_region(region, &values)` on `VarlitFile` and
+  `VarlitWriter`, and the generated `put_<block>_region`, write and commit
+  every cell of a `MatrixRegion` from values in row-major order, with the
+  result of `put_matrix_cell` on each cell. The region and every value are
+  checked before anything is staged. The region is put tile by tile: each
+  tile's commit bitmap is read and staged once, and the region's cells in
+  each tile row are staged as one range; a region of any size streams
+  through the buffers reserved at open and the call allocates nothing. On
+  Linux, with a 4096 x 4096 matrix of `u64` cells (64 x 64 tiles), a
+  1024 x 1024 region on tiles never written made 2,600 write calls in 0.09
+  to 0.13 s, against 10,254 (0.15 to 0.18 s) for the same cells by
+  `put_matrix_cells` and 2,098,391 (0.86 to 0.94 s) one at a time; a
+  256 x 256 region on published tiles whose cells were not committed made
+  75 write calls against 76 and 104,799 (three runs; see the
+  [API reference](docs/api-reference.md#matrix-api) for the other cases).
+  A failure while staging (an I/O error) may leave some cells of the region
+  staged and others not, in no particular order: each cell holds its old
+  value or its new one.
+- Changed: a batch put or remove that fails while storing (an I/O error)
+  may leave some items of the batch stored and others not, in no
+  particular order, where it used to leave a prefix of the batch. Each key
+  or cell holds its old value or its new one.
 - Write-ahead ring: the ring grows to its declared size before it wraps,
   and keyed storage starts its lazy checkpoint from the ring it has: when
   publications fill half of it, the older half goes in place and settles
@@ -19,6 +419,37 @@ increment the minor version.
 - On Linux, a lazy checkpoint starts write-back of the pages it wrote
   (`sync_file_range`) so the next barrier waits for less.
 - The matrix tile unit cache holds 1 MiB (256 KiB before).
+
+## 0.13.1 - 2026-12-09
+
+A bug-fix release for keyed storage. Update the Cargo dependency requirement
+to `0.13.1`; there are no API or format changes, and files written by 0.13.0
+open with 0.13.1. Schema fingerprints are unchanged.
+
+- Fixed: the keyed storage writer bounded a value by the logical payload
+  limit, but readers hold it to the record payload limit, so a value between
+  the two (by default, from 64 MiB to 256 MiB; with a 1 MiB record limit,
+  a 3 MiB value) was stored and read back by the writer while every reader
+  refused it with `LimitExceeded`. `put_keyed` and `put_keyed_many` now
+  refuse such a value with `LimitExceeded` before anything is written. Files
+  written by 0.13.0 that hold such a value stay unreadable by readers for
+  that key (see [known limitations](docs/known-limitations.md#keyed-storage)).
+- Fixed: keyed storage stopped growing under a declared record payload
+  limit. Its page blocks grew to 256 pages, a record of 1 MiB and 4095 bytes,
+  whatever the limit, so with a 1 MiB limit puts failed after a few thousand
+  keys with `LimitExceeded` ("record payload length"). A block now holds no
+  more pages than a record within the limit can, so the limit bounds the
+  block, not the storage.
+- Fixed: a keyed storage format without a declared write-ahead ring got the
+  2 MiB default even under a smaller record payload limit, and `create`
+  failed; the default ring now fits the limit, also when keyed storage
+  shares a matrix's ring. A declared ring larger than the record payload
+  limit is refused by `FormatSpec::validate` with `InvalidFormatSpec`
+  instead of failing at `create`.
+- Fixed: a format with keyed storage and more than 64 keyed block types was
+  refused only at the first put of the 65th type. `FormatSpec::validate`
+  now refuses it with `InvalidFormatSpec`, and `varlit_format!` when the
+  crate compiles.
 
 ## 0.13.0 - 2026-12-08
 

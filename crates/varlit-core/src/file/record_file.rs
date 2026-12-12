@@ -1,5 +1,8 @@
 //! The file handle records are read and written through, with the counters tests use to observe its I/O.
-use super::{Error, RecordOverwrite, ReservedIndexSlot, Result, opened_file_identity};
+use super::{
+    Error, RecordOverwrite, ReservedIndexRows, ReservedIndexSlot, Result, opened_file_identity,
+};
+use crate::primary_file::AnchorSource;
 use crate::primary_file::{PrimaryFile, RecordsAnchor};
 use crate::snapshot::WrittenThrough;
 use std::fs::File;
@@ -107,9 +110,10 @@ pub(super) fn take_record_file_metadata_calls() -> u64 {
 
 /// The record handle, and the one place that may move its file offset.
 ///
-/// Three writes leave this module and no others, pinned by
-/// `enforcement_gates::the_primary_record_handle_is_only_written_through_its_three_gated_operations`:
-/// [`RecordFile::append_record_at_end`], which seeks to the end itself;
+/// The writes that leave this module are pinned by
+/// `enforcement_gates::the_primary_record_handle_is_only_written_through_its_four_gated_operations`:
+/// [`RecordFile::append_record_at_end`], which seeks to the end itself, and
+/// its batch form [`RecordFile::append_records_at_end`];
 /// [`RecordFile::overwrite_indexed_record`], which consumes a
 /// `RecordOverwrite`; and [`RecordFile::overwrite_header_region`], which
 /// writes a fixed-length region of the file header and no record byte.
@@ -319,6 +323,9 @@ impl RecordFile {
         .ok_or(Error::ResourceArithmeticOverflow {
             resource: "appended record extent",
         })?;
+        // Before the first byte: a zeroed or hole payload extends the file
+        // without a write of its own.
+        self.file.admit_end(Some(end))?;
         // The record header carries its sequence at bytes 8..16, little-endian.
         let sequence = header_bytes.get(8..16).map_or(0, |bytes| {
             u64::from_le_bytes(bytes.try_into().expect("eight bytes"))
@@ -402,6 +409,37 @@ impl RecordFile {
         }
         let written = end;
         Ok(WrittenThrough::after_write(written))
+    }
+
+    /// Appends several whole records, already framed in `bytes`, at the
+    /// current end of file: [`Self::append_record_at_end`] for a batch.
+    ///
+    /// The same append and the same preconditions. `expected_offset` is the
+    /// end of file the caller budgeted and holds in its rollback snapshot,
+    /// and the [`ReservedIndexRows`] is the proof that every record in
+    /// `bytes` already has its directory row reserved, so nothing fallible
+    /// is left for the mirror after this write. `anchors` describes the
+    /// record spanning each anchor the write reaches and the state before
+    /// it, from the staged bytes themselves.
+    ///
+    /// The bytes go down in one positional write, split only where an anchor
+    /// sits inside them.
+    pub(super) fn append_records_at_end(
+        &mut self,
+        _reserved: &ReservedIndexRows,
+        expected_offset: u64,
+        bytes: &[u8],
+        anchors: &mut dyn AnchorSource,
+        after_write: impl FnOnce() -> Result<()>,
+    ) -> Result<WrittenThrough> {
+        let end = expected_offset.checked_add(bytes.len() as u64).ok_or(
+            Error::ResourceArithmeticOverflow {
+                resource: "appended record extent",
+            },
+        )?;
+        self.file.write_all_at(expected_offset, bytes, anchors)?;
+        after_write()?;
+        Ok(WrittenThrough::after_write(end))
     }
 
     /// Rewrites an already-indexed record's header and payload in place.

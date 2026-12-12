@@ -242,6 +242,7 @@ fn inspect_layout_file_report_inner<P: AsRef<Path>>(
         None,
     ))?;
     let file_len = snapshot.len();
+    spec.read_limits.check_file_len(file_len)?;
     let header = match read_file_header(spec, &snapshot) {
         Ok(header) => header,
         Err(error) => {

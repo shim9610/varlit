@@ -186,6 +186,23 @@ impl FileMutationPermit<'_> {
         self.spec
             .read_limits
             .check(ReadLimitKey::LogicalPayloadLen, logical_len)?;
+        // A file with a log region keeps its log records there. Storage
+        // records are still appended to the file; nothing else is.
+        if self.has_log_region() && block_id != MATRIX_TILE_BLOCK_ID {
+            return match payload {
+                AppendPayload::Bytes(bytes) if block_id < RESERVED_BLOCK_ID_START => self
+                    .write_log_region_record(
+                        block_id,
+                        block_version,
+                        flags,
+                        uncompressed_len_hint,
+                        bytes,
+                    ),
+                _ => Err(log_region_io::log_region_refusal(
+                    "a file with a log region holds user records only: tombstones, ops, metadata entries, manifests and markers are not supported",
+                )),
+            };
+        }
         if self.spec.commit_policy.single_barrier() && !self.commit_scope.initialized {
             self.initialize_commit_scope()?;
         }
@@ -232,7 +249,7 @@ impl FileMutationPermit<'_> {
             // yields the existing typed refusal and a rollback — never a write
             // over live data. Removing that check along with the syscall is the
             // positional-write redesign, and is deliberately not what this is.
-            eof: self.snapshot.len(),
+            eof: self.linear_len(),
             sequence_state: self.sequence_state,
             index_len: self.index.len(),
             segment_cursor: self.segment_cursor,
@@ -260,13 +277,9 @@ impl FileMutationPermit<'_> {
             .ok_or(Error::ResourceArithmeticOverflow {
                 resource: "file length",
             })?;
-        // No file-length ceiling here. `max_file_len` refuses on a number
-        // rather than on a resource: the scan is bounded incrementally by
-        // `ScanBytes`, the index by `Records` and `IndexBytes`, and a mapping
-        // by `MmapLen`, each against the thing it actually consumes. A length
-        // check on top of those refuses to touch a file whose data is already
-        // there, and on the append path it bounds nothing at all — appending to
-        // a 1 TB file costs exactly what appending to a 1 GB file costs.
+        // The one length check of the append path, before anything is
+        // written: see `admit_append_end`.
+        admit_append_end(self.spec, block_id, prospective_len)?;
         // the predecessor comes from the maintained tail table, not
         // from a reverse scan of the resident index.
         let prev_same_block_offset = if self.spec.index_policy.block_offset_chain {
@@ -361,7 +374,11 @@ impl FileMutationPermit<'_> {
         // the rebind needs no `fstat` of its own — that was the second
         // per-record metadata syscall on this path. `with_written_len` is still
         // fallible and still growth-only, so the rollback arm is unchanged.
-        let new_snapshot = match self.snapshot.with_written_len(written) {
+        let extended = match self.log.as_ref() {
+            Some(log) => log.linear.with_written_len(written),
+            None => self.snapshot.with_written_len(written),
+        };
+        let new_snapshot = match extended {
             Ok(snapshot) => snapshot,
             Err(error) => return Err(self.rollback_append(snapshot, error)),
         };
@@ -386,6 +403,18 @@ impl FileMutationPermit<'_> {
             committed,
         };
         let info = AppendInfo::from(&entry);
+        // In a file with a log region the handle's record list is the
+        // region's: a storage record appended to the file extends only the
+        // file's own snapshot.
+        if let Some(log) = self.log.as_mut() {
+            drop(index_slot);
+            log.linear = new_snapshot;
+            self.block_tails.note_appended(block_id, record_offset);
+            self.uncommitted_since_commit = true;
+            self.appended_since_digest = true;
+            self.publish_sequence(sequence);
+            return Ok(info);
+        }
         self.index
             .install_verified_boundary(record_offset, prospective_len);
         // A non-resident block's record is written, sequenced, chained and

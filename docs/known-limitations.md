@@ -1,6 +1,6 @@
 # Known limitations
 
-This describes Varlit 0.13.0. Choose the storage path and budgets for the actual
+This describes Varlit 0.13.1. Choose the storage path and budgets for the actual
 workload; [API reference](api-reference.md) gives the supported options.
 
 <a id="1-matrix-opening-a-matrix-is-not-o1-because-opening-it-verifies-it"></a>
@@ -91,19 +91,110 @@ An entry changed to point at other well-formed tiles is not detected.
 <a id="3-streamindexed-api-status"></a>
 <a id="3-stream-api-status"></a>
 
+## Shared log region (experimental)
+
+- **`log_storage: region` is experimental and for formats with a
+  write-ahead ring**: matrix blocks, or keyed storage without a matrix. Its
+  file layout may still change, and a file written before such a change
+  would not be read after it. A format with neither is refused: nothing
+  would publish the region's end
+  ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)).
+- **With keyed storage and no matrix, a region file publishes keyed changes
+  at `sync` only.** Without a region, keyed storage also publishes by
+  itself when a round of changes fills the change budget or the ring; in a
+  region file that would show readers keyed values without the log records
+  written with them, so a change larger than the ring streams past it at
+  `sync`, as it does in a file with a matrix. The declared change budget
+  has no effect in such a file
+  ([design](design/log-as-matrix.md#keyed-storage-without-a-matrix)).
+- **An earlier build refuses a region file of keyed storage without a
+  matrix with a misleading message** when its format does not pin the
+  schema hash: "keyed storage metadata is missing: the file's creation did
+  not finish; create it again". The file is intact; that build does not
+  read the metadata record's version 8. A format that pins its hash gets
+  `SchemaHashMismatch`.
+- **A record is visible to readers from the next `sync`.** `flush` does not
+  publish it. Records pushed and not synced before the writer closes or
+  crashes are not in the file for anyone afterwards.
+- **A region file holds user records only.** `delete` of a keyed block
+  placed in the log, `push_op`, `write_metadata`, commit markers, segments,
+  digests, header tails, index checkpoints, offset chains, an embedded
+  manifest and liveness flags are refused, at validation or by the call.
+  `seek_sequence` and the mmap record views are refused; `anchor` answers
+  `None`. `replace_block`, `replace_rewrite`, `defragment` and stream
+  handles refuse the format as they refuse any format with a matrix or
+  keyed storage.
+- **Record offsets are positions in the region**, not file offsets, in
+  `AppendInfo`, `RecordIndexEntry` and the cursors of paged reads.
+- **One barrier for a publication whose log records went into chunks the
+  file already held, two otherwise.** The second barrier is paid when a
+  chunk of the region is appended (a region that has grown to `n` bytes
+  has appended about `log2(n / 64 KiB)` chunks), when the records of one
+  publication take more than 32 MiB, and when they touch more than 256
+  region records together with the keyed pages written in place. A region
+  record holds as much as the format's record payload limit, so a format
+  with a limit of a few KiB pays two barriers for a publication of more
+  than a few hundred KiB of records
+  ([design](design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+- **After a crash inside a publication, opening the writer reads back the
+  log records that publication wrote**, at most 32 MiB.
+- **The tail entry in place is not checksummed.** The region's published
+  end, record count and chunk offsets are changed through the ring, whose
+  frames are checksummed; once a checkpoint has put them in the metadata
+  record, they are guarded by consistency rules only. A changed entry that
+  still obeys the rules opens: `record_count` answers what it says, and
+  `verify_all` walks to its end without comparing its count with it.
+  `diagnose_file` walks the records and reports the difference
+  (`file.log_region.tail_mismatch`, `file.log_region.record_invalid`)
+  ([design](design/log-as-matrix.md#what-step-6-adds-the-checks-around-the-library)).
+- **A typed read can end early on a damaged record header.** `blocks` and
+  the paged `index_entries` over a region whose published record has a
+  damaged header may return the records before it and no error.
+  `verify_all`, `check_file` and `diagnose_file` report the record.
+- **`check_file` does not verify the physical extent of a region file.**
+  Its `file.published_extent` check stays `Unverified`, as for any matrix
+  file; the bytes of the region's chunks past the published end are not
+  inspected.
+- **After a crash, a reader may show the publication before the last one
+  until a writer opens.** A reader goes by the ring header; when a
+  publication's frames reached the file and the header did not, the next
+  writer's open adopts it. Either is a whole publication. This is how the
+  ring works for any matrix file.
+- **No tool under `tools/` reads a region file.** None of them opens a file
+  it did not write; there is no dump or convert tool.
+
 ## Keyed storage
 
 - **Opt-in for now.** Formats keep appending keyed blocks to the log unless
-  they declare `keyed_storage: in_place`. Keyed history
-  (`keyed_offset_chain`, `keyed_chain`, tombstones) is removed in one later
-  change with a converter; until then both exist
+  they declare `keyed_storage: in_place`. Keeping a keyed block in the log,
+  every version kept, stays a supported choice (`keyed_storage = log` on the
+  block) for data whose history is the information, such as an audit trail;
+  it is no longer planned for removal
   ([design](design/bounded-keyed-storage.md#implementation-order)).
+- **A kept history is not tamper-evident.** Log records carry CRC-32, which
+  detects accidental damage. Nothing in the file shows that a record was
+  changed or removed on purpose, or that the log was cut at a commit
+  boundary ([proposal](design/log-hash-chain.md) for a hash chain over log
+  records; not implemented).
+- **A block in the log of a keyed-storage format only grows.** Keyed merge
+  and compaction, `defragment`, `replace_block` and `replace_rewrite` refuse
+  a format with keyed storage, also for its blocks placed in the log, so
+  nothing removes their old versions.
+- **Placement is per block type; tuning is per format.** A keyed block type
+  is in the format's one keyed storage or, with `keyed_storage = log`, in
+  the append log. There is one keyed storage per format: `free_space`,
+  `change_budget` and the ring cannot differ between block types
+  ([proposal](design/keyed-heaps-per-block.md) on what per-type tuning could
+  be). A format
+  with keyed storage still refuses `keyed_offset_chain`, stream handles,
+  keyed merge and compaction, `defragment`, `replace_block` and
+  `replace_rewrite` when some of its keyed blocks are in the log, and moving
+  a block type between the two placements needs a new file (the schema hash
+  changes; copy the records).
 - **Range reads follow byte order.** `range_keyed` visits keys in the order
   of their big-endian bytes: numeric for unsigned integer key fields, not
   for signed ones (negatives come after positives) or strings (shorter
   first). There are no secondary indexes: an application keeps its own.
-- **Not with matrices.** A format cannot declare both keyed storage and
-  matrix blocks yet: each keeps its metadata as the first record.
 - **Pages can run down to a quarter full.** A full leaf moves cells to a
   neighbour when one has room and otherwise splits in half, and a leaf under a quarter full merges with a neighbour when both
   fit one page, so a leaf may hold as little as a quarter of a page; values
@@ -132,9 +223,45 @@ An entry changed to point at other well-formed tiles is not detected.
   barriers, but one whose ring space is needed sooner adds one or two. In
   the 1 GB `sim` benchmark that happens once in 1,000 steps (278 times
   before 2026-12-09), about 1.08 barriers a step (1.63 before).
+- **0.13.0 files with values past the record limit.** The 0.13.0 writer
+  stored keyed values up to the logical payload limit, longer than the
+  record payload limit readers hold them to. A file written by 0.13.0 that
+  holds such a value keeps it: a reader refuses that key (and a range over
+  it) with `LimitExceeded`, while the writer still reads it. Raise the
+  readers' `max_record_payload_len` to read it, or rewrite the value
+  smaller with 0.13.1, which refuses such values.
 - **Records larger than the change budget** are written in one round for
   now; the streamed replacement and the `Refuse` policy are not implemented
   yet ([design](design/bounded-keyed-storage.md#bounds-at-the-extremes)).
+- **Page identities catch a stale page only when it names a page freed
+  since.** Storage this build creates (keyed metadata version 9 or 10)
+  stamps every tree page with the generations it was taken and last
+  written in, and a reader refuses a page taken after the page that named
+  it was written, and, with data checksums verified, a page read at
+  another offset than it was written for
+  ([spec](spec.md#page-identity)). A lost write of a page that names
+  nothing freed since (a leaf, an interior page whose children are all
+  still its own, or whose children were rewritten but not freed, an
+  overflow page's first write over an older overflow page) shows older
+  data, or misses keys, with no error: telling that apart needs a hash of
+  every page on the path to the root, which is not kept. Roots are not
+  checked (no generation names them), nor is a page handed out twice within
+  one generation, nor, in a trusted file (`data_crc` off), a page written
+  at another offset.
+- **Files created before page identities stay unchecked.** A file whose
+  keyed storage carries metadata version 7 or 8 (0.12.x, 0.13.x and earlier
+  0.14 builds) keeps that version and its pages' layout when this build
+  writes to it, so those builds can still read it, and none of its pages is
+  checked for identity. Copy its keys into a new file to give them
+  identities. A build before identities refuses a file of version 9 or 10
+  (`StorageVersionMismatch` from earlier 0.14 builds; see the
+  [spec](spec.md#metadata-record-vkmt) for 0.13.x).
+- **No check finds a page named twice.** A tree that names one page from
+  two parents is read without an error unless the stamps above tell the
+  parents apart; `check_file` and `diagnose_file` do not walk keyed trees.
+  A whole-tree walk that finds it needs memory for the pages seen (a bitmap
+  of the file's pages: 32 MiB per TiB of keyed storage) or a pass over the
+  tree per slice of the file, and is not implemented.
 
 ## Native scans and temporary storage
 
@@ -173,6 +300,57 @@ tail. Save required pending work before closing or recovering that writer.
 <a id="43-writer-lock-edge-cases"></a>
 
 ## Concurrency and publication
+
+- **Files created before 0.14 keep a ring without chained frames.** A ring
+  keeps the header version it was created with, so that 0.13 still opens
+  the file. In such a ring (version 1 or 2) every frame is checked alone, and
+  the frames two crashed writers left can pass for one publication: the
+  first writer's crash keeps its commit frame and loses an earlier frame of
+  the same publication, the second writer writes a frame of the same
+  generation and length in that place and crashes before its own commit
+  frame is durable. The next open then shows a publication holding ranges
+  of both, which no `sync` published. Nothing a `sync` acknowledged is lost
+  by it. Files this build creates have ring version 4, where the frames of
+  a publication are chained and that sequence is not adopted; 0.13.1 and
+  earlier refuse those files with `InvalidMatrixLayout`. No call upgrades
+  the ring of an existing file; copy its contents into a new file.
+- **Rings of version 1, 2 and 3 can adopt a frame mixed from pieces of two
+  frames (issue #121).** A frame larger than the 64 KiB buffer is written in
+  pieces, its header last. When every range it holds ends in its own CRC32
+  (keyed pages, checksummed matrix cells), a CRC32 over the frame is the same
+  whatever the ranges hold, so a crash that keeps the header and the last
+  piece and loses a piece between them leaves a frame that checks out over
+  whatever lay under the lost piece, if that was a piece of a frame of the
+  same layout: of another writer that crashed in the same generation, or of
+  an earlier generation of the same writer that the ring came round to. The
+  next open shows ranges no `sync` published; nothing acknowledged is lost.
+  Rings of version 3 were created only by builds of the 0.14 line before this
+  was fixed, and keep their rule. Rings this build creates (version 4) check
+  each frame over an XXH3-64 digest of its body, which such ranges do not
+  cancel out of.
+- **The ring's checks are 32 bits.** A torn or stale frame passes when its
+  check collides: about one chance in 2^32 per frame read, whatever the
+  bytes in a ring of version 4. In a ring of version 3, two writer handles
+  that draw the same 32-bit session number (one chance in 2^32 for a given
+  pair) and whose frames have the same CRC32s (same lengths and places,
+  ranges that carry their own CRC32) are not told apart. The checks guard
+  against crashes, not against someone who writes the file on purpose.
+- **An open that shows the publication before a torn one does not discard
+  the torn one's frames.** They stay in the ring until the next publication
+  writes over them whole. If the next writer crashes in turn, after writing
+  bytes identical to the ones the first crash lost (a frame header of the
+  same generation, length and entry count at the same place), a later open
+  finds the first writer's frames complete and adopts that publication. It
+  is one writer's whole publication, byte for byte, which that writer's own
+  crash could have kept; nothing is mixed and nothing acknowledged is lost.
+  A publication a recovery rejected (its direct writes did not all arrive)
+  is different: its frames are made unreadable for good, by every rule; in a
+  ring of version 1 or 2, frames of it after one a later writer replaced can
+  still pass for part of a mixed publication, as above.
+- **Ring bytes differ between runs.** The session number makes the frames
+  of two runs that write the same data differ in the first frame of each
+  publication and in the check of every later frame. Published contents
+  are the same.
 
 One writer owns file mutations. Readers are `Send + !Sync`; each thread owns a
 reader and creates its cursors there. Readers hold a confirmed generation until
@@ -226,6 +404,23 @@ not on the path. Opening a FIFO for writing with no reader can instead fail
 with `ENXIO`. A symbolic link to a regular file is followed for the data file,
 as before.
 
+That applies to the path the caller names. The temporary files Varlit creates
+beside it are handled by file object, not by name. Keyed merge and compaction
+write their output through the handle that created the temporary file and
+compare its name with that file before renaming it over the output. A writer
+that publishes a replacement (`replace`, `replace_block`, `replace_rewrite`,
+`replace_fixed`, `defragment`) compares the file it reopens at its path with
+the one it published, and refuses to continue on any other: the call returns
+`PublishedButRebindFailed` and the writer is poisoned. The rename itself takes
+names, so these checks do not make a directory safe to share with a party that
+can rename entries in it: that party can still replace the output or the
+writer's file with one of its own. What the checks prevent is Varlit writing
+to, or locking, a file it did not create or open under the caller's path.
+On Windows the comparison after a replacement uses the volume serial number
+and file index without holding the file open across the replacement.
+The tests that swap a path are Unix-only, so on Windows that comparison has
+not been executed against a swapped file.
+
 Once a regular file is open, every read, write, `fsync` and lock is an ordinary
 blocking system call. Varlit assumes each call eventually returns, and does not
 time it out. A hung network mount, a stalled FUSE server or a failing disk can
@@ -264,6 +459,44 @@ stored in 64 KiB chunks, each with its own checksum (and, when compressed, its
 own frame). A reader verifies and decodes it a chunk at a time, so it never
 holds more than one chunk of the stored record; the decoded value it fills is
 still the whole value.
+
+`max_file_len` is measured on the append log: the anchors of an anchored file
+are not counted, so the file on disk can be longer than the limit by its
+anchors. A writer leaves room for the commit marker (or, on a stream writer,
+the sync marker) that confirms a record before it admits the record, so a
+flush right after an admitted append is not refused. It leaves no room for
+what else a flush may append (an index checkpoint, a segment, an open digest),
+for a matrix's later chunks or for keyed storage's next block of pages: when
+one of those does not fit, that call returns `LimitExceeded` and the file
+stays within the limit. A writer or a recovery open refuses a file longer than
+the limit as it finds it, before truncating an unconfirmed tail that may be
+what makes it too long; open it with a wider limit to recover it. A create
+refused because the header alone is past the limit has already emptied the
+file at that path.
+
+`max_records` on an open that starts from an anchor is the anchor's count of
+the records before it plus the records framed after it. For a format with
+non-resident blocks the anchor counts resident records only, so such an open
+can admit a file that a walk from the header, which counts every record,
+would refuse. Lazy opens that read a digest and no anchor count no records.
+
+The `max_matrix_*` limits are checked at open against the extents the file
+stores, which are those of its create. Rows a growing dimension gained later
+are not held to `max_matrix_dimension` or `max_matrix_cells`, at write or at
+open.
+
+An open checks that a shared log region's chunks do not overlap the records
+it knows the place of without reading further: the matrix or keyed metadata
+record, the write-ahead ring's records, the first chunk of the tile regions of
+the first eight matrix blocks, and the keyed block that pages are currently
+carved from. Later tile chunks, overflow regions, older keyed blocks and ring
+segments a reader has not loaded yet are not compared.
+
+Keyed storage checks at open that its root pages, free-list ends and current
+block start on a 4096-byte boundary inside the file, that no two block types
+share a root page, and that its page counts add up. It does not check that
+every page belongs to exactly one tree or list; a file altered to share a page
+below a root is not detected at open.
 
 Fallible buffer/owner APIs report supported allocation refusals and clean partial
 output. Existing public `Clone`, infallible constructors and convenience builders
@@ -317,8 +550,10 @@ targets and every mounted filesystem are not covered by those jobs.
 32-bit and big-endian targets are checked in CI but not on hardware, and
 support for them is unstable:
 
-- **32-bit.** CI builds the workspace for `i686-unknown-linux-gnu` and runs
-  the library and integration tests as 32-bit binaries on an x86_64 runner.
+- **32-bit.** CI builds the workspace for `i686-unknown-linux-gnu` and
+  `i686-pc-windows-msvc` and runs the library and integration tests as 32-bit
+  binaries on x86_64 Linux and Windows runners; the Windows API declarations
+  carry layout checks for both pointer widths.
   `varlit-core` converts a file-sized `u64` to `usize` only through checked
   helpers, so a length that does not fit a 32-bit address space is refused
   with `LengthOverflow` instead of being cut short. Offsets stay `u64`, so

@@ -256,9 +256,9 @@ impl VarlitFile {
         prev_same_key_offset: Option<u64>,
     ) -> Result<AppendInfo> {
         self.check_write()?;
-        // A keyed block of an in-place format lives in the heap: a log copy
-        // would be a second, stale version no keyed read sees.
-        if T::IS_KEYED && self.spec.keyed_storage.is_some() {
+        // A keyed block placed in keyed storage lives in the heap: a log
+        // copy would be a second, stale version no keyed read sees.
+        if T::IS_KEYED && self.spec.keyed_block_in_place(T::ID) {
             return Err(Error::KeyedStorageRequiresPut { block_id: T::ID });
         }
         let mandatory = T::IMMEDIATE || block.immediate_if();
@@ -416,7 +416,7 @@ impl VarlitFile {
         // stays as the runtime backstop. This terminal site also covers the
         // VarlitFile::delete and VarlitReader/VarlitWriter delete wrappers.
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        if self.spec.keyed_storage.is_some() {
+        if self.spec.keyed_block_in_place(T::ID) {
             return Err(Error::KeyedStorageRequiresPut { block_id: T::ID });
         }
         let _permit = self.ensure_write()?;
@@ -694,6 +694,14 @@ impl VarlitFile {
             // the append path; `the_region_write_is_one_write_per_commit_point`
             // is what holds that to a count.
             self.close_commit_point();
+        }
+        // A log region's records are published with the ring: its tail entry
+        // joins the generation the publication below commits.
+        if self.mode == OpenMode::ReadWrite
+            && let Err(error) = self.stage_log_region_tail()
+        {
+            self.poison.poison();
+            return Err(error);
         }
         // A matrix publication ends in a full barrier of this same file, which
         // makes every record appended before it durable too: one barrier, not

@@ -271,24 +271,16 @@ pub type ResourceLimits = ReadLimits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadLimitKey {
-    /// **Deliberately never constructed outside tests.**
+    /// The longest file a handle opens or writes, in bytes of the append log
+    /// (anchors are not counted).
     ///
-    /// A file-length ceiling bounded nothing: it refused a whole file for its
-    /// size while every allocation the reader actually makes is bounded by
-    /// `Records`, `IndexBytes`, `ScanBytes`, `RecordPayloadLen` and
-    /// `LogicalPayloadLen` — each of which has a check that consults it. All
-    /// twenty-two enforcement sites (twenty-one native, one layout) were
-    /// removed, and neither `ensure_native_write_limits` nor
-    /// `ensure_layout_open_limits` requires it to be declared any more.
-    ///
-    /// The variant and `ReadLimits::max_file_len` stay so that
-    /// `limits { file_len: .. }` keeps parsing in every format already written.
-    /// The value is inert. `no_file_length_ceiling_is_enforced` in
-    /// `tests/enforcement_gates.rs` is what keeps it that way.
-    #[allow(
-        dead_code,
-        reason = "kept so existing `file_len:` declarations parse; inert"
-    )]
+    /// It bounds no allocation: those are bounded by `Records`, `IndexBytes`,
+    /// `ScanBytes`, `RecordPayloadLen` and `LogicalPayloadLen`. So, unlike
+    /// them, it is not required to be declared, and it is never read through
+    /// `ReadLimits::require`: an undeclared one is no limit. A declared one is
+    /// enforced through `ReadLimits::check_file_len` at every open and follow
+    /// and before every append, so a writer does not leave a file its own
+    /// limits refuse.
     FileLen,
     Records,
     IndexBytes,
@@ -1035,6 +1027,8 @@ pub struct FormatSpec {
     /// Not stored in the file: a writer applies its own.
     pub(crate) ring_growth_percent: u8,
     pub(crate) keyed_storage: Option<KeyedStorage>,
+    /// Where log records go: see [`LogStorage`].
+    pub(crate) log_storage: LogStorage,
     pub(crate) block_identities: &'static [BlockIdentity],
     pub(crate) layout: LayoutSpec,
     pub(crate) read_limits: ReadLimits,
@@ -1043,6 +1037,28 @@ pub struct FormatSpec {
     /// how it is read and appended to. See [`crate::AnchorPolicy`].
     pub(crate) anchors: crate::AnchorPolicy,
     pub(crate) device_flush: crate::DeviceFlush,
+}
+
+/// Where a format's log records go.
+///
+/// **Experimental.** [`LogStorage::Region`] is part of the schema hash. A
+/// format with a write-ahead ring that declares it keeps its log records in
+/// a shared log region published through that ring: the matrix's, or keyed
+/// storage's in a format without matrix blocks.
+/// [`FormatSpec::validate`] refuses the declaration without a ring and with
+/// the policies a region does not hold (`docs/design/log-as-matrix.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LogStorage {
+    /// Records are appended to the log at the end of the file. The default,
+    /// and what every file written so far holds.
+    #[default]
+    Linear,
+    /// Records go into one region of the file shared by every log block,
+    /// in file order, and become visible when the write-ahead ring
+    /// publishes the region's end. The format must have a ring (matrix
+    /// blocks or keyed storage) and a pinned schema hash.
+    Region,
 }
 
 /// How a format stores its keyed blocks when it declares bounded keyed
@@ -1058,6 +1074,10 @@ pub struct KeyedStorage {
     /// it; `None` for the default (64 MiB). A `sync` that changes more is
     /// several publications, each atomic. 1 MiB to 1 TiB.
     pub(crate) change_budget: Option<u64>,
+    /// Entries of the order a batch put or remove is sorted through: see
+    /// [`Self::with_batch_order`]. Not stored in the file: a writer applies
+    /// its own.
+    pub(crate) batch_order: u32,
 }
 
 impl KeyedStorage {
@@ -1066,7 +1086,15 @@ impl KeyedStorage {
     pub const IN_PLACE: Self = Self {
         free_space_permille: 50,
         change_budget: None,
+        batch_order: Self::DEFAULT_BATCH_ORDER,
     };
+
+    /// The entries of a batch's order by default: 16 384, which a writer
+    /// reserves as 256 KiB when it opens.
+    pub const DEFAULT_BATCH_ORDER: u32 = 16_384;
+
+    /// The most entries a batch's order may hold: 1 048 576 (16 MiB).
+    pub const MAX_BATCH_ORDER: u32 = 1 << 20;
 
     /// Allows `percent` (1 to 5) of free space before compaction.
     pub const fn with_free_space_percent(mut self, percent: u16) -> Self {
@@ -1078,6 +1106,25 @@ impl KeyedStorage {
     pub const fn with_change_budget(mut self, bytes: u64) -> Self {
         self.change_budget = Some(bytes);
         self
+    }
+
+    /// Sorts a batch put or remove ([`VarlitFile::put_keyed_many`],
+    /// [`VarlitFile::remove_keyed_many`]) by key `entries` keys at a time
+    /// (0 to [`Self::MAX_BATCH_ORDER`]; default
+    /// [`Self::DEFAULT_BATCH_ORDER`]): keys stored near each other are then
+    /// stored one after another, through the same pages, rather than in the
+    /// order given. The writer reserves 16 bytes per entry when it opens and
+    /// allocates nothing more for a batch; 0 stores a batch in the order
+    /// given and reserves nothing. Not stored in the file.
+    pub const fn with_batch_order(mut self, entries: u32) -> Self {
+        self.batch_order = entries;
+        self
+    }
+
+    /// Entries of the order a batch is sorted through, as
+    /// [`Self::with_batch_order`] set it.
+    pub const fn batch_order(self) -> u32 {
+        self.batch_order
     }
 
     /// Free space allowed in the heap before the writer compacts, in percent
@@ -1110,6 +1157,11 @@ impl KeyedStorage {
                 "keyed storage change budget must be 1 MiB to 1 TiB",
             ));
         }
+        if self.batch_order > Self::MAX_BATCH_ORDER {
+            return Err(Error::InvalidFormatSpec(
+                "keyed storage batch order must be at most 1 048 576 entries",
+            ));
+        }
         Ok(())
     }
 }
@@ -1134,6 +1186,51 @@ pub struct KeyedStorageStats {
     /// leaf.
     pub leaf_pages: u64,
     pub index_pages: u64,
+    /// Pages on the path from the root to a leaf in the tallest block
+    /// type's tree (1: the root is a leaf); 0 when no key was ever stored.
+    pub height: u64,
+    /// Tree lookups this handle ran since it opened: a reader's point
+    /// lookups; a writer's lookups and the descents its puts and deletes
+    /// make.
+    pub lookups: u64,
+    /// Whole tree pages those lookups and changes visited since the handle
+    /// opened, found in memory (a reader's page cache, a writer's page
+    /// buffers) and read from the file. Pages visited per lookup is
+    /// `(page_hits + page_loads) / lookups`.
+    pub page_hits: u64,
+    pub page_loads: u64,
+}
+
+/// Cumulative work counters of a handle's matrix and keyed storage engines,
+/// since the handle opened (see
+/// [`VarlitFile::storage_stats`](crate::VarlitFile::storage_stats)). Writer
+/// counters are zero on a reader and reader counters zero on a writer; an
+/// engine the handle has not opened yet counts nothing. Meant for
+/// measurement, not for decisions: what each counts may change with the
+/// implementation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StorageStats {
+    /// Write-ahead ring of the writer: ordering barriers (`sync_data`
+    /// class calls) paid, checkpoints run, frames written, positional
+    /// writes that copied ring contents to their place, and segments the
+    /// ring grew by.
+    pub barriers: u64,
+    pub checkpoints: u64,
+    pub frames: u64,
+    pub in_place_writes: u64,
+    pub segments: u64,
+    /// Keyed storage writer: leaf splits, full leaves that moved cells to a
+    /// neighbour instead, merges of underfull pages, rounds published
+    /// because the change budget was spent, and checkpoints the keyed
+    /// storage ran itself.
+    pub keyed_splits: u64,
+    pub keyed_shifts: u64,
+    pub keyed_merges: u64,
+    pub keyed_rounds: u64,
+    pub keyed_checkpoints: u64,
+    /// Matrix reader: tiles located for cell reads.
+    pub tile_reads: u64,
 }
 
 #[derive(Clone, Copy, Debug)]

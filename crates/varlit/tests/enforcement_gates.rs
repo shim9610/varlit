@@ -488,8 +488,19 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
     }
     // The gate above forbids a bypass; it does not notice a *new gated method*,
     // and adding one is exactly how the module's guarantee widens without
-    // anyone deciding to widen it. So count them: five today, and a sixth has
-    // to be argued for here before it can exist.
+    // anyone deciding to widen it. So count them: six today, and a seventh
+    // has to be argued for here before it can exist.
+    //
+    // The sixth is `append_records_at_end`, the batch form of
+    // `append_record_at_end` and no wider than it: it appends at the end of
+    // file the caller budgeted, and nowhere else, bytes that are whole framed
+    // records. Where the single append demands a `ReservedIndexSlot`, it
+    // demands a `ReservedIndexRows`, the proof that every record in the
+    // write has its directory row reserved, so the fallible half still
+    // cannot be moved below the write. It exists because the single append
+    // describes exactly one record to an anchor it reaches; a write of many
+    // records has to say which of them spans the anchor, and takes the
+    // anchor source that reads that from the staged bytes.
     //
     // The fifth is `overwrite_matrix_bytes`. Matrix storage records (tile
     // regions, the metadata record and the write-ahead ring)
@@ -516,6 +527,7 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
             matches!(
                 *name,
                 "append_record_at_end"
+                    | "append_records_at_end"
                     | "overwrite_indexed_record"
                     | "overwrite_header_region"
                     | "overwrite_record_mutable_flags"
@@ -525,8 +537,8 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
         .collect();
     assert_eq!(
         gated.len(),
-        5,
-        "`mod record_file` must expose exactly the five writes this gate names, and no other: \
+        6,
+        "`mod record_file` must expose exactly the six writes this gate names, and no other: \
          found {gated:?}"
     );
     // Comment-stripped, because the fields carry doc comments and a gate that
@@ -867,6 +879,22 @@ fn the_resident_record_index_cannot_be_grown_or_outrun() {
         source.contains("self.index.install(index_slot, &entry);"),
         "the single post-append directory install must stay routed through the token"
     );
+    // The batch append is the same shape with a counted token: a row per
+    // record reserved before the one write, installed after it.
+    assert!(
+        source.contains("            _reserved: &ReservedIndexRows,"),
+        "`RecordFile::append_records_at_end` must demand the rows reserved for its records"
+    );
+    assert!(
+        directory.contains("pub(crate) struct ReservedIndexRows {\n    /// Records reserved")
+            && !directory.contains("pub records: usize")
+            && !directory.contains("pub rows: usize"),
+        "the counted reservation's fields must stay private to the directory"
+    );
+    assert!(
+        source.contains("self.index.install_row(&mut reserved, resident, &entry);"),
+        "the batch's post-append installs must stay routed through the rows it reserved"
+    );
     // Carried over from the round-12 gate this supersedes: the spelling that
     // grew the mirror directly must not come back, even though the type now
     // refuses it.
@@ -877,52 +905,64 @@ fn the_resident_record_index_cannot_be_grown_or_outrun() {
     );
 }
 
-/// No file-length ceiling is enforced, and none is required to be declared.
+/// A declared `max_file_len` is enforced at every open and every append, and
+/// is not required to be declared.
 ///
-/// A `max_file_len` refused a whole file for its size while bounding no
-/// allocation the reader actually makes — those are bounded by `Records`,
-/// `IndexBytes`, `ScanBytes`, `RecordPayloadLen` and `LogicalPayloadLen`, each
-/// with a check that consults it. All twenty-two enforcement sites were
-/// removed. The variant and the field remain only so that existing
-/// `limits { file_len: .. }` declarations keep parsing.
-///
-/// This is a source gate rather than a behavioural one because the property is
-/// "the code does not do X". A behavioural test would have to guess which
-/// operation a reintroduced ceiling was attached to; this cannot miss one.
+/// It replaces the gate that held the limit inert. What the limit does is
+/// pinned by behaviour in `tests/file_len_limit.rs` and
+/// `tests/layout_adapter_hardening.rs`; this gate holds the routing those
+/// tests rely on, so a new open path or append path cannot be added beside
+/// the checks: every native open measures the file through
+/// `check_open_file_len`, both native append paths ask `admit_append_end`
+/// before they write, and the stream and layout handles check at open, at
+/// follow and before an append.
 #[test]
-fn no_file_length_ceiling_is_enforced() {
-    for module in [
-        "file.rs",
-        "layout.rs",
-        "matrix.rs",
-        "stream.rs",
-        "keyed_heap/heap.rs",
-        "keyed_heap/heap/pages.rs",
-        "keyed_heap/heap/rebalance.rs",
-    ] {
-        let source = crate_source(module);
-        assert!(
-            !source.contains("ReadLimitKey::FileLen"),
-            "{module} names `ReadLimitKey::FileLen`. A file-length ceiling bounds no \
-             allocation the reader makes; the limits that do are `Records`, `IndexBytes`, \
-             `ScanBytes`, `RecordPayloadLen` and `LogicalPayloadLen`."
-        );
-    }
-    let format = crate_source("format.rs");
+fn a_declared_file_length_limit_is_enforced_and_not_required() {
+    let file = crate_code("file.rs");
     assert!(
-        format.contains("dead_code,")
-            && format.contains("kept so existing `file_len:` declarations parse; inert"),
-        "`ReadLimitKey::FileLen` must stay marked as deliberately unconstructed; if that \
-         `allow` was removed because the variant became live again, a ceiling came back"
+        file.contains("spec.read_limits.check_file_len(len)?;"),
+        "`check_open_file_len` must hold the length it measures to `max_file_len`"
     );
-    // And it must not be back on either required-declaration list.
-    let file = crate_source("file.rs");
-    let layout = crate_source("layout.rs");
+    // Writer, read-only, lazy writer, lazy reader, recovery, and the
+    // candidate a rewrite is about to publish.
     assert!(
-        !file.contains("ensure_native_write_limits")
-            || !file.contains("        ReadLimitKey::FileLen,"),
-        "`ensure_native_write_limits` must not require a `file_len` declaration for a \
-         ceiling nothing consults"
+        file.matches("check_open_file_len(spec, &file)?").count() >= 5
+            && file.contains("check_open_file_len(spec, file)?"),
+        "every native open path, and rewrite validation, must go through \
+         `check_open_file_len`"
+    );
+    assert_eq!(
+        file.matches("admit_append_end(self.spec, block_id, ")
+            .count(),
+        2,
+        "the single-record permit and the batch stager each ask `admit_append_end` once, \
+         before anything is written"
+    );
+    assert!(
+        file.contains("self.file.admit_end(Some(end))?;")
+            && crate_code("primary_file.rs")
+                .contains("self.admit_end(offset.checked_add(bytes.len() as u64))?;"),
+        "the write path itself must refuse a write that ends past the writer's limit"
+    );
+    assert!(
+        file.matches(".check_file_len(").count() >= 3,
+        "a follow must not adopt a length past the limit"
+    );
+    let stream = crate_code("stream.rs");
+    assert!(
+        stream.matches(".check_file_len(").count() >= 3
+            && stream.contains("admit_stream_append_end(self.spec, marker, new_eof)?;"),
+        "stream handles check the length at open and at follow, and before an append"
+    );
+    let layout = crate_code("layout.rs");
+    assert!(
+        layout.matches(".check_file_len(").count() >= 7,
+        "layout handles check the length at every open and before a segment is written"
+    );
+    // Undeclared is no limit: it is on neither required-declaration list.
+    assert!(
+        !file.contains("        ReadLimitKey::FileLen,"),
+        "`ensure_native_write_limits` must not require a `file_len` declaration"
     );
     assert!(
         !layout.contains("        ReadLimitKey::FileLen,"),

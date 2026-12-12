@@ -39,9 +39,51 @@ impl TileSource for FileTiles<'_> {
     }
 }
 
+#[cfg(feature = "__test-fault-injection")]
+std::thread_local! {
+    /// In-place writes of the storage engines that succeed before the next
+    /// one fails: `None` when none is armed.
+    static TILE_WRITE_FAILURE_AFTER: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Arms (`Some(writes)`) or disarms an injected failure of the in-place
+/// write that follows `writes` successful ones on this thread.
+#[cfg(feature = "__test-fault-injection")]
+pub(super) fn arm_tile_write_failure(after: Option<u64>) {
+    TILE_WRITE_FAILURE_AFTER.with(|armed| armed.set(after));
+}
+
+/// Fails this in-place write when an injected failure is due. Inert without
+/// the `__test-fault-injection` feature.
+#[inline]
+fn take_injected_tile_write_failure() -> Result<()> {
+    #[cfg(feature = "__test-fault-injection")]
+    {
+        let fail = TILE_WRITE_FAILURE_AFTER.with(|armed| match armed.get() {
+            Some(0) => {
+                armed.set(None);
+                true
+            }
+            Some(left) => {
+                armed.set(Some(left - 1));
+                false
+            }
+            None => false,
+        });
+        if fail {
+            return Err(Error::Io(std::io::Error::other(
+                "injected in-place write failure",
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl TileStore for FileTiles<'_> {
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
         self.file.check_write()?;
+        take_injected_tile_write_failure()?;
         self.file.file.overwrite_matrix_bytes(offset, bytes)
     }
 
@@ -139,11 +181,9 @@ impl VarlitFile {
             return Err(Error::MatrixLayoutMissing);
         }
         if self.tiles.get().is_none() {
-            let opened = TiledMatrix::open_reader(
-                self.spec,
-                &FileTilesRead(&self.file),
-                self.matrix_meta_offset()?,
-            )?;
+            let (meta, record_len) = self.matrix_meta_record()?;
+            let opened =
+                TiledMatrix::open_reader(self.spec, &FileTilesRead(&self.file), meta, record_len)?;
             let _ = self.tiles.set(opened);
         }
         let tiles = self.tiles.get().ok_or(Error::MatrixLayoutMissing)?;
@@ -155,16 +195,35 @@ impl VarlitFile {
     pub(super) fn open_tiles_now(&mut self) -> Result<()> {
         self.check_keyed_storage_created()?;
         if !self.spec.has_matrix_blocks() {
+            // Without a matrix a log region is published through keyed
+            // storage's ring: that opens now, and the region is read as
+            // its generation shows it.
+            if self.log_region_in_keyed_meta() {
+                self.open_keyed_now()?;
+                return self.attach_log_region();
+            }
+            // A writable handle opens keyed storage's writer now, replaying
+            // the ring, so that its reads show what the ring published: a
+            // publication whose barrier passed and whose ring header a crash
+            // lost is adopted before the first read, not at the first write
+            // (a reader's view of the file would show the one before, and a
+            // value read through it and written back would undo the
+            // adopted one).
+            if self.mode == OpenMode::ReadWrite && self.spec.keyed_storage.is_some() {
+                self.open_keyed_now()?;
+            }
             return Ok(());
         }
         if self.mode == OpenMode::ReadWrite {
             self.ensure_tiles_writer()?;
             // Keyed storage on the matrix's ring is opened with it: a
             // writer's keyed reads go through the ring it shares.
-            self.ensure_keyed_writer_on_matrix()
+            self.ensure_keyed_writer_on_matrix()?;
         } else {
-            self.tiles_read().map(drop)
+            self.tiles_read().map(drop)?;
         }
+        // A log region is read as the matrix's generation shows it.
+        self.attach_log_region()
     }
 
     /// Opens the matrix as its writer, replaying the ring, when this is a
@@ -178,12 +237,12 @@ impl VarlitFile {
         }
         let _ = self.tiles.take();
         let spec = self.spec;
-        let meta = self.matrix_meta_offset()?;
+        let (meta, record_len) = self.matrix_meta_record()?;
         let mut store = FileTiles {
             file: self,
             appended: false,
         };
-        let tiles = TiledMatrix::open_writer(spec, &mut store, meta)?;
+        let tiles = TiledMatrix::open_writer(spec, &mut store, meta, record_len)?;
         let _ = self.tiles.set(tiles);
         Ok(())
     }
@@ -192,6 +251,27 @@ impl VarlitFile {
     /// of the append log.
     pub(super) fn matrix_meta_offset(&self) -> Result<u64> {
         Ok(append_log_start_for_file(self)? + RECORD_HEADER_LEN)
+    }
+
+    /// The matrix metadata record of an existing file: its payload offset
+    /// and the payload length its record header gives. An open holds the
+    /// layout it computes from the stored extents to that length, so no
+    /// flag or aux offset it derives lies past the record.
+    pub(super) fn matrix_meta_record(&self) -> Result<(u64, u64)> {
+        let meta = self.matrix_meta_offset()?;
+        let mut header = [0u8; crate::width::small(RECORD_HEADER_LEN)];
+        self.file
+            .read_logical_exact(meta - RECORD_HEADER_LEN, &mut header)?;
+        let entry = read_record_header(
+            &mut std::io::Cursor::new(&header[..]),
+            self.spec,
+            meta - RECORD_HEADER_LEN,
+        )?;
+        validate_record_entry(&self.spec, &entry)?;
+        if entry.block_id != MATRIX_TILE_BLOCK_ID {
+            return Err(Error::InvalidMatrixLayout);
+        }
+        Ok((meta, entry.payload_len))
     }
 
     /// Lays out a new tiled matrix as the first records of this file's log.

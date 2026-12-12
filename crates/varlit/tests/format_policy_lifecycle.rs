@@ -1,6 +1,6 @@
 //! Cross-product regression for format identity and stream publication.
 //! Runtime verification settings must not change the declared wire format.
-#![cfg(all(feature = "integrity", feature = "compression-zstd"))]
+#![cfg(feature = "compression-zstd")]
 #[path = "support/pages.rs"]
 mod pages;
 

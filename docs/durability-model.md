@@ -320,7 +320,14 @@ generation. A publication:
 1. syncs the file first if it appended tiles or directory pages, so they are
    durable before a frame points at them;
 2. writes the staged byte ranges to the ring as one or more frames, each with a
-   CRC32, the last one marked as the commit frame;
+   four-byte check, the last one marked as the commit frame. In a ring
+   created by 0.14 or later the frames of a publication are chained: the
+   first holds the writer's session number and each later one's check covers
+   the check of the frame before it, so the commit frame is accepted only
+   after the frames it was written after. In a ring this build creates
+   (version 4) a frame's check also covers an XXH3-64 digest of everything
+   after its header, so a frame written in pieces is accepted only with the
+   pieces it was written with;
 3. syncs the file (`sync_data`);
 4. writes a ring header naming the new generation into one of two alternating
    checksummed header slots.
@@ -333,6 +340,37 @@ publication's sync as the file's barrier, so records appended before it become
 durable through the same sync. The header write in step 4 is not synced on its
 own: on reopen the frames, not the header, decide which generations were
 published.
+
+A crash between steps 2 and 3 can keep any of the frames and lose the others,
+and any piece of a frame: a frame larger than the 64 KiB buffer is written
+in pieces, its header last, and a device can keep some sectors of a write and
+lose others. A publication is adopted on reopen only when all its frames are
+read in order up to the commit frame. In a ring created by 0.14 or later that
+also holds when another writer's unpublished frames lie where lost ones
+were: the chain breaks at the first frame that follows a frame of another
+sequence. In a ring this build creates (header version 4) it also holds when
+a lost piece of a frame leaves a piece of another frame of the same layout
+in its place, from another writer or from an earlier generation of the same
+one: the frame's check covers a digest of its body, which ranges that end in
+their own CRC32 (keyed pages, checksummed cells) do not cancel out of, as
+they do out of a CRC32. A ring of header version 3 (created by builds of the
+0.14 line before this check) keeps its rule and stays exposed to that case.
+A file created by an earlier release keeps its ring as it is (header version
+1 or 2, each frame checked alone), stays readable and writable by 0.13, and
+stays exposed to both: if one writer's crash keeps its commit frame and
+loses an earlier frame, and a second writer crashes after leaving a frame of
+the same generation and length in that place, the next open adopts a
+publication made of both writers' ranges. A file is moved to the new ring by
+writing its contents into a file created by this build.
+
+An open that does not adopt a torn publication does not destroy its frames.
+If the frames a crash kept lack only bytes that the next writer then writes
+identically (a frame header of the same generation, length and entry count
+at the same place) and that writer crashes too, a later open finds the first
+writer's frames complete, byte for byte, and adopts that publication. It is
+the whole publication of one writer, whose own crash could have kept all of
+it; nothing is mixed and nothing acknowledged is lost
+(`any_cut_of_a_frame_of_self_checked_ranges_is_one_publication_or_none`).
 
 Under a transaction-marker commit policy, a publication that appended matrix
 records first writes a commit marker when the log has records after the last
@@ -519,7 +557,17 @@ once and to readers once it is published:
   being made durable first; a recovery that finds the newest publication
   unconfirmed by the ring header reads them back and drops the publication if
   any did not arrive. Such a publication never returned from its barrier, so
-  nothing acknowledged is lost. A publication that appended a record (a new
+  nothing acknowledged is lost. The writer whose open drops it makes its
+  frames unreadable (it writes over each frame's check with its complement)
+  and pays one barrier before it writes anything else, so the dropped
+  publication stays dropped: a later recovery cannot adopt it when the same
+  bytes are written again, nor when a later writer writes frames of the same
+  shape over it and a crash keeps only their headers. In a ring of header
+  version 1 or 2, whose frames are not chained, the frames after one a later
+  writer replaced can still be adopted with it (the case of two writers
+  above). No other open pays a barrier, and
+  a reader, which shows only what the ring header names, writes nothing. A
+  publication that appended a record (a new
   block of pages), wrote more than 256 such ranges, or staged a range over
   one of them in the same generation still makes them durable before its
   commit frame: two barriers.
@@ -567,6 +615,9 @@ The durable append-log order is:
 
 Then readers may adopt the marker, and any staged matrix or keyed-storage
 changes are published as their own generation, with their own barriers.
+A writer that changes both can therefore be seen half-done, by a follower and
+after a crash; [one publication over the ring and the log](design/one-publication.md)
+lists where, and proposes a single publication for both.
 
 ### Single-barrier commit
 

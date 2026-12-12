@@ -308,6 +308,39 @@ impl<const N: usize> SpillRows<N> {
         }
         Ok(())
     }
+    /// [`Self::reserve_one`] for a row that will be installed after `ahead`
+    /// rows already reserved and not yet installed: one write of several
+    /// records reserves every row before it writes. `false` when the buffer
+    /// cannot hold that many rows without a spill; the caller then installs
+    /// what it reserved and starts again from `ahead == 0`, which spills.
+    pub(crate) fn reserve_after(&mut self, ahead: usize) -> io::Result<bool> {
+        if ahead == 0 {
+            self.reserve_one()?;
+            return Ok(true);
+        }
+        let Some(end) = ahead
+            .checked_add(1)
+            .and_then(|rows| rows.checked_mul(N))
+            .and_then(|bytes| bytes.checked_add(self.buffer.len()))
+        else {
+            return Ok(false);
+        };
+        if end > self.capacity {
+            return Ok(false);
+        }
+        if self.buffer.capacity() < end {
+            let target = self
+                .buffer
+                .capacity()
+                .saturating_mul(2)
+                .max(end)
+                .min(self.capacity);
+            self.buffer
+                .try_reserve_exact(target - self.buffer.len())
+                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        }
+        Ok(true)
+    }
     pub(crate) fn push_reserved(&mut self, row: [u8; N]) {
         assert!(self.buffer.len() + N <= self.capacity);
         assert!(self.buffer.len() + N <= self.buffer.capacity());

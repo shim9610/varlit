@@ -32,10 +32,10 @@ fn ordinary_layout_spec(spec: FormatSpec) -> FormatSpec {
 
 /// The limits a custom-layout format must declare before it may be opened.
 ///
-/// `FileLen` is not among them, for the reason given at
-/// `crate::file::ensure_native_write_limits`: nothing enforces it any more, and
-/// requiring a declaration that no check consults refuses a format for a number
-/// that could not have changed any outcome.
+/// `FileLen` is not among them, as at
+/// `crate::file::ensure_native_write_limits`: it bounds no allocation, so an
+/// undeclared one is no limit and no error. A declared one is enforced at
+/// every open and before every segment a writer appends.
 fn ensure_layout_open_limits(spec: FormatSpec) -> Result<()> {
     for key in [
         ReadLimitKey::ScanBytes,

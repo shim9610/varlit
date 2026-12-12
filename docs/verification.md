@@ -23,7 +23,9 @@ predates that: its Sanitizers jobs ran as a separate workflow. See [contributor 
 CI tests default and all features on Linux, Windows and macOS, with bounded-I/O
 checks on each platform. One more job builds the workspace for
 `i686-unknown-linux-gnu` and runs the library and integration tests as 32-bit
-binaries, and another cross-builds for `s390x-unknown-linux-gnu` and runs the
+binaries; on Windows the default and all-feature tests, Clippy and the
+bounded-I/O checks also run for `i686-pc-windows-msvc`, as 32-bit binaries on
+the x64 runner. Another job cross-builds for `s390x-unknown-linux-gnu` and runs the
 library and integration tests as big-endian binaries under QEMU user mode, one
 test at a time (QEMU's user mode occasionally crashes when several threads
 unwind at once). Both are part of `ci / required`; this is emulation, not
@@ -133,7 +135,7 @@ cargo +1.95.0 llvm-cov report --ignore-filename-regex '/(vendor|tests|examples|t
 ## Kani
 
 The [contract manifest](verification/proof-contracts.json) currently registers
-120 harnesses in 20 contract groups. Both default and all-feature builds must
+126 harnesses in 19 contract groups. Both default and all-feature builds must
 complete their registered set. Equal counts do not make these configurations
 interchangeable: feature selection changes compiled implementations.
 `scripts/check_proof_contracts.py` rejects missing, duplicate, unexpected or
@@ -159,7 +161,7 @@ A zero-harness run fails.
 | Untrusted sequence candidate | 1 | Full-width sequence subtraction and candidate conversion |
 | Record chunk table | 2 | Chunk geometry for chunked lengths up to 2^40 and table-entry extents on a fixed three-chunk header |
 | Matrix write-ahead ring | 7 | Which stored ring headers are believed; that offsets of a believed header and every frame a scan steps over stay inside the ring record; that a placed frame never covers a kept frame and never makes a full ring look empty; that a parsed frame entry lies inside its frame body; that room a checkpoint promises is room placement finds; that a read through the frame buffer copies exactly the overlap. Checksums, checkpoint contents and crash atomicity are native tests |
-| Matrix tile geometry | 4 | Slot indexes for tiles with sides up to 63; slot byte ranges for every admitted cell count at four fixed strides; tile offsets in a region never overlap; page-aligned metadata region ends. Other strides, the largest shapes and key-to-tile reduction are native tests |
+| Matrix tile geometry | 14 | Slot indexes for tiles with sides up to 63; slot byte ranges for every admitted cell count at four fixed strides; tile offsets in a region never overlap; page-aligned metadata region ends. Other strides, the largest shapes and key-to-tile reduction are native tests For a shared log region (format and read side only): every `u64` stream position lies in one of 64 chunks; its place splits the chunk into region records; a place maps to a file offset within `i64::MAX` or is refused. Decoding and validation of the log region area are native tests |
 | Keyed heap | 23 | Keyed storage's B-tree pages: entry search, separators, varints, overflow cells, the page check and repack/insert at every position of a small page. Tree balance, publication and crash atomicity are native and model tests |
 | Published end | 5 | The `VPUB` slot round-trip, a torn slot and the visible length a reader derives from it |
 
@@ -442,7 +444,7 @@ the byte-order-sensitive safe code (native layout, format, anchors, row packers,
 snapshots, sync markers and keyed storage's layouts and tree pages, selected
 with `--prefix`), the fallible-ownership and codec-array Miri tests, ASan with
 leak detection, and a 90-second smoke run for every declared fuzz target
-(currently 15).
+(currently 16).
 The bounded smoke run is not a sustained fuzz campaign. It starts from the
 corpus the scheduled `fuzz-corpus.yml` workflow saves: every five days that
 workflow fuzzes each target for ten minutes on the default branch, minimizes
@@ -501,7 +503,9 @@ Further required jobs guard the dependency policy and what is published:
   on an untracked file fails.
 - **bench harness** builds `tools/format-bench` on Linux, macOS and Windows
   and runs a small pass of two scenarios on each, so a platform assumption in
-  the harness fails in CI.
+  the harness fails in CI. It also builds and runs for 32-bit Windows
+  (`i686-pc-windows-msvc`); that entry may fail without failing the gate until
+  it has passed once.
 - The `fmt` job also runs `scripts/check_runtime_dependencies.py` and
   `scripts/check_repository_hygiene.py`.
 

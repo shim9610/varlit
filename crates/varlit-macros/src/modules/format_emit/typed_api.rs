@@ -9,6 +9,7 @@ pub(super) fn typed_api_tokens(
     matrix_commit: Option<&MatrixCommit>,
     matrix_aux: &[MatrixAux],
     keyed_storage: bool,
+    keyed_offset_chain: bool,
 ) -> TokenStream2 {
     let reader_name = format_ident!("{}Reader", format_name);
     let writer_name = format_ident!("{}Writer", format_name);
@@ -32,24 +33,26 @@ pub(super) fn typed_api_tokens(
         .collect();
     // With keyed storage, keyed blocks live in the record heap: they get
     // put/get/remove methods and none of the log's append, scan or tail-map
-    // machinery. Without it they are log blocks like any other.
-    let (keyed_blocks, append_blocks): (Vec<&InlineBlock>, Vec<&InlineBlock>) = if keyed_storage {
-        (
-            Vec::new(),
-            append_blocks
-                .iter()
-                .filter(|block| block.key_fields.is_empty())
-                .copied()
-                .collect(),
-        )
-    } else {
-        (stored_keyed.clone(), append_blocks)
+    // machinery. Without it, and for a block that declares
+    // `keyed_storage = log`, they are log blocks like any other.
+    let in_place = |block: &InlineBlock| {
+        keyed_storage
+            && !block.key_fields.is_empty()
+            && !matches!(&block.keyed_placement, Some((KeyedPlacementDecl::Log, _)))
     };
-    let stored_keyed = if keyed_storage {
-        stored_keyed
-    } else {
-        Vec::new()
-    };
+    let append_blocks: Vec<&InlineBlock> = append_blocks
+        .into_iter()
+        .filter(|block| !in_place(block))
+        .collect();
+    let keyed_blocks: Vec<&InlineBlock> = append_blocks
+        .iter()
+        .filter(|block| !block.key_fields.is_empty())
+        .copied()
+        .collect();
+    let stored_keyed: Vec<&InlineBlock> = stored_keyed
+        .into_iter()
+        .filter(|block| in_place(block))
+        .collect();
     let keyed_storage_writer_methods = stored_keyed
         .iter()
         .flat_map(|block| keyed_storage_methods(block, true));
@@ -109,6 +112,37 @@ pub(super) fn typed_api_tokens(
         .iter()
         .flat_map(|block| reader_trait_impl_methods(block));
     let writer_inherent_methods = append_blocks.iter().flat_map(|block| writer_methods(block));
+    // A batch push keeps no key links, so a keyed block gets none when the
+    // format chains records by key. A block whose `push_<blocks>` or
+    // `push_<blocks>_in` is another block's `push_<block>`, or another
+    // block's batch method, gets none either: the name would be defined
+    // twice.
+    let singular_names: Vec<String> = append_blocks
+        .iter()
+        .map(|block| singular_method_name(&block.name))
+        .collect();
+    let batch_names = |block: &InlineBlock| {
+        let plural = plural_method_name(&block.name);
+        [format!("{plural}_in"), plural]
+    };
+    let all_batch_names: Vec<String> = append_blocks
+        .iter()
+        .flat_map(|block| batch_names(block))
+        .collect();
+    let writer_batch_methods = append_blocks
+        .iter()
+        .filter(|block| !(keyed_offset_chain && !block.key_fields.is_empty()))
+        .filter(|block| {
+            batch_names(block).iter().all(|name| {
+                !singular_names.contains(name)
+                    && all_batch_names
+                        .iter()
+                        .filter(|other| *other == name)
+                        .count()
+                        == 1
+            })
+        })
+        .flat_map(|block| writer_batch_methods(block));
     let writer_trait_methods = append_blocks
         .iter()
         .flat_map(|block| writer_trait_methods(block));
@@ -265,6 +299,21 @@ pub(super) fn typed_api_tokens(
                 self.inner.set_immediate_policy(policy)
             }
 
+            /// Lends the writer a staging buffer for the `push_<blocks>`
+            /// batch methods and returns the one lent before. The buffer is
+            /// the caller's allocation: the writer never allocates one and
+            /// never grows this one. Its whole capacity is used.
+            pub fn lend_batch_buffer(
+                &mut self,
+                buffer: ::std::vec::Vec<u8>,
+            ) -> ::core::option::Option<::std::vec::Vec<u8>> {
+                self.inner.lend_batch_buffer(buffer)
+            }
+
+            /// Takes back the lent staging buffer: the same allocation.
+            pub fn take_batch_buffer(&mut self) -> ::core::option::Option<::std::vec::Vec<u8>> {
+                self.inner.take_batch_buffer()
+            }
 
             /// The `VarlitWriter` this wrapper holds, borrowed rather than
             /// consumed. `into_inner` takes `self` and ends the wrapper, which
@@ -330,6 +379,7 @@ pub(super) fn typed_api_tokens(
             }
 
             #(#writer_inherent_methods)*
+            #(#writer_batch_methods)*
             #(#keyed_storage_writer_methods)*
             #keyed_storage_stats_method
             #matrix_writer_inherent_methods

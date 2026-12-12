@@ -7,6 +7,10 @@
 /// bytes, so writing a page dirties one page of the host's cache, not two.
 pub(crate) const PAGE_ALIGN: u64 = 4096;
 
+/// The most bytes a frame of entries ends with: up to seven of padding,
+/// four of a session number, four of checksum, rounded up.
+const FRAME_TAIL: u64 = 16;
+
 impl RingStore {
     /// Stages `bytes` to be written at `target` by the next publication. A
     /// later stage of the same range replaces it.
@@ -52,7 +56,7 @@ impl RingStore {
             Src::Bytes(bytes) => {
                 store.write_at(at, bytes)?;
                 if hash && let Some(frame) = self.frame.as_mut() {
-                    frame.hasher.update(bytes);
+                    frame.sum.update(bytes);
                 }
             }
         }
@@ -177,9 +181,13 @@ impl RingStore {
             return;
         }
         let end = target + u64::from(len);
-        for check in &mut self.checks[..self.checked] {
+        for index in 0..self.checked {
+            let check = self.checks[index];
             if check.0 == target && check.1 == len {
-                check.2 = crc;
+                // One write of all the bytes of a run so far replaces the
+                // run: the check is of this write, and grows no more.
+                self.forget_run(index);
+                self.checks[index].2 = crc;
                 return;
             }
             if check.0 < end && target < check.0 + u64::from(check.1) {
@@ -193,6 +201,158 @@ impl RingStore {
         }
         self.checks[self.checked] = (target, len, crc);
         self.checked += 1;
+    }
+
+    /// Writes `bytes` at `target` in place now, outside the ring, as the next
+    /// piece of a run: writes made one after another, each beginning where
+    /// the one before ended, as appends to a log region are. The store keeps
+    /// the run's start, its length and the CRC32 of its bytes so far, and
+    /// the publication records the whole run as one check, the check a
+    /// single direct write of all its bytes would have left. So a
+    /// publication whose direct writes are runs into space the file held at
+    /// the last publication pays one barrier, whatever the number and size
+    /// of the writes.
+    ///
+    /// Only for bytes no generation a reader may hold can read and no
+    /// generation stages through the ring: a region's bytes past its
+    /// published end. The range the caller stages in the same publication
+    /// (the region's new end) is what makes them visible.
+    ///
+    /// Nothing is refused and nothing held: the bytes go from the caller's
+    /// buffer to the file. What cannot be one check costs what it costs
+    /// without runs. A write that follows no open run starts one, a new
+    /// check; past [`MAX_OPEN_RUNS`] open runs it takes the place of the
+    /// run extended least recently, which keeps its check and grows no
+    /// more. The publication pays the barrier before its commit frame
+    /// instead when a write shares bytes with a run or another check, when
+    /// a run would pass the 4 GiB a check names, when there are more than
+    /// [`MAX_CHECKS`] checks, when a write reaches into a record appended
+    /// since the last publication, and when a range staged since the last
+    /// checkpoint covers any of the bytes (a checkpoint would copy it over
+    /// them, and the check would fail a recovery that needs it). It pays it
+    /// too once the generation's runs hold more than
+    /// [`RUN_READ_BACK_LIMIT`] bytes, which bounds what a recovery reads
+    /// back.
+    pub(crate) fn append_run(
+        &mut self,
+        store: &mut dyn TileStore,
+        target: u64,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let len = bytes.len() as u64;
+        if !self.appended && !self.is_fresh(target, len) && self.covers(&*store, target, len)? {
+            self.appended = true;
+        }
+        store.write_at(target, bytes)?;
+        self.run_written(target, bytes);
+        Ok(())
+    }
+
+    /// Notes `bytes`, written straight to the file at `target`, as the next
+    /// piece of a run: the run that ends at `target` grows by them, else
+    /// they start one.
+    fn run_written(&mut self, target: u64, bytes: &[u8]) {
+        if self.appended {
+            return;
+        }
+        let add = bytes.len() as u64;
+        if target
+            .checked_add(add)
+            .is_none_or(|end| end > self.fresh_floor)
+        {
+            self.appended = true;
+            return;
+        }
+        // What a recovery of this publication, unconfirmed, would read back.
+        self.run_bytes = self.run_bytes.saturating_add(add);
+        if self.run_bytes > self.run_read_back_limit() {
+            self.appended = true;
+            return;
+        }
+        // The open run that ends at `target`. A check that is not an open
+        // run is a write of its own: bytes after it start a run.
+        let mut grown = None;
+        for index in 0..self.checked {
+            let check = self.checks[index];
+            match wal::run_step(check.0, check.1, target, add) {
+                RunStep::Apart => {}
+                RunStep::Overlaps => {
+                    self.appended = true;
+                    return;
+                }
+                step @ (RunStep::Extends(_) | RunStep::Full) => {
+                    if let Some(slot) = self.run_slot(index) {
+                        grown = Some((slot, index, step));
+                    }
+                }
+            }
+        }
+        match grown {
+            Some((slot, index, RunStep::Extends(len))) => {
+                // The run extended last is first.
+                self.runs[..=slot].rotate_right(1);
+                if let Some(run) = &mut self.runs[0] {
+                    run.hasher.update(bytes);
+                }
+                self.checks[index].1 = len;
+            }
+            Some(_) => self.appended = true,
+            None => {
+                let Ok(len) = u32::try_from(add) else {
+                    self.appended = true;
+                    return;
+                };
+                if self.checked == MAX_CHECKS {
+                    self.appended = true;
+                    return;
+                }
+                // The run extended least recently, when every place is
+                // taken, is complete as far as this generation goes.
+                self.seal_run(MAX_OPEN_RUNS - 1);
+                self.runs.rotate_right(1);
+                let mut hasher = crc32fast::Hasher::new();
+                hasher.update(bytes);
+                self.runs[0] = Some(OpenRun {
+                    check: self.checked,
+                    hasher,
+                });
+                self.checks[self.checked] = (target, len, 0);
+                self.checked += 1;
+            }
+        }
+    }
+
+    /// Which open run check `index` is, if any.
+    fn run_slot(&self, index: usize) -> Option<usize> {
+        self.runs
+            .iter()
+            .position(|run| run.as_ref().is_some_and(|run| run.check == index))
+    }
+
+    /// Ends the run in place `slot`, if there is one: its check now carries
+    /// the CRC32 of its bytes and no longer grows.
+    fn seal_run(&mut self, slot: usize) {
+        if let Some(run) = self.runs[slot].take() {
+            self.checks[run.check].2 = run.hasher.finalize();
+        }
+    }
+
+    /// Ends every open run: each is one check of all its bytes.
+    pub(super) fn seal_runs(&mut self) {
+        for slot in 0..MAX_OPEN_RUNS {
+            self.seal_run(slot);
+        }
+    }
+
+    /// Stops check `index` from growing as a run, leaving its CRC alone.
+    fn forget_run(&mut self, index: usize) {
+        if let Some(slot) = self.run_slot(index) {
+            self.runs[slot] = None;
+            self.runs[slot..].rotate_left(1);
+        }
     }
 
     /// Gives up the open generation's checks (it pays the barrier instead)
@@ -222,6 +382,7 @@ impl RingStore {
         self.close_frame(store, false)?;
         self.write_held(store)?;
         let at = self.place(store, len)?;
+        let bound = self.bound();
         let header = frame_header(
             wal::FRAME_CHECKS,
             self.header.published + 1,
@@ -239,10 +400,10 @@ impl RingStore {
             bytes[pos + 12..pos + 16].copy_from_slice(&crc.to_le_bytes());
             pos += crate::width::small(wal::CHECK_ENTRY);
         }
-        let body = bytes.len() - 4;
-        let crc = crc32fast::hash(&bytes[..body]);
-        bytes[body..].copy_from_slice(&crc.to_le_bytes());
+        // The length above leaves four bytes of padding before the CRC.
+        let crc = bound.seal(bytes);
         store.write_at(self.ring.at(at), bytes)?;
+        self.link = self.header.rule.link(crc);
         self.stats.frames += 1;
         self.stats.checked_publications += 1;
         self.open_ring_bytes += len;
@@ -313,8 +474,9 @@ impl RingStore {
     ) -> Result<bool> {
         let len = src.len();
         let need = ENTRY_HEADER + len;
-        // Room for the entry, a header, padding and the checksum.
-        let whole = FRAME_HEADER + need + 12;
+        // Room for the entry, a header, padding, a session number and the
+        // checksum.
+        let whole = FRAME_HEADER + need + FRAME_TAIL;
         if whole > self.frame_limit() {
             return Ok(false);
         }
@@ -336,7 +498,7 @@ impl RingStore {
             }
         }
         if let Some(frame) = &self.frame
-            && frame.len + need + 12 > frame.reserved
+            && frame.len + need + FRAME_TAIL > frame.reserved
         {
             self.close_frame(store, false)?;
         }
@@ -350,12 +512,12 @@ impl RingStore {
         let len32 = crate::width::field32(crate::width::index(len)?)?;
         entry[8..].copy_from_slice(&len32.to_le_bytes());
         let header_len = entry.len();
-        frame.hasher.update(&entry);
+        frame.sum.update(&entry);
         frame.len += need;
         frame.count += 1;
         debug_assert_eq!(header_len as u64, ENTRY_HEADER);
         let Src::Bytes(bytes) = src;
-        frame.hasher.update(bytes);
+        frame.sum.update(bytes);
         self.hold(store, at, &entry)?;
         self.hold(store, at + ENTRY_HEADER, bytes)?;
         self.open_ring_bytes += need;
@@ -415,7 +577,7 @@ impl RingStore {
             len: FRAME_HEADER,
             reserved,
             count: 0,
-            hasher: crc32fast::Hasher::new(),
+            sum: wal::BodySum::new(self.header.rule),
         });
         self.open_ring_bytes += FRAME_HEADER;
         Ok(())
@@ -427,9 +589,24 @@ impl RingStore {
         let Some(mut frame) = self.frame.take() else {
             return Ok(());
         };
-        let len = (frame.len + 4).next_multiple_of(8);
-        let pad = crate::width::small(len - 4 - frame.len);
-        frame.hasher.update(&ZEROS[..pad]);
+        // Padding, the session number when this frame is the first of a
+        // generation of chained frames, and the checksum.
+        let bound = self.bound();
+        let session = bound.session();
+        let kept = if session.is_some() {
+            wal::SESSION_BYTES
+        } else {
+            0
+        };
+        let len = (frame.len + kept + 4).next_multiple_of(8);
+        let pad = crate::width::small(len - 4 - kept - frame.len);
+        let mut tail = [0u8; 16];
+        let mut end = pad;
+        if let Some(session) = session {
+            tail[end..end + 4].copy_from_slice(&session.to_le_bytes());
+            end += 4;
+        }
+        frame.sum.update(&tail[..end]);
         let header = frame_header(
             if commit { FRAME_COMMIT } else { 0 },
             self.header.published + 1,
@@ -437,12 +614,11 @@ impl RingStore {
             frame.count,
             self.space.requires,
         );
-        let mut crc = crc32fast::Hasher::new();
-        crc.update(&header);
-        crc.combine(&frame.hasher);
-        let mut tail = [0u8; 12];
-        tail[pad..pad + 4].copy_from_slice(&crc.finalize().to_le_bytes());
-        self.hold(store, self.ring.at(frame.at + frame.len), &tail[..pad + 4])?;
+        let mut head = bound.hasher();
+        head.update(&header);
+        let crc = frame.sum.check(head);
+        tail[end..end + 4].copy_from_slice(&crc.to_le_bytes());
+        self.hold(store, self.ring.at(frame.at + frame.len), &tail[..end + 4])?;
         // The header goes in front of what is held when the whole frame is
         // still in the buffer, so a small frame is one write.
         let header_at = self.ring.at(frame.at);
@@ -460,6 +636,7 @@ impl RingStore {
             self.write_held(store)?;
             store.write_at(header_at, &header)?;
         }
+        self.link = self.header.rule.link(crc);
         self.stats.frames += 1;
         self.open_ring_bytes += len - frame.len;
         self.cursor = frame.at + len;
@@ -705,6 +882,12 @@ impl RingStore {
         self.building = None;
         self.spilled = false;
         self.checked = 0;
+        self.runs = [const { None }; MAX_OPEN_RUNS];
+        self.run_bytes = 0;
+        self.link = None;
+        // What is staged next is another attempt at the generation: its
+        // frames must not follow on from frames of the one given up.
+        self.session = Self::new_session();
         self.cursor = self.header.head;
         self.open_ring_bytes = 0;
         self.space.filling = None;

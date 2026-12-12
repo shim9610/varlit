@@ -375,6 +375,9 @@ pub fn check_file<P: AsRef<Path>>(
     }
     let mut scratch = Vec::new();
     let mut inspected_end = 0u64;
+    // The records of a shared log region are at stream positions, not file
+    // offsets: their ends say nothing about the file's physical extent.
+    let region = matches!(spec.log_storage(), crate::LogStorage::Region);
     let records = match file.record_entries() {
         Ok(records) => records,
         Err(e) => {
@@ -385,11 +388,13 @@ pub fn check_file<P: AsRef<Path>>(
     for entry in records.iter() {
         match entry {
             Ok(entry) => {
-                match entry.checked_physical_end() {
-                    Ok(end) => inspected_end = inspected_end.max(end),
-                    Err(e) => {
-                        report.checks[7].fail(e);
-                        return Ok(report);
+                if !region {
+                    match entry.checked_physical_end() {
+                        Ok(end) => inspected_end = inspected_end.max(end),
+                        Err(e) => {
+                            report.checks[7].fail(e);
+                            return Ok(report);
+                        }
                     }
                 }
                 check_entry(&file, &entry, &registry, &mut report, &mut scratch);
@@ -427,7 +432,15 @@ pub fn check_file<P: AsRef<Path>>(
             }
         }
     }
-    if !spec.has_matrix_blocks() && inspected_end == physical_len {
+    if region {
+        // The other storage of the file: a matrix, or keyed storage alone
+        // in a format without one.
+        report.checks[7].message = if spec.has_matrix_blocks() {
+            "the log region's records were inspected up to its published end; the bytes of its chunks past that end and the matrix region remain unverified"
+        } else {
+            "the log region's records were inspected up to its published end; the bytes of its chunks past that end and keyed storage remain unverified"
+        };
+    } else if !spec.has_matrix_blocks() && inspected_end == physical_len {
         report.checks[7].pass();
     } else {
         report.checks[7].offset = Some(inspected_end);

@@ -6,12 +6,18 @@
 //! (when its buffer is needed for another page, or at publication): a
 //! reader lays one range over a page, whatever changed in it. A page is
 //! marked changed only through the calls that change it.
+//!
+//! In storage whose pages carry an identity ([`super::identity`]) each of
+//! those calls also stamps the page with the generation being built, as
+//! its `written`, and a new page with it as its `birth` too: a page names a
+//! child only in a write stamped no earlier than the child was taken.
 
 use super::lookup::View;
 use super::node::NODE_BYTES;
 use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::{TileSource, TileStore};
 use crate::{Error, Result};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Page buffers.
 pub(crate) const SLOTS: usize = 64;
@@ -42,10 +48,43 @@ pub(crate) struct Nodes {
     written: u64,
     /// Whether a page read from the file has its checksum checked.
     verify: bool,
+    /// Whether pages carry an identity, and the generation the open round
+    /// builds: what a page changed now is stamped with. Taken from the ring
+    /// whenever a page is loaded or created, which every change follows.
+    identity: bool,
+    generation: u64,
+    /// Cumulative counts for the storage statistics; atomic because lookups
+    /// read through `&self`.
+    pub(crate) counters: Counters,
+}
+
+/// Cumulative counts of the writer's tree lookups and of the whole pages
+/// they and its changes visited: found in a buffer (`hits`) or read from
+/// the file (`loads`).
+#[derive(Debug, Default)]
+pub(crate) struct Counters {
+    pub(crate) lookups: AtomicU64,
+    pub(crate) hits: AtomicU64,
+    pub(crate) loads: AtomicU64,
+}
+
+impl Counters {
+    pub(crate) fn bump(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `(lookups, hits, loads)`.
+    pub(crate) fn get(&self) -> (u64, u64, u64) {
+        (
+            self.lookups.load(Ordering::Relaxed),
+            self.hits.load(Ordering::Relaxed),
+            self.loads.load(Ordering::Relaxed),
+        )
+    }
 }
 
 impl Nodes {
-    pub(crate) fn new(verify: bool) -> Result<Self> {
+    pub(crate) fn new(verify: bool, identity: bool) -> Result<Self> {
         let buffer = |len: usize| -> Result<Box<[u8]>> {
             let mut bytes = Vec::new();
             bytes
@@ -66,6 +105,9 @@ impl Nodes {
             hand: 0,
             written: 0,
             verify,
+            identity,
+            generation: 0,
+            counters: Counters::default(),
         })
     }
 
@@ -105,7 +147,12 @@ impl Nodes {
         at: u64,
         buf: &mut [u8],
     ) -> Result<()> {
+        super::check_offset(at, buf.len())?;
+        let whole = buf.len() == NODE_BYTES;
         if let Some(slot) = self.slot_containing(at) {
+            if whole {
+                Counters::bump(&self.counters.hits);
+            }
             let start = crate::width::index(at - self.ats[slot])?;
             let bytes = self.bytes[Self::range(slot)]
                 .get(start..start + buf.len())
@@ -115,11 +162,29 @@ impl Nodes {
             buf.copy_from_slice(bytes);
             return Ok(());
         }
+        if whole {
+            Counters::bump(&self.counters.loads);
+        }
         ring.read(store, at, buf)?;
-        if self.verify && buf.len() == NODE_BYTES {
-            super::tree::check(buf)?;
+        if self.verify && whole {
+            super::tree::check(buf, at, self.identity)?;
         }
         Ok(())
+    }
+
+    /// The generation the open round builds, as the ring says now.
+    fn refresh(&mut self, ring: &RingStore) {
+        self.generation = ring.published() + 1;
+    }
+
+    /// Notes that the page in `slot` changes: it is written back, and in
+    /// storage with page identities stamped as written in this generation.
+    fn touch(&mut self, slot: usize) {
+        self.tags[slot].dirty = true;
+        if self.identity {
+            let link = &mut self.bytes[Self::range(slot)][..super::identity::LINK_BYTES];
+            super::identity::set_written(link, self.generation);
+        }
     }
 
     /// A buffer for the page at `at`, not one of `keep`: the one holding
@@ -171,13 +236,19 @@ impl Nodes {
         at: u64,
         keep: &[usize],
     ) -> Result<usize> {
+        super::check_offset(at, NODE_BYTES)?;
+        self.refresh(ring);
         let (slot, held) = self.take(ring, store, at, keep)?;
+        Counters::bump(match held {
+            true => &self.counters.hits,
+            false => &self.counters.loads,
+        });
         if !held {
             let page = &mut self.bytes[Self::range(slot)];
             let read = ring
                 .read(&*store, at, page)
                 .and_then(|()| match self.verify {
-                    true => super::tree::check(page),
+                    true => super::tree::check(page, at, self.identity),
                     false => Ok(()),
                 });
             if let Err(error) = read {
@@ -189,7 +260,8 @@ impl Nodes {
         Ok(slot)
     }
 
-    /// A buffer for a new page, zeroed.
+    /// A buffer for a new page, zeroed: with page identities, born and
+    /// written in this generation.
     pub(crate) fn create(
         &mut self,
         ring: &mut RingStore,
@@ -197,8 +269,14 @@ impl Nodes {
         at: u64,
         keep: &[usize],
     ) -> Result<usize> {
+        self.refresh(ring);
         let (slot, _) = self.take(ring, store, at, keep)?;
-        self.bytes[Self::range(slot)].fill(0);
+        let page = &mut self.bytes[Self::range(slot)];
+        page.fill(0);
+        if self.identity {
+            let link = &mut page[..super::identity::LINK_BYTES];
+            super::identity::set_link(link, self.generation, self.generation);
+        }
         self.tags[slot].dirty = true;
         Ok(slot)
     }
@@ -208,7 +286,7 @@ impl Nodes {
     }
 
     pub(crate) fn page_mut(&mut self, slot: usize) -> &mut [u8] {
-        self.tags[slot].dirty = true;
+        self.touch(slot);
         &mut self.bytes[Self::range(slot)]
     }
 
@@ -218,7 +296,7 @@ impl Nodes {
 
     /// A buffer to change, and the scratch page.
     pub(crate) fn with_scratch(&mut self, slot: usize) -> (&mut [u8], &mut [u8]) {
-        self.tags[slot].dirty = true;
+        self.touch(slot);
         (&mut self.bytes[Self::range(slot)], &mut self.scratch)
     }
 
@@ -229,8 +307,8 @@ impl Nodes {
         b: usize,
     ) -> (&mut [u8], &mut [u8], &mut [u8]) {
         assert!(a != b && a < SLOTS && b < SLOTS);
-        self.tags[a].dirty = true;
-        self.tags[b].dirty = true;
+        self.touch(a);
+        self.touch(b);
         let (low, high, swap) = if a < b { (a, b, false) } else { (b, a, true) };
         let (first, second) = self.bytes.split_at_mut(high * NODE_BYTES);
         let low_page = &mut first[low * NODE_BYTES..(low + 1) * NODE_BYTES];
@@ -263,7 +341,7 @@ impl Nodes {
             return Ok(());
         }
         let page = &mut self.bytes[Self::range(slot)];
-        super::tree::seal(page);
+        super::tree::seal(page, at, self.identity);
         ring.stage(store, at, page)?;
         self.written += NODE_BYTES as u64;
         self.tags[slot].dirty = false;

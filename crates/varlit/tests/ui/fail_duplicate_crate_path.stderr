@@ -1,0 +1,11 @@
+error: duplicate varlit crate path
+ --> tests/ui/fail_duplicate_crate_path.rs:5:10
+  |
+5 | #[varlit(crate = varlit)]
+  |          ^^^^^
+
+error: duplicate varlit_format key "crate"
+  --> tests/ui/fail_duplicate_crate_path.rs:14:9
+   |
+14 |         crate: varlit;
+   |         ^^^^^

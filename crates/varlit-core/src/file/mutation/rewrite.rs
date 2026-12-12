@@ -67,7 +67,9 @@ impl VarlitFile {
         let mut new_index = RewriteDirectory::new(self.spec);
 
         let (temp_path, temp_file) = create_rewrite_temp_file(&self.path)?;
-        let mut temp_file = temp_file.with_device_flush(self.spec.device_flush);
+        let mut temp_file = temp_file
+            .with_device_flush(self.spec.device_flush)
+            .with_len_limit(self.spec.read_limits.file_len_limit());
         let prepare_result = (|| -> Result<()> {
             if let Ok(permissions) = self.file.permissions() {
                 temp_file.raw().set_permissions(permissions)?;
@@ -163,11 +165,13 @@ impl VarlitFile {
                 return Err(error);
             }
         }
-        drop(temp_file);
+        // Closes the temp, keeping what ties the reopen after the rename to
+        // this object rather than to whatever the path names by then.
+        let published = seal_replacement_temp(temp_file, &temp_path)?;
 
         match replace_path_atomically(&temp_path, &self.path, self.spec.device_flush) {
             Ok(ReplaceDurability::Durable) => {
-                self.rebind_published_generation(sequence, Some(new_index))
+                self.rebind_published_generation(sequence, Some(new_index), &published)
             }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
                 // Publication already happened: the pathname resolves to the
@@ -177,7 +181,7 @@ impl VarlitFile {
                 // too, and `PublishedButRebindFailed` alone cannot say that
                 // the published pathname is not yet durable. Both facts are
                 // preserved instead.
-                match self.rebind_published_generation(sequence, Some(new_index)) {
+                match self.rebind_published_generation(sequence, Some(new_index), &published) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,
@@ -236,11 +240,12 @@ impl VarlitFile {
         &mut self,
         sequence: u64,
         new_index: Option<RewriteDirectory>,
+        published: &PublishedObject,
     ) -> Result<u64> {
         let rebind = (|| -> Result<(PrimaryFile, SnapshotFile)> {
             #[cfg(test)]
             fail_rebind_after_publish_if_requested()?;
-            let file = self.open_primary_generation()?;
+            let file = self.open_primary_generation(published)?;
             // The published generation is a new file object; the single-writer
             // object lock must move with the writer.
             if let Some(lock) = self._lock.as_mut() {
@@ -252,7 +257,10 @@ impl VarlitFile {
 
         match rebind {
             Ok((file, snapshot)) => {
-                self.file = RecordFile::new(file.with_device_flush(self.spec.device_flush));
+                self.file = RecordFile::new(
+                    file.with_device_flush(self.spec.device_flush)
+                        .with_len_limit(self.spec.read_limits.file_len_limit()),
+                );
                 self.snapshot = snapshot;
                 let Some(new_index) = new_index else {
                     // Same-size, same-place: offsets, tails and the segment
@@ -333,14 +341,22 @@ impl VarlitFile {
 
     /// Opens the generation now at this handle's path, with the anchors its
     /// header records from this file's append log start.
-    fn open_primary_generation(&self) -> Result<PrimaryFile> {
-        let mut file = PrimaryFile::new(
-            crate::primary_file::open_data_file(
-                OpenOptions::new().read(true).write(true),
-                &self.path,
-            )?,
-            None,
-        );
+    ///
+    /// The path is only where the replacement was renamed to; what it names
+    /// now is decided by the directory. A header that matches the spec says the
+    /// file is of this format, not that it is the replacement, so the opened
+    /// object is compared with `published` here, before the caller moves the
+    /// writer lock to it or writes anything. A mismatch is an error like any
+    /// other failed reopen: the caller poisons the writer and reports
+    /// [`Error::PublishedButRebindFailed`].
+    fn open_primary_generation(&self, published: &PublishedObject) -> Result<PrimaryFile> {
+        publication_window("replace.published", &self.path);
+        let reopened = crate::primary_file::open_data_file(
+            OpenOptions::new().read(true).write(true),
+            &self.path,
+        )?;
+        published.ensure_is(&reopened)?;
+        let mut file = PrimaryFile::new(reopened, None);
         let (_, _, anchors) = read_file_header_anchored(self.spec, &mut file)?;
         file.set_layout(anchors.layout(append_log_start_for_file(self)?));
         Ok(file)
@@ -350,11 +366,12 @@ impl VarlitFile {
         &mut self,
         info: ReplacementInfo,
         new_index: RewriteDirectory,
+        published: &PublishedObject,
     ) -> Result<ReplacementInfo> {
         let rebind = (|| -> Result<(PrimaryFile, SnapshotFile)> {
             #[cfg(test)]
             fail_rebind_after_publish_if_requested()?;
-            let file = self.open_primary_generation()?;
+            let file = self.open_primary_generation(published)?;
             // The published generation is a new file object; the single-writer
             // object lock must move with the writer.
             if let Some(lock) = self._lock.as_mut() {
@@ -366,7 +383,10 @@ impl VarlitFile {
 
         match rebind {
             Ok((file, snapshot)) => {
-                self.file = RecordFile::new(file.with_device_flush(self.spec.device_flush));
+                self.file = RecordFile::new(
+                    file.with_device_flush(self.spec.device_flush)
+                        .with_len_limit(self.spec.read_limits.file_len_limit()),
+                );
                 self.snapshot = snapshot;
                 let last_resident_block_id = new_index.last().map(|entry| entry.block_id);
                 // Rebinding succeeded and the complete new directory is ready.

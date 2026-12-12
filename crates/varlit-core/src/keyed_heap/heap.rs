@@ -28,14 +28,15 @@
 //! freed by deleting most keys stay in the file, for new keys to take; a
 //! file that shrank for good is rebuilt.
 
+use super::identity;
 use super::lookup::{Ctx, View};
 use super::node;
 use super::nodes::{HeapView, Nodes};
 use super::tree::{self, Body, KeyLoc, KeySrc, Path};
 use super::{
-    Fixed, MAX_TYPES, META_FIXED_LEN, META_LEN, META_OVERFLOW_HEAD_AT, META_ROOTS_AT,
-    META_STATE_AT, NO_PAGE, PAGE_BYTES, RESERVED_BLOCK, Roots, State, TypeRoot, corrupt,
-    next_block_pages,
+    Fixed, MAX_TYPES, META_FIXED_LEN, META_LEN, META_LOG_AREA_AT, META_OVERFLOW_HEAD_AT,
+    META_ROOTS_AT, META_STATE_AT, NO_PAGE, PAGE_BYTES, RESERVED_BLOCK, Roots, State, TypeRoot,
+    corrupt, next_block_pages,
 };
 use crate::matrix_tiles::RecordKind;
 use crate::matrix_tiles::ring_store::RingStore;
@@ -77,12 +78,28 @@ pub(crate) struct Tuning {
     /// Whether pages read from the file have their checksum checked (off
     /// for a trusted file: `ReadValidation::data_crc`).
     pub verify: bool,
+    /// Entries of the order a batch put or remove is sorted through
+    /// (`KeyedStorage::batch_order`); 0 keeps a batch's order.
+    pub batch_order: usize,
+    /// Tests only: lays out storage whose pages carry no identity, as a
+    /// build before identities did (metadata version 7 or 8).
+    #[cfg(test)]
+    pub without_identity: bool,
+    /// Whether the metadata record ends in the file's log region area: a
+    /// format with keyed storage, no matrix and `log_storage: region`. The
+    /// record then carries [`super::LOG_META_VERSION`], and the file's
+    /// `sync` alone publishes (see [`KeyedHeap::after_change`]).
+    pub log_region: bool,
 }
 
 impl Tuning {
     pub(crate) const DEFAULT: Self = Self {
         node_bytes: node::CAPACITY,
         verify: true,
+        batch_order: crate::KeyedStorage::DEFAULT_BATCH_ORDER as usize,
+        log_region: false,
+        #[cfg(test)]
+        without_identity: false,
     };
 }
 
@@ -116,6 +133,11 @@ pub(crate) struct KeyedHeap {
     /// Pages a batch asked the next block to hold at least (see
     /// [`Self::reserve_pages`]); zero when none.
     wanted: u64,
+    /// Counts changes to the shape of the trees: a split, a shift between
+    /// leaves, a merge, a page leaving a tree, a new root or a new tree. A
+    /// [`LeafCursor`] holds the count it was taken at and is used only while
+    /// it is unchanged.
+    epoch: u64,
     pub(crate) stats: HeapStats,
 }
 
@@ -124,6 +146,11 @@ impl KeyedHeap {
     /// `ring_len` bytes, published. A block type gets its tree when it
     /// stores its first key. `creation` tells this storage from any other
     /// created in the same file object. Returns the storage and its ring.
+    ///
+    /// With `tuning.log_region` the metadata record ends in a log region
+    /// area, laid out here with the region's chunk 0 and durable before the
+    /// storage is handed out. A create that stops before that leaves a
+    /// record without the area's fixed part, which every open refuses.
     pub(crate) fn create(
         store: &mut dyn TileStore,
         ring_len: u64,
@@ -134,9 +161,22 @@ impl KeyedHeap {
     ) -> Result<(Self, RingStore)> {
         let mut fixed = Fixed::new(ratio_permille, budget)?;
         fixed.creation = creation;
-        let meta = store.append_zeroed(RecordKind::KeyedMeta, &fixed.encode(), META_LEN)?;
+        fixed.log = tuning.log_region;
+        #[cfg(test)]
+        if tuning.without_identity {
+            fixed.identity = false;
+        }
+        let meta = store.append_zeroed(
+            RecordKind::KeyedMeta,
+            &fixed.encode(),
+            Fixed::len_for(fixed.log),
+        )?;
         let mut ring = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
         let heap = Self::lay_out(store, &mut ring, meta, fixed, tuning)?;
+        if fixed.log {
+            crate::matrix_tiles::log_io::lay_out(&mut ring, store, meta + META_LOG_AREA_AT)?;
+            store.sync()?;
+        }
         Ok((heap, ring))
     }
 
@@ -179,7 +219,7 @@ impl KeyedHeap {
         meta: u64,
         tuning: Tuning,
     ) -> Result<(Self, RingStore)> {
-        let fixed = Self::read_fixed(store, meta)?;
+        let fixed = Self::read_fixed(store, meta)?.require_log(tuning.log_region)?;
         let mut ring = RingStore::open(store, fixed.ring, meta + META_OVERFLOW_HEAD_AT)?;
         let heap = Self::open_parts(store, &mut ring, meta, fixed, tuning)?;
         Ok((heap, ring))
@@ -194,7 +234,9 @@ impl KeyedHeap {
         meta: u64,
         tuning: Tuning,
     ) -> Result<Self> {
-        let fixed = Self::read_fixed(store, meta)?;
+        // In a file with a matrix the log region area is in the matrix's
+        // metadata record, never here.
+        let fixed = Self::read_fixed(store, meta)?.require_log(false)?;
         if fixed.ring != (ring.ring.base, ring.ring.len) {
             return Err(corrupt("keyed storage names another ring than the matrix"));
         }
@@ -222,6 +264,10 @@ impl KeyedHeap {
         let mut raw = [0u8; crate::width::small(super::META_ROOTS_LEN)];
         ring.read(store, meta + META_ROOTS_AT, &mut raw)?;
         let roots = Roots::decode(&raw)?;
+        // Every page the metadata names is inside the file.
+        let file_len = store.len()?;
+        state.check_within(file_len)?;
+        roots.check_within(file_len)?;
         let mut heap = Self::with_parts(meta, fixed, state, tuning)?;
         heap.staged = state;
         heap.roots = roots;
@@ -242,10 +288,11 @@ impl KeyedHeap {
             roots: Roots::default(),
             staged_roots: Roots::default(),
             slot: 0,
-            nodes: Nodes::new(tuning.verify)?,
+            nodes: Nodes::new(tuning.verify, fixed.identity)?,
             tuning,
             round_bytes: 0,
             wanted: 0,
+            epoch: 0,
             stats: HeapStats::default(),
         })
     }
@@ -263,12 +310,19 @@ impl KeyedHeap {
             || self.roots != self.staged_roots
     }
 
+    /// Notes a change to the shape of the trees: leaf cursors taken before
+    /// it no longer hold.
+    fn reshaped(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
     /// The root of the type the open change is on.
     fn root(&self) -> (u64, u64) {
         self.roots.slots[self.slot].root()
     }
 
     fn set_root(&mut self, (page, height): (u64, u64)) -> Result<()> {
+        self.reshaped();
         let slot = &mut self.roots.slots[self.slot];
         slot.page = page;
         slot.height = u32::try_from(height).map_err(|_| corrupt("keyed tree height"))?;
@@ -300,6 +354,7 @@ impl KeyedHeap {
             });
         }
         let (page, _) = self.new_node(store, ring, node::Kind::Leaf, &[])?;
+        self.reshaped();
         self.roots.slots[slot] = TypeRoot {
             block_id,
             height: 1,
@@ -315,6 +370,16 @@ impl KeyedHeap {
         self.roots
             .find(block_id)
             .map(|slot| self.roots.slots[slot].root().1)
+    }
+
+    /// The height of the tallest tree, 0 when no type has stored a key.
+    pub(crate) fn tallest(&self) -> u64 {
+        self.roots.tallest()
+    }
+
+    /// Cumulative `(lookups, page hits, page loads)` of the page buffers.
+    pub(crate) fn page_counters(&self) -> (u64, u64, u64) {
+        self.nodes.counters.get()
     }
 
     /// Publishes the open changes on `ring`: stages them, publishes the
@@ -409,9 +474,14 @@ impl KeyedHeap {
     /// the reserve. On a shared ring no round ends here: a publication
     /// would publish the other engine's open changes too, so changes are
     /// published by `sync` alone and a large one streams past the ring.
+    /// The same holds for a file with a log region: its ring also publishes
+    /// the region's records, which only `sync` stages, and a round would
+    /// show readers keyed changes without the log records written with
+    /// them.
     fn after_change(&mut self, store: &mut dyn TileStore, ring: &mut RingStore) -> Result<()> {
         self.round_bytes += self.nodes.take_written();
         if !self.shared
+            && !self.fixed.log
             && (self.round_bytes >= self.fixed.budget
                 || ring.ring_room() < Self::ring_reserve(ring))
         {
@@ -440,7 +510,7 @@ impl KeyedHeap {
     }
 
     fn ctx<'a>(&'a self, view: &'a mut dyn View, store: &'a dyn TileSource) -> Ctx<'a> {
-        Ctx::new(view, store)
+        Ctx::new(view, store, self.fixed.identity)
     }
 
     /// Finds `key` of `block_id` as this writer sees it.
@@ -454,6 +524,7 @@ impl KeyedHeap {
         let Some(slot) = self.roots.find(block_id) else {
             return Ok(None);
         };
+        super::nodes::Counters::bump(&self.nodes.counters.lookups);
         let mut page = [0u8; PAGE];
         let mut view = self.view(ring);
         let mut ctx = self.ctx(&mut view, store);
@@ -515,6 +586,28 @@ impl KeyedHeap {
         tree::read_value(&mut ctx, &found.body, out)
     }
 
+    /// Finds the record `of` names as this writer sees it and passes its
+    /// payload from offset `from` to `visit` a part of `buf.len()` bytes at
+    /// a time (see [`tree::find_value_parts`]).
+    pub(crate) fn value_parts(
+        &self,
+        store: &dyn TileSource,
+        ring: &RingStore,
+        of: tree::ValueOf<'_>,
+        from: u64,
+        buf: &mut [u8],
+        visit: &mut tree::Part<'_>,
+    ) -> Result<Option<u64>> {
+        let Some(slot) = self.roots.find(of.block_id) else {
+            return Ok(None);
+        };
+        super::nodes::Counters::bump(&self.nodes.counters.lookups);
+        let mut view = self.view(ring);
+        let mut ctx = self.ctx(&mut view, store);
+        let root = self.roots.slots[slot].root();
+        tree::find_value_parts(&mut ctx, root, of, from, buf, visit)
+    }
+
     /// Finds `key` through the page buffers. Returns the path and the leaf
     /// cell when found.
     fn find_path(
@@ -523,6 +616,7 @@ impl KeyedHeap {
         ring: &mut RingStore,
         key: &KeySrc<'_>,
     ) -> Result<(Path, Option<Body>)> {
+        super::nodes::Counters::bump(&self.nodes.counters.lookups);
         let (mut at, height) = self.root();
         let height = crate::width::index(height)?;
         let mut path = Path::new(height);
@@ -537,6 +631,47 @@ impl KeyedHeap {
             at = path.pages[level - 1];
         }
         Ok((path, None))
+    }
+
+    /// Finds `key` as [`Self::find_path`] does, first in the leaf `cursor`
+    /// holds when no change to the trees' shape came since it was taken.
+    /// That leaf is the key's when the key is in it or lies between two of
+    /// its keys: a leaf holds every key between its first and its last.
+    /// Otherwise (the key is before its first key or past its last, or the
+    /// shape changed) the search starts again at the root. The cursor is
+    /// left at the key's leaf.
+    pub(crate) fn locate(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        cursor: Option<&mut LeafCursor>,
+        key: &[u8],
+    ) -> Result<(Path, Option<Body>)> {
+        let key = KeySrc::Parts(key);
+        let Some(cursor) = cursor else {
+            return self.find_path(store, ring, &key);
+        };
+        if cursor.held && cursor.epoch == self.epoch && cursor.slot == self.slot {
+            let mut path = cursor.path;
+            let at = path.pages[0];
+            let slot = self.nodes.load(ring, store, at, &[])?;
+            let mut view = self.view(ring);
+            let mut ctx = self.ctx(&mut view, &*store);
+            let found = tree::step(&mut ctx, self.nodes.page(slot), at, &key, 0, &mut path)?;
+            if path.found || (path.index[0] > 0 && path.index[0] < path.counts[0]) {
+                super::nodes::Counters::bump(&self.nodes.counters.lookups);
+                cursor.path = path;
+                return Ok((path, found));
+            }
+        }
+        let (path, found) = self.find_path(store, ring, &key)?;
+        *cursor = LeafCursor {
+            path,
+            epoch: self.epoch,
+            slot: self.slot,
+            held: true,
+        };
+        Ok((path, found))
     }
 
     // ---- puts and deletes ----
@@ -565,6 +700,20 @@ impl KeyedHeap {
         key: &[u8],
         payload: &[u8],
     ) -> Result<()> {
+        self.put_near(store, ring, None, block_id, key, payload)
+    }
+
+    /// [`Self::put`] that looks for `key` in the leaf `cursor` holds first
+    /// (see [`Self::locate`]), and leaves the cursor at its leaf.
+    pub(crate) fn put_near(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        cursor: Option<&mut LeafCursor>,
+        block_id: u32,
+        key: &[u8],
+        payload: &[u8],
+    ) -> Result<()> {
         if block_id == RESERVED_BLOCK {
             return Err(corrupt("reserved keyed block id"));
         }
@@ -572,16 +721,24 @@ impl KeyedHeap {
         let key_len = key.len() as u64;
         let value_len = payload.len() as u64;
         let total = key_len + value_len;
-        let (path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
+        let (path, old) = self.locate(store, ring, cursor, key)?;
+        // The counters were read from the file and so were the lengths of
+        // the record replaced: arithmetic that leaves a `u64` is damage.
+        let bad = || corrupt("keyed storage counts");
         if let Some(old) = old {
             if old.overflowed() {
                 self.free_chain(store, ring, &old)?;
             }
-            self.state.record_bytes -= old.key.len + old.value_len;
+            self.state.record_bytes = old
+                .key
+                .len
+                .checked_add(old.value_len)
+                .and_then(|bytes| self.state.record_bytes.checked_sub(bytes))
+                .ok_or_else(bad)?;
         } else {
-            self.state.keys += 1;
+            self.state.keys = self.state.keys.checked_add(1).ok_or_else(bad)?;
         }
-        self.state.record_bytes += total;
+        self.state.record_bytes = self.state.record_bytes.checked_add(total).ok_or_else(bad)?;
         let record = RecSrc::Record(key, payload);
         let local = tree::local_len(total);
         let mut cell = [0u8; CELL_MAX];
@@ -609,24 +766,45 @@ impl KeyedHeap {
         block_id: u32,
         key: &[u8],
     ) -> Result<bool> {
+        self.delete_near(store, ring, None, block_id, key)
+    }
+
+    /// [`Self::delete`] that looks for `key` in the leaf `cursor` holds
+    /// first (see [`Self::locate`]), and leaves the cursor at its leaf.
+    pub(crate) fn delete_near(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        cursor: Option<&mut LeafCursor>,
+        block_id: u32,
+        key: &[u8],
+    ) -> Result<bool> {
         if !self.enter(store, ring, block_id, false)? {
             return Ok(false);
         }
-        let (path, old) = self.find_path(store, ring, &KeySrc::Parts(key))?;
+        let (path, old) = self.locate(store, ring, cursor, key)?;
         let Some(old) = old else {
             return Ok(false);
         };
         if old.overflowed() {
             self.free_chain(store, ring, &old)?;
         }
-        self.state.record_bytes -= old.key.len + old.value_len;
-        self.state.keys -= 1;
+        let bad = || corrupt("keyed storage counts");
+        self.state.record_bytes = old
+            .key
+            .len
+            .checked_add(old.value_len)
+            .and_then(|bytes| self.state.record_bytes.checked_sub(bytes))
+            .ok_or_else(bad)?;
+        self.state.keys = self.state.keys.checked_sub(1).ok_or_else(bad)?;
         let slot = self.nodes.load(ring, store, path.pages[0], &[])?;
         node::remove(self.nodes.page_mut(slot), path.index[0])?;
         if path.height > 1 {
             if node::count(self.nodes.page(slot)) == 0 {
+                self.reshaped();
                 self.remove_child(store, ring, &path, 0)?;
             } else if used(self.nodes.page(slot)) < self.tuning.node_bytes / 4 {
+                self.reshaped();
                 self.merge_leaf(store, ring, &path)?;
             }
         }
@@ -637,8 +815,35 @@ impl KeyedHeap {
 
 #[cfg(test)]
 mod consistency;
+#[cfg(test)]
+mod identity_tests;
+#[cfg(test)]
+mod measure;
 mod pages;
 mod rebalance;
+
+/// The leaf a batch applied in key order last reached, and the path to it,
+/// so that the next key, often in the same leaf, is looked for there first
+/// (see [`KeyedHeap::locate`]). Held only while the trees keep their shape.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LeafCursor {
+    path: Path,
+    epoch: u64,
+    slot: usize,
+    held: bool,
+}
+
+impl LeafCursor {
+    /// A cursor that holds no leaf yet.
+    pub(crate) fn new() -> Self {
+        Self {
+            path: Path::new(0),
+            epoch: 0,
+            slot: 0,
+            held: false,
+        }
+    }
+}
 
 /// Where a key's record is: its leaf cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

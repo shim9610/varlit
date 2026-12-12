@@ -2,17 +2,13 @@
 mod pages;
 
 use std::fs::{OpenOptions, metadata, remove_file};
-#[cfg(feature = "integrity")]
 use std::io::Write;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use varlit::__private::COMMIT_BLOCK_ID;
-#[cfg(feature = "integrity")]
 use varlit::Error;
 use varlit::{CommitPolicy, IndexPolicy, VarlitBlock, varlit_format};
-// Named only by the verification contracts, which are `integrity`-gated.
-#[cfg(feature = "integrity")]
 use varlit::{IntegrityVerification, ReadLimits, VarlitFile};
 
 /// Opens read-only with verification forced on at open.
@@ -22,7 +18,6 @@ use varlit::{IntegrityVerification, ReadLimits, VarlitFile};
 /// which moves the refusal from the open to the read that returns the damaged
 /// record -- so each contract below now asserts *both*: that declaring `AtOpen`
 /// still refuses at open, and that the default still refuses the record.
-#[cfg(feature = "integrity")]
 fn open_verified_at_open(
     spec: varlit::FormatSpec,
     path: &std::path::Path,
@@ -163,7 +158,6 @@ varlit_format! {
     }
 }
 
-#[cfg(feature = "integrity")]
 varlit_format! {
     pub format CrcTxnFormat {
         magic: b"CRCT";
@@ -197,7 +191,6 @@ varlit_format! {
     }
 }
 
-#[cfg(feature = "integrity")]
 varlit_format! {
     pub format CrcHeaderFormat {
         magic: b"CRCH";
@@ -493,7 +486,6 @@ fn transaction_writer_open_truncates_uncommitted_tail() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc32_covers_varlit3_record_footer() -> varlit::Result<()> {
     let path = temp_path("crc_footer");
@@ -526,7 +518,6 @@ fn crc32_covers_varlit3_record_footer() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn transaction_marker_crc_tail_after_latest_marker_is_ignored() -> varlit::Result<()> {
     let path = temp_path("crc_transaction_tail");
@@ -552,7 +543,6 @@ fn transaction_marker_crc_tail_after_latest_marker_is_ignored() -> varlit::Resul
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc_transaction_fixed_cow_preserves_old_snapshot_and_footer_chain() -> varlit::Result<()> {
     let path = temp_path("crc_transaction_cow");
@@ -594,7 +584,6 @@ fn crc_transaction_fixed_cow_preserves_old_snapshot_and_footer_chain() -> varlit
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn transaction_marker_crc_corruption_before_marker_is_fatal() -> varlit::Result<()> {
     let path = temp_path("crc_transaction_committed");
@@ -626,7 +615,6 @@ fn transaction_marker_crc_corruption_before_marker_is_fatal() -> varlit::Result<
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc32_with_header_detects_header_tampering() -> varlit::Result<()> {
     let path = temp_path("crc_header");
@@ -664,6 +652,114 @@ fn crc32_with_header_detects_header_tampering() -> varlit::Result<()> {
     Ok(())
 }
 
+/// Issue #89: the same blocks declared inline and by derive, with a per-block
+/// byte order and explicit field ids on both sides.
+mod declaration_parity {
+    pub mod inline {
+        varlit::varlit_format! {
+            pub format ParityFormat {
+                magic: b"PARITY89";
+                version: 1;
+                endian: little;
+                schema_hash: computed;
+                blocks {
+                    fixed Sample(id = 1, endian = big) {
+                        value: u32,
+                    }
+
+                    variable Note(id = 2, key = [id]) {
+                        #[varlit(field_id = 1)]
+                        id: u64,
+                        #[varlit(field_id = 5)]
+                        text: String,
+                        #[varlit(field_id = 9, default)]
+                        flags: u32,
+                    }
+                }
+            }
+        }
+    }
+
+    pub mod derived {
+        use varlit::VarlitBlock;
+
+        #[derive(Clone, Debug, PartialEq, VarlitBlock)]
+        #[varlit(id = 1, kind = fixed, endian = big)]
+        pub struct Sample {
+            pub value: u32,
+        }
+
+        #[derive(Clone, Debug, PartialEq, VarlitBlock)]
+        #[varlit(id = 2, kind = variable, key = [id])]
+        pub struct Note {
+            #[varlit(field_id = 1)]
+            pub id: u64,
+            #[varlit(field_id = 5)]
+            pub text: String,
+            #[varlit(field_id = 9, default)]
+            pub flags: u32,
+        }
+
+        varlit::varlit_format! {
+            pub struct ParityFormat {
+                magic: b"PARITY89";
+                version: 1;
+                endian: little;
+                schema_hash: computed;
+                blocks: [Sample, Note];
+            }
+        }
+    }
+}
+
+/// A file written through the inline declaration opens under the derived one:
+/// the two declare the same schema, so the computed schema hash agrees, and
+/// the block's own byte order and field ids decode the same values.
+#[test]
+fn inline_and_derived_declarations_read_each_others_files() -> varlit::Result<()> {
+    use declaration_parity::{derived, inline};
+
+    assert_eq!(
+        inline::ParityFormat::spec().schema_hash(),
+        derived::ParityFormat::spec().schema_hash()
+    );
+
+    let path = temp_path("declaration_parity");
+    {
+        let mut writer = inline::ParityFormat::create_writer(&path)?;
+        writer.push_sample(&inline::Sample { value: 0x0102_0304 })?;
+        writer.push_note(&inline::Note {
+            id: 7,
+            text: "seven".to_string(),
+            flags: 3,
+        })?;
+        writer.flush()?;
+    }
+
+    // The block's byte order, not the format's, is what reached the file.
+    let bytes = std::fs::read(&*path)?;
+    assert!(bytes.windows(4).any(|window| window == [1, 2, 3, 4]));
+    assert!(!bytes.windows(4).any(|window| window == [4, 3, 2, 1]));
+
+    let reader = derived::ParityFormat::spec().open_readonly(&*path)?;
+    let mut samples = [<derived::Sample as varlit::VarlitEmpty>::empty()];
+    let page = reader.blocks::<derived::Sample>(&mut Vec::new(), &mut samples)?;
+    assert_eq!(page.filled, 1);
+    assert_eq!(samples, [derived::Sample { value: 0x0102_0304 }]);
+    let mut notes = [<derived::Note as varlit::VarlitEmpty>::empty()];
+    let page = reader.blocks::<derived::Note>(&mut Vec::new(), &mut notes)?;
+    assert_eq!(page.filled, 1);
+    assert_eq!(
+        notes,
+        [derived::Note {
+            id: 7,
+            text: "seven".to_string(),
+            flags: 3,
+        }]
+    );
+    Ok(())
+}
+
 fn read_marker(path: &Path, magic_len: usize) -> varlit::Result<[u8; 6]> {
     let mut file = OpenOptions::new().read(true).open(path)?;
     file.seek(SeekFrom::Start(magic_len as u64))?;
@@ -672,7 +768,6 @@ fn read_marker(path: &Path, magic_len: usize) -> varlit::Result<[u8; 6]> {
     Ok(marker)
 }
 
-#[cfg(feature = "integrity")]
 fn tamper_byte(path: &Path, offset: u64) -> varlit::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     file.seek(SeekFrom::Start(offset))?;

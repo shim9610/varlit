@@ -433,7 +433,6 @@ const HEADER_TAILS_KNOWN_FLAGS: u16 = HEADER_TAILS_FLAG_OVERFLOW;
 /// The block's own framing: `magic[4] | len: u32`.
 const HEADER_TAILS_BLOCK_FRAMING_LEN: usize = 4 + 4;
 const MATRIX_CREATION_NONCE_LEN: usize = 16;
-#[cfg(feature = "integrity")]
 const STREAM_BUFFER_LEN: usize = 64 * 1024;
 const WRITER_LOCK_MAX_LEN: u64 = 16 * 1024;
 const PHYSICAL_PAYLOAD_RESOURCE: &str = "payload";
@@ -521,6 +520,12 @@ use replacement_target::{RecordOverwrite, ReplacementTarget};
 
 #[path = "file/keyed_access.rs"]
 mod keyed_access;
+pub use keyed_access::KeyedValuePart;
+#[path = "file/keyed_batch.rs"]
+mod keyed_batch;
+pub use keyed_batch::{KeyedBatch, KeyedBatchEntry};
+#[path = "file/log_region_io.rs"]
+mod log_region_io;
 #[path = "file/matrix_tiles_io.rs"]
 mod matrix_tiles_io;
 /// Mechanical enforcement for shape A/B on the primary file handle: the record
@@ -556,6 +561,8 @@ mod matrix_tiles_io;
 /// `crates/varlit/tests/enforcement_gates.rs::the_primary_handle_escape_is_only_for_the_matrix_region`.
 #[path = "file/record_file.rs"]
 mod record_file;
+#[path = "file/storage_stats.rs"]
+mod storage_stats;
 
 use record_file::{AppendPayload, RecordFile};
 
@@ -567,7 +574,7 @@ use record_file::{AppendPayload, RecordFile};
 #[path = "native_directory.rs"]
 pub(crate) mod resident_index;
 
-use resident_index::{ReservedIndexSlot, ResidentIndex};
+use resident_index::{ReservedIndexRows, ReservedIndexSlot, ResidentIndex};
 #[path = "native_scan.rs"]
 mod native_scan;
 use native_scan::{BufferedScan, FollowScan, ScanBuffer};
@@ -743,6 +750,15 @@ pub struct VarlitFile {
     // Keep pending discovery private to this reader; committed state above
     // remains usable after a failed follow or a discarded tentative scan.
     follow_scan: Option<Box<FollowScan>>,
+    /// A staging buffer the caller lent for batch pushes
+    /// ([`VarlitFile::lend_batch_buffer`]). The caller allocated it; the
+    /// writer never allocates one, never grows it, and holds `None` until
+    /// one is lent.
+    batch_buffer: Option<Vec<u8>>,
+    // The file's shared log region, when the format declares one: attached
+    // once the matrix is open. While it is attached, `snapshot` is a view of
+    // the region's stream and `log.linear` is the file itself.
+    log: Option<log_region_io::LogHandle>,
 }
 
 include!("file/reader.rs");
@@ -765,6 +781,7 @@ impl GuardedWriter for VarlitFile {
 // These implementation files share one module to preserve privacy and code generation.
 include!("file/lifecycle.rs");
 include!("file/append.rs");
+include!("file/append_batch.rs");
 include!("file/directory.rs");
 include!("file/mutation.rs");
 include!("file/follow.rs");

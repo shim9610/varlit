@@ -36,10 +36,32 @@ impl FieldDescriptor {
     }
 }
 
-/// A block type's registration contract: its id, endian override, keyedness
-/// and generated codec fingerprint. [`crate::VarlitBlock::IDENTITY`] builds it
-/// from the type; [`FormatSpec::block_identities()`] holds one per registered
-/// block, and [`FormatSpec::computed_schema_hash`] folds it in.
+/// Where the records of one keyed block type live in a format that declares
+/// keyed storage ([`FormatSpec::with_keyed_storage`]). A block type declares
+/// it with `keyed_storage = in_place | log` in `varlit_format!` and
+/// `#[derive(VarlitBlock)]`, or with [`BlockIdentity::with_keyed_placement`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum KeyedPlacement {
+    /// What the format declares: keyed storage when it declares
+    /// [`KeyedStorage`], the append log when it does not.
+    #[default]
+    Format,
+    /// Keyed storage: one record per key, updated in place, written and read
+    /// with the `put_keyed` / `get_keyed` family. The format must declare
+    /// keyed storage.
+    InPlace,
+    /// The append log, in a format whose other keyed block types are in
+    /// keyed storage: every version is a record of the log, appended and
+    /// read like the keyed blocks of a format without keyed storage.
+    Log,
+}
+
+/// A block type's registration contract: its id, endian override, keyedness,
+/// generated codec fingerprint and keyed placement.
+/// [`crate::VarlitBlock::IDENTITY`] builds it from the type;
+/// [`FormatSpec::block_identities()`] holds one per registered block, and
+/// [`FormatSpec::computed_schema_hash`] folds it in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BlockIdentity {
@@ -47,6 +69,7 @@ pub struct BlockIdentity {
     endian: Option<Endian>,
     keyed: bool,
     fingerprint: u64,
+    keyed_placement: KeyedPlacement,
 }
 
 impl BlockIdentity {
@@ -59,7 +82,23 @@ impl BlockIdentity {
             endian,
             keyed,
             fingerprint,
+            keyed_placement: KeyedPlacement::Format,
         }
+    }
+
+    /// Places this keyed block type's records (see [`KeyedPlacement`]);
+    /// [`KeyedPlacement::Format`] unless set. `FormatSpec` validation
+    /// refuses a placement other than `Format` on a block without a key, and
+    /// [`KeyedPlacement::InPlace`] in a format without keyed storage.
+    pub const fn with_keyed_placement(mut self, placement: KeyedPlacement) -> Self {
+        self.keyed_placement = placement;
+        self
+    }
+
+    /// The declared keyed placement; [`FormatSpec::keyed_block_in_place`]
+    /// resolves it against the format.
+    pub const fn keyed_placement(&self) -> KeyedPlacement {
+        self.keyed_placement
     }
 
     /// The block id.

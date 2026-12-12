@@ -2,7 +2,8 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 
 use crate::{
-    BlockIdentity, BlockKind, Endian, FieldDescriptor, Result, VarlitDecode, VarlitEncode,
+    BlockIdentity, BlockKind, Endian, FieldDescriptor, KeyedPlacement, Result, VarlitDecode,
+    VarlitEncode,
 };
 
 pub trait VarlitBlock: VarlitEncode + VarlitDecode {
@@ -25,6 +26,11 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
     /// it explicitly so keyedness cannot silently
     /// default to the chain-unsafe value.
     const IS_KEYED: bool;
+    /// Where this keyed block type's records live in a format that declares
+    /// keyed storage: `keyed_storage = in_place | log` on the block sets it.
+    /// It reaches a format through [`Self::IDENTITY`], and the format's
+    /// identity for the block is what a file handle follows.
+    const KEYED_PLACEMENT: KeyedPlacement = KeyedPlacement::Format;
     /// How a derived variable block decodes itself field by field from
     /// storage. Set by the derive; a manual implementation leaves it unset
     /// and is decoded from its whole payload.
@@ -49,7 +55,8 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
         Self::ENDIAN,
         Self::IS_KEYED,
         Self::SCHEMA_FINGERPRINT,
-    );
+    )
+    .with_keyed_placement(Self::KEYED_PLACEMENT);
     const FIELDS: &'static [FieldDescriptor] = &[];
 
     /// Typed dispatch used only by the explicit file-check utility.

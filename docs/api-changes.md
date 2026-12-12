@@ -1,5 +1,162 @@
 # API Changes
 
+## 0.14.0 (unreleased)
+
+### Integrity checking is always compiled in
+
+The CRC code behind `integrity: crc32` and `integrity: crc32_with_header`,
+the per-chunk CRCs of `ChunkedBytes`, the `header_tails` index and the
+verified copy of `defragment` is now part of every build. Until 0.13.1 it
+needed the `integrity` cargo feature, and a build without it refused these
+operations with `Error::IntegrityFeatureDisabled`: whether a format could be
+used depended on the features chosen elsewhere in the dependency graph.
+
+What to change:
+
+- Remove `integrity` from the feature list of the dependency:
+
+  ```toml
+  varlit = "0.14"
+  ```
+
+  The feature still exists on `varlit` and `varlit-core` and enables nothing,
+  so a manifest that names it keeps building. It is deprecated and will be
+  removed in a later release.
+- `Error::IntegrityFeatureDisabled` is deprecated and is no longer returned.
+  A `match` arm that names it now gets a deprecation warning; delete the arm.
+  The variant will be removed together with the feature.
+- `diagnose_spec` no longer reports the `feature.integrity.disabled`
+  diagnostic.
+- A `#[cfg(feature = "integrity")]` in a dependent crate refers to that
+  crate's own feature, not to varlit's, and is unaffected.
+
+Files are unchanged: the bytes written and the checks made for a given format
+are the ones a 0.13.1 build with the feature wrote and made. No dependency is
+added, because `crc32fast` was already compiled in every configuration for the
+matrix, keyed-storage and sync-marker checksums.
+
+### Facade path for the macros
+
+`#[derive(VarlitBlock)]` and `varlit_format!` no longer read the calling
+crate's `Cargo.toml` (through `proc-macro-crate`) to find out whether the
+`varlit` dependency is renamed. Generated code names the facade `::varlit`
+unless the declaration names another path. A crate that depends on `varlit`
+under its own name needs no change. A crate that renames it, or reaches it
+through a re-export, now fails to compile with E0433 ("cannot find `varlit`")
+until it says where the facade is.
+
+Before (0.13), with `vv = { package = "varlit", … }` in `Cargo.toml`:
+
+```rust,ignore
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 1, kind = "fixed")]
+struct Point { x: u32 }
+
+vv::varlit_format! {
+    pub format App {
+        magic: b"APP1";
+        version: 1;
+        blocks { fixed Cell(id = 2) { a: u32 } }
+    }
+}
+```
+
+After:
+
+```rust,ignore
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 1, kind = "fixed", crate = vv)]
+struct Point { x: u32 }
+
+vv::varlit_format! {
+    pub format App {
+        crate: vv;
+        magic: b"APP1";
+        version: 1;
+        blocks { fixed Cell(id = 2) { a: u32 } }
+    }
+}
+```
+
+The value is a path (`vv`, `::vv`, `crate::deps::varlit`), not a string, and
+a second `crate` on one declaration is a compile error. A format's `crate:`
+also applies to the blocks it declares inline, matrix blocks included; a block
+derived on its own needs its own `#[varlit(crate = …)]`.
+
+Instead of adding the setting to each declaration, a crate can make the
+default path resolve with one line at its root:
+
+```rust,ignore
+extern crate vv as varlit;
+```
+
+`varlit-macros` no longer depends on `proc-macro-crate`, which removes it and
+`toml_edit`, `toml_parser`, `toml_datetime`, `winnow`, `indexmap`, `hashbrown`
+and `equivalent` from the build of a crate that uses only varlit.
+
+### Block declarations checked the same inline and derived
+
+An inline block of `varlit_format!` and `#[derive(VarlitBlock)]` now read
+their settings through one parser. Two declarations that compiled before are
+refused:
+
+- A setting given twice on one block or field. `#[varlit(id = 1, id = 2)]`,
+  `fixed Point(id = 1, version = 1, version = 2)`, two `kind`, `key`,
+  `endian`, `dims` or `category` settings, and two `field_id` or `default`
+  settings on one field are compile errors ("duplicate id"). The last value
+  used to be taken. Remove the one that is not meant.
+- `#[varlit(version = 0)]` on a derived block ("block version must be
+  non-zero"). An inline block already refused it, and `FormatSpec` validation
+  refused to register such a block. Use a version from 1.
+
+Nothing else changes for existing declarations. New spellings are accepted:
+an inline block takes `endian = little|big`, `#[varlit(field_id = N)]` and
+`#[varlit(default)]` on fields, doc comments, and string values
+(`key = "id"`, `durability = "immediate"`); the derive takes bare values
+(`kind = variable`, `key = [id]`, `endian = big`, `durability = immediate`,
+`immediate_if = path`). The wire format and the schema fingerprint of an
+existing block do not change. See
+[the declaration table](format-author-guide.md#the-same-declarations-inline-and-derived).
+
+### A declared `max_file_len` is enforced
+
+`limits { file_len: N; }`, `ReadLimits::with_max_file_len` and the 16 GiB of
+`ReadLimits::UNTRUSTED` were accepted and checked by nothing. They now bound
+the append log's length: every open refuses a longer file with
+`Error::LimitExceeded { resource: "file length", .. }`, a writer refuses the
+append that would make the file longer before it writes anything, and a
+`follow` that finds the file grown past the limit returns the same error and
+keeps its snapshot.
+
+What to change:
+
+- A format that declares a `file_len` smaller than the files it writes must
+  raise the value or remove the declaration. `ReadLimits::STANDARD`
+  (`u64::MAX`) is no limit, and the declaration is optional.
+- Code that opens existing files under `ReadLimits::UNTRUSTED` now gets
+  `LimitExceeded` for a file over 16 GiB; pass a wider `max_file_len` for
+  files you expect to be larger.
+- A writer near its limit returns `LimitExceeded` from `push` or a batch
+  push. The call changed nothing; the writer can still flush and close. A
+  matrix or keyed write that has to extend the file returns the same error,
+  and the file stays within the limit.
+
+## 0.13.1
+
+Update the Cargo dependency requirement to `0.13.1`. No public item changed.
+Calls that could already fail fail in more cases:
+
+- `put_keyed` and `put_keyed_many` (and the generated `put_<block>` and
+  `put_<block>_many`) return `LimitExceeded` for a keyed value longer than
+  the format's record payload limit, before anything is written. 0.13.0
+  stored it, and readers could not read it.
+- `FormatSpec::validate`, and so `create` and `open`, return
+  `InvalidFormatSpec` for a format with keyed storage and more than 64 keyed
+  block types, and for a format with keyed storage or matrix blocks whose
+  declared `ring_bytes` exceeds its record payload limit. `varlit_format!`
+  refuses more than 64 keyed block types in a `keyed_storage` format at
+  compile time.
+
 ## 0.13.0
 
 Update the Cargo dependency requirement from `0.12.1` to `0.13.0`. Cargo does

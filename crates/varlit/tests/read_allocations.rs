@@ -4,7 +4,7 @@
 //! Each case runs the read once to settle the caller's own buffers (a value's
 //! vectors, a scratch buffer) and the handle's, then counts allocator calls
 //! over further identical reads.
-#![cfg(all(feature = "integrity", feature = "compression-zstd"))]
+#![cfg(feature = "compression-zstd")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -529,7 +529,8 @@ varlit_format! {
 }
 
 /// A keyed read and a range read go through the buffer the handle reserved
-/// at open: no call allocates, whichever record size it reads.
+/// at open, a value read in parts through the caller's: no call allocates,
+/// whichever record size it reads.
 #[test]
 fn settled_keyed_reads_allocate_nothing() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -556,5 +557,49 @@ fn settled_keyed_reads_allocate_nothing() -> varlit::Result<()> {
         Ok(())
     })?;
     assert_eq!(allocations, 0, "settled keyed reads allocate nothing");
+    // A value in parts through the caller's buffer, smaller than most of
+    // the values: whole, and from an offset inside its overflow chain.
+    let mut buf = [0u8; 1000];
+    let allocations = steady(20, || {
+        for id in 0..SIZES.len() as u64 {
+            let mut seen = 0u64;
+            let len = r.read_keyed_blob_value_parts(&id, 0, &mut buf, &mut |part| {
+                seen += part.bytes.len() as u64;
+                Ok(true)
+            })?;
+            assert_eq!(len, Some(seen));
+            assert!(seen > SIZES[id as usize] as u64);
+            let mut last = 0u64;
+            r.read_keyed_blob_value_parts(&id, seen - seen / 3, &mut buf, &mut |part| {
+                last += part.bytes.len() as u64;
+                Ok(true)
+            })?;
+            assert_eq!(last, seen / 3);
+        }
+        Ok(())
+    })?;
+    assert_eq!(allocations, 0, "settled keyed part reads allocate nothing");
+    drop(r);
+    // The same through a writer's handle, staged values included.
+    let mut w = KeyedReads::open_writer(&path)?;
+    w.put_keyed_blob(&KeyedBlob {
+        id: 0,
+        bytes: vec![9; 70_000],
+    })?;
+    let allocations = steady(20, || {
+        for id in 0..SIZES.len() as u64 {
+            let mut seen = 0u64;
+            let len = w.read_keyed_blob_value_parts(&id, 0, &mut buf, &mut |part| {
+                seen += part.bytes.len() as u64;
+                Ok(true)
+            })?;
+            assert_eq!(len, Some(seen));
+        }
+        Ok(())
+    })?;
+    assert_eq!(
+        allocations, 0,
+        "a writer's keyed part reads allocate nothing"
+    );
     Ok(())
 }

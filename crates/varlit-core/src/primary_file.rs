@@ -75,6 +75,10 @@ pub(crate) struct PrimaryFile {
     published: Option<WriterPublished>,
     /// Whether syncs also flush the drive's write cache.
     flush: crate::DeviceFlush,
+    /// The longest logical length a write may give the file: a writer's
+    /// `max_file_len`. `None` for a reader, which writes nothing, and for a
+    /// format that declares no limit.
+    len_limit: Option<u64>,
 }
 
 /// A writer's published end.
@@ -179,6 +183,7 @@ impl PrimaryFile {
             bound: None,
             published: None,
             flush: crate::DeviceFlush::Full,
+            len_limit: None,
         }
     }
 
@@ -355,6 +360,7 @@ impl PrimaryFile {
             }),
             published: None,
             flush: self.flush,
+            len_limit: self.len_limit,
         })
     }
 
@@ -397,6 +403,32 @@ impl PrimaryFile {
     pub(crate) fn with_device_flush(mut self, flush: crate::DeviceFlush) -> Self {
         self.flush = flush;
         self
+    }
+
+    /// Holds every later write to `limit`, a writer's `max_file_len`.
+    pub(crate) const fn with_len_limit(mut self, limit: Option<u64>) -> Self {
+        self.len_limit = limit;
+        self
+    }
+
+    /// Refuses a write that would end at logical `end` past the limit, before
+    /// a byte of it is written: the file a writer leaves is one its own
+    /// limits open.
+    pub(crate) fn admit_end(&self, end: Option<u64>) -> Result<()> {
+        let Some(limit) = self.len_limit else {
+            return Ok(());
+        };
+        let end = end.ok_or(Error::ResourceArithmeticOverflow {
+            resource: "file length",
+        })?;
+        if end > limit {
+            return Err(Error::LimitExceeded {
+                resource: crate::format::ReadLimitKey::FileLen.resource(),
+                actual: end,
+                limit,
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn sync_all(&self) -> std::io::Result<()> {
@@ -449,8 +481,8 @@ impl PrimaryFile {
     pub(crate) fn mark_sparse(&self) {
         #[cfg(windows)]
         {
+            use crate::win32::{DeviceIoControl, FSCTL_SET_SPARSE};
             use std::{os::windows::io::AsRawHandle, ptr};
-            use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
 
             let mut returned = 0;
             // SAFETY: the handle is this live `File`'s for the whole call;
@@ -634,6 +666,7 @@ impl PrimaryFile {
         bytes: &[u8],
         anchors: &mut dyn AnchorSource,
     ) -> Result<()> {
+        self.admit_end(offset.checked_add(bytes.len() as u64))?;
         let Some(layout) = self.layout else {
             write_all_at(&self.file, offset, bytes)?;
             return Ok(());

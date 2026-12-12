@@ -42,6 +42,7 @@ impl VarlitStreamReader {
         };
         let header = SnapshotFile::from_file_with_len(file, header_len)?;
         let (published, captured_len) = root.read(&header, || Ok(header.physical()?.len()))?;
+        spec.read_limits.check_file_len(captured_len)?;
         let physical = header.with_len(captured_len)?;
         let start = match published {
             StreamRoot::Published(end) => end,
@@ -83,6 +84,9 @@ impl VarlitStreamReader {
         let (published, len) = self
             .root
             .read(&self.snapshot, || Ok(self.snapshot.physical()?.len()))?;
+        // As an open of the file as it is now: a length past the limit is
+        // not adopted, and the reader stays where it was.
+        self.spec.read_limits.check_file_len(len)?;
         let physical = self.snapshot.with_len(len)?;
         let mut tail = self.tail;
         // A newer published end lets the walk start there; otherwise the

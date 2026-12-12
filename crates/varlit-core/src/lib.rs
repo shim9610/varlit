@@ -66,8 +66,11 @@ mod spill_rows;
 
 mod stream;
 mod sync_marker;
+mod temp_file;
 mod traits;
 mod width;
+#[cfg(any(windows, test))]
+mod win32;
 mod writer_permit;
 
 /// Test-only window onto the crate's mechanical-enforcement types.
@@ -131,14 +134,14 @@ pub use fallible::TryClone;
 pub use file::RawView;
 pub use file::{
     AppendInfo, BlockChain, BlockEvent, DefragmentReport, DirectoryRead, FieldSpan,
-    FileMatrixDurabilityBarrier, KeyedChain, KeyedMergeEstimate, LazyOpenSource,
-    MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page, PageCursor, RecordCursor,
-    RecordDirectory, RecordIndexEntry, RecordMap, RecordPage, RecoveryReport,
-    ReplacePublicationFailure, ReplacementInfo, SchemaBlockDescriptor, SchemaFieldDescriptor,
-    SchemaManifest, VarlitFile, VarlitReader, VarlitView, VarlitWriter, WriterLockBreakPolicy,
-    WriterLockInfo, classify_replace_publication_error, clear_stale_writer_lock,
-    compact_keyed_files, compact_keyed_files_with_key_limit, estimate_keyed_merge,
-    merge_keyed_files, merge_keyed_files_with_key_limit,
+    FileMatrixDurabilityBarrier, KeyedBatch, KeyedBatchEntry, KeyedChain, KeyedMergeEstimate,
+    KeyedValuePart, LazyOpenSource, MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page,
+    PageCursor, RecordCursor, RecordDirectory, RecordIndexEntry, RecordMap, RecordPage,
+    RecoveryReport, ReplacePublicationFailure, ReplacementInfo, SchemaBlockDescriptor,
+    SchemaFieldDescriptor, SchemaManifest, VarlitFile, VarlitReader, VarlitView, VarlitWriter,
+    WriterLockBreakPolicy, WriterLockInfo, classify_replace_publication_error,
+    clear_stale_writer_lock, compact_keyed_files, compact_keyed_files_with_key_limit,
+    estimate_keyed_merge, merge_keyed_files, merge_keyed_files_with_key_limit,
 };
 #[cfg(feature = "mmap")]
 pub use file::{MmapMatrix, MmapPayloadWindow, MmapPayloads};
@@ -148,13 +151,14 @@ pub use format::{
     CompressionLevel, CompressionPolicy, Endian, FieldDescriptor, FieldPresence,
     FileHeaderDescriptor, FooterDescriptor, FormatSpec, FormatSpecBuilder, GrowingMatrixDimension,
     HeaderSlotIntegrity, HeaderSlots, IndexPolicy, IntegrityPolicy, IntegrityVerification,
-    KeyedStorage, KeyedStorageStats, LayoutAnchor, LayoutBytesSource, LayoutFieldDescriptor,
-    LayoutFieldSource, LayoutFieldType, LayoutFinalize, LayoutPartDescriptor, LayoutPartKind,
-    LayoutPreset, LayoutSpec, LeadInDescriptor, LivenessPolicy, MATRIX_MAX_TILE_BYTES,
-    MATRIX_MAX_TILE_CELLS, ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor,
-    MatrixCommitDescriptor, MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor,
-    RawRegionDescriptor, ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits,
-    SegmentDescriptor, SegmentRepeat, TransactionMarkerMode, VariableCompression,
+    KeyedPlacement, KeyedStorage, KeyedStorageStats, LayoutAnchor, LayoutBytesSource,
+    LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType, LayoutFinalize,
+    LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec, LeadInDescriptor,
+    LivenessPolicy, LogStorage, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS, ManifestPolicy,
+    MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor, MatrixCommitKind,
+    MatrixDimensionDescriptor, MetadataDescriptor, RawRegionDescriptor, ReadLimit, ReadLimits,
+    ReadValidation, RecoveryPolicy, ResourceLimits, SegmentDescriptor, SegmentRepeat, StorageStats,
+    TransactionMarkerMode, VariableCompression,
 };
 /// Introspection of a format's resolved physical layout. Unstable: these
 /// types follow the implementation and may change in any release.

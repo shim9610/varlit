@@ -254,6 +254,42 @@ impl FormatSpec {
                     "keyed storage keeps one version per key: it cannot keep a keyed_offset_chain",
                 ));
             }
+            // Each keyed block type stored there has a root in the
+            // storage's metadata, which has room for a fixed number of them.
+            // A type placed in the append log takes none.
+            let keyed_types = self
+                .block_identities
+                .iter()
+                .filter(|identity| {
+                    identity.is_keyed()
+                        && !matches!(identity.keyed_placement(), KeyedPlacement::Log)
+                })
+                .count();
+            if keyed_types > crate::keyed_heap::MAX_TYPES {
+                return Err(Error::InvalidFormatSpec(
+                    "keyed storage holds at most 64 keyed block types",
+                ));
+            }
+        }
+        self.validate_log_storage()?;
+        // The write-ahead ring is one record: a declared ring the record
+        // payload limit cannot hold could never be created. (One past the
+        // format's bound is refused at create, as it always was.)
+        if let (true, Some(ring), ReadLimit::Finite(limit)) = (
+            self.keyed_storage.is_some() || self.has_matrix_blocks(),
+            self.ring_bytes,
+            self.read_limits.max_record_payload_len,
+        ) {
+            let laid = ring
+                .max(crate::matrix_tiles::wal::MIN_RING)
+                .checked_next_multiple_of(8);
+            if laid.is_some_and(|laid| {
+                laid <= crate::matrix_tiles::wal::MAX_RING_BYTES && laid > limit
+            }) {
+                return Err(Error::InvalidFormatSpec(
+                    "the declared write-ahead ring is larger than the record payload limit",
+                ));
+            }
         }
         for (index, block) in self.blocks.iter().enumerate() {
             if block.id >= RESERVED_BLOCK_ID_START {
@@ -304,6 +340,20 @@ impl FormatSpec {
                 if identity.id() == other.id() {
                     return Err(Error::InvalidFormatSpec("duplicate block identity"));
                 }
+            }
+            match identity.keyed_placement() {
+                KeyedPlacement::Format => {}
+                KeyedPlacement::InPlace | KeyedPlacement::Log if !identity.is_keyed() => {
+                    return Err(Error::InvalidFormatSpec(
+                        "keyed placement declared for a block without a key",
+                    ));
+                }
+                KeyedPlacement::InPlace if self.keyed_storage.is_none() => {
+                    return Err(Error::InvalidFormatSpec(
+                        "a block is placed in keyed storage but the format declares none",
+                    ));
+                }
+                KeyedPlacement::InPlace | KeyedPlacement::Log => {}
             }
         }
         self.validate_matrix_spec()?;
@@ -549,6 +599,93 @@ impl FormatSpec {
             }
         }
         Ok(())
+    }
+
+    /// A declared log region: what it needs of the format, and what this
+    /// build does not offer with one. A region file's log records are
+    /// published by the file's write-ahead ring and found through the region's tail
+    /// entry, so every setting that describes or publishes the append log
+    /// another way is refused by name rather than ignored.
+    fn validate_log_storage(self) -> Result<()> {
+        match self.log_storage {
+            LogStorage::Linear => Ok(()),
+            LogStorage::Region => {
+                // The region's end is published by the ring's commit frame.
+                if self.keyed_storage.is_none() && !self.has_matrix_blocks() {
+                    return Err(Error::InvalidFormatSpec(
+                        "a log region needs a write-ahead ring: matrix blocks or keyed storage",
+                    ));
+                }
+                // The schema hash is what makes a build that reads only the
+                // append log refuse the file, and it is compared only when
+                // pinned.
+                if self.schema_hash == 0 {
+                    return Err(Error::InvalidFormatSpec(
+                        "a log region requires a pinned schema hash",
+                    ));
+                }
+                // The region's area lives in the metadata record of the
+                // engine that owns the ring: the matrix's, or keyed
+                // storage's in a format without a matrix. Either record
+                // then carries a layout version of its own, which tells
+                // earlier builds to refuse the file.
+                let refusals = [
+                    (
+                        self.commit_policy.is_transaction_marker(),
+                        "a log region publishes through the ring: transaction-marker commit policies are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.checkpoint_on_flush,
+                        "index checkpoints are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.segment_on_flush,
+                        "segments are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.open_digest_on_flush,
+                        "open digests are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.header_tails,
+                        "header tails are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.keyed_offset_chain,
+                        "keyed offset chains are not supported with log_storage: region",
+                    ),
+                    (
+                        self.index_policy.block_offset_chain,
+                        "block offset chains are not supported with log_storage: region",
+                    ),
+                    (
+                        self.manifest_policy != ManifestPolicy::None,
+                        "an embedded manifest is not supported with log_storage: region",
+                    ),
+                    (
+                        matches!(self.liveness_policy, LivenessPolicy::FooterFlags),
+                        "record liveness flags are not supported with log_storage: region",
+                    ),
+                ];
+                for (declared, refusal) in refusals {
+                    if declared {
+                        return Err(Error::InvalidFormatSpec(refusal));
+                    }
+                }
+                // The region counts every record it holds; a block left out
+                // of the record list has no chain to be reached through.
+                let mut index = 0;
+                while index < self.block_residency.len() {
+                    if !self.block_residency[index].resident {
+                        return Err(Error::InvalidFormatSpec(
+                            "non-resident blocks are not supported with log_storage: region",
+                        ));
+                    }
+                    index += 1;
+                }
+                Ok(())
+            }
+        }
     }
 
     fn validate_matrix_spec(self) -> Result<()> {

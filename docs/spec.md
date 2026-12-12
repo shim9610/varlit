@@ -80,7 +80,7 @@ and compile-time schema validation.
 - Variable blocks encode fields as `field_id + wire_type + length + payload`, allowing unknown fields to be skipped.
 - Variable user blocks may be compressed after canonical field encoding and before record write. A format may set one global variable-block compression policy, or opt individual variable block ids into record-explicit compression with `BlockCompressionDescriptor`. Fixed blocks and internal records are not compressed.
 - `ChunkedBytes` is a value-level helper for caller-managed blobs. With
-  `compression-zstd` and `integrity`, it stores zstd-compressed chunks with
+  `compression-zstd`, it stores zstd-compressed chunks with
   per-chunk CRC32 validation and can be used inside variable fields or aux
   payloads.
 - `read_payload_into(&entry, &mut buf)` on an open handle, `scan()`, and mmap payload windows expose physical stored bytes. Typed reads, migrations, and merge/materialization use logical payloads and transparently decompress when needed.
@@ -210,6 +210,16 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   | 6 | keyed metadata | the `VKMT` record (see Keyed Storage Wire Contract) |
   | 7 | keyed block | 4 KiB pages of keyed storage: tree, overflow or free pages |
 
+  Block version 8 is a record of a shared log region
+  ([design](design/log-as-matrix.md#the-format-of-a-shared-log-region)):
+  a hole that log records are written into. Experimental: only a file of a
+  format that declares `log_storage: region` (which folds `log-region-v1`
+  into its schema hash) holds one. The metadata record that holds the
+  region's area then carries a version of its own: the `VMTA` record layout
+  version 4 in place of the version below, or, in a file with keyed storage
+  and no matrix, the `VKMT` record version 8 (see Keyed Storage Wire
+  Contract).
+
 - Each record is appended once and its payload is then rewritten in place. For
   a record with `RECORD_FLAG_IN_PLACE` the record checksum leaves the payload
   out (it still covers what the integrity policy covers outside the payload);
@@ -232,8 +242,14 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   the range reads as zeros whether or not it takes space.
 - The matrix tile layout version is **3** (`LAYOUT_VERSION` in
   `matrix_tiles/geometry.rs`). It is stored in the metadata record and in
-  every tile header. The schema hash of a matrix block folds `matrix-tile-v1`
-  and the block's effective tile shape. A 0.12.x file stores its matrix in a
+  every tile header. The metadata record of a file with a shared log region
+  (`log_storage: region`, experimental) stores 4 instead
+  (`LOG_LAYOUT_VERSION`), with the log region area last in its extra area;
+  its tile headers store 3, and nothing else in the record differs. A build
+  that knows only version 3 refuses such a file with
+  `StorageVersionMismatch`; this build refuses a file whose version does not
+  match what the format declares. The schema hash of a matrix block folds
+  `matrix-tile-v1` and the block's effective tile shape. A 0.12.x file stores its matrix in a
   `VMAT` region and cannot be read by this layout; with a declared schema hash
   its open is refused with `SchemaHashMismatch`, because a matrix spec no
   longer hashes as the `VMAT` build did
@@ -302,6 +318,18 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   `InvalidMatrixLayout`. The extents are taken from the record; the block
   shapes, commit categories and aux sizes come from the spec, whose schema
   hash fixes them.
+- The extent of a dimension is the one the region entries store for it: the
+  first block's two dimensions must equal the pair at bytes 16..32, and every
+  later entry naming a dimension must store the same extent for it
+  (`InvalidMatrixLayout`). The reader holds these extents, and the tile
+  record sizes they give, to the format's `max_matrix_*` limits
+  (`LimitExceeded`), as the create did; a block whose rows times columns has
+  no `u64` value is `InvalidMatrixLayout`.
+- The metadata record's payload length must be the length this layout gives
+  for the stored extents (`InvalidMatrixLayout`). When a `per_channel` commit
+  category counts over a dimension that no block spans, the file does not
+  store that extent, and the reader requires only that the layout fits inside
+  the record.
 
 ### Cells, Tiles And Slots
 
@@ -442,7 +470,7 @@ the first record. Frames are written circularly through the segments.
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VRNG"` |
-  | 4..6 | version `u16`: 2 (1, written before rings grew, reads the same) |
+  | 4..6 | version `u16`: 4 in a ring this build creates (frames are chained and each checked over a digest of its body, see below); 3 in a ring created by a build of the 0.14 line before that digest (frames chained, each checked by a CRC32 of its bytes); 2 in a ring created before 0.14, whose frames are each checked alone (1, written before rings grew, reads the same as 2) |
   | 8..16 | `seq` |
   | 16..24 | `checkpointed`: every generation up to it is in place and durable |
   | 24..32 | `mark`: the file may hold values of generations up to it |
@@ -461,9 +489,20 @@ the first record. Frames are written circularly through the segments.
   sequence `seq` is written to slot `seq % 2`. A slot is valid when its magic,
   version and CRC32 match and `reclaimed <= checkpointed <= published`. The
   current header is the valid slot with the higher `seq`; when neither slot is
-  valid after eight reads, the result is `InvalidMatrixLayout`.
-- Frame: a 32-byte header, `count` entries, zero padding, and a CRC32 of
-  everything before it; the total length is a multiple of 8.
+  valid after eight reads, the result is `InvalidMatrixLayout`. A ring
+  keeps the version it was created with: every header a writer writes to a
+  ring of version 4 says 4, to a ring of version 3 says 3, and to a ring of
+  version 1 or 2 says 2. Releases up to 0.13.1 accept versions 1 and 2
+  only, so they refuse a file whose ring has version 3 or 4 with
+  `InvalidMatrixLayout`, on every open, and write nothing to it; a build
+  that knows versions up to 3 refuses version 4 the same way
+  (`a_new_ring_has_a_header_version_an_earlier_build_refuses`).
+- Frame: a 32-byte header, `count` entries, zero padding, and a four-byte
+  check; the total length is a multiple of 8. In a ring of version 1 or 2
+  the check is the CRC32 of everything in the frame before it. In a ring of
+  version 3 it also covers the frame before, see the frame chain below. In a
+  ring of version 4 it also covers the frame before, and covers the frame's
+  body through a digest, see the frame check below.
 
   | Bytes | Field |
   | --- | --- |
@@ -479,7 +518,8 @@ the first record. Frames are written circularly through the segments.
   entry count of 0 and holds, instead of entries, the root of the
   generation's on-disk index (see Publication Indexes): root page offset
   `u64`, height `u32` (at most 16), four zero bytes, range count `u64`, then
-  four zero bytes before the frame CRC32. A checks frame (flag `8`, alone)
+  four bytes before the frame's check: zero, or the session number when the
+  frame begins a generation of a version 3 or 4 ring. A checks frame (flag `8`, alone)
   holds `count` 16-byte entries, `target u64 | len u32 | crc32 u32`, and no
   bytes after them: bytes its generation wrote straight to the file, in space
   the file held at the last publication, instead of through the ring. It
@@ -490,6 +530,91 @@ the first record. Frames are written circularly through the segments.
   flag and no entries; it sends the scan to the start of the next segment,
   or to ring offset 0 after the last. With fewer than 40 bytes left before
   the end of a segment, the scan goes on there without a marker.
+- Frame chain (ring versions 3 and 4). The frames of a generation are
+  checked as one sequence. Below, a frame's *bytes* are everything in it
+  before its four-byte check, and *the check of* some bytes is their CRC32
+  in a ring of version 3, and in a ring of version 4 what the frame check
+  below defines:
+  - The first frame of a generation, whatever its kind (entries, checks, an
+    index frame, a wrap marker), holds a session number `u32` in the four
+    bytes before its check, and its check is the check of its bytes, the
+    session number included. A first frame of entries or
+    checks is padded so that it has those four bytes (its length is the
+    header and entries plus 8, rounded up to a multiple of 8); in a wrap
+    marker they are bytes 32..36 and in an index frame bytes 56..60. The
+    session number is drawn when a writer handle opens the ring (32 bits
+    taken from the process's random hasher keys, the clock and the process
+    id) and is the same for every generation that handle writes. A scan does
+    not read it.
+  - Every later frame of the generation, wrap markers included, stores the
+    check of: the stored check of the frame before it (four bytes,
+    little-endian), then its own bytes. The four bytes before the check are
+    zero padding in such a frame. Where the scan passes the end of a
+    segment without a marker the chain goes on with the next frame.
+  - The chain starts again after each commit frame.
+
+  A scan computes each frame's check the same way, from the stored check of
+  the frame it read before in the same generation, so it reaches a commit
+  frame only through frames written as one sequence. If a crash loses a
+  frame of a publication and keeps the frames after it, and a later writer
+  leaves a frame of the same generation and length in the lost frame's
+  place, the kept frame after it does not check out and the generation is
+  not adopted
+  (`a_commit_frame_is_not_adopted_after_another_writers_first_frame`,
+  `a_middle_frame_of_another_writer_is_not_adopted`,
+  `any_frames_two_crashed_writers_leave_are_one_publication_or_none`). The
+  session number is what tells two writers apart in a ring of version 3:
+  ranges that end in their own CRC32 (matrix cells of a format with
+  integrity, pages) give a frame the same CRC32 whatever they hold, so
+  without it two writers staging ranges of the same lengths at the same
+  places would write frames with equal CRC32s
+  (`frames_of_ranges_that_check_themselves_are_told_apart_by_their_session`).
+  Two writer handles that draw the same session number (one chance in
+  2^32 for a given pair) are not told apart there when their frames have
+  equal CRC32s; in a ring of version 4 the check also covers what the
+  frames hold.
+- Frame check (ring version 4). A frame's check is the CRC32 of: the link
+  (the stored check of the frame before it in its generation, four bytes
+  little-endian; nothing for the first frame of a generation), then the
+  frame's 32-byte header, then the XXH3-64 digest (seed 0, eight bytes
+  little-endian) of the frame's bytes from offset 32 up to the check, the
+  session number of a first frame and the padding included. XXH3-64 is the
+  64-bit XXH3 hash of the xxHash family (0.8), with its default secret.
+
+  Why a digest: a frame larger than the writer's 64 KiB buffer is written
+  in pieces, its body first, then the piece that holds its session number
+  and check, then its header, so a crash can keep the header and the last
+  piece and lose a piece between them, and a device can keep some sectors of
+  a write and lose others. Where a piece was lost, the ring holds whatever
+  lay there before, possibly a piece of an older frame of the same layout
+  (by another writer, or by the same writer in an earlier generation). A
+  CRC32 is affine over GF(2): bytes that end in their own CRC32 (keyed
+  pages, checksummed matrix cells, many user formats) contribute the same
+  to a CRC32 over them whatever they hold, so in a ring of version 3 such a
+  frame checks out over the stale piece and the generation is adopted with
+  ranges no `sync` published (issue #121,
+  `a_ring_of_version_3_stays_exposed_to_a_frame_mixed_from_pieces`). XXH3
+  mixes its input with 32-by-32-bit multiplications and additions modulo
+  2^64; it is not linear over GF(2), so no such structure cancels out of it. The check a
+  writer stores was computed over the body it wrote; a frame read with any
+  other body (a stale piece anywhere in it: first, middle or last, from any
+  writer and any session) checks out only if the two digests, or the two
+  checks they lead to, collide. That is a chance of about one in 2^32 per
+  frame read, as for a CRC32 over torn bytes. A stale piece whose bytes
+  equal the ones the writer wrote leaves the frame the writer wrote, byte for
+  byte
+  (`a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted`,
+  `a_torn_frame_over_an_older_frame_of_its_layout_is_not_adopted`,
+  `any_cut_of_a_frame_of_self_checked_ranges_is_one_publication_or_none`
+  and the three tests beside it, which cut every piece of a multi-piece
+  frame of one writer and then of a second writer, whole, lost or halved).
+  The digest is not cryptographic: it guards against crashes and stale
+  bytes, not against someone who writes the file on purpose.
+- A ring of version 1 or 2 has no chain and no session number, and this
+  build reads and writes it that way: each frame is checked alone, and the
+  mix of two writers' frames described above is adopted there
+  (`a_ring_of_an_earlier_version_stays_exposed_to_frames_of_two_writers`,
+  `the_ring_of_a_0_13_1_file_keeps_its_version_and_its_rule`).
 - A publication is one generation: one or more frames carrying the same
   generation number, the last with the commit flag. The writer keeps each frame
   at most a quarter of the ring. Once a publication's frames would take more
@@ -509,13 +634,30 @@ the first record. Frames are written circularly through the segments.
 - A scan reads frames from `tail` and stops at the first frame with a wrong
   magic, unknown flags, a `requires` past the file's current length, a length
   under 36, not a multiple of 8 or past the end of the ring, a generation
-  other than the expected next one, a CRC32 mismatch, entries that overrun the
-  frame, a check whose range lies past the file's length, or an index frame
+  other than the expected next one, a CRC32 mismatch (by the rule of the
+  ring's version), entries that overrun the frame, an entry or a check whose
+  range lies past the file's length
+  (`a_frame_entry_aimed_past_the_file_is_not_adopted`), or an index frame
   whose length, count or descriptor is wrong. A writer's recovery then reads
   back the checks of the newest generation the ring header does not name as
   published: if any range no longer matches its CRC32, or the generation
   holds more than 256 checks, that generation never completed (its barrier
-  did not return) and the recovery shows the one before it.
+  did not return) and the recovery shows the one before it. Before the
+  writer opens, that recovery writes the bitwise complement of each frame's
+  stored check over it, for every frame of the generation it rejected, wrap
+  markers included, and syncs the file, so that no later scan accepts those
+  frames even if the same bytes are written at the checked ranges again, or
+  a later writer writes a frame of the same shape at the same place and a
+  crash keeps only its header (which would restore a zeroed magic): a
+  frame's own bytes never match the complement of their check. Earlier
+  builds zeroed the magic instead
+  (`a_rejected_publication_is_not_revived_by_frames_cut_short_over_it`,
+  `a_rejected_publication_of_log_records_is_not_adopted_when_they_are_replayed`,
+  `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`). This is
+  the only write a recovery makes to a frame, and the only sync an open
+  pays; an open that rejects nothing pays none
+  (`only_an_open_that_rejects_a_publication_pays_a_barrier`). A reader
+  writes nothing: it reads no generation past the one the ring header names.
   Entries of a generation count only once its commit frame is read; frames of
   a generation that never committed are ignored
   (`unpublished_and_torn_publications_never_reach_a_reopen`). A scan streams
@@ -618,8 +760,8 @@ the first record. Frames are written circularly through the segments.
   are restaged whole, so no entry before that leaf reaches into the range.
   A page whose magic, kind, count or CRC32 does not check out, a page in a
   leaf chain that is not a leaf, a child or next-leaf offset outside the
-  file, or a leaf entry whose bytes end past the file's length or whose
-  target range has no `u64` end is `InvalidMatrixLayout`.
+  file, or a leaf entry whose bytes or whose target range end past the
+  file's length is `InvalidMatrixLayout`.
 - A leaf chain names each leaf once, and leaves are distinct pages of the
   file: a walk loads at most as many leaves as the file has whole 4096-byte
   pages, and one that would load more (a chain with a loop in it) is
@@ -671,6 +813,12 @@ Regions, Publication Indexes and Snapshots And Overlay applies unchanged. All
 integers are little-endian. Its records have block id `0xFFFF_FFF3` and block
 versions 6 and 7 (see the table under Records): the metadata and blocks of
 pages. The schema hash folds `keyed-storage-v1` and the free-space ratio. A
+keyed block type whose identity places it in the log
+(`keyed_storage = log`, `KeyedPlacement::Log`) is not stored there: its
+records are ordinary records of the append log, and the schema hash folds
+`keyed-placement-log-v1` into that block's identity. Nothing else in the file
+records the placement, and a format that declares none hashes as it did
+before placement could be declared. A
 format cannot declare both keyed storage and `keyed_offset_chain`; with
 matrix blocks, see Keyed Storage With A Matrix.
 
@@ -702,12 +850,13 @@ ring, the matrix's, and both engines publish through it as one generation.
 ### Metadata Record (`VKMT`)
 
 - The first record of the log, appended at create; its payload is read at
-  `append_log_start + 32`. 1224 bytes:
+  `append_log_start + 32`. 1224 bytes (1848 in a file of version 8 or 10,
+  below):
 
   | Bytes | Field |
   | --- | --- |
   | 0..4 | magic `b"VKMT"` |
-  | 4..6 | version, 7 |
+  | 4..6 | version: 9, or 10 in a file whose record ends in a log region area; 7 and 8 for the same two layouts in storage created before page identities (below) |
   | 6..8 | free-space ratio in thousandths of the record bytes, 10 to 50 |
   | 8..24 | 16-byte creation identity, unique per create (not secret); zero when the storage shares a matrix's ring, whose metadata carries the identity |
   | 24..40 | ring payload offset and length |
@@ -718,7 +867,49 @@ ring, the matrix's, and both engines publish through it as one generation.
   | 64..72 | overflow region list head (as the matrix metadata's bytes 72..80) |
   | 72..200 | the state: 16 `u64` fields, changed through the ring |
   | 200..1224 | the first branch: 64 type roots of 16 bytes, changed through the ring |
+  | 1224..1848 | versions 8 and 10 only: room for the log region area (`VLGR`; 592 bytes used, 624 reserved) |
 
+- **Version 8** (`LOG_META_VERSION` in `keyed_heap/mod.rs`; experimental) is
+  what a file with keyed storage, no matrix and a shared log region
+  (`log_storage: region`) carries, and only such a file. The record is
+  longer by the
+  [log region area](design/log-as-matrix.md#the-log-region-area), which
+  starts at byte 1224 (592 bytes used, 624 reserved, as in the matrix's
+  record); bytes 0..1224 are laid out as in version 7, and the
+  version is the only difference in them. The area's fixed part (its first
+  40 bytes, under a CRC32 of its own) is written once at create; its next
+  sequence, tail entry and chunk offsets change through the ring, as the
+  state and the first branch do. The region's chunks are records of block
+  version 8, appended after the ring. A file without a region, and a file
+  with a matrix (whose `VMTA` record holds the area), carry version 7 and
+  1224 bytes, bit for bit as before. A build that reads only version 7
+  refuses a version 8 record: 0.13.x and earlier 0.14 builds answer the
+  open of such a file with `InvalidCanonicalEncoding("keyed storage
+  metadata is missing: the file's creation did not finish; create it
+  again")`, which is wrong in its wording and right in refusing (their
+  check that a create finished treats any record it cannot decode as
+  missing); a format that pins its schema hash is refused before that with
+  `SchemaHashMismatch`. This build answers a record of either version with
+  `StorageVersionMismatch { storage: "keyed storage", .. }` when the format
+  declares the other, and a record of any other version the same way.
+
+- **Versions 9 and 10** (`ID_META_VERSION`, `ID_LOG_META_VERSION`) are
+  versions 7 and 8 whose pages carry an identity (see Page Identity): every
+  keyed storage this build creates carries one of them, and the record's
+  bytes are laid out as in 7 and 8. The version is the only difference, so
+  a build that does not check identities (0.13.x, 0.12.x and 0.14 builds
+  before them) refuses the file instead of writing pages without one: the
+  0.14 builds before them answer `StorageVersionMismatch { storage: "keyed
+  storage", expected: 7, actual: 9 or 10 }` (a reader of a file with a
+  matrix opens, and answers so at its first keyed read); 0.13.2 answers
+  `InvalidCanonicalEncoding("keyed storage metadata is missing: ...")` for
+  keyed storage alone and `InvalidMatrixLayout` for a file with a matrix,
+  as it does for a version 8 file. A file of version
+  7 or 8 keeps its version and its pages' layout when this build writes to
+  it: its pages are not stamped and not checked, and a build before
+  identities still reads it. A layout version mismatch against the
+  format's declaration names the version expected with the file's page
+  identity (7 against 8, 9 against 10).
 - The state fields, in order: two zeros; live keys; the bytes of their keys and values; pages carved;
   the free page list's head, tail and length; the block pages are carved
   from (its first page, its pages, pages carved from it); leaf, interior and
@@ -729,12 +920,15 @@ ring, the matrix's, and both engines publish through it as one generation.
   1: the root is a leaf). Used slots come first and hold distinct block
   ids; unused slots are zero. A lookup takes its type's slot and searches
   that type's tree; a type with no slot has no keys. A file holds at most
-  64 keyed block types.
+  64 keyed block types, and a format declaring more is refused when it is
+  validated.
 
 ### Blocks And Pages
 
 - A block is a record of block version 7 holding whole 4096-byte pages: 16
-  for the first, twice the last after that up to 256 (1 MiB); a reader
+  for the first, twice the last after that up to 256 (1 MiB), and never
+  more than a record within the format's record payload limit holds with
+  4095 bytes of alignment room; a reader
   accepts blocks of up to 4096 pages (16 MiB). Pages are
   carved from the last block in order; a new block is appended when it is
   used up and the free list has none to give.
@@ -746,9 +940,18 @@ ring, the matrix's, and both engines publish through it as one generation.
   its free space; the bytes between are counted as carved and left unused.
   Tree pointers and free-list links are absolute file offsets, so a reader
   never computes a page's place from its record.
+- A reader refuses, as corrupt keyed storage, a state whose free-list head,
+  free-list tail or current block does not start on a 4096-byte boundary, a
+  root page that does not, two block types with the same root page, page
+  counts whose sum has no `u64` value or is not the total, and a page offset
+  whose end would pass `i64::MAX`. At open it also refuses any of those pages
+  that does not lie inside the file.
 - A page's first 16 bytes are its link while it is free (`next free page
-  u64 | the generation that freed it u64`); the tree and overflow pages
-  leave them zero.
+  u64 | the generation that freed it u64`). In storage of version 7 or 8
+  the tree pages leave them zero while in use; in storage of version 9 or
+  10 a tree page carries its identity there, and an overflow page's second
+  word is its stamp (see Page Identity). An overflow page written in place
+  keeps the link it had while free.
 - A free page may be taken again at once. Until a checkpoint passes the
   generation that freed it, its new bytes go through the ring; a
   checkpoint raises `mark` before it writes anything in place, so no
@@ -767,14 +970,87 @@ ring, the matrix's, and both engines publish through it as one generation.
   record's chain refuses one that ends before, or goes on after, the pages
   its bytes take. Each is `InvalidCanonicalEncoding`, so a chain with a
   loop in it is followed for no more pages than its record has.
-- Every tree and overflow page carries the CRC32 of its bytes past the link
-  (bytes 16 to 4096) computed with its checksum field zero: at byte 28 of a
-  tree page, byte 32 of an overflow page. The writer stores it whenever it
-  writes the page. A page read whole from the file (not one the ring or a
-  cache supplies) is checked when the format's read validation checks data
-  (`ReadValidation::data_crc`); a mismatch, or a magic that names no page,
-  is `InvalidCanonicalEncoding`. A trusted file (`data_crc` off) reads the
-  page as it is. The link is left out because freeing a page rewrites it.
+- Every tree and overflow page carries a CRC32 computed with its checksum
+  field zero: at byte 28 of a tree page, byte 32 of an overflow page. In
+  storage of version 7 or 8 it covers the page's bytes past the link (bytes
+  16 to 4096). In storage of version 9 or 10 it covers the page's file
+  offset (`u64`) first, then the page's bytes past the link for an
+  overflow page, and the whole page, link included, for a tree page: a
+  page written at another page's offset fails it, and so does a tree page
+  freed since it was written (freeing rewrites its link). The writer stores
+  it whenever it writes the page. A page read whole from the file (not one
+  the ring or a cache supplies) is checked when the format's read
+  validation checks data (`ReadValidation::data_crc`); a mismatch, or a
+  magic that names no page, is `InvalidCanonicalEncoding`. A trusted file
+  (`data_crc` off) reads the page as it is. An overflow page's link is left
+  out because it may be written in place without it, and in storage of
+  version 7 or 8 every link is left out because freeing a page rewrites it.
+
+### Page Identity
+
+In storage of version 9 or 10 every page carries what it takes to tell it
+from a page whose checksum holds but which is not the page its parent
+named: one left in place by a lost write (the device acknowledged a write
+and dropped it), written at another page's offset, mixed into a newer
+publication by a recovery, or handed out twice.
+
+- A tree page's link is `written u64 | birth u64`: the generation in which
+  the page's bytes last changed, and the generation in which it was taken
+  from the free list or carved; a page's birth does not change while it is
+  in use. The writer stamps `written` whenever it changes a page and both
+  when it takes one, with the generation the open round builds (the
+  ring's last publication plus one), so `1 <= birth <= written`.
+- An overflow page's stamp is its link's second word: the generation that
+  took it when it is written whole through the ring; when it is written in
+  place over a page freed by a generation already in place, the generation
+  that last freed it (its link is left as the free list wrote it); zero
+  when it was carved from a block and written in place. Every stamp is no
+  later than the generation that took the page.
+- The invariant: for every tree page `P` and every page `C` it names (a
+  child, or a page of an overflow chain a cell of `P` heads),
+  `stamp(C) <= written(P)`, where a tree page's stamp is its birth. It
+  holds in every tree the writer leaves: `C` is taken before `P` names it,
+  and `P` names it only in a write stamped no earlier, and both stamps come
+  from one generation counter that never goes back. Roots are not held to
+  a bound: no generation names them (the roots record has no room for one,
+  and the state is not written every publication).
+- A reader's obligations, in storage of version 9 or 10: a tree page it
+  enters has `1 <= birth <= written` and, unless it is a root, a birth no
+  later than the `written` of the page it was entered from; an overflow
+  page it reads or passes by its header has a stamp no later than the
+  `written` of the tree page whose cell heads the chain. A page that fails
+  is `InvalidCanonicalEncoding` ("keyed page identity", "keyed page reached
+  through a stale parent", "keyed overflow page reached through a stale
+  cell"). The writer makes the same checks on the pages it searches, on
+  the neighbours it merges or shifts cells with, and on every overflow
+  page whose chain it frees, so it never changes or frees a page through a
+  parent that no longer owns it. The checks read only the bytes of pages
+  already read: an overflow page passed by its header is read with its
+  link in the same read. They hold in a trusted file too (`data_crc` off),
+  where the checksum, and with it the check of a page's offset, is not
+  verified.
+- What they detect: a stale parent (a lost write, or an older copy put back
+  by a recovery) that names a page freed since it was written, whether the
+  page is still free or was taken again (a tree page, as a child; an
+  overflow page, under a leaf or interior cell); a page handed out again in
+  a later generation than its first parent was written; with checksums
+  verified, a page written at another page's offset, and a tree page read
+  after it was freed.
+- What they cannot detect: a lost write of a page none of whose children
+  or chain pages were freed since (a leaf, or an interior page whose
+  children are all still its own), which shows older data with no
+  structural fault, and a stale page whose children were rewritten but not
+  freed, which may then miss keys; a lost write of a page's first write
+  over an earlier use of the same kind (the earlier page, with an earlier
+  stamp, still passes); a stale root (the roots record names it); a page
+  handed out twice within one generation, or reached through a parent
+  written after the second hand-out; and, in a trusted file, a page written
+  at another offset. Detecting a stale page that names nothing reused needs
+  a hash of every page on the path to the root, which is not done. A tree
+  that names a page twice is reported by no reader; see Known Limitations.
+- Storage of version 7 or 8 carries no identity: its tree pages' links are
+  zero, every bound read from them is none, and nothing above is checked.
+  Copying its keys into a new file gives them identities.
 
 ### The Tree (`VKLF`, `VKIN`)
 
@@ -821,9 +1097,10 @@ ring, the matrix's, and both engines publish through it as one generation.
 ### Writing
 
 - Tree pages are staged whole through the ring, and only those whose bytes
-  changed. Overflow pages are written whole too: past their link, straight
-  to the file when they were carved or freed by a generation already in
-  place, else through the ring.
+  changed; the page identity changes only with them, so it costs no page
+  write of its own. Overflow pages are written whole too: past their link,
+  straight to the file when they were carved or freed by a generation
+  already in place, else through the ring.
 - A round changes at most the change budget, and ends before its
   publication would take more than half the ring less room for the writer's
   page buffers: past either, the writer publishes the round and raises the
@@ -870,7 +1147,7 @@ ring, the matrix's, and both engines publish through it as one generation.
 - `RecoveryPolicy::TruncateTail` truncates incomplete record header/payload tails and returns a recovery report through `open_recover_with_report`.
 - Read-only open never truncates. Recovery truncation is explicit through `open_recover` or `open_recover_with_report`.
 - Read-write open for `CommitPolicy::TransactionMarker` truncates uncommitted tail after the latest valid marker so appends cannot accidentally commit stale tail data.
-- `IntegrityPolicy::Crc32` and `IntegrityPolicy::Crc32WithHeader` are feature-gated behind `integrity` and reject corrupted covered bytes.
+- `IntegrityPolicy::Crc32` and `IntegrityPolicy::Crc32WithHeader` reject corrupted covered bytes. They are compiled into every build.
 - `IndexPolicy` is a bitset-style policy with `scan_on_open`, `checkpoint_on_flush`, `block_offset_chain`, `keyed_offset_chain`, `segment_on_flush`, `open_digest_on_flush`, and `header_tails`. Offset-chain policies are written automatically in `VARVE3` footers.
 - `CommitPolicy::RecordFooter` treats valid record footers as the commit flag for each record.
 - `CommitPolicy::TransactionMarker(on_flush|explicit)` appends internal `COMMIT_BLOCK_ID` marker records. Readers expose the latest marker-covered snapshot; writer open truncates uncommitted tail after the latest marker.
@@ -970,6 +1247,25 @@ ring, the matrix's, and both engines publish through it as one generation.
 - Keyed blocks support single-field and composite keys.
 - Duplicate key fields, missing key fields, duplicate block ids, and reserved block ids fail at compile time where macro input makes that possible.
 - `varlit_format!` supports the legacy registry form `pub struct Format { blocks: [A, B]; }` and the format-first form `pub format Format { blocks { fixed A(...) { ... } } }`.
+- Generated code names the facade by the absolute path `::varlit`. The
+  derive accepts `#[varlit(crate = <path>)]` and `varlit_format!` accepts
+  `crate: <path>;` to name it otherwise (a renamed dependency or a re-export).
+  `<path>` is a Rust path without generic arguments (`vv`, `::vv`,
+  `crate::deps::varlit`); a string or any other token is a compile error, and
+  so is a second `crate` setting on one declaration. Every path-leading
+  `::varlit` the macro generates, its own leading `::` included, is replaced by
+  `<path>`. A format's `crate` is forwarded to the derive of each inline block
+  as `#[varlit(crate = <path>)]`. The macros do not read `Cargo.toml`.
+- An inline block and `#[derive(VarlitBlock)]` take the same block settings
+  (`id`, `version`, `key`, `endian`, `durability`, `immediate_if`; the derive
+  also `kind`, which an inline block states with its leading keyword) and the
+  same field settings (`#[varlit(field_id = N)]`, `#[varlit(default)]`; an
+  inline field also `= default`). A value is written bare or as a string in
+  either (`key = [a, b]` or `key = "a, b"`, `endian = big` or
+  `endian = "big"`). A setting given twice, a zero block version, a zero or
+  repeated field id, an empty or repeated key and a default on a non-variable
+  block are compile errors in both. `key_values`, `key_domain`, `dims`,
+  `category` and `tile` are inline only.
 - In format-first form, block structs, `VarlitBlock` implementations, typed reader/writer wrappers, and typed read/write traits are generated from the format declaration.
 - `varlit_format!` supports `magic`, `version`, optional `limits`, `endian`, optional `schema_hash`, optional `commit`, optional `integrity`, optional `index`, optional `recovery`, optional `manifest`, optional `liveness` (`none` or `footer_flags`), optional `keyed_storage` (`in_place` or `in_place(free_space = N%, change_budget = B)`, each option optional and at most once, N from 1 to 5, B from 1 MiB to 1 TiB; `change_budget` is not part of the schema hash), optional `ring_bytes` (the one write-ahead ring of new files, `FormatSpec::with_ring_bytes`: keyed storage's alone, a matrix's, or the ring they share, from `FormatSpec::MIN_RING_BYTES` to `FormatSpec::MAX_RING_BYTES`, checked at compile time; not part of the schema hash), optional `ring_growth` (`FormatSpec::with_ring_growth_percent`, 0 to 100, checked at compile time; not part of the schema hash; `ring_bytes` and `ring_growth` are refused in a format with neither matrix blocks nor keyed storage), optional `header_slots { .. }`, optional `extension`, optional `compression`, optional `preset` / `layout`, optional `dims` / `aux` for matrices, and `blocks`.
 - `limits { ... }` is an optional, partial set of operational defaults. Unknown
@@ -1052,7 +1348,7 @@ ring, the matrix's, and both engines publish through it as one generation.
 - Header/version/endian/schema mismatch is rejected.
 - Block version mismatch is rejected on typed read.
 - Strict recovery rejects corrupt tails; recover mode truncates incomplete tails.
-- CRC integrity detects payload/footer covered-byte modification when feature-enabled.
+- CRC integrity detects payload/footer covered-byte modification.
 - `crc32_with_header` detects native record header tampering as well.
 - Variable-block compression roundtrips under record-explicit, file-explicit, and format-contract metadata modes.
 - Explicit `preset: varlit_native` produces byte-identical output to the omitted
@@ -1442,10 +1738,8 @@ contents, with what the format would write.
   padding past it is never framed and is zeroed on every write, so a removed
   block's bytes do not survive in the file.
 - The checksum is FNV-1a 32 over the payload with the checksum field itself
-  excluded. It is **not** a crc32 and is deliberately not gated on the
-  `integrity` feature: gating it would make the two verifying policies below
-  silently inert in a default build, which is the shape this project treats as a
-  defect rather than a convenience. It follows the liveness block's precedent.
+  excluded. It is **not** a crc32 and does not depend on the format's
+  `integrity` policy. It follows the liveness block's precedent.
 - The checksum is *written* under every policy and *verified* under some, so a
   format that later turns its policy up does not have to rewrite files to make
   them verifiable.
@@ -1508,7 +1802,7 @@ compute it and freeze it at a chosen point":
 | Policy | Payload coverage | Header coverage | Checkpoint behavior | Recovery interaction |
 | --- | --- | --- | --- | --- |
 | `IntegrityPolicy::None` | No checksum validation. | Record headers are structurally parsed only. | Structurally invalid checkpoints can be ignored and full scan fallback is allowed. | Recovery can truncate incomplete tails only. Complete-but-wrong payload bytes may decode as data or fail codec validation. |
-| `IntegrityPolicy::Crc32` | Per-record payload CRC32 when the `integrity` feature is enabled. For `VARVE3`, the checksum covers `payload + footer`. | Header fields are structurally parsed but not included in this CRC mode. | Checkpoint payload CRC mismatch is fatal and must not be hidden by fallback. | Recovery can truncate incomplete tails, and transaction-marker readers may ignore corrupt tail after the latest valid marker. Complete CRC mismatches in marker-covered or record-footer-visible records remain errors. |
+| `IntegrityPolicy::Crc32` | Per-record payload CRC32. For `VARVE3`, the checksum covers `payload + footer`. | Header fields are structurally parsed but not included in this CRC mode. | Checkpoint payload CRC mismatch is fatal and must not be hidden by fallback. | Recovery can truncate incomplete tails, and transaction-marker readers may ignore corrupt tail after the latest valid marker. Complete CRC mismatches in marker-covered or record-footer-visible records remain errors. |
 | `IntegrityPolicy::Crc32WithHeader` | Same payload/footer coverage as `Crc32`. | Also covers the native record header with the checksum field normalized to zero. | Same as `Crc32`. | Same as `Crc32`. |
 
 CRC integrity is a corruption-detection aid, not an authenticity or tamper-proofing mechanism.

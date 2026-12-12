@@ -8,13 +8,21 @@
 //! to itself at once and to readers once it is published: by
 //! [`VarlitFile::sync`], or earlier by a put or remove that ends a round
 //! (one that filled the change budget or the ring), which publishes
-//! everything staged up to and including it.
+//! everything staged up to and including it. A file with a shared log
+//! region ends no round: the ring also publishes the region's records,
+//! which only `sync` stages, so `sync` alone publishes.
 //!
 //! In a format that also declares matrix blocks, the heap's metadata follows
 //! the matrix's (the matrix metadata records its offset) and the heap uses
 //! the matrix's ring: its writer borrows the matrix writer's ring, its reader
 //! the matrix reader's ring reader, and only `sync` publishes, both engines
 //! in one generation.
+//!
+//! In a format with keyed storage, no matrix and a shared log region
+//! (`log_storage: region`), the heap's metadata record ends in the region's
+//! area and the region is published through the heap's own ring
+//! (`log_region_io.rs`): the keyed writer, or a reader of the generation
+//! published then, opens with the handle.
 
 use super::matrix_tiles_io::{FileTiles, FileTilesRead};
 use super::*;
@@ -24,12 +32,87 @@ use crate::keyed_heap::reader::KeyedReader;
 use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::{TileSource, TileStore};
 use crate::matrix_tiles::view::RingReader;
+use crate::matrix_tiles::wal::Ring;
 
 /// Keyed storage's writer: the heap and, unless the format also declares a
 /// matrix whose ring it shares, its own ring.
 pub(super) struct KeyedWriter {
     heap: KeyedHeap,
     ring: Option<RingStore>,
+    /// The order a batch put or remove is applied in, a chunk of the batch
+    /// at a time: each entry a key's first 12 bytes above the item's index
+    /// in its chunk. Reserved when the writer opens, sized by
+    /// `KeyedStorage::batch_order`; empty when that is 0.
+    order: Box<[u128]>,
+}
+
+/// The order buffer a keyed writer reserves when it opens: `entries`
+/// entries, nothing when 0.
+fn order_buffer(entries: usize) -> Result<Box<[u128]>> {
+    let mut order = Vec::new();
+    order
+        .try_reserve_exact(entries)
+        .map_err(|_| Error::AllocationFailed {
+            resource: "keyed batch order",
+            requested: (entries as u64).saturating_mul(16),
+        })?;
+    order.resize(entries, 0);
+    Ok(order.into_boxed_slice())
+}
+
+/// What [`apply_in_order`] asks of its caller for the batch item at an
+/// index.
+enum BatchStep {
+    /// Encode its key and return [`key_prefix`] of it.
+    Key(usize),
+    /// Store (or remove) it.
+    Apply(usize),
+}
+
+/// The order key of an encoded internal key: its first 12 bytes, zero
+/// padded, in the high 96 bits.
+fn key_prefix(key: &[u8]) -> u128 {
+    let mut bytes = [0u8; 16];
+    let n = key.len().min(12);
+    bytes[..n].copy_from_slice(&key[..n]);
+    u128::from_be_bytes(bytes)
+}
+
+/// Applies the `len` items of a batch a chunk of `order.len()` at a time,
+/// each chunk sorted by its keys' first 12 bytes and, among equal
+/// prefixes, by place in the batch: items whose keys are equal keep their
+/// order, so the later of a repeated key is applied last. Chunks go in the
+/// batch's order. An empty `order` applies the batch as given.
+fn apply_in_order(
+    len: usize,
+    order: &mut [u128],
+    step: &mut dyn FnMut(BatchStep) -> Result<u128>,
+) -> Result<()> {
+    if order.is_empty() {
+        for index in 0..len {
+            step(BatchStep::Apply(index))?;
+        }
+        return Ok(());
+    }
+    let mut first = 0usize;
+    while first < len {
+        let count = order.len().min(len - first);
+        let entries = &mut order[..count];
+        for (at, entry) in entries.iter_mut().enumerate() {
+            let prefix = step(BatchStep::Key(first + at))?;
+            *entry = (prefix & !u128::from(u32::MAX)) | at as u128;
+        }
+        // Unstable: it sorts in place, where a stable sort allocates. The
+        // entries differ in their low 32 bits, so the order is total.
+        entries.sort_unstable();
+        for entry in entries.iter() {
+            let [.., a, b, c, d] = entry.to_be_bytes();
+            let at = crate::width::index(u64::from(u32::from_be_bytes([a, b, c, d])))?;
+            step(BatchStep::Apply(first + at))?;
+        }
+        first += count;
+    }
+    Ok(())
 }
 
 /// Keyed storage's reader: its snapshot and, unless the matrix's ring reader
@@ -39,6 +122,20 @@ pub(super) struct KeyedRead {
     ring: Option<RingReader>,
     /// On a shared ring, the generation the keyed state was last read at.
     adopted: u64,
+}
+
+/// One part of a keyed value read in parts (see
+/// [`VarlitFile::read_keyed_value_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KeyedValuePart<'a> {
+    /// The length of the whole encoded value.
+    pub value_len: u64,
+    /// Where this part starts in the value.
+    pub offset: u64,
+    /// The part's bytes: the value's bytes from `offset` on, in the
+    /// caller's buffer.
+    pub bytes: &'a [u8],
 }
 
 pub(super) enum KeyedEngine {
@@ -66,8 +163,14 @@ impl VarlitFile {
             return Ok(());
         }
         let expected = self.keyed_meta_offset()?;
-        let ring = self.spec.ring_bytes().unwrap_or(DEFAULT_RING_BYTES);
+        // The ring is one record: the default fits the record payload limit
+        // (a declared ring past it is refused by `FormatSpec::validate`).
+        let ring = self
+            .spec
+            .ring_bytes()
+            .unwrap_or(DEFAULT_RING_BYTES.min(keyed_value_limit(self.spec) / 8 * 8));
         let tuning = self.keyed_tuning();
+        let order = order_buffer(tuning.batch_order)?;
         let mut store = FileTiles::new(self);
         let (heap, mut ring) = KeyedHeap::create(
             &mut store,
@@ -86,6 +189,7 @@ impl VarlitFile {
         let _ = self.keyed.set(KeyedEngine::Writer(Box::new(KeyedWriter {
             heap,
             ring: Some(ring),
+            order,
         })));
         Ok(())
     }
@@ -98,6 +202,7 @@ impl VarlitFile {
             return Ok(());
         };
         let tuning = self.keyed_tuning();
+        let order = order_buffer(tuning.batch_order)?;
         let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
         let result = (|| -> Result<KeyedHeap> {
             let field = tiles.keyed_meta_field().ok_or(Error::InvalidMatrixLayout)?;
@@ -118,6 +223,7 @@ impl VarlitFile {
         let _ = self.keyed.set(KeyedEngine::Writer(Box::new(KeyedWriter {
             heap,
             ring: None,
+            order,
         })));
         Ok(())
     }
@@ -125,6 +231,123 @@ impl VarlitFile {
     /// Whether keyed storage publishes through the matrix's ring.
     fn keyed_shares_ring(&self) -> bool {
         self.spec.keyed_storage.is_some() && self.spec.has_matrix_blocks()
+    }
+
+    /// Whether the file's log region area is in the keyed storage metadata
+    /// record: a format with keyed storage, no matrix and
+    /// `log_storage: region`. The region is then published through keyed
+    /// storage's own ring.
+    pub(super) fn log_region_in_keyed_meta(&self) -> bool {
+        self.spec.keyed_storage.is_some()
+            && !self.spec.has_matrix_blocks()
+            && matches!(self.spec.log_storage(), crate::LogStorage::Region)
+    }
+
+    /// The file offset of the log region area in the keyed storage metadata
+    /// record, and the record itself as `[start, end)` file offsets with
+    /// its record header: storage no log region chunk may share a byte
+    /// with.
+    pub(super) fn keyed_log_area(&self) -> Result<(u64, (u64, u64))> {
+        let meta = self.keyed_meta_offset()?;
+        Ok((
+            meta + crate::keyed_heap::META_LOG_AREA_AT,
+            (
+                meta.saturating_sub(RECORD_HEADER_LEN),
+                meta.saturating_add(crate::keyed_heap::LOG_META_LEN),
+            ),
+        ))
+    }
+
+    /// What this handle's open keyed storage knows the place of, as
+    /// `[start, end)` file offsets: its metadata record, the block its
+    /// pages are being carved from and, when it has a ring of its own, that
+    /// ring. `(0, 0)` where it knows none: keyed storage not opened yet, or
+    /// in use by the call this one is part of.
+    pub(super) fn keyed_known_extents(&self) -> ([(u64, u64); 2], Option<Ring>) {
+        let extents = |meta: u64, state: &crate::keyed_heap::State| {
+            let record = (
+                meta.saturating_sub(RECORD_HEADER_LEN),
+                meta.saturating_add(crate::keyed_heap::META_LEN),
+            );
+            let block = match state.block_pages {
+                0 => (0, 0),
+                pages => (
+                    state.block_at,
+                    state
+                        .block_at
+                        .saturating_add(pages.saturating_mul(crate::keyed_heap::PAGE_BYTES)),
+                ),
+            };
+            [record, block]
+        };
+        match self.keyed.get() {
+            Some(KeyedEngine::Writer(writer)) => (
+                extents(writer.heap.meta, writer.heap.state()),
+                writer.ring.as_ref().map(|ring| ring.ring),
+            ),
+            Some(KeyedEngine::Reader(read)) => match read.try_borrow() {
+                Ok(read) => (
+                    extents(read.keyed.meta, read.keyed.state()),
+                    read.ring.as_ref().map(|ring| ring.ring),
+                ),
+                Err(_) => ([(0, 0); 2], None),
+            },
+            None => ([(0, 0); 2], None),
+        }
+    }
+
+    /// Opens keyed storage that has its own ring now: its writer, replaying
+    /// the ring, on a writable handle, and on a read-only one a reader of
+    /// the generation published at this moment. For a file whose log region
+    /// is published through that ring.
+    pub(super) fn open_keyed_now(&mut self) -> Result<()> {
+        if self.mode == OpenMode::ReadWrite {
+            if !matches!(self.keyed.get(), Some(KeyedEngine::Writer(_))) {
+                let meta = self.keyed_meta_offset()?;
+                let writer = self.open_keyed_writer(meta)?;
+                let _ = self.keyed.take();
+                let _ = self.keyed.set(KeyedEngine::Writer(Box::new(writer)));
+            }
+            Ok(())
+        } else {
+            self.keyed_engine().map(drop)
+        }
+    }
+
+    /// Runs `op` on the ring keyed storage owns, with this file as its
+    /// store: what a log region in a file without a matrix is written
+    /// through. The keyed writer is open (see [`Self::open_keyed_now`]).
+    pub(super) fn with_keyed_ring<R>(
+        &mut self,
+        op: impl FnOnce(&mut RingStore, &mut FileTiles<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let Some(KeyedEngine::Writer(mut writer)) = self.keyed.take() else {
+            return Err(Error::InvalidCanonicalEncoding(
+                "keyed storage is not open for writing",
+            ));
+        };
+        let result = match writer.ring.as_mut() {
+            Some(ring) => op(ring, &mut FileTiles::new(self)),
+            None => Err(Error::MatrixLayoutMissing),
+        };
+        let _ = self.keyed.set(KeyedEngine::Writer(writer));
+        result
+    }
+
+    /// Reads `buf.len()` bytes at `at` as this handle's keyed storage
+    /// generation shows them: the writer's own view, or the reader's
+    /// snapshot. Keyed storage is open and has its own ring.
+    pub(super) fn read_keyed_generation(&self, at: u64, buf: &mut [u8]) -> Result<()> {
+        let source = FileTilesRead(&self.file);
+        match self.keyed.get() {
+            Some(KeyedEngine::Writer(writer)) => {
+                self.keyed_writer_ring(writer)?.read(&source, at, buf)
+            }
+            Some(KeyedEngine::Reader(read)) => {
+                self.with_keyed_read(read, |_, ring| ring.read(&source, at, buf))
+            }
+            None => Err(Error::InvalidCanonicalEncoding("keyed storage is not open")),
+        }
     }
 
     /// The payload offset of the keyed storage metadata: the first record,
@@ -141,7 +364,15 @@ impl VarlitFile {
             0 => Err(Error::InvalidCanonicalEncoding(
                 "the matrix names no keyed storage metadata",
             )),
-            at => Ok(at),
+            at => {
+                // A value of the file: every offset the metadata is read at
+                // is derived from it by addition.
+                crate::keyed_heap::check_offset(
+                    at,
+                    crate::width::small(crate::keyed_heap::LOG_META_LEN),
+                )?;
+                Ok(at)
+            }
         }
     }
 
@@ -159,17 +390,26 @@ impl VarlitFile {
         // holds: a create that stopped wrote the record but not the ring.
         let len = self.file.len()?;
         let mut fixed = [0u8; crate::width::small(crate::keyed_heap::META_FIXED_LEN)];
-        let present = at
+        let read = at
             .checked_add(fixed.len() as u64)
             .is_some_and(|end| end <= len)
-            && self.file.read_logical_exact(at, &mut fixed).is_ok()
-            && crate::keyed_heap::Fixed::decode(&fixed).is_ok_and(|fixed| {
-                fixed
-                    .ring
-                    .0
-                    .checked_add(fixed.ring.1)
-                    .is_some_and(|end| end <= len)
-            });
+            && self.file.read_logical_exact(at, &mut fixed).is_ok();
+        let decoded = read.then(|| crate::keyed_heap::Fixed::decode(&fixed));
+        // An intact record of another layout is not an unfinished create:
+        // one of a version this build does not read, or one with a log
+        // region area where the format declares none (or the reverse).
+        let decoded = match decoded {
+            Some(Err(error @ Error::StorageVersionMismatch { .. })) => return Err(error),
+            Some(Ok(fixed)) => Some(fixed.require_log(self.log_region_in_keyed_meta())?),
+            _ => None,
+        };
+        let present = decoded.is_some_and(|fixed| {
+            fixed
+                .ring
+                .0
+                .checked_add(fixed.ring.1)
+                .is_some_and(|end| end <= len)
+        });
         if present {
             Ok(())
         } else {
@@ -183,6 +423,19 @@ impl VarlitFile {
         if self.spec.keyed_storage.is_none() {
             return Err(Error::InvalidFormatSpec(
                 "the format declares no keyed storage",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses a keyed storage call for a block type the format keeps in
+    /// the append log: its records are appended and read as log records,
+    /// and the heap holds none of them.
+    fn require_keyed_placement<T: VarlitBlock>(&self) -> Result<()> {
+        self.require_keyed_storage()?;
+        if !self.spec.keyed_block_in_place(T::ID) {
+            return Err(Error::InvalidFormatSpec(
+                "the block is placed in the append log, not in keyed storage",
             ));
         }
         Ok(())
@@ -247,6 +500,11 @@ impl VarlitFile {
     fn keyed_tuning(&self) -> Tuning {
         Tuning {
             verify: self.keyed_verify(),
+            batch_order: self
+                .spec
+                .keyed_storage
+                .map_or(0, |keyed| keyed.batch_order() as usize),
+            log_region: self.log_region_in_keyed_meta(),
             ..Tuning::DEFAULT
         }
     }
@@ -265,6 +523,7 @@ impl VarlitFile {
             return Ok(KeyedWriter {
                 heap,
                 ring: Some(ring),
+                order: order_buffer(tuning.batch_order)?,
             });
         }
         let mut tiles = self.tiles.take().ok_or(Error::MatrixLayoutMissing)?;
@@ -276,7 +535,27 @@ impl VarlitFile {
         Ok(KeyedWriter {
             heap: heap?,
             ring: None,
+            order: order_buffer(tuning.batch_order)?,
         })
+    }
+
+    /// Takes the keyed writer's batch order out of it, so a batch can sort
+    /// through it while the writer stores; empty when the writer is not
+    /// open. Taking it allocates nothing.
+    fn take_keyed_order(&mut self) -> Box<[u128]> {
+        match self.keyed.get_mut() {
+            Some(KeyedEngine::Writer(writer)) => std::mem::take(&mut writer.order),
+            _ => Box::default(),
+        }
+    }
+
+    /// Puts back the batch order [`Self::take_keyed_order`] took.
+    fn restore_keyed_order(&mut self, order: Box<[u128]>) {
+        if let Some(KeyedEngine::Writer(writer)) = self.keyed.get_mut()
+            && writer.order.is_empty()
+        {
+            writer.order = order;
+        }
     }
 
     /// The ring a keyed writer's `&self` reads go through: its own, or the
@@ -313,7 +592,8 @@ impl VarlitFile {
                     adopted,
                 }
             } else {
-                let (mut keyed, ring) = KeyedReader::open(&source, meta)?;
+                let (mut keyed, ring) =
+                    KeyedReader::open(&source, meta, self.log_region_in_keyed_meta())?;
                 keyed.set_verify(verify);
                 let adopted = ring.snapshot();
                 KeyedRead {
@@ -358,7 +638,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let endian = T::ENDIAN.unwrap_or(self.spec.endian);
@@ -375,33 +655,47 @@ impl VarlitFile {
         result
     }
 
-    /// Stores every block of `blocks` as the one record of its key, as
-    /// [`Self::put_keyed`] would one after another: a key given twice keeps
-    /// its later block. Visible to readers after the same [`Self::sync`].
+    /// Stores every block of `blocks` as the one record of its key: the
+    /// same result as [`Self::put_keyed`] on each block in turn, so a key
+    /// given twice keeps its later block. Visible to readers after the same
+    /// [`Self::sync`].
     ///
     /// Every block is encoded and checked against the format's limits
     /// before any is stored, so a block that cannot be stored leaves the
     /// file as it was. The batch's size then sets the next heap block the
     /// file appends: a batch takes one block where puts made one by one
-    /// would append several smaller ones. Blocks pass through the buffer
-    /// the handle reserved at open; nothing is allocated for the batch.
-    /// A failure while storing (an I/O error) may leave the blocks before
-    /// it stored, as a sequence of [`Self::put_keyed`] calls would.
+    /// would append several smaller ones.
+    ///
+    /// Blocks are stored in key order a chunk at a time: each chunk of
+    /// [`KeyedStorage::batch_order`](crate::KeyedStorage::batch_order)
+    /// blocks (16 384 by default) is sorted by its keys' first 12 bytes, so
+    /// keys that share pages are stored one after another and those pages
+    /// are found once for them rather than once per block. Chunks are stored
+    /// in the batch's order; a batch the caller sorted by key gains the same
+    /// at any size. The order is sorted in the buffer the writer reserved
+    /// when it opened, and blocks pass through the one the handle reserved;
+    /// nothing is allocated for the batch.
+    ///
+    /// A failure while storing (an I/O error) may leave some blocks of the
+    /// batch stored and others not, in no particular order: each key holds
+    /// its old record or its new one.
     pub fn put_keyed_many<T>(&mut self, blocks: &[T]) -> Result<()>
     where
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let endian = T::ENDIAN.unwrap_or(self.spec.endian);
+        let spec = self.spec;
         let mut buffer = std::mem::take(&mut self.record_buffer);
+        let mut order = Box::default();
         let result = (|| {
             let mut bytes = 0u64;
             for block in blocks {
-                encode_keyed_storage_key_into::<T>(self.spec, &block.key(), &mut buffer)?;
-                encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
+                encode_keyed_storage_key_into::<T>(spec, &block.key(), &mut buffer)?;
+                encode_keyed_value_after(spec, block, endian, &mut buffer)?;
                 bytes = bytes.saturating_add((buffer.len() - KEY_ENVELOPE) as u64);
             }
             let puts = blocks.len() as u64;
@@ -409,49 +703,125 @@ impl VarlitFile {
                 heap.reserve_for(puts, bytes);
                 Ok(())
             })?;
-            for block in blocks {
-                encode_keyed_storage_key_into::<T>(self.spec, &block.key(), &mut buffer)?;
-                let key_end = buffer.len();
-                encode_keyed_value_after(self.spec, block, endian, &mut buffer)?;
-                let (key, payload) = buffer.split_at(key_end);
-                let key = &key[KEY_ENVELOPE..];
-                self.with_keyed_writer(|heap, ring, store| {
-                    heap.put(store, ring, T::ID, key, payload)
-                })?;
-            }
-            Ok(())
+            order = self.take_keyed_order();
+            apply_in_order(blocks.len(), &mut order, &mut |step| match step {
+                BatchStep::Key(index) => {
+                    encode_keyed_storage_key_into::<T>(spec, &blocks[index].key(), &mut buffer)?;
+                    Ok(key_prefix(&buffer[KEY_ENVELOPE..]))
+                }
+                BatchStep::Apply(index) => {
+                    let block = &blocks[index];
+                    encode_keyed_storage_key_into::<T>(spec, &block.key(), &mut buffer)?;
+                    let key_end = buffer.len();
+                    encode_keyed_value_after(spec, block, endian, &mut buffer)?;
+                    let (key, payload) = buffer.split_at(key_end);
+                    let key = &key[KEY_ENVELOPE..];
+                    self.with_keyed_writer(|heap, ring, store| {
+                        heap.put(store, ring, T::ID, key, payload)
+                    })?;
+                    Ok(0)
+                }
+            })
         })();
+        self.restore_keyed_order(order);
         self.record_buffer = buffer;
         result
     }
 
-    /// Removes the record of every key of `keys`, as [`Self::remove_keyed`]
-    /// would one after another, and returns how many there were. Every key
-    /// is encoded and checked before any record is removed.
+    /// Stores and removes what `batch` holds: the same result as
+    /// [`Self::put_keyed`] and [`Self::remove_keyed`] on each operation in
+    /// the order it was added, so the last operation on a key is the one
+    /// that counts. Visible to readers after the same [`Self::sync`].
+    ///
+    /// The batch is sorted by key, in its own buffer, unless it is sorted
+    /// already, and applied in key order: the tree is searched from its
+    /// root once for a leaf, and every key of the batch that falls in that
+    /// leaf is stored there without another search, until a key lies past
+    /// the leaf or the tree changes shape (a leaf splits, merges or moves
+    /// cells to a neighbour). A batch larger than
+    /// [`KeyedStorage::batch_order`](crate::KeyedStorage::batch_order) thus
+    /// reads and writes each leaf it touches once, where
+    /// [`Self::put_keyed_many`] sorts a chunk at a time.
+    ///
+    /// The operations were encoded and checked against the format's limits
+    /// when they were added; the batch is checked against this file's
+    /// format before anything is stored, and its size sets the next heap
+    /// block the file appends, as for [`Self::put_keyed_many`]. Storing
+    /// allocates nothing: the keys and values are read from the batch's
+    /// buffers. The batch is left sorted; [`KeyedBatch::clear`] it to reuse
+    /// it.
+    ///
+    /// A failure while storing (an I/O error) may leave some operations of
+    /// the batch applied and others not: each key holds its old record or
+    /// its new one.
+    pub fn put_keyed_batch<T>(&mut self, batch: &mut KeyedBatch<T>) -> Result<()>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let () = crate::traits::KeyedBlockContract::<T>::OK;
+        self.require_keyed_placement::<T>()?;
+        self.ensure_user_block::<T>()?;
+        crate::collections::ensure_registered_block::<T>(self.spec)?;
+        batch.check_spec(self.spec)?;
+        batch.sort();
+        let (puts, bytes) = batch.put_totals();
+        let batch = &*batch;
+        self.with_keyed_writer(|heap, ring, store| {
+            heap.reserve_for(puts, bytes);
+            let mut cursor = crate::keyed_heap::heap::LeafCursor::new();
+            batch.apply(&mut |key, value| match value {
+                Some(value) => heap.put_near(store, ring, Some(&mut cursor), T::ID, key, value),
+                None => heap
+                    .delete_near(store, ring, Some(&mut cursor), T::ID, key)
+                    .map(drop),
+            })
+        })
+    }
+
+    /// Removes the record of every key of `keys`, with the same result as
+    /// [`Self::remove_keyed`] on each key in turn, and returns how many
+    /// there were. Every key is encoded and checked before any record is
+    /// removed. Keys are removed in key order a chunk at a time, as
+    /// [`Self::put_keyed_many`] stores blocks, through the same buffers;
+    /// nothing is allocated for the batch. A failure while removing (an I/O
+    /// error) may leave some records of the batch removed and others not.
     pub fn remove_keyed_many<T>(&mut self, keys: &[T::Key]) -> Result<u64>
     where
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
+        let spec = self.spec;
         let mut buffer = std::mem::take(&mut self.record_buffer);
+        let mut order = Box::default();
         let result = (|| {
             for key in keys {
-                encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
+                encode_keyed_storage_key_into::<T>(spec, key, &mut buffer)?;
             }
+            // Opens the writer, whose order the batch sorts through.
+            self.with_keyed_writer(|_, _, _| Ok(()))?;
+            order = self.take_keyed_order();
             let mut removed = 0u64;
-            for key in keys {
-                encode_keyed_storage_key_into::<T>(self.spec, key, &mut buffer)?;
-                let key = &buffer[KEY_ENVELOPE..];
-                if self
-                    .with_keyed_writer(|heap, ring, store| heap.delete(store, ring, T::ID, key))?
-                {
-                    removed += 1;
+            apply_in_order(keys.len(), &mut order, &mut |step| match step {
+                BatchStep::Key(index) => {
+                    encode_keyed_storage_key_into::<T>(spec, &keys[index], &mut buffer)?;
+                    Ok(key_prefix(&buffer[KEY_ENVELOPE..]))
                 }
-            }
+                BatchStep::Apply(index) => {
+                    encode_keyed_storage_key_into::<T>(spec, &keys[index], &mut buffer)?;
+                    let key = &buffer[KEY_ENVELOPE..];
+                    if self.with_keyed_writer(|heap, ring, store| {
+                        heap.delete(store, ring, T::ID, key)
+                    })? {
+                        removed += 1;
+                    }
+                    Ok(0)
+                }
+            })?;
             Ok(removed)
         })();
+        self.restore_keyed_order(order);
         self.record_buffer = buffer;
         result
     }
@@ -463,7 +833,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         self.ensure_user_block::<T>()?;
         let mut buffer = std::mem::take(&mut self.record_buffer);
         let result = (|| {
@@ -498,7 +868,7 @@ impl VarlitFile {
         T: VarlitKeyedBlock,
     {
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         encode_keyed_storage_key_into::<T>(self.spec, key, scratch)?;
         let source = FileTilesRead(&self.file);
@@ -515,10 +885,7 @@ impl VarlitFile {
                 })?;
             }
             KeyedEngine::Reader(reader) => {
-                let max_payload = match self.spec.read_limits.max_record_payload_len {
-                    crate::format::ReadLimit::Finite(limit) => limit,
-                    _ => u64::MAX,
-                };
+                let max_payload = keyed_value_limit(self.spec);
                 let spec = self.spec;
                 let found = self.with_keyed_read(reader, |keyed, ring| {
                     keyed.get(
@@ -566,21 +933,139 @@ impl VarlitFile {
             .map(|ring| ring.stats)
     }
 
+    /// Reads the encoded value of `key`'s record from byte `offset` on, in
+    /// parts through `buf`: each part fills `buf` (the last one may be
+    /// shorter) and is passed to `visit`, which returns `false` to stop.
+    /// Returns the value's length, or `None` when the key has no record.
+    ///
+    /// A value of any length is read through a buffer of any size: no more
+    /// of it is in memory than `buf` holds, and nothing is allocated. An
+    /// `offset` at or past the value's end, an empty value or an empty
+    /// `buf` reads no part: `visit` is not called, and the length still
+    /// comes back, so a call with an empty buffer asks for the length
+    /// alone. A visit that stops after its first part makes this a read
+    /// of one part at an offset, left in `buf`.
+    ///
+    /// The bytes are the value keyed storage keeps for the record, as
+    /// [`Self::put_keyed`] encoded it: the block's fields but its key
+    /// fields (the key holds those), in the block's field encoding and byte
+    /// order. They are what [`Self::get_keyed`] decodes; this call does not
+    /// decode them, and the read limits that bound a decoded value's
+    /// collections do not apply to it. A value longer than the record
+    /// payload limit is refused as [`Self::get_keyed`] refuses it.
+    ///
+    /// The parts of one call are one value: a reader reads them from the
+    /// one generation it shows, and a writer cannot change the value while
+    /// the call borrows it. A reader whose generation the writer's ring
+    /// moves past during the call gets [`Error::SnapshotExpired`]; the
+    /// parts it was given before were that generation's, and it must
+    /// `follow` and read again from the start. Two calls on a reader show
+    /// the same value unless it followed between them; to read a value in
+    /// parts that belong together, take them from one call.
+    ///
+    /// The record is found once. The bytes a leaf does not hold are in a
+    /// chain of 4 KiB pages, each found through the one before: every page
+    /// from the chain's start to the last part taken is read once and
+    /// checked like every keyed page, the pages before `offset` too, and
+    /// pages past the part `visit` stops at are not read. Reading the end
+    /// of a long value thus costs a read of each of its pages, not memory.
+    /// A damaged page or chain is an error, never a part. The key passes
+    /// through the buffer [`Self::get_keyed`] uses. `visit` must not read
+    /// this handle's keyed storage ([`Error::KeyedStorageBusy`]).
+    ///
+    /// With the method `varlit_format!` generates for a keyed block `Blob`
+    /// (the `varlit` crate's documentation has the example whole, compiled):
+    ///
+    /// ```ignore
+    /// let mut buf = [0u8; 4096];
+    /// let mut seen = 0u64;
+    /// let len = reader.read_blob_value_parts(&7, 0, &mut buf, &mut |part| {
+    ///     assert_eq!(part.offset, seen);
+    ///     seen += part.bytes.len() as u64;
+    ///     Ok(true)
+    /// })?;
+    /// assert_eq!(len, Some(seen));
+    /// ```
+    pub fn read_keyed_value_parts<T>(
+        &self,
+        key: &T::Key,
+        offset: u64,
+        buf: &mut [u8],
+        visit: &mut dyn FnMut(KeyedValuePart<'_>) -> Result<bool>,
+    ) -> Result<Option<u64>>
+    where
+        T: VarlitKeyedBlock,
+    {
+        let () = crate::traits::KeyedBlockContract::<T>::OK;
+        self.require_keyed_placement::<T>()?;
+        crate::collections::ensure_registered_block::<T>(self.spec)?;
+        let mut scratch = self
+            .keyed_scratch
+            .try_borrow_mut()
+            .map_err(|_| Error::KeyedStorageBusy)?;
+        encode_keyed_storage_key_into::<T>(self.spec, key, &mut scratch)?;
+        let key = &scratch[KEY_ENVELOPE..];
+        let source = FileTilesRead(&self.file);
+        let mut part = |value_len: u64, offset: u64, bytes: &[u8]| {
+            visit(KeyedValuePart {
+                value_len,
+                offset,
+                bytes,
+            })
+        };
+        match self.keyed_engine()? {
+            KeyedEngine::Writer(writer) => {
+                let ring = self.keyed_writer_ring(writer)?;
+                let of = crate::keyed_heap::tree::ValueOf {
+                    block_id: T::ID,
+                    key,
+                    // The writer stored no value past the limit.
+                    max_payload: u64::MAX,
+                };
+                writer
+                    .heap
+                    .value_parts(&source, ring, of, offset, buf, &mut part)
+            }
+            KeyedEngine::Reader(reader) => {
+                let of = crate::keyed_heap::tree::ValueOf {
+                    block_id: T::ID,
+                    key,
+                    max_payload: keyed_value_limit(self.spec),
+                };
+                self.with_keyed_read(reader, |keyed, ring| {
+                    keyed.value_parts(&source, ring, of, offset, buf, &mut part)
+                })
+            }
+        }
+    }
+
     /// What the keyed storage holds, as this handle sees it.
     pub fn keyed_storage_stats(&self) -> Result<crate::KeyedStorageStats> {
-        let (state, generation) = match self.keyed_engine()? {
-            KeyedEngine::Writer(writer) => (
-                *writer.heap.state(),
-                self.keyed_writer_ring(writer)?.published(),
-            ),
-            KeyedEngine::Reader(reader) => {
-                let state = *reader.borrow().keyed.state();
-                (
-                    state,
-                    self.with_keyed_read(reader, |_, ring| Ok(ring.snapshot()))?,
-                )
-            }
-        };
+        let (state, generation, height, (lookups, page_hits, page_loads)) =
+            match self.keyed_engine()? {
+                KeyedEngine::Writer(writer) => (
+                    *writer.heap.state(),
+                    self.keyed_writer_ring(writer)?.published(),
+                    writer.heap.tallest(),
+                    writer.heap.page_counters(),
+                ),
+                KeyedEngine::Reader(reader) => {
+                    let (state, height, counters) = {
+                        let read = reader.borrow();
+                        (
+                            *read.keyed.state(),
+                            read.keyed.tallest(),
+                            read.keyed.page_counters(),
+                        )
+                    };
+                    (
+                        state,
+                        self.with_keyed_read(reader, |_, ring| Ok(ring.snapshot()))?,
+                        height,
+                        counters,
+                    )
+                }
+            };
         Ok(crate::KeyedStorageStats {
             generation,
             keys: state.keys,
@@ -589,6 +1074,10 @@ impl VarlitFile {
             free_region_bytes: state.free * crate::keyed_heap::PAGE_BYTES,
             leaf_pages: state.leaves,
             index_pages: state.interiors,
+            height,
+            lookups,
+            page_hits,
+            page_loads,
         })
     }
 
@@ -636,7 +1125,7 @@ impl VarlitFile {
     {
         use core::ops::Bound;
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        self.require_keyed_storage()?;
+        self.require_keyed_placement::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let spec = self.spec;
         let source = FileTilesRead(&self.file);
@@ -674,10 +1163,7 @@ impl VarlitFile {
             None => scratch.clear(),
         }
         let to_end = scratch.len();
-        let max_payload = match spec.read_limits.max_record_payload_len {
-            crate::format::ReadLimit::Finite(limit) => limit,
-            _ => u64::MAX,
-        };
+        let max_payload = keyed_value_limit(spec);
         let endian = T::ENDIAN.unwrap_or(spec.endian);
         let mut visited = 0u64;
         let mut each = |ctx: &mut crate::keyed_heap::lookup::Ctx<'_>,
@@ -817,7 +1303,10 @@ impl VarlitFile {
 const KEY_ENVELOPE: usize = 12;
 
 /// Appends to `buffer` the value keyed storage keeps for `block`: its
-/// fields but the key fields, bounded like a logical payload.
+/// fields but the key fields, bounded like a logical payload and by the
+/// record payload limit a reader of the format holds a keyed value to
+/// ([`keyed_value_limit`]), so the writer stores no value its readers
+/// would refuse.
 fn encode_keyed_value_after<T: VarlitKeyedBlock>(
     spec: FormatSpec,
     block: &T,
@@ -828,16 +1317,33 @@ fn encode_keyed_value_after<T: VarlitKeyedBlock>(
         .read_limits
         .require(ReadLimitKey::LogicalPayloadLen)?
         .unwrap_or(u64::MAX);
+    let record_limit = keyed_value_limit(spec);
+    let (limit, resource) = if record_limit < logical_limit {
+        (record_limit, "keyed record payload")
+    } else {
+        (logical_limit, ReadLimitKey::LogicalPayloadLen.resource())
+    };
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
-        logical_limit,
-        ReadLimitKey::LogicalPayloadLen.resource(),
+        limit,
+        resource,
         std::mem::take(buffer),
     );
     let encoded = block.__varlit_encode_value(&mut encoder);
     let (output, finished) = encoder.into_buffer_and_result();
     *buffer = output;
     encoded.and(finished)
+}
+
+/// The longest keyed value a reader of `spec` reads: its finite record
+/// payload limit, or no bound. Readers ([`VarlitFile::get_keyed`],
+/// [`VarlitFile::range_keyed`]) refuse a longer value, and the writer
+/// refuses to store one.
+pub(super) fn keyed_value_limit(spec: FormatSpec) -> u64 {
+    match spec.read_limits.max_record_payload_len {
+        crate::format::ReadLimit::Finite(limit) => limit,
+        _ => u64::MAX,
+    }
 }
 
 /// Room the keyed read buffer keeps for an encoded key beside a payload.
@@ -881,4 +1387,23 @@ fn read_into(
         })?;
     scratch.resize(len, 0);
     read(scratch)
+}
+
+impl KeyedEngine {
+    /// Adds this engine's writer counters to `stats`: its keyed heap's and,
+    /// when it has a ring of its own, the ring's.
+    pub(super) fn add_writer_stats(&self, stats: &mut crate::StorageStats) {
+        let Self::Writer(writer) = self else {
+            return;
+        };
+        let heap = writer.heap.stats;
+        stats.keyed_splits += heap.splits;
+        stats.keyed_shifts += heap.shifts;
+        stats.keyed_merges += heap.merges;
+        stats.keyed_rounds += heap.rounds;
+        stats.keyed_checkpoints += heap.checkpoints;
+        if let Some(ring) = &writer.ring {
+            super::storage_stats::add_ring_stats(stats, ring);
+        }
+    }
 }

@@ -20,18 +20,32 @@ fn crc32(parts: &[&[u8]]) -> u32 {
 }
 
 /// What kind of checksummed page starts at `at`, as where its checksum is
-/// and where the checksummed bytes start.
-fn page_kind(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+/// and where the checksummed bytes start, and whether the checksum covers
+/// the page's file offset first.
+fn page_kind(bytes: &[u8], at: usize, identity: bool) -> Option<(usize, usize, bool)> {
     let page = bytes.get(at..at + PAGE)?;
     match &page[16..20] {
         // Keyed tree pages and overflow pages: a 16-byte link, then the
-        // magic; the checksum covers the bytes past the link.
-        b"VKLF" | b"VKIN" => return Some((28, 16)),
-        b"VKOV" => return Some((32, 16)),
+        // magic. Without page identities the checksum covers the bytes past
+        // the link; with them (keyed metadata version 9 or 10) it covers the
+        // page's offset first, and a tree page's link too.
+        b"VKLF" | b"VKIN" if identity => return Some((28, 0, true)),
+        b"VKOV" if identity => return Some((32, 16, true)),
+        b"VKLF" | b"VKIN" => return Some((28, 16, false)),
+        b"VKOV" => return Some((32, 16, false)),
         _ => {}
     }
     // An index page of a matrix publication larger than the ring.
-    (&page[..4] == b"VIDX").then_some((16, 0))
+    (&page[..4] == b"VIDX").then_some((16, 0, false))
+}
+
+/// Whether the keyed storage in `bytes` has page identities: its metadata
+/// record (`VKMT`) carries version 9 or 10.
+fn keyed_identity(bytes: &[u8]) -> bool {
+    bytes
+        .windows(6)
+        .find(|window| &window[..4] == b"VKMT")
+        .is_some_and(|window| matches!(u16::from_le_bytes([window[4], window[5]]), 9 | 10))
 }
 
 /// Where every checksummed page in `bytes` starts.
@@ -39,7 +53,7 @@ pub fn pages(bytes: &[u8]) -> Vec<usize> {
     let mut found = Vec::new();
     let mut at = 0;
     while at + PAGE <= bytes.len() {
-        if page_kind(bytes, at).is_some() {
+        if page_kind(bytes, at, false).is_some() {
             found.push(at);
             at += PAGE;
         } else {
@@ -49,15 +63,46 @@ pub fn pages(bytes: &[u8]) -> Vec<usize> {
     found
 }
 
-/// Makes the checksum of each page in `pages` match its bytes.
+/// Makes the checksum of each page in `pages` match its bytes, as the
+/// library seals a page at the offset where it lies.
 pub fn reseal(bytes: &mut [u8], pages: &[usize]) {
+    let identity = keyed_identity(bytes);
     for &at in pages {
-        let Some((crc_at, from)) = page_kind(bytes, at) else {
+        let Some((crc_at, from, offset)) = page_kind(bytes, at, identity) else {
             continue;
         };
         let page = &bytes[at..at + PAGE];
-        let crc = crc32(&[&page[from..crc_at], &[0; 4], &page[crc_at + 4..]]);
+        let position = (at as u64).to_le_bytes();
+        let position: &[u8] = if offset { &position } else { &[] };
+        let crc = crc32(&[position, &page[from..crc_at], &[0; 4], &page[crc_at + 4..]]);
         bytes[at + crc_at..at + crc_at + 4].copy_from_slice(&crc.to_le_bytes());
+    }
+}
+
+/// Puts pages back as an earlier state of the file left them, each where
+/// it lies: lost writes, whose checksums hold. Or, for an odd choice, a
+/// page of the file written over another page's offset: a misdirected
+/// write. Each two bytes of `input` choose an earlier state and a page.
+pub fn put_back(bytes: &mut [u8], earlier: &[Vec<u8>], input: &[u8]) {
+    let pages: Vec<usize> = pages(bytes)
+        .into_iter()
+        .filter(|at| at % PAGE == 0)
+        .collect();
+    if pages.is_empty() {
+        return;
+    }
+    for choice in input.chunks_exact(2) {
+        let at = pages[usize::from(choice[1]) % pages.len()];
+        if choice[0] % 2 == 1 || earlier.is_empty() {
+            let from = pages[usize::from(choice[0] / 2) % pages.len()];
+            let page = bytes[from..from + PAGE].to_vec();
+            bytes[at..at + PAGE].copy_from_slice(&page);
+            continue;
+        }
+        let state = &earlier[usize::from(choice[0] / 2) % earlier.len()];
+        if let Some(page) = state.get(at..at + PAGE) {
+            bytes[at..at + PAGE].copy_from_slice(page);
+        }
     }
 }
 

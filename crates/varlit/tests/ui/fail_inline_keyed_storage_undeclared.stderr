@@ -1,0 +1,5 @@
+error: keyed_storage = in_place places a block in keyed storage; this format declares none: add `keyed_storage: in_place;`
+ --> tests/ui/fail_inline_keyed_storage_undeclared.rs:9:47
+  |
+9 |             variable Item(id = 1, key = [id], keyed_storage = in_place) { id: u64 }
+  |                                               ^^^^^^^^^^^^^

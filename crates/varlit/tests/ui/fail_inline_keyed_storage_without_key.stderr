@@ -1,0 +1,5 @@
+error: keyed_storage places a keyed block; this block declares no key
+  --> tests/ui/fail_inline_keyed_storage_without_key.rs:11:33
+   |
+11 |             fixed Visit(id = 2, keyed_storage = log) { at: u64 }
+   |                                 ^^^^^^^^^^^^^

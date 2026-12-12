@@ -94,6 +94,117 @@
 //! and a file round-trip for representative values, and reports which layer to
 //! look at when something disagrees.
 //!
+//! # Keyed values in parts
+//!
+//! A format that declares `keyed_storage` keeps one record per key, updated
+//! in place. A record's value can be read whole into a block
+//! (`get_<block>`), or as its encoded bytes in parts through a buffer of any
+//! size ([`VarlitFile::read_keyed_value_parts`], generated as
+//! `read_<block>_value_parts`), so a large value never needs a buffer of its
+//! own size:
+//!
+//! ```
+//! use varlit::{KeyedValuePart, varlit_format};
+//!
+//! varlit_format! {
+//!     pub format Blobs {
+//!         magic: b"DOCPARTS";
+//!         version: 1;
+//!         keyed_storage: in_place;
+//!         blocks {
+//!             variable Blob(id = 1, key = [id]) {
+//!                 id: u64,
+//!                 bytes: Vec<u8>,
+//! }
+//! }
+//! }
+//! }
+//!
+//! # fn main() -> varlit::Result<()> {
+//! # let dir = std::env::temp_dir().join(format!("varlit-doctest-parts-{}", std::process::id()));
+//! # std::fs::create_dir_all(&dir).unwrap();
+//! # let path = dir.join("blobs.varlit");
+//! let mut writer = Blobs::create_writer(&path)?;
+//! writer.put_blob(&Blob { id: 7, bytes: vec![1; 100_000] })?;
+//! writer.sync()?;
+//!
+//! let reader = Blobs::open_reader(&path)?;
+//! let mut buf = [0u8; 4096]; // any size; the value is 100 KB
+//! let mut seen = 0u64;
+//! let len = reader.read_blob_value_parts(&7, 0, &mut buf, &mut |part: KeyedValuePart<'_>| {
+//!     assert_eq!(part.offset, seen); // parts follow on, each filling `buf`
+//!     seen += part.bytes.len() as u64;
+//!     Ok(true) // `false` stops after this part
+//! })?;
+//! assert_eq!(len, Some(seen)); // `None` when the key has no record
+//!
+//! // From an offset: the last 100 bytes alone.
+//! let mut last = Vec::new();
+//! reader.read_blob_value_parts(&7, seen - 100, &mut buf, &mut |part| {
+//!     last.extend_from_slice(part.bytes);
+//!     Ok(true)
+//! })?;
+//! assert_eq!(last, vec![1; 100]);
+//! # drop((reader, writer));
+//! # std::fs::remove_dir_all(&dir).unwrap();
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The bytes are the value as keyed storage keeps it: the block's fields but
+//! its key fields.
+//!
+//! # Appending many records with one write
+//!
+//! A writer's `push_<block>` makes one write per record. The batch forms
+//! stage records in a buffer you own and write each full buffer once
+//! ([`VarlitWriter::push_batch`], generated as `push_<blocks>_in`). The file
+//! and the writer end up exactly as after the same single pushes; the buffer
+//! only sets how many bytes one write carries, and no size of it refuses a
+//! record. The writer allocates no staging buffer of its own.
+//!
+//! ```
+//! use varlit::{BatchOptions, varlit_format};
+//!
+//! varlit_format! {
+//!     pub format Samples {
+//!         magic: b"DOCBATCH";
+//!         version: 1;
+//!         blocks {
+//!             variable Sample(id = 1) {
+//!                 n: u64,
+//!                 bytes: Vec<u8>,
+//! }
+//! }
+//! }
+//! }
+//!
+//! # fn main() -> varlit::Result<()> {
+//! # let dir = std::env::temp_dir().join(format!("varlit-doctest-batch-{}", std::process::id()));
+//! # std::fs::create_dir_all(&dir).unwrap();
+//! # let path = dir.join("samples.varlit");
+//! let samples: Vec<Sample> = (0..1000).map(|n| Sample { n, bytes: vec![7; 100] }).collect();
+//! let mut writer = Samples::create_writer(&path)?;
+//!
+//! // Stage in a buffer passed with the call.
+//! let mut buffer = vec![0u8; 64 * 1024];
+//! let info = writer.push_samples_in(&samples, &mut buffer).map_err(|error| error.source)?;
+//! assert_eq!(info.records, 1000);
+//! assert!(info.write_calls < 10); // about two 64 KiB writes, not 1000
+//!
+//! // Or lend the buffer once and push without naming it. The writer keeps
+//! // the allocation as it is and gives the same one back.
+//! writer.lend_batch_buffer(buffer);
+//! writer.push_samples(&samples, BatchOptions::default()).map_err(|error| error.source)?;
+//! let buffer = writer.take_batch_buffer().expect("the lent buffer");
+//! assert_eq!(buffer.capacity(), 64 * 1024);
+//! writer.sync()?;
+//! # drop(writer);
+//! # std::fs::remove_dir_all(&dir).unwrap();
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Cargo features
 //!
 //! All features are off by default; the default build is the pure-Rust core
@@ -103,7 +214,7 @@
 //!
 //! | Feature | Adds | Stability |
 //! | --- | --- | --- |
-//! | `integrity` | record and matrix cell/commit-map CRC evidence | stable |
+//! | `integrity` | nothing: CRC checking is always compiled in since 0.14.0 | **deprecated**, kept for one release so `features = ["integrity"]` still builds |
 //! | `compression-zstd` | zstd compression of variable-block payloads and of [`ChunkedBytes`] | stable |
 //! | `mmap` | read-only memory-mapped payload and matrix windows | stable, `unsafe` entry points |
 //! | `zero-copy` | raw typed views over mapped bytes; implies `mmap` | stable, `unsafe` entry points |
@@ -111,8 +222,9 @@
 //! | `__test-fault-injection` | fault-injection counters and hooks used by the scalable-path tests | **test infrastructure**: not a production feature, and the counters it exposes are `#[doc(hidden)]` |
 //!
 //! Requesting a feature-gated operation without its feature is a typed error
-//! ([`Error::CompressionFeatureDisabled`], [`Error::IntegrityFeatureDisabled`])
-//! rather than a silent fallback.
+//! ([`Error::CompressionFeatureDisabled`]) rather than a silent fallback.
+//! Integrity checking (`integrity: crc32` and the CRCs of chunked payloads,
+//! matrices and keyed storage) needs no feature.
 //!
 //! # Guides
 //!
@@ -136,7 +248,6 @@
 //!
 //! [`ChunkedBytes`]: crate::ChunkedBytes
 //! [`Error::CompressionFeatureDisabled`]: crate::Error::CompressionFeatureDisabled
-//! [`Error::IntegrityFeatureDisabled`]: crate::Error::IntegrityFeatureDisabled
 //! [`FormatSelfTest`]: crate::FormatSelfTest
 //! [`FormatSpec`]: crate::FormatSpec
 //! [`VarlitDecode`]: crate::VarlitDecode

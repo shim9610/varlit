@@ -62,13 +62,14 @@ The `limits` block is optional operational policy, not wire schema. Prefer
 choosing limits where a reader or writer is opened. Standard policy leaves the
 append log itself uncapped and bounds one-shot payload/materialization work.
 
-**`file_len` is gone from the examples in this guide, deliberately.** It is
-still accepted so that existing definitions keep parsing, but nothing enforces
-it: a ceiling on how large a *file* may be bounded nothing a reader allocates.
-What a reader allocates is bounded by `records`, `index_bytes`, `scan_bytes`,
-`record_payload` and `logical_payload`, each of which has a check that consults
-it. A format that relied on `file_len` to refuse a large file must state one of
-those instead. See [Known Limitations
+`file_len` is optional and the examples in this guide leave it out. It bounds
+nothing a reader allocates; that is the work of `records`, `index_bytes`,
+`scan_bytes`, `record_payload` and `logical_payload`. A format that declares
+it gets what it says: no handle opens a file whose append log is longer, and a
+writer refuses the append that would make it longer, before writing anything.
+Declare it when a file must not outgrow a size you chose, and leave room for
+what a flush or sync adds after the last record. See
+[Known Limitations
 §2.1](known-limitations.md#21-varlitfile-scans-the-whole-file-at-open-and-holds-a-record-index).
 Generated `*_with_resource_limits` methods may raise or lower optional format
 defaults; compatibility `*_with_limits` methods only tighten. Do not use
@@ -94,11 +95,111 @@ Besides `id` and `key = [..]`, a block declaration accepts:
 | --- | --- |
 | `version = N` | the block's wire version, checked on read (`BlockVersionMismatch`) |
 | `key_values = [Name = (..), ..]` / `key_domain = [field = a..b, ..]` | a finite key set; generates a key enum. See [scalable I/O](scalable-io.md) |
+| `endian = little` / `big` | the block's byte order, over the format's `endian` |
 | `durability = immediate` / `deferred` | whether appending this block forces an Immediate publication. See [Immediate policy](immediate-policy.md) |
 | `immediate_if = path` | a predicate that decides Immediate per value |
+| `keyed_storage = in_place` / `log` | where this keyed block's records live in a format that declares `keyed_storage`. See [keyed storage](#placement-per-block) |
+
+A field takes `#[varlit(field_id = N)]` to pin its wire id, and
+`#[varlit(default)]` as another spelling of `= default`. Without `field_id` a
+field's id is its position in the block, counted from 1, so pin the ids of a
+variable block before you remove or reorder a field:
+
+```rust,ignore
+variable User(id = 101, key = [id], endian = big) {
+    #[varlit(field_id = 1)]
+    id: u64,
+    // Field id 2 belonged to a field that was removed.
+    #[varlit(field_id = 3)]
+    name: String,
+    #[varlit(field_id = 4, default)]
+    flags: u32,
+}
+```
+
+A block and its fields also take doc comments (`/// ...`), which are carried
+to the generated struct. Each option may be given once; a second one is a
+compile error.
 
 `key_index = ..` was removed; the compiler error points to its replacement,
 keyed storage.
+
+### The same declarations inline and derived
+
+A block can be declared inline in `varlit_format!` or as a struct with
+`#[derive(VarlitBlock)]`. The inline declaration expands to that derive, and
+both read their settings through the same parser: the names, the accepted
+values and the compile-time checks are the same. A value has a bare spelling
+and a string spelling, and both forms take either one.
+
+| Declaration | Inline block | `#[derive(VarlitBlock)]` | Support |
+| --- | --- | --- | --- |
+| block id | `Name(id = 1)` | `#[varlit(id = 1)]` | both; required, below `0xFFFF_FF00` |
+| block version | `version = 2` | `version = 2` | both; non-zero, 1 when not given |
+| kind | the leading `fixed` / `variable` / `matrix` | `kind = fixed` or `kind = "fixed"`; `fixed` when not given | both; the inline form has no `kind` key because the keyword says it |
+| key | `key = [a, b]` or `key = "a, b"` | the same | both; not empty, no field twice, every field exists. An inline matrix block is addressed by `dims` and refuses `key` |
+| byte order | `endian = big` or `endian = "big"` | the same | both |
+| durability | `durability = immediate` or `"immediate"` | the same | both; not on a matrix block |
+| Immediate predicate | `immediate_if = path` or `"path"` | the same | both; not on a matrix block |
+| keyed placement | `keyed_storage = log` or `"log"`; `in_place` or `"in_place"` | the same | both; keyed blocks only. An inline `in_place` block needs the format's `keyed_storage`, checked when the crate compiles; for a derived one `FormatSpec::validate` checks it |
+| facade path | `crate: vv;` on the format | `#[varlit(crate = vv)]` | both; an inline block takes the format's |
+| field id | `#[varlit(field_id = 3)]` on the field | the same | both; non-zero, unique, the position when not given |
+| defaulted field | `#[varlit(default)]` or `name: T = default` | `#[varlit(default)]` | both; variable blocks only. `= default` is not Rust field syntax, so a struct cannot take it |
+| doc comments | `///` on the block and its fields | `///` on the struct and its fields | both |
+| a setting given twice | compile error | compile error | both |
+| finite key | `key_values = [..]` / `key_domain = [..]` | none | inline only: it generates the key enum and replaces the key fields with it, which a derive cannot do to the struct it is attached to |
+| matrix placement | `dims = [..]`, `category = ..`, `tile = [r, c]` | none | inline only: they refer to the format's `dims` and `commit: cell_bitmap` and generate `VarlitMatrixBlock`. A derived `kind = "matrix"` block implements that trait by hand |
+| other attributes, other derives, field visibility | none | any | derive only: an inline block is generated with `Clone`, `Debug`, `PartialEq` and the format's visibility |
+| generic parameters, tuple structs | none | compile error | neither |
+
+Format settings (`magic`, `version`, `limits`, `endian`, `schema_hash`,
+`extension`, `index`, `commit`, `integrity`, `liveness`, `recovery`,
+`manifest`, `compression`, `keyed_storage`, `log_storage`, `ring_bytes`,
+`ring_growth`, `device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
+belong to the format and have no block or derive counterpart (a block's
+`keyed_storage = ..` chooses a placement; the storage and its options are the
+format's). They are the
+same in `pub format` and `pub struct` declarations, except that matrix
+settings, finite keys and the generated typed API need inline blocks.
+
+`log_storage: region;` is experimental: the log records of a format with
+a write-ahead ring (matrix blocks, or `keyed_storage` without a matrix) go
+into a shared region published through that ring, so one `sync` publishes
+log records, matrix cells and keyed values together, and a record is
+visible to readers from that `sync` on
+([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). It needs
+`schema_hash: computed` and changes the hash; releases before this
+declaration refuse such a file. A format with neither matrix blocks nor
+keyed storage that declares it is refused, as are the policies and calls a
+region does not hold (commit markers, segments, digests, offset chains, deletes and
+metadata entries in the log, mmap record views, among others; the design
+note lists them). `log_storage: linear;`, the default, is the append log.
+
+### Naming the facade: `crate`
+
+Generated code names the facade as `::varlit::…`. When your crate depends on
+it under another name (`vv = { package = "varlit", … }`) or reaches it
+through a re-export, say where it is once per declaration:
+
+```rust,ignore
+vv::varlit_format! {
+    pub format AppFormat {
+        crate: vv;
+        magic: b"APPDATA";
+        // …
+    }
+}
+
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 100, kind = "fixed", crate = vv)]
+struct Point { x: u32, y: u32 }
+```
+
+The value is a path (`vv`, `::vv`, `crate::deps::varlit`), not a string, and
+may be given once. `crate:` in a format also applies to the blocks it declares
+inline; a block derived on its own takes `#[varlit(crate = …)]`. Instead of
+either, `extern crate vv as varlit;` at the crate root makes the default
+`::varlit` resolve.
 
 ### Keyed storage
 
@@ -136,8 +237,9 @@ With this declaration a format stores its keyed blocks in a B-tree inside the
 file, updated in place, instead of appending every update to the log. The file
 then follows the live data rather than the number of updates, and lookup by key
 reads only the pages on the path. Generated methods are `put_<block>`,
-`remove_<block>`, `get_<block>(&key, &mut scratch, &mut out)` and
-`range_<block>(..)`; the manual form is
+`remove_<block>`, `get_<block>(&key, &mut scratch, &mut out)`,
+`range_<block>(..)` and `read_<block>_value_parts(..)` (a value's encoded
+bytes in parts through a buffer of any size); the manual form is
 `FormatSpec::with_keyed_storage(KeyedStorage::IN_PLACE)` with
 `with_free_space_percent` and `with_change_budget`, and the ring through
 `FormatSpec::with_ring_bytes`.
@@ -149,6 +251,56 @@ a format, `push_*` / `delete_*` of a keyed block fail with
 `defragment`, `replace_block` and `replace_rewrite` refuse the format. See
 [keyed storage](api-reference.md#keyed-storage) for the full API and how
 publication works.
+
+#### Placement per block
+
+`keyed_storage` on the format places every keyed block type in keyed storage.
+A keyed block overrides that for itself with `keyed_storage = log`: its
+records are then appended to the log, every version kept, like the keyed
+blocks of a format without keyed storage.
+
+```rust
+keyed_storage: in_place;
+blocks {
+    variable Balance(id = 1, key = [account]) { account: u64, note: String, }
+    variable Audit(id = 2, key = [account], keyed_storage = log) {
+        account: u64,
+        change: String,
+    }
+}
+```
+
+`Balance` gets `put_balance`, `get_balance`, `remove_balance` and the other
+keyed storage methods; `Audit` gets `push_audit`, `delete_audit` and
+`audits_by_key`, and its writer keeps the keyed tail map of a log block.
+`keyed_storage = in_place` restates the format's choice and changes nothing.
+The derive takes the same setting (`#[varlit(keyed_storage = "log")]`), and a
+manual `FormatSpec` takes it on the block's identity:
+`MyBlock::IDENTITY.with_keyed_placement(KeyedPlacement::Log)`.
+`FormatSpec::keyed_block_in_place(id)` answers where a block type lives.
+
+How the choices combine:
+
+- The tuning (`free_space`, `change_budget`, the ring) belongs to the one
+  keyed storage of the format. A block type chooses only whether it is in it.
+- Only block types in keyed storage count toward its 64 keyed block types.
+- Each block type is written the way it is placed: `put_keyed` and the other
+  keyed storage calls refuse a block placed in the log
+  (`InvalidFormatSpec`), and `push` / `delete` refuse a block in keyed storage
+  (`KeyedStorageRequiresPut`).
+- What refuses a keyed-storage format still refuses it with a block in the
+  log: `keyed_offset_chain`, stream handles, keyed merge and compaction,
+  `defragment`, `replace_block` and `replace_rewrite`.
+- A format without `keyed_storage` has every keyed block in the log.
+  `keyed_storage = log` is accepted there and changes nothing;
+  `keyed_storage = in_place` is refused, as is either value on a block
+  without a key: a compile error where the macro sees it (a block without
+  a key, an inline `in_place` block), and `InvalidFormatSpec` from
+  `FormatSpec::validate` in every case.
+- A block placed in the log changes the computed schema hash, so a build
+  that looks for its records in the other place refuses the file. A format
+  that names no placement, or only restates `in_place`, hashes as it did
+  before: files written by 0.13 open unchanged.
 
 ## Matrix Blocks
 
@@ -238,12 +390,15 @@ Rules to keep stable:
 - Bump a block `version` for incompatible payload changes.
 - Reuse generated field positions only for the same meaning and compatible codec.
 - Use `= default` only on variable blocks, and only when the Rust default is a valid fallback.
+- Pin `#[varlit(field_id = N)]` on the fields of a variable block that will change; never reuse a retired id.
 - Use `key = [field]` or `key = [a, b]` only on fields that identify the value.
 
 ## Derive-First Form
 
 The older derive-first form remains available when block structs need to live
-outside the format declaration:
+outside the format declaration. It takes the same block and field settings as
+an inline block; see
+[the table above](#the-same-declarations-inline-and-derived).
 
 ```rust
 use varlit::{VarlitBlock, varlit_format};
@@ -450,8 +605,8 @@ runtime override rather than changing the format's stored integrity policy.
 `integrity: none` performs structural parsing only. It does not detect payload
 bit flips unless decoding happens to fail.
 
-`integrity: crc32` validates each record payload when the `integrity` feature is
-enabled. In `VARVE3` files, the record CRC covers the stored payload plus the
+`integrity: crc32` validates each record payload; no Cargo feature is needed.
+In `VARVE3` files, the record CRC covers the stored payload plus the
 record footer, so commit/offset metadata is validated with the payload.
 
 `integrity: crc32_with_header` additionally covers the native 32-byte record
@@ -551,8 +706,9 @@ checksum is advisory, after it reads verify and writes fail with
 `rolling` is refused rather than ignored, because there is nothing there for it
 to mean.
 
-The checksum is FNV-1a 32 rather than a crc32, so it works without the
-`integrity` feature — a `rolling` region verifies in a default build.
+The checksum is FNV-1a 32 rather than a crc32, and it does not depend on the
+format's `integrity` policy: a `rolling` region verifies in a format that
+declares `integrity: none`.
 
 ### What it costs when you do not declare it
 

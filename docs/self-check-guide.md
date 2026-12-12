@@ -93,7 +93,10 @@ for item in &report.items {
 This opens the file read-only, reads logical payload bytes for records in the
 resident directory under the format's ordinary read policy, checks compression
 and CRC feature gates, compares embedded manifests when present, and reports
-matrix recovery findings. It does not decode application types or certify
+matrix recovery findings. For a format with a shared log region
+(`log_storage: region`, experimental) it reports the region, walks the
+region's records, and names damage in the region by its part
+([codes](api-reference.md#a-file-with-a-shared-log-region)). It does not decode application types or certify
 coverage of all records. Use the [application qualification template](#application-qualification-template)
 for registered typed decoding and explicit coverage results.
 
@@ -328,7 +331,7 @@ caller-owned TDMS semantics. A quick rule:
 - `FormatDefinition`: the declared schema or policy is suspicious.
 - `CallerUsage`: API call, dimensions, key, block type, commit state, or sample
   setup is wrong.
-- `FeatureGate`: enable the required Cargo feature, such as `integrity` or
+- `FeatureGate`: enable the required Cargo feature, such as
   `compression-zstd`.
 - `FileData`: the bytes on disk do not match the supplied static format or
   failed integrity/decode checks.
@@ -353,7 +356,7 @@ use Python 3 and the repository's Rust toolchain:
 
 ```sh
 python3 scripts/qualify_scalable.py --profile qualification --epochs 256 --kill-cycles 128 --output /path/to/new-qualification
-cargo build --locked --release -p varlit --features integrity --example scalable_load --example matrix_soak
+cargo build --locked --release -p varlit --example scalable_load --example matrix_soak
 python3 scripts/load_scalable.py --suite large --only raw-20g --only stream-20g --only stream-r8-20g --output /path/to/new-report --data-root /path/to/new-data
 ```
 

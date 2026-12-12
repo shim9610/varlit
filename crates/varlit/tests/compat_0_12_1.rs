@@ -76,14 +76,12 @@ macro_rules! compat_test {
 }
 
 compat_test!(a_plain_file_is_read, plain, long = false, chained = false);
-#[cfg(feature = "integrity")]
 compat_test!(
     a_transaction_file_with_crcs_is_read,
     txn,
     long = true,
     chained = true
 );
-#[cfg(feature = "integrity")]
 compat_test!(
     a_big_endian_file_with_header_tails_is_read,
     header,

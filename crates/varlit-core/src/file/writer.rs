@@ -177,6 +177,14 @@ impl VarlitWriter {
         self.file.put_keyed_many(blocks)
     }
 
+    /// See [`VarlitFile::put_keyed_batch`].
+    pub fn put_keyed_batch<T: VarlitKeyedBlock>(
+        &mut self,
+        batch: &mut KeyedBatch<T>,
+    ) -> Result<()> {
+        self.file.put_keyed_batch(batch)
+    }
+
     /// See [`VarlitFile::remove_keyed_many`].
     pub fn remove_keyed_many<T: VarlitKeyedBlock>(&mut self, keys: &[T::Key]) -> Result<u64> {
         self.file.remove_keyed_many::<T>(keys)
@@ -190,6 +198,18 @@ impl VarlitWriter {
     /// See [`VarlitFile::get_keyed`].
     pub fn get_keyed<T: VarlitKeyedBlock>(&self, key: &T::Key, out: &mut T) -> Result<bool> {
         self.file.get_keyed(key, out)
+    }
+
+    /// See [`VarlitFile::read_keyed_value_parts`].
+    pub fn read_keyed_value_parts<T: VarlitKeyedBlock>(
+        &self,
+        key: &T::Key,
+        offset: u64,
+        buf: &mut [u8],
+        visit: &mut dyn FnMut(crate::KeyedValuePart<'_>) -> Result<bool>,
+    ) -> Result<Option<u64>> {
+        self.file
+            .read_keyed_value_parts::<T>(key, offset, buf, visit)
     }
 
     /// See [`VarlitFile::range_keyed`].
@@ -209,6 +229,11 @@ impl VarlitWriter {
     /// See [`VarlitFile::keyed_storage_stats`].
     pub fn keyed_storage_stats(&self) -> Result<crate::KeyedStorageStats> {
         self.file.keyed_storage_stats()
+    }
+
+    /// See [`VarlitFile::storage_stats`].
+    pub fn storage_stats(&self) -> Result<crate::StorageStats> {
+        self.file.storage_stats()
     }
 
     /// Reads a block out of the editable header region.
@@ -419,6 +444,52 @@ impl VarlitWriter {
 
     pub fn push_info<T: VarlitBlock>(&mut self, block: &T) -> Result<AppendInfo> {
         self.file.push_info(block)
+    }
+
+    /// Appends every value of `values`, staging the records in the caller's
+    /// `buffer` and writing a full buffer with one write. The file and the
+    /// writer end up as after the same values pushed one by one. See
+    /// [`VarlitFile::push_batch`].
+    pub fn push_batch<T, I>(
+        &mut self,
+        values: I,
+        buffer: &mut [u8],
+    ) -> std::result::Result<crate::BatchAppendInfo, crate::BatchAppendError>
+    where
+        T: VarlitBlock,
+        I: IntoIterator,
+        I::Item: std::borrow::Borrow<T>,
+    {
+        self.file.push_batch::<T, I>(values, buffer)
+    }
+
+    /// Lends the writer a staging buffer for [`Self::push_iter`]; returns
+    /// the one lent before. The writer never allocates or grows it. See
+    /// [`VarlitFile::lend_batch_buffer`].
+    pub fn lend_batch_buffer(&mut self, buffer: Vec<u8>) -> Option<Vec<u8>> {
+        self.file.lend_batch_buffer(buffer)
+    }
+
+    /// Takes back the lent staging buffer: the same allocation. See
+    /// [`VarlitFile::take_batch_buffer`].
+    pub fn take_batch_buffer(&mut self) -> Option<Vec<u8>> {
+        self.file.take_batch_buffer()
+    }
+
+    /// [`Self::push_batch`] through the lent buffer;
+    /// [`Error::BatchBufferNotLent`] when none is lent. See
+    /// [`VarlitFile::push_iter`].
+    pub fn push_iter<T, I>(
+        &mut self,
+        values: I,
+        options: crate::BatchOptions,
+    ) -> std::result::Result<crate::BatchAppendInfo, crate::BatchAppendError>
+    where
+        T: VarlitBlock,
+        I: IntoIterator,
+        I::Item: std::borrow::Borrow<T>,
+    {
+        self.file.push_iter::<T, I>(values, options)
     }
 
     /// Appends a keyed block through the generic API while maintaining the
@@ -909,6 +980,15 @@ impl VarlitWriter {
         values: &[T],
     ) -> Result<()> {
         self.file.put_matrix_cells(keys, values)
+    }
+
+    /// See [`VarlitFile::put_matrix_region`].
+    pub fn put_matrix_region<T: VarlitMatrixBlock>(
+        &mut self,
+        region: MatrixRegion,
+        values: &[T],
+    ) -> Result<()> {
+        self.file.put_matrix_region(region, values)
     }
 
     pub fn clear_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {

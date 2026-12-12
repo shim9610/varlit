@@ -78,10 +78,49 @@ impl VarlitFile {
         } else {
             options.create(true);
         }
-        let mut file = PrimaryFile::new(
+        let file = PrimaryFile::new(
             crate::primary_file::open_data_file(&mut options, &path)?,
             None,
         );
+        Self::create_on_open_file(spec, path, file, lock)
+    }
+
+    /// Creates on the rewrite temp of a keyed merge or compaction, through the
+    /// handle that created it.
+    ///
+    /// `file` is the handle [`create_rewrite_temp_file`] opened with
+    /// `create_new`, so the object written is the one this operation created
+    /// whatever `path` names by now. Opening `path` a second time instead would
+    /// follow a symbolic link left under that name in the meantime and truncate
+    /// the file it points at. `path` still names the lock marker and is what
+    /// the caller later renames; the caller checks it against the object before
+    /// publishing.
+    pub(super) fn create_on_rewrite_temp(
+        spec: FormatSpec,
+        path: &Path,
+        file: PrimaryFile,
+    ) -> Result<Self> {
+        let spec = spec.resolve_entrypoint();
+        spec.validate()?;
+        ensure_native_write_limits(spec)?;
+        if spec.has_matrix_blocks() {
+            return Err(Error::MatrixDimensionsRequired);
+        }
+        let path = path.to_path_buf();
+        let lock = WriterLock::acquire(&path)?;
+        with_writer_lock(lock, |lock| {
+            Self::create_on_open_file(spec, path, file, lock)
+        })
+    }
+
+    /// Everything a create does once it holds the file open: lock, truncate,
+    /// header, handle state. It never opens `path`.
+    fn create_on_open_file(
+        spec: FormatSpec,
+        path: PathBuf,
+        mut file: PrimaryFile,
+        lock: &mut WriterLock,
+    ) -> Result<Self> {
         // bind the single-writer object lock before any destructive
         // initialization. Opening with `.truncate(true)` would clear the new
         // object inside the pre-bind window where a concurrent creator that
@@ -94,11 +133,15 @@ impl VarlitFile {
         let mut file = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained_created(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadWrite,
             follow_scan: None,
+            batch_buffer: None,
             header_extensions,
             sequence_state: SequenceState::Available(0),
             block_tails: BlockTails::new_empty(),
@@ -121,10 +164,16 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         // Keyed storage's metadata is the first record of the log, where an
         // open looks for it.
         file.create_keyed_storage()?;
+        // A log region of a format without a matrix was laid out with keyed
+        // storage: from here on the handle's records are the region's.
+        if file.log_region_in_keyed_meta() {
+            file.attach_log_region()?;
+        }
         file.write_embedded_manifest_if_needed()?;
         file.mark_writer_open()?;
         file.open_published_end()?;
@@ -225,11 +274,15 @@ impl VarlitFile {
         let mut file = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained_created(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadWrite,
             follow_scan: None,
+            batch_buffer: None,
             header_extensions,
             sequence_state: SequenceState::Available(0),
             block_tails: BlockTails::new_empty(),
@@ -252,10 +305,14 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         file.create_tiles(&dims, creation_nonce)?;
         // Keyed storage in the same format shares the matrix's ring.
         file.create_keyed_storage_on_matrix()?;
+        // The log region was laid out with the matrix: from here on the
+        // handle's records are the region's.
+        file.attach_log_region()?;
         file.write_embedded_manifest_if_needed()?;
         file.mark_writer_open()?;
         file.open_published_end()?;
@@ -389,17 +446,21 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained_opened(
                 snapshot.clone(),
                 spec,
-                base_records + index.record_count(),
+                opened_record_count(spec, base_records, index.record_count())?,
                 frames_verified,
                 boundaries,
             ),
             snapshot,
             mode: OpenMode::ReadWrite,
             follow_scan: None,
+            batch_buffer: None,
             header_extensions,
             sequence_state,
             block_tails,
@@ -419,6 +480,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.check_keyed_storage_created()?;
         opened.mark_writer_open()?;
@@ -427,7 +489,15 @@ impl VarlitFile {
         }
         // Keyed storage on the matrix's ring reads through the matrix
         // writer's ring: both open now.
-        if opened.spec.keyed_storage.is_some() && opened.spec.has_matrix_blocks() {
+        // So does a log region: its end is what the matrix's ring published,
+        // or keyed storage's own ring in a file without a matrix.
+        // Keyed storage with a ring of its own opens its writer now too, so
+        // that the writer's reads show what its ring published.
+        if opened.spec.keyed_storage.is_some()
+            || (matches!(opened.spec.log_storage(), crate::LogStorage::Region)
+                && opened.spec.has_matrix_blocks())
+            || opened.log_region_in_keyed_meta()
+        {
             opened.open_tiles_now()?;
         }
         opened.open_published_end()?;
@@ -555,7 +625,10 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: match retention {
                 // Not "built and then dropped": a caller that asked for no
                 // directory never has one allocated on its behalf. `N` slots is
@@ -566,7 +639,7 @@ impl VarlitFile {
                 DirectoryRetention::None => ResidentIndex::none_retained_opened(
                     snapshot.clone(),
                     spec,
-                    base_records + index.record_count(),
+                    opened_record_count(spec, base_records, index.record_count())?,
                     frames_verified,
                     boundaries,
                 ),
@@ -581,6 +654,7 @@ impl VarlitFile {
             snapshot,
             mode: OpenMode::ReadOnly,
             follow_scan: None,
+            batch_buffer: None,
             header_extensions,
             sequence_state,
             block_tails,
@@ -600,6 +674,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.open_tiles_now()?;
         // Read-only opens return at once; a writer takes over the end.
@@ -861,11 +936,15 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path: path.to_path_buf(),
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index,
             snapshot,
             mode: OpenMode::ReadWrite,
             follow_scan: None,
+            batch_buffer: None,
             header_extensions,
             sequence_state: match digest.sequence_high_water {
                 None => SequenceState::Available(0),
@@ -894,6 +973,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.open_tiles_now()?;
         // Read-only opens return at once; a writer takes over the end.
@@ -933,11 +1013,15 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path: path.to_path_buf(),
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadOnly,
             follow_scan: None,
+            batch_buffer: None,
             header_extensions,
             sequence_state: match digest.sequence_high_water {
                 None => SequenceState::Available(0),
@@ -967,6 +1051,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.open_tiles_now()?;
         // Read-only opens return at once; a writer takes over the end.
@@ -1016,7 +1101,7 @@ impl VarlitFile {
             None,
         );
         lock.bind_native(file.raw(), &path)?;
-        let original_len = file.len()?;
+        let original_len = check_open_file_len(spec, &file)?;
         let (header_len, header_extensions) = read_primary_header(spec, &mut file)?;
         let append_start = header_len;
         let mut index =
@@ -1045,17 +1130,21 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush)),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained_opened(
                 snapshot.clone(),
                 spec,
-                base_records + index.record_count(),
+                opened_record_count(spec, base_records, index.record_count())?,
                 frames_verified,
                 boundaries,
             ),
             snapshot,
             mode: OpenMode::ReadWrite,
             follow_scan: None,
+            batch_buffer: None,
             header_extensions,
             sequence_state,
             block_tails,
@@ -1075,6 +1164,7 @@ impl VarlitFile {
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
+            log: None,
         };
         opened.open_tiles_now()?;
         opened.open_published_end()?;

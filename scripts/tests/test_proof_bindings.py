@@ -36,6 +36,20 @@ fn protected(x: bool) -> Result<(), ()> { if x { Ok(()) } else { Err(()) } }
             if rules:
                 gate.check_domination(parsed,[dict(caller='consumer(', guard='protected', effects=['effect'])])
 
+    def test_definition_numbers_do_not_change_a_body_hash(self):
+        body = """fn caller() -> () {
+    bb0: {
+        _1 = const <static(DefId(0:%s ~ krate[%s]::store::ZEROS))>;
+        return;
+    }
+}
+"""
+        first = gate.functions(body % ("1622", "2c2b"))[0]["id"]
+        moved = gate.functions(body % ("1701", "9af0"))[0]["id"]
+        other = gate.functions((body % ("1622", "2c2b")).replace("ZEROS", "ONES"))[0]["id"]
+        self.assertEqual(first, moved)
+        self.assertNotEqual(first, other)
+
     def test_checked_and_renamed_calls_pass(self):
         for code in ['protected(x)?; effect(); Ok(())',
                      'use protected as renamed; renamed(x)?; effect(); Ok(())',

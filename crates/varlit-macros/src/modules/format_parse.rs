@@ -21,6 +21,10 @@ pub(super) struct FormatInput {
     pub(super) ring_bytes: Option<LitInt>,
     /// `ring_growth: P`: the percent of the file the ring may grow to.
     pub(super) ring_growth: Option<LitInt>,
+    /// `log_storage: region`: the log goes into a shared region published
+    /// through the ring (experimental). `None` for the append log, declared
+    /// as `linear` or not at all.
+    pub(super) log_region: Option<Ident>,
     /// `device_flush: full|os`: `true` for `os`.
     pub(super) device_flush_os: bool,
     pub(super) recovery: RecoveryChoice,
@@ -36,6 +40,9 @@ pub(super) struct FormatInput {
     pub(super) layout_file_header: Option<LayoutFileHeader>,
     pub(super) layout_segments: Vec<LayoutSegment>,
     pub(super) typed_api: bool,
+    /// `crate: path;`: where generated code finds the `varlit` facade;
+    /// `None` keeps the default `::varlit`.
+    pub(super) crate_path: Option<syn::Path>,
 }
 
 /// The options of `keyed_storage: in_place(...)`.
@@ -284,14 +291,22 @@ pub(super) enum InlineBlockKind {
 }
 
 pub(super) struct InlineBlock {
+    /// The doc comments written in front of the block.
+    pub(super) docs: Vec<syn::Attribute>,
     pub(super) kind: InlineBlockKind,
     pub(super) name: Ident,
     pub(super) id: u32,
     pub(super) version: u16,
     pub(super) key_fields: Vec<Ident>,
     pub(super) finite_key: Option<finite_key::FiniteKey>,
-    pub(super) durability: Option<LitStr>,
-    pub(super) immediate_if: Option<LitStr>,
+    /// `endian = little|big`: the block's byte order, over the format's.
+    pub(super) endian: Option<EndianDecl>,
+    /// `durability = immediate|deferred`: `true` for `immediate`.
+    pub(super) durability: Option<bool>,
+    pub(super) immediate_if: Option<syn::Path>,
+    /// `keyed_storage = in_place|log`: where this keyed block's records
+    /// live, over the format's `keyed_storage`.
+    pub(super) keyed_placement: Option<(KeyedPlacementDecl, Ident)>,
     pub(super) fields: Vec<InlineField>,
 }
 
@@ -321,6 +336,8 @@ pub(super) struct MatrixBlockMeta {
 }
 
 pub(super) struct InlineField {
+    /// The doc comments written in front of the field.
+    pub(super) docs: Vec<syn::Attribute>,
     pub(super) name: Ident,
     pub(super) ty: Type,
     pub(super) field_id: u32,

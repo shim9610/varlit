@@ -88,6 +88,18 @@ impl VarlitReader {
         self.file.get_keyed(key, out)
     }
 
+    /// See [`VarlitFile::read_keyed_value_parts`].
+    pub fn read_keyed_value_parts<T: VarlitKeyedBlock>(
+        &self,
+        key: &T::Key,
+        offset: u64,
+        buf: &mut [u8],
+        visit: &mut dyn FnMut(crate::KeyedValuePart<'_>) -> Result<bool>,
+    ) -> Result<Option<u64>> {
+        self.file
+            .read_keyed_value_parts::<T>(key, offset, buf, visit)
+    }
+
     /// See [`VarlitFile::range_keyed`].
     pub fn range_keyed<T, R>(
         &self,
@@ -105,6 +117,11 @@ impl VarlitReader {
     /// See [`VarlitFile::keyed_storage_stats`].
     pub fn keyed_storage_stats(&self) -> Result<crate::KeyedStorageStats> {
         self.file.keyed_storage_stats()
+    }
+
+    /// See [`VarlitFile::storage_stats`].
+    pub fn storage_stats(&self) -> Result<crate::StorageStats> {
+        self.file.storage_stats()
     }
 
     /// Reads a block out of the editable header region.

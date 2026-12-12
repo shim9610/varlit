@@ -1,9 +1,9 @@
-# API2-05 regression fixture: a downstream crate that renames the `varlit`
-# dependency. Deliberately NOT a workspace member — a real consumer resolves
-# the facade through its own manifest, which is exactly what
-# `proc_macro_crate::crate_name("varlit")` inspects at macro-expansion time.
-# CI builds and runs this crate (job `renamed-dependency`); trybuild cannot
-# express a renamed dependency because it reuses the host crate's dep graph.
+# API2-05 / issue #80 regression fixture: a downstream crate that renames the
+# `varlit` dependency and names it to the macros with `#[varlit(crate = vv)]`
+# and `crate: vv;`. Deliberately NOT a workspace member — a real consumer
+# resolves the facade through its own manifest. CI builds and runs this crate
+# (job `renamed-dependency`); trybuild cannot express a renamed dependency
+# because it reuses the host crate's dep graph.
 [package]
 name = "rename-fixture"
 version = "0.1.0"
@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 # The rename under test. There must be NO `extern crate vv as varlit`
-# workaround anywhere in this crate.
+# workaround anywhere in this crate: the `crate` settings alone must suffice.
 vv = { package = "varlit", path = "../../crates/varlit", default-features = false }
 
 # Detach from the repository workspace: this crate must resolve `varlit` the

@@ -49,6 +49,18 @@ impl VarlitFile {
         INJECTED_REWRITE_TEMP_PREPARATION_FAILURES.with(|armed| armed.set(count));
     }
 
+    /// Sets, or with `None` clears, this thread's publication-window hook.
+    ///
+    /// Fault-testing hook only: the function is called with a point name and a
+    /// pathname where a publication moves from one use of that pathname to the
+    /// next (`"rewrite_temp.created"`, `"replace.published"`), so a test can
+    /// change the directory entry at that exact point. Thread-local.
+    #[cfg(feature = "__test-fault-injection")]
+    #[doc(hidden)]
+    pub fn set_publication_window_hook(hook: Option<fn(&'static str, &Path)>) {
+        PUBLICATION_WINDOW_HOOK.with(|armed| armed.set(hook));
+    }
+
     /// Arms `count` injected generic keyed-tail reservation failures.
     ///
     /// Fault-testing hook only: each armed failure makes the next generic
@@ -75,6 +87,19 @@ impl VarlitFile {
     #[doc(hidden)]
     pub fn inject_keyed_tail_commit_losses(count: u64) {
         INJECTED_KEYED_TAIL_COMMIT_LOSSES.with(|armed| armed.set(count));
+    }
+
+    /// Arms an injected I/O failure of the in-place write of keyed storage
+    /// or a matrix (a page, a slot, the ring) that follows `after` successful
+    /// ones; `None` disarms it.
+    ///
+    /// Fault-testing hook only: it makes a batch put fail part way, the way
+    /// a full or failing disk would, so a test can check what the file holds
+    /// once it is opened again. Thread-local.
+    #[cfg(feature = "__test-fault-injection")]
+    #[doc(hidden)]
+    pub fn inject_in_place_write_failure(after: Option<u64>) {
+        matrix_tiles_io::arm_tile_write_failure(after);
     }
 
     /// Arms `count` injected post-commit-marker durability failures.

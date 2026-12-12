@@ -3,7 +3,7 @@
 This is a practical public API map for application authors. It is not a
 rustdoc replacement; it explains which API to reach for and what it means.
 
-This page describes Varlit 0.13.0, including read validation selection, range
+This page describes Varlit 0.13.1, including read validation selection, range
 streaming and fallible ownership. See [API changes](api-changes.md#0130).
 
 ## Read validation
@@ -36,7 +36,7 @@ For stream handles, set `StreamOptions::limits` to that same `limits` value.
 `tighten` keeps an existing declaration. `effective_read_validation(integrity)`
 resolves record-payload checks; backend admission also distinguishes the unset
 compatibility case. An explicit CRC-on selection rejects a checksum-free format
-with `InvalidFormatSpec`; reading stored CRCs requires the `integrity` feature.
+with `InvalidFormatSpec`; reading stored CRCs requires no Cargo feature.
 
 Every mode retains extent/overflow checks, resource and decoder limits, finite
 traversal and committed-publication guards. Protocol/generation checksums remain.
@@ -160,7 +160,8 @@ Generated typed methods depend on block names:
 | --- | --- | --- |
 | `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points_page(&mut payload, &mut out) -> Page`, `points_page_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
 | `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
-| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
+| `variable User(key=[id], keyed_storage = log)` in a `keyed_storage: in_place` format | as `variable User(key=[id])` without keyed storage: `push_user`, `delete_user` | `users_by_key()` |
+| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `put_user_many(&[User])`, `put_user_batch(&mut KeyedBatch<User>)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
 | `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
 | `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux_into(offset, len, &mut out)`, `thumbnail_aux_len()` |
 
@@ -186,7 +187,7 @@ does:
 
 | Verb | Storage | What it does | What a reader of an older generation sees |
 | --- | --- | --- | --- |
-| `delete_<block>(&key)` | the append log (keyed blocks without `keyed_storage`) | appends a tombstone; the old records stay in the file | the history up to its generation, tombstone included once it reaches it |
+| `delete_<block>(&key)` | the append log (keyed blocks without `keyed_storage`, or placed there with `keyed_storage = log`) | appends a tombstone; the old records stay in the file | the history up to its generation, tombstone included once it reaches it |
 | `remove_<block>(&key)` | `keyed_storage: in_place` | frees the record's space for reuse; no tombstone is written | its own snapshot, until it follows past the change |
 | `clear_<cell>(key)` | matrix | resets the cell to unwritten in the next generation | the cell as its generation holds it |
 
@@ -213,7 +214,8 @@ does:
 | `with_anchors(AnchorPolicy)` | whether created files carry anchors |
 | `with_header_slots(slots)` | reserve an [editable header region](#an-editable-region-in-the-header); changes the computed schema hash |
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
-| `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)) |
+| `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)). A block's identity may keep it in the log: `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)` |
+| `with_log_storage(LogStorage)`, `log_storage()` | experimental: `LogStorage::Region` declares that the log goes into a shared region published through the ring (`log_storage: region;`). It changes the computed schema hash. With a write-ahead ring (matrix blocks, or keyed storage without a matrix), the format's log records are written to and read from the region, published by `sync` together with matrix and keyed changes, and their offsets are positions in the region; without a ring, and with the policies a region does not hold, `validate()` refuses it. In a format with keyed storage and no matrix, keyed changes are then published by `sync` alone, never by a round that filled the change budget or the ring ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). `LogStorage::Linear`, the default, is the append log |
 | `with_ring_bytes(bytes)`, `ring_bytes()` | the one write-ahead ring size of new files: the matrix's, keyed storage's, or the ring they share (`ring_bytes: N;`). Unset: with matrix blocks, two rewrites of the declared cells within 256 KiB to 16 MiB (at least 2 MiB when keyed storage shares it); keyed storage alone, 2 MiB. Past `MAX_RING_BYTES` the create fails; under `MIN_RING_BYTES` it is rounded up. Not part of the schema hash |
 | `with_ring_growth_percent(percent)`, `ring_growth_percent()` | the share of the file (0 to 100, default 12) the ring may grow to (`ring_growth: P;`); `validate()` refuses a value above 100 |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |
@@ -221,7 +223,7 @@ does:
 | `with_resource_defaults(defaults)` | operational defaults (not wire-format ceilings) |
 | `with_matrix_spec(dims, commits, blocks)` | manual matrix registry |
 | `with_matrix_aux(aux)` | manual matrix aux registry |
-| `with_block_identities(identities)` | attach the per-block `BlockIdentity` table (block id, endian override, keyedness, generated codec fingerprint) hashed by `computed_schema_hash()`; generated `spec()` does this automatically. `block_identity(id)` returns one entry |
+| `with_block_identities(identities)` | attach the per-block `BlockIdentity` table (block id, endian override, keyedness, generated codec fingerprint, keyed placement) hashed by `computed_schema_hash()`; generated `spec()` does this automatically. `block_identity(id)` returns one entry |
 | `with_schema_hash(hash)` | pin the schema hash to a literal; `0` disables the open-time comparison |
 | `validate()` | check static spec consistency, including duplicate/unregistered block identities |
 | `computed_schema_hash()` | deterministic schema fingerprint (algorithm version `FormatSpec::SCHEMA_HASH_ALGORITHM_VERSION`, currently 3) |
@@ -247,6 +249,7 @@ through a getter named after it, and set through the `with_*` methods above
 | `blocks()`, `block_identities()`, `block_compression()`, `block_residency()` | the declared blocks and their per-block settings |
 | `matrix_dimensions()`, `matrix_commits()`, `matrix_blocks()`, `matrix_aux()`, `growing_matrix()` | the matrix registry |
 | `header_slots()`, `keyed_storage()`, `layout()`, `read_limits()`, `device_flush()` | the remaining settings |
+| `keyed_block_in_place(id)` | whether keyed block `id` lives in keyed storage: the format declares it and the block's identity does not place the block in the log |
 
 Three settings keep the method they already had instead of a getter of the
 field's name: `ring_bytes()` (the declared ring, `None` for the default),
@@ -259,16 +262,19 @@ constants (`ScanOnOpen`, `CheckpointOnFlush`, `BlockOffsetChain`,
 `with_*` setters, and read it with `scan_on_open()`, `checkpoint_on_flush()`,
 `block_offset_chain()`, `keyed_offset_chain()`, `segment_on_flush()`,
 `open_digest_on_flush()` and `header_tails()`. `KeyedStorage` likewise: build
-from `KeyedStorage::IN_PLACE` with `with_free_space_percent` and
-`with_change_budget`, read with `free_space_percent()` and `change_budget()`
-(the effective budget, 64 MiB when unset).
+from `KeyedStorage::IN_PLACE` with `with_free_space_percent`,
+`with_change_budget` and `with_batch_order`, read with
+`free_space_percent()`, `change_budget()` (the effective budget, 64 MiB when
+unset) and `batch_order()` (`KeyedStorage::DEFAULT_BATCH_ORDER`, 16,384,
+unless set; at most `KeyedStorage::MAX_BATCH_ORDER`).
 
 The computed schema hash covers wire layout, not just field membership: fields
 are hashed in declaration order with their encoding ordinal and a field-count
 frame, and each block's endian override, keyedness, and generated codec
 fingerprint are folded in through `block_identities`. Reordering same-typed
 field declarations, changing a per-block endian, or changing a codec identity
-therefore changes the hash. Omitting `schema_hash` in a declaration stores 0
+therefore changes the hash, and so does moving a keyed block of a
+keyed-storage format to the log (`keyed_storage = log`). Omitting `schema_hash` in a declaration stores 0
 and disables the open-time comparison; use `schema_hash: computed` (or pin a
 literal derived from `computed_schema_hash()`) whenever schema locking is
 wanted.
@@ -287,7 +293,8 @@ to an ordinary entrypoint. Values above a finite ceiling return
 `ReadLimits::finite_all(n)` sets every ceiling to `n`, and the const
 `with_max_*` builders set individual finite values. `ReadLimits::STANDARD`
 places no total ceiling on append-log file length, scan length, record count or
-segment count; it caps held index memory (`max_index_bytes`) at 1 GiB and limits
+segment count (a format or a caller that declares one has it enforced; see
+below); it caps held index memory (`max_index_bytes`) at 1 GiB and limits
 one-shot payload decoding and materialization. Compatibility `*_with_limits` methods perform a meet, so
 `Finite(64 MiB)` tightened by `Finite(16 MiB)` is `Finite(16 MiB)`.
 `*_with_resource_limits` overlays fields and may raise or lower defaults.
@@ -375,8 +382,16 @@ fields, setters and accessors for them
 setters, `effective_matrix_metadata_residency()`,
 `effective_matrix_metadata_verification()` and
 `default_matrix_metadata_cache_bytes()`) were removed in 0.13.0. Tiled matrix
-storage never read them. The `max_matrix_*` limits remain and are enforced at
-open.
+storage never read them. The `max_matrix_*` limits remain. They are checked
+when a matrix is created and again whenever one is opened, against what the
+file stores: the extents of each dimension and block at create
+(`max_matrix_dimension`, `max_matrix_cells`), the slot region and checksum
+bytes of a tile record derived from them, and the length of the metadata
+record. `max_matrix_bitmap_bytes` is checked against a tile's commit bitmap at
+create only; an open accepts a smaller value. A matrix whose growing dimension has grown since is checked by
+its extent at create, as its create was; rows added by growth are not counted.
+An open also refuses, with `InvalidMatrixLayout`, a file whose stored extents
+do not describe a metadata record of the length the file holds.
 
 A tiled reader keeps no commit-bitmap cache. It reads a tile's commit bitmap
 with the cells it is reading and checks the bitmap's CRC32 on every read. A
@@ -484,8 +499,22 @@ do not.**
 `u64::MAX` and caps `max_index_bytes` at 1 GiB, so the default profile bounds
 held index memory but not the work of a scan; use `ReadLimits::UNTRUSTED` for
 input you did not produce.
-`max_file_len` is accepted and inert — nothing enforces a file-length ceiling;
-see [Known Limitations](known-limitations.md).
+`max_file_len` is the longest file a handle opens or writes, counted in bytes
+of the append log (the anchors of an anchored file are not counted, so the
+file on disk can be slightly longer). Every open, of any handle type, refuses
+a longer file with `LimitExceeded { resource: "file length" }`. A writer
+refuses the append that would make the file longer, before it writes anything,
+so it never leaves a file its own limits refuse to open; the refused call
+changes nothing and the writer stays usable. A `follow` that finds the file
+grown past the limit returns the same error and leaves the reader on the
+snapshot it had. `STANDARD` sets it to `u64::MAX`, which is no limit, and a
+format need not declare it; `UNTRUSTED` sets 16 GiB. See
+[Known Limitations](known-limitations.md#resource-and-allocation-limits).
+
+`max_records` counts every record of the file, whichever way a handle is
+opened: an open that starts from an anchor adds the records the anchor's
+summary counts to the ones it frames, and refuses the file as an open that
+walked it from the header would.
 
 For bounded-directory workloads, use [Scalable Stream
 Handles](#scalable-stream-handles) below, available by default. `VarlitReader` is a snapshot as of its own open: records
@@ -522,6 +551,72 @@ another handle appends afterwards are not visible until it advances with
   end. Readers adopt that end plus every later sync whose marker verifies.
   There is no companion file. See
   [scalable I/O](scalable-io.md#durability-and-recovery).
+
+### Appending many records with one write
+
+`push_<block>` makes one positional write per record. A native writer also
+appends a batch, staging the records in a buffer the caller owns and writing
+each full buffer once:
+
+| Method | Meaning |
+| --- | --- |
+| `VarlitWriter::push_batch::<T, _>(values, &mut [u8])`, generated `push_<blocks>_in(values, &mut [u8])` | append every value, staging in the given buffer |
+| `VarlitWriter::lend_batch_buffer(Vec<u8>) -> Option<Vec<u8>>` | lend the writer a buffer for `push_iter`; returns the one lent before |
+| `VarlitWriter::take_batch_buffer() -> Option<Vec<u8>>` | take the lent buffer back: the same allocation |
+| `VarlitWriter::push_iter::<T, _>(values, BatchOptions)`, generated `push_<blocks>(values, BatchOptions)` | append every value, staging in the lent buffer |
+
+```rust
+let mut buffer = vec![0u8; 4 << 20];
+let info = writer.push_frames_in(&frames, &mut buffer).map_err(|e| e.source)?;
+
+writer.lend_batch_buffer(buffer);
+writer.push_frames(&frames, BatchOptions::default()).map_err(|e| e.source)?;
+let buffer = writer.take_batch_buffer();
+```
+
+- **Same file, same writer.** The bytes, sequences, block offset chain,
+  anchors and their open summaries, and the writer's state (directory rows,
+  block tails, commit accounting, immediate policy) are those the same values
+  leave when pushed one by one. Only the number of writes differs.
+  `BatchAppendInfo::write_calls` counts them.
+- **The buffer is the caller's.** The writer allocates no staging buffer and a
+  batch push allocates nothing. A lent buffer is stored as it is: never
+  allocated, grown or shrunk by the writer, and returned as the same
+  allocation with its length raised to its capacity. A writer that was lent
+  nothing holds nothing extra.
+- **No size is refused.** A batch longer than the buffer goes through it a
+  buffer at a time. A record that does not fit the buffer is written on its
+  own, as `push_<block>` writes it. An empty buffer still appends everything,
+  one write per record.
+- **`BatchOptions`.** `push_<blocks>_in` takes none: the buffer's length is the
+  byte bound, and nothing is kept per record that a count would have to bound.
+  `push_<blocks>` takes it for the shape it shares with the stream writer:
+  one write carries at most `max_bytes` bytes (and never more than the lent
+  buffer holds) and at most `max_records` records. Both only split the batch
+  into more writes.
+- **No buffer lent.** `push_iter` / `push_<blocks>` appends nothing and
+  returns `Error::BatchBufferNotLent`; it does not allocate one. The lent
+  buffer is back in the writer after every call, failed or not, and after a
+  panic of the iterator unwinds through the call.
+- **Immediate.** A record marked immediate, or one the writer's
+  `ImmediatePolicy` selects, ends its chunk and is synced before the next
+  value is taken, at the same records as with single pushes.
+- **Errors.** `BatchAppendError::written` says how many records were appended
+  before the error; they are in the file as after that many single pushes. A
+  failed write appends none of the records staged with it and leaves the
+  writer usable, as a failed single push does; the writer is poisoned only
+  if cutting the file back fails or an immediate sync fails. When a value
+  fails to encode, the records staged before it are written first. Unlike
+  the stream writer, a partly appended batch does not poison the writer.
+- **Keyed blocks.** Refused as `push_<block>` refuses them:
+  `KeyedChainRequiresKeyedApi` in a `keyed_offset_chain` format (the batch
+  keeps no previous-key chain) and `KeyedStorageRequiresPut` in keyed
+  storage. The generated wrapper has no batch method for a keyed block of a
+  `keyed_offset_chain` format.
+- **Generated names.** `push_<blocks>` and `push_<blocks>_in` use the block's
+  plural name. A block whose plural equals another block's `push_<block>`
+  name, or another block's plural, gets no generated batch method; use
+  `push_batch::<T, _>` / `push_iter::<T, _>` on the handle.
 
 ### Reads that fill a buffer you own
 
@@ -1033,8 +1128,8 @@ region; a caller who could unseal would have gained nothing over `rolling`.
 because `none` has no checksum to freeze and `rolling` recomputes on every
 write.
 
-The checksum is FNV-1a 32 and works without the `integrity` feature. Gating it
-would have made `rolling` and `sealed` silently do nothing in a default build.
+The checksum is FNV-1a 32, not a crc32, and does not depend on the format's
+`integrity` policy.
 
 Undeclared, the region costs nothing: the header bytes and
 `computed_schema_hash()` are the ones the format produced before it existed. It
@@ -1220,31 +1315,125 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
 ```
 
 - **Generated methods.** For each keyed block of such a format the writer has
-  `put_<block>`, `put_<block>_many`, `remove_<block>`,
-  `remove_<block>_many`, `get_<block>` and `range_<block>`, the reader
-  `get_<block>` and `range_<block>`. No `push_`, `delete_` or `replace_`
+  `put_<block>`, `put_<block>_many`, `put_<block>_batch`, `remove_<block>`,
+  `remove_<block>_many`, `get_<block>`, `range_<block>` and
+  `read_<block>_value_parts`, the reader `get_<block>`, `range_<block>` and
+  `read_<block>_value_parts`. No `push_`, `delete_` or `replace_`
   methods are generated for those blocks. The untyped equivalents are
-  `VarlitFile::put_keyed`, `put_keyed_many`, `remove_keyed`,
-  `remove_keyed_many`, `get_keyed` and `range_keyed` (also on
-  `VarlitWriter` and `VarlitReader`).
-- **Batches.** The batch calls are a convenience, not a faster path: they
-  apply their items one at a time and bring no performance gain over a
-  loop of single calls. `put_keyed_many(&[T])` and
-  `remove_keyed_many(&[T::Key])` encode and check every item against the format's limits before changing
-  anything, so an item that cannot be stored leaves the file as it was; a
-  key given twice keeps its later value. The batch's size sets the next
-  heap block, so a large batch takes one block instead of several. The
-  batch is applied in the order given, through the handle's buffers; it
-  allocates nothing. A batch makes the same reads and writes as one
-  `put_keyed` per item (422,060 and 422,051 read calls for the same 270,000
-  puts, measured 2026-12-08): what it adds is the check of every item
-  first. The order matters more than the call: the writer keeps 64 tree
-  pages, and keys handed over in ascending order walk the tree once
-  instead of evicting those pages, 253,000 read calls instead of 395,000
-  for the same puts. In the 1 GB `sim` benchmark neither the batch call nor
-  sorting changed steps per second beyond the run-to-run spread
-  (single puts 19.9 to 22.8, batch 18.2 to 20.2, sorted batch 21.2 to 23.2,
-  three runs each).
+  `VarlitFile::put_keyed`, `put_keyed_many`, `put_keyed_batch`,
+  `remove_keyed`, `remove_keyed_many`, `get_keyed`, `range_keyed` and
+  `read_keyed_value_parts` (also on `VarlitWriter` and `VarlitReader`).
+- **Batches.** There are three ways to hand over many keys, all with the
+  result of the single calls made in the batch's order:
+
+  1. `put_keyed_many(&[T])` and `remove_keyed_many(&[T::Key])`, the
+     convenience: the batch is the caller's slice, ordered internally a
+     chunk of `KeyedStorage::batch_order()` items at a time.
+  2. `KeyedStorage::with_batch_order(entries)`, the knob for the first: a
+     larger chunk orders more of a large batch, at 16 bytes per entry the
+     writer reserves when it opens; 0 keeps the order given.
+  3. `KeyedBatch<T>` and `put_keyed_batch`, for large batches: the caller
+     owns the batch's memory and the batch is sorted whole, once.
+
+  `put_keyed_many(&[T])` and `remove_keyed_many(&[T::Key])`
+  have the result of `put_keyed` or `remove_keyed` on each item in turn: a
+  key given twice keeps its later value, and a remove batch returns how
+  many records it found. They encode and check every item against the
+  format's limits before changing anything, so an item that cannot be
+  stored leaves the file as it was. The batch's size sets the next heap
+  block, so a large batch takes one block instead of several.
+
+  A batch is applied in key order a chunk at a time: each chunk of
+  `KeyedStorage::batch_order()` items (16,384 by default) is sorted by the
+  first 12 bytes of its encoded keys (equal prefixes keep the batch's
+  order), and the chunks go in the batch's order. The writer keeps 64 tree
+  pages; keys handed over in order walk the tree once instead of evicting
+  those pages, so a batch in no order costs fewer reads and writes than a
+  loop of single calls, and a batch the caller sorts whole costs fewer
+  still. The order is sorted in a buffer of 16 bytes per entry the writer
+  reserves when it opens (256 KiB by default), and items pass through the
+  handle's own buffer: a batch allocates nothing, at any size. Measured
+  2026-12-09 on Linux with 1,000,000 keys of 48-byte values and two batches
+  of 100,000 puts of random existing keys, three runs:
+
+  | batch | read calls | write calls | time |
+  | --- | --- | --- | --- |
+  | in the order given (`batch_order` 0, as before) | 380,746 | 203,311 | 3.6 to 10.0 s |
+  | ordered by chunks of 16,384 (default) | 153,173 | 75,483 | 2.0 to 2.2 s |
+  | sorted whole by the caller | 46,061 | 6,325 | 0.8 s |
+
+  `KeyedStorage::with_batch_order(entries)` sets the chunk (0 to
+  1,048,576; 0 applies a batch in the order given and reserves nothing).
+  It is not stored in the file. A failure while storing (an I/O error) may
+  leave some items of the batch stored and others not, in no particular
+  order: each key holds its old record or its new one.
+
+  `KeyedBatch::<T>::new(spec, bytes, entries)` makes a batch from two
+  buffers the caller allocates (`Vec::with_capacity`): `bytes` for the
+  encoded keys and values, `entries` for one entry per operation
+  (`KeyedBatchEntry`, 40 bytes on 64-bit targets). `push(&block)` adds a
+  put and `remove(&key)` a remove; each encodes and checks the operation
+  against the format's limits at once, and an operation that does not fit
+  in the room left is refused with `Error::LimitExceeded` (resource
+  `"keyed batch bytes"` or `"keyed batch entries"`), leaving the batch as
+  it was: the batch never grows its buffers. `clear()` empties it for
+  reuse, `len()`, `capacity()` and `bytes_used()` report it, and
+  `into_parts()` returns the buffers. `put_keyed_batch(&mut batch)` (and
+  the generated `put_<block>_batch`) checks that the batch was made for a
+  format with this file's byte order and payload limit, sorts it in its
+  entry buffer by the whole encoded key (operations on one key by their
+  place in the batch; `sort()` does it ahead of time), and applies the
+  last operation on each key in key order. A put after a remove of a key
+  puts it; a remove after a put removes it. The tree is searched from its
+  root for a leaf once, and every following key that lies between two keys
+  of that leaf is stored there without another search, until a key falls
+  past the leaf or the tree changes shape (a split, a shift between
+  leaves, a merge, a new root). Neither filling nor storing a batch
+  allocates. Measured 2026-12-09 on Linux, the same files and batches as
+  above, three runs, read and write calls while staging and the time of
+  both batches with their syncs (the `KeyedBatch` time includes encoding
+  and sorting; the caller-sorted time excludes the caller's sort):
+
+  | keys in the file | batch | read calls | write calls | time |
+  | --- | --- | --- | --- | --- |
+  | 1,000,000 | `KeyedBatch` | 46,061 | 6,325 | 0.62 to 0.79 s |
+  | 1,000,000 | `put_keyed_many`, chunks of 16,384 | 153,173 | 75,483 | 1.93 to 2.12 s |
+  | 1,000,000 | `put_keyed_many`, sorted whole by the caller | 46,061 | 6,325 | 0.71 to 0.84 s |
+  | 200,000 | `KeyedBatch` | 9,207 | 1,144 | 0.21 to 0.30 s |
+  | 200,000 | `put_keyed_many`, chunks of 16,384 | 57,505 | 8,241 | 0.78 to 0.90 s |
+  | 200,000 | `put_keyed_many`, sorted whole by the caller | 9,207 | 1,144 | 0.26 to 0.31 s |
+
+  A failure while storing a `KeyedBatch` (an I/O error) may leave some of
+  its operations applied and others not: each key holds its old record or
+  its new one (none, for a remove).
+- **Value size.** A keyed value (the block's fields but its key) is held
+  to the logical payload limit and to the record payload limit
+  (`max_record_payload_len`), the most a reader reads: `put_keyed`,
+  `put_keyed_many` and `KeyedBatch::push` refuse a longer value with `LimitExceeded` before
+  anything is written (since 0.13.1). The heap blocks keyed storage grows
+  by stay within the record payload limit, so a declared limit never stops
+  it growing. A format with keyed storage holds at most 64 keyed block
+  types in it: `FormatSpec::validate` refuses more with `InvalidFormatSpec`,
+  and `varlit_format!` when the crate compiles.
+- **Placement per block.** A keyed block type of such a format declares
+  `keyed_storage = log` (inline or on the derive; manually
+  `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)`) to keep its
+  records in the append log instead: it is then written with `push` /
+  `delete` and read like the keyed blocks of a format without keyed
+  storage, the generated methods are the log's (`push_<block>`,
+  `delete_<block>`, `<blocks>_by_key`), and it takes none of the 64 types.
+  The keyed storage calls refuse it with `InvalidFormatSpec`, as `push` and
+  `delete` refuse a block in keyed storage with `KeyedStorageRequiresPut`.
+  `keyed_storage = in_place` restates the format's choice;
+  `KeyedPlacement::Format`, the default, follows it. `VarlitBlock::KEYED_PLACEMENT`
+  carries a derived block's setting into `VarlitBlock::IDENTITY`, and the
+  identity in the format is what a handle follows.
+  `FormatSpec::validate` refuses a placement on a block without a key and
+  `in_place` in a format without keyed storage. The free space, change
+  budget and ring are the format's, not a block's. A block in the log
+  changes the computed schema hash; a format that declares none hashes as
+  before. See the
+  [format author guide](format-author-guide.md#placement-per-block).
 - **Reads.** `get_keyed(key, out)` encodes the key and reads the payload
   into a buffer the handle reserved at open, then decodes into `out`; it
   allocates nothing. The buffer is sized by the declared
@@ -1261,6 +1450,64 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   negative values after positive ones; a string, by length first). A
   reader's range is one snapshot; `visit` must not read the same handle's
   keyed storage (`Error::KeyedStorageBusy`).
+- **Values in parts.** `read_keyed_value_parts(key, offset, buf, visit)`
+  reads a record's encoded value from byte `offset` on through the caller's
+  `buf`, of any size: each part fills `buf` (the last may be shorter) and is
+  passed to `visit` as a `KeyedValuePart` (`value_len`, the whole value's
+  length; `offset`, where the part starts; `bytes`, the part, in `buf`).
+  `visit` returns `false` to stop. The call returns `Some(value_len)`, or
+  `None` when the key has no record. A value up to the record payload limit
+  is read with no more of it in memory than `buf` holds, and nothing is
+  allocated.
+
+  ```rust,ignore
+  let mut buf = [0u8; 64 * 1024];
+  let len = reader.read_blob_value_parts(&key, 0, &mut buf, &mut |part| {
+      sink.write_all(part.bytes)?;        // part.offset, part.value_len
+      Ok(true)                            // false stops after this part
+  })?;
+  ```
+
+  - *The bytes* are the value keyed storage keeps, as `put_keyed` encoded
+    it: the block's fields but its key fields (the key holds those), in the
+    block's field encoding and byte order. They are what `get_keyed`
+    decodes. A variable block stores each field as its field id and type
+    (`u32` each), its length (`u64`) and its bytes; a fixed block stores
+    the fields one after another. The call does not decode: the read limits
+    on a decoded value's collections do not apply, and a value longer than
+    the record payload limit is refused with `LimitExceeded` as `get_keyed`
+    refuses it.
+  - *No part*: an `offset` at or past the value's end, an empty value or an
+    empty `buf` reads nothing and still returns the length, so a call with
+    an empty buffer asks for the length alone. A `visit` that returns
+    `false` after its first part makes the call a read of one part at an
+    offset, left in `buf`.
+  - *One call, one value.* A reader reads every part of a call from the
+    generation it shows, and a writer cannot change the value while the
+    call borrows the handle, so the parts of one call always belong to one
+    value. A reader whose generation the writer's ring moves past during
+    the call gets `Error::SnapshotExpired`: the parts it was given were
+    that generation's, and it follows and reads again from the start. Two
+    calls on a reader show the same value unless the reader followed
+    between them; `value_len` differing between calls shows a value that
+    changed in length, not one rewritten at the same length, so parts that
+    must belong together come from one call.
+  - *Cost.* The record is found once (one page per tree level). The bytes
+    its leaf does not hold are in a chain of 4 KiB pages, each found
+    through the one before: the call reads every page from the chain's
+    start to the last part taken, once each, checking each as `get_keyed`
+    does, and reads no page past the part `visit` stops at. The first part
+    of a value of 1 MB thus costs its leaf and one or two pages; its last
+    part, or the whole value through a buffer of any size, costs its leaf
+    and each of its 247 chain pages once. A reader also reads the ring's
+    header once per page it reads from the file, as a range read does.
+  - *Damage.* A page whose checksum does not hold, a chain that ends
+    early, loops, or holds a page that is not full before its end is an
+    error, also when the page lies before `offset`; no part is made of it.
+    A walk reads at most as many pages as the value's length has. A trusted
+    handle (`ReadValidation::TRUSTED`) checks no checksum, as elsewhere.
+  - `visit` must not read the same handle's keyed storage
+    (`Error::KeyedStorageBusy`).
 - **Visibility.** A writer sees its own puts and removes at once. Readers see
   them once they are published through the file's write-ahead ring: by
   `sync`, as one generation, or earlier by a put or remove that ends a round
@@ -1299,7 +1546,39 @@ page; freed pages are reused once no reader can still show them. Beyond the
 - **Stats.** `keyed_storage_stats()` on `VarlitFile`, `VarlitReader`,
   `VarlitWriter` and the generated reader and writer of a keyed-storage format
   returns `KeyedStorageStats`: the generation shown, keys, live bytes, heap
-  bytes, free region bytes, leaf pages and index pages.
+  bytes, free region bytes, leaf pages and index pages, the height of the
+  tallest tree (`height`), and cumulative counters since the handle opened:
+  tree `lookups` (a reader's point lookups; a writer's lookups and the
+  descents its puts and deletes make) and the whole tree pages they visited,
+  found in memory (`page_hits`: a reader's page cache, a writer's page
+  buffers) or read from the file (`page_loads`). Pages visited per lookup is
+  `(page_hits + page_loads) / lookups`.
+
+### Storage engine counters
+
+`storage_stats()` on `VarlitFile`, `VarlitReader` and `VarlitWriter` returns
+`StorageStats` (`#[non_exhaustive]`, `Default`), cumulative counts of what the
+handle's matrix and keyed storage engines did since it opened. They are for
+measurement, such as the scaling study in
+[benchmarks](benchmarks.md#scaling-study); what each counts may change with
+the implementation. Reading them does no I/O, allocates nothing and opens no
+engine the handle has not opened (an engine not opened yet counts nothing).
+All are zero for a format with neither matrix nor keyed storage.
+
+| Field | Counts |
+| --- | --- |
+| `barriers` | ordering barriers (`sync_data`-class calls) the write-ahead ring paid |
+| `checkpoints` | ring checkpoints: ring contents copied to their places |
+| `frames` | ring frames written |
+| `in_place_writes` | positional writes checkpoints made |
+| `segments` | segments the ring grew by |
+| `keyed_splits`, `keyed_shifts`, `keyed_merges` | keyed tree leaf splits, full leaves that moved cells to a neighbour instead, merges of underfull pages |
+| `keyed_rounds` | keyed rounds published because the change budget was spent |
+| `keyed_checkpoints` | checkpoints the keyed storage ran itself |
+| `tile_reads` | tiles a matrix reader located for cell reads |
+
+Writer counters are zero on a reader and `tile_reads` is zero on a writer.
+Counts only grow: take the difference across an operation to measure it.
 
 ## Collections
 
@@ -1421,7 +1700,8 @@ do not grow the file, so there is nothing to reclaim. See [durability](durabilit
 | `commit_matrix_cell::<T>(key)` | mark a written cell visible |
 | `write_matrix_run_bytes::<T>(start, payloads)` | write and commit consecutive cells in storage order from encoded payloads (slot stride each); staged a tile row at a time, each tile's bitmap once |
 | `put_matrix_run::<T>(start, &values)` | write and commit consecutive cells in storage order from typed values: `write_matrix_run_bytes` with the encoding done for the caller. The run's keys and every value's encoding are checked before any cell is staged; values pass through the handle's buffer a bounded batch at a time. Generated as `put_<block>_run(start, &values)` |
-| `put_matrix_cells::<T>(&keys, &values)` | a convenience, not a faster path: write and commit the cells `keys`, in order, as `put_matrix_cell` on each pair. Keys that follow one another in storage order are staged as one run. Scattered keys cost what `put_matrix_cell` on each costs: the call checks the whole batch first, it does not reduce I/O. A repeated key keeps its last value. Checked before anything is staged |
+| `put_matrix_cells::<T>(&keys, &values)` | write and commit the cells `keys`, with the result of `put_matrix_cell` on each pair in turn; a repeated key keeps its last value. Every key and value is checked before anything is staged. The cells are then put in tile order a chunk of 4096 keys at a time (chunks in the batch's order): a tile a chunk touches is found and its commit bitmap read once, adjacent cells are staged as one range, and the bitmap is staged once per tile visit instead of once per cell. The order is sorted in a buffer the matrix reserved at open; the call allocates nothing. Measured 2026-12-09 on Linux, a 4096 x 4096 matrix of `u64` cells (64 x 64 tiles), two batches of 100,000 random cells, three runs: in no order 259,815 read and 390,309 write calls, 0.8 to 1.2 s, against 346,601, 548,330 and 1.3 to 1.8 s when the call put the cells in the order given (0.13.0); sorted by tile by the caller 112,561 and 247,172 calls, 0.5 to 0.6 s, against 126,594, 434,150 and 0.7 to 0.8 s. A failure while staging (an I/O error) may leave some cells of the batch staged and others not, in no particular order: each cell holds its old value or its new one |
+| `put_matrix_region::<T>(region, &values)` | write and commit every cell of a `MatrixRegion` (rows `row_start..row_end`, columns `col_start..col_end`) from `values` in row-major order, with the result of `put_matrix_cell` on each cell. `values.len()` must equal the region's cell count (`MatrixSizeMismatch` otherwise); the region's bounds and every value's encoding are checked before anything is staged, so a bad region or value changes nothing. The region is put tile by tile: each tile it touches is found and its commit bitmap read once, the region's cells in each tile row are staged as one range (rows of a tile the region covers wide as one range), and the bitmap is staged once per tile instead of once per cell. Values pass through the handle's buffer and slots through the buffer the matrix reserved at open; a region of any size streams through them and through the write-ahead ring, and the call allocates nothing. Measured 2026-12-09 on Linux, release build, a 4096 x 4096 matrix of `u64` cells (64 x 64 tiles), a square region at row 100, column 300, put then synced and closed on a fresh copy of the file, three runs (the same cells by `put_matrix_cells` in row-major order, then by `put_matrix_cell` one at a time, in brackets): on tiles never written, 256 x 256 made 555 write calls in 0.07 to 0.08 s (675, 0.07 to 0.09 s; 131,075, 0.12 to 0.14 s) and 1024 x 1024 made 2,600 in 0.09 to 0.13 s (10,254, 0.15 to 0.18 s; 2,098,391, 0.86 to 0.94 s); on published tiles whose cells were not yet committed, 256 x 256 made 75 in 0.07 to 0.10 s (76, 0.09 to 0.10 s; 104,799, 0.17 to 0.20 s) and 1024 x 1024, larger than the 16 MiB ring, 996,621 in 0.71 to 0.76 s (1,001,928, 0.75 to 0.97 s; 2,094,697, 2.1 to 2.3 s); overwriting committed cells, 256 x 256 made 27 in 0.08 to 0.09 s (27, 0.09 to 0.11 s; 27, 0.09 to 0.11 s) and 1024 x 1024 996,234 in 0.64 to 0.78 s (997,675, 0.69 to 0.72 s; 997,686, 0.86 to 0.92 s). Read calls were 29 to 31 for 256 x 256 and 295 to 319 for 1024 x 1024 whichever call was used. A published tile's slots are staged one range per slot, so a region larger than the ring makes about one write call per cell whichever call is used. A failure while staging (an I/O error) may leave some cells of the region staged and others not, in no particular order: each cell holds its old value or its new one. Generated as `put_<block>_region(region, &values)` |
 | `read_matrix_cell::<T>(key, &mut out)` | decode committed cell into `out` or return `MatrixNotCommitted` |
 | `read_matrix_run_into::<T>(start, out)` | read consecutive cells into a caller-owned typed slice |
 | `read_matrix_run_bytes_into::<T>(start, out)` | read verified encoded cells into a byte slice, length divisible by slot stride |
@@ -1921,8 +2201,8 @@ reads instead of mmap.
 | `ChunkedBytes::decode_into(writer, limit)` | write the whole payload one verified chunk at a time; see [verified decoding](chunk-streaming.md#writing-the-whole-payload-verified-chunk-by-chunk) |
 
 Compression requires the `compression-zstd` feature when records are actually
-compressed or decompressed. `ChunkedBytes` additionally requires `integrity` for
-per-chunk CRC creation/verification.
+compressed or decompressed. `ChunkedBytes` creates and verifies a CRC per chunk;
+that needs no feature.
 
 Whole-output decoding checks frame/chunk hints against complete encoded-block
 output bounds before reserving output. The decoded-output limit is separate from
@@ -2028,14 +2308,17 @@ survives.
 
 | Feature | Enables | Stability |
 | --- | --- | --- |
-| `integrity` | record and matrix cell/commit-map CRC checks | stable |
 | `compression-zstd` | zstd record compression | stable |
 | `mmap` | mmap payload/matrix views | stable, `unsafe` entry points |
 | `zero-copy` | raw mmap views; implies `mmap` | stable, `unsafe` entry points |
 | `experimental-matrix-reuse` | the `experimental_matrix` module: explicit opt-in matrix page reuse | **experimental**: own format and compatibility rules, see [experimental matrix reuse](experimental-matrix-reuse.md) |
 | `__test-fault-injection` | fault-injection counters and hooks for the scalable-path tests | **test infrastructure**: not a production feature; the counters it exposes are `#[doc(hidden)]` |
+| `integrity` | nothing | **deprecated** since 0.14.0: kept for one release so that `features = ["integrity"]` still builds; delete it from dependency feature lists |
 
-Sync-marker and published-end checksums remain active in every build.
+Record, chunk, matrix and keyed-storage CRC checks, and the sync-marker and
+published-end checksums, are compiled into every build. Until 0.13.1 the CRC
+checks needed the `integrity` feature, and a build without it refused a format
+that declared `integrity: crc32` with `IntegrityFeatureDisabled`.
 All optional features are off by default. Resident, matrix, stream and
 scan-control APIs require no Cargo feature, even when using
 `default-features = false`. `high-cardinality-dev` was removed in 0.10.0;
@@ -2052,7 +2335,7 @@ minor-version policy as the rest of the library.
 | `SchemaHashMismatch` | reader spec does not match writer spec; also raised for files pinned with a computed hash from a previous hash-algorithm version |
 | `BlockVersionMismatch` | block version changed without migration |
 | `CompressionFeatureDisabled` | enable `compression-zstd` or disable compression |
-| `IntegrityFeatureDisabled` | enable `integrity` or disable CRC policy |
+| `IntegrityFeatureDisabled` | deprecated and no longer returned since 0.14.0; CRC checking is always compiled in |
 | `MatrixDimensionsRequired` | matrix file creation needs runtime dimensions |
 | `MatrixNotCommitted` | slot bytes exist but commit bit is clear |
 | `SnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
@@ -2096,3 +2379,32 @@ A tiled matrix never removes a range that holds data (the only blocks it gives
 back are those of a region's unwritten hole, on Apple systems), so `diagnose_file` reports no storage warnings for a matrix file.
 `matrix_storage_diagnostics()`, `MatrixStorageDiagnostics` and the zero-range
 and sparse-zeroing accessors on `MatrixRecoveryReport` were removed in 0.13.0.
+
+### A file with a shared log region
+
+For a format that declares `log_storage: region` (experimental),
+`diagnose_file` reports the region as the info diagnostic
+`file.log_region.area` (area version, chunk 0 size, chunks present,
+published end, record count, newest sequence, hash chain flag) and walks
+the region's records in place of the append log: `file.records.scanned`
+counts "log region records", and `file.record.payload_invalid` names a
+record by its position in the region.
+
+| Code | Domain | Meaning |
+| --- | --- | --- |
+| `file.log_region.area_invalid` | `FileData` | the fixed part of the region area is damaged |
+| `file.log_region.version_unsupported` | `CallerUsage` | the area is intact and of a version this build does not read |
+| `file.log_region.tail_invalid` | `FileData` | the tail entry or the next sequence is not one a writer publishes |
+| `file.log_region.chunks_invalid` | `FileData` | a chunk offset is damaged, or the published end is past the chunks in the file |
+| `file.log_region.tail_mismatch` | `FileData` | the file opened, and the tail entry does not describe the records below its end |
+| `file.log_region.record_invalid` | `FileData` | the region's stream does not frame as a record below the published end |
+| `file.log_region.undeclared` | `FormatDefinition` | the file has a region and the supplied format does not declare one (the matrix metadata carries layout version 4, the keyed storage metadata of a file without a matrix version 8 or 10, or the schema hash is the one the format computes with a region); the file is not damaged by this |
+| `file.log_region.absent` | `FormatDefinition` | the supplied format declares a region and the file keeps its records in the append log (layout version 3, keyed storage metadata version 7 or 9, or the hash of the format without the declaration) |
+| `file.log_region.chained_unsupported` | `FeatureGate` | the area declares a hash chain, which this build does not read |
+
+The first four and the last three follow `file.open_readonly.failed`, which
+carries the error itself. `check_file` runs its structure, integrity and
+typed payload checks over the region's records; its `file.published_extent`
+check stays `Unverified` and carries no offset, since a record's end in a
+region is not a file offset. All of this holds for a region file with a
+matrix and for one with keyed storage alone.

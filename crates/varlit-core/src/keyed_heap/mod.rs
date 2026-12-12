@@ -20,12 +20,17 @@
 //! - **Free pages**: a list, oldest first, each page's first 16 bytes naming
 //!   the next and the generation that freed it. A page is taken again once
 //!   no reader or recovery can show a generation that used it.
+//! - **Page identity** ([`identity`]): in storage created by this build, a
+//!   tree page's first 16 bytes say in which generation it was last written
+//!   and in which it was taken, and every page's checksum covers its file
+//!   offset, so a page that is not the one its parent named is refused.
 
 mod cache;
 pub(crate) mod heap;
 #[cfg(kani)]
 #[path = "../verification/keyed_heap.rs"]
 mod heap_proofs;
+pub(crate) mod identity;
 pub(crate) mod lookup;
 pub(crate) mod node;
 pub(crate) mod nodes;
@@ -38,6 +43,19 @@ use crate::{Error, Result};
 
 pub(crate) const META_MAGIC: &[u8; 4] = b"VKMT";
 pub(crate) const META_VERSION: u16 = 7;
+/// The version of a metadata record that ends in a log region area
+/// ([`META_LOG_AREA_AT`]): what a file with keyed storage, no matrix and
+/// `log_storage: region` carries, so that a build that reads only
+/// [`META_VERSION`] refuses it. Every other file keeps [`META_VERSION`],
+/// bit for bit.
+pub(crate) const LOG_META_VERSION: u16 = 8;
+/// The versions of the two layouts above whose pages carry an identity
+/// ([`identity`]): what every keyed storage this build creates carries, so
+/// that a build that does not check identities refuses it by its version
+/// instead of writing pages without one. A file of [`META_VERSION`] or
+/// [`LOG_META_VERSION`] keeps its version and its pages' layout.
+pub(crate) const ID_META_VERSION: u16 = 9;
+pub(crate) const ID_LOG_META_VERSION: u16 = 10;
 /// The fixed, checksummed part of the metadata record.
 pub(crate) const META_FIXED_LEN: u64 = 64;
 /// Where the ring keeps its overflow list head: the first mutable field.
@@ -50,6 +68,16 @@ pub(crate) const META_STATE_LEN: u64 = State::FIELDS as u64 * 8;
 pub(crate) const META_ROOTS_AT: u64 = META_STATE_AT + META_STATE_LEN;
 pub(crate) const META_ROOTS_LEN: u64 = MAX_TYPES as u64 * ROOT_BYTES as u64;
 pub(crate) const META_LEN: u64 = META_ROOTS_AT + META_ROOTS_LEN;
+/// Where a metadata record of [`LOG_META_VERSION`] keeps the file's log
+/// region area (`matrix_tiles/log_region.rs`): after everything a record of
+/// [`META_VERSION`] holds, so every other offset is the same in both.
+pub(crate) const META_LOG_AREA_AT: u64 = META_LEN;
+/// The length of a metadata record of [`LOG_META_VERSION`]: longer by the
+/// most bytes a log region area takes, as the matrix's metadata record
+/// reserves, so a tail entry with a hash chain head fits without another
+/// version of the record.
+pub(crate) const LOG_META_LEN: u64 =
+    META_LOG_AREA_AT + crate::matrix_tiles::log_region::LOG_AREA_MAX_LEN;
 /// Keyed block types one file holds, and the bytes of each one's root.
 pub(crate) const MAX_TYPES: usize = 64;
 const ROOT_BYTES: usize = 16;
@@ -78,6 +106,14 @@ pub(crate) fn next_block_pages(last: u64, pages: u64, wanted: u64) -> u64 {
         .min(share)
         .max(wanted)
         .clamp(FIRST_BLOCK_PAGES, MAX_BLOCK_PAGES)
+}
+/// The most pages a block may hold under a record payload limit of
+/// `record_limit` bytes. A block is one record, which keeps room to start
+/// its first page on a page boundary wherever the record's header puts it
+/// (`RingStore::place_record`), so a block within this many pages is never
+/// refused for the limit, and storage keeps growing in blocks of it.
+pub(crate) const fn block_pages_within(record_limit: u64) -> u64 {
+    record_limit.saturating_sub(crate::matrix_tiles::ring_store::PAGE_ALIGN - 1) / PAGE_BYTES
 }
 /// The change budget's bounds and default.
 /// The write-ahead ring of a new file's keyed storage when the format
@@ -109,13 +145,22 @@ pub(crate) struct Fixed {
     /// file object: written once at create, all zero when the storage
     /// shares a matrix's ring (the matrix's metadata carries the identity).
     pub creation: [u8; 16],
+    /// Whether the record ends in a log region area: it then carries
+    /// [`LOG_META_VERSION`] (or [`ID_LOG_META_VERSION`]) and is
+    /// [`LOG_META_LEN`] bytes long.
+    pub log: bool,
+    /// Whether the pages carry an identity ([`identity`]): the record then
+    /// carries [`ID_META_VERSION`] or [`ID_LOG_META_VERSION`]. Fixed when the
+    /// storage is created: a writer keeps the layout of the file it opened.
+    pub identity: bool,
 }
 
 /// Where in the metadata record the creation identity is.
 pub(crate) const META_CREATION_AT: u64 = 8;
 
 impl Fixed {
-    /// A fixed part for a new keyed storage, its ring not yet known.
+    /// A fixed part for a new keyed storage, its ring not yet known. Its
+    /// pages carry an identity.
     pub(crate) fn new(ratio_permille: u16, budget: u64) -> crate::Result<Self> {
         if !(10..=50).contains(&ratio_permille) {
             return Err(crate::Error::InvalidFormatSpec(
@@ -132,13 +177,59 @@ impl Fixed {
             ring: (0, 0),
             budget,
             creation: [0; 16],
+            log: false,
+            identity: true,
         })
+    }
+
+    /// The layout version a metadata record carries: one that says whether
+    /// it ends in a log region area and whether its pages carry an identity.
+    pub(crate) const fn version_for(log: bool, identity: bool) -> u16 {
+        match (log, identity) {
+            (false, false) => META_VERSION,
+            (true, false) => LOG_META_VERSION,
+            (false, true) => ID_META_VERSION,
+            (true, true) => ID_LOG_META_VERSION,
+        }
+    }
+
+    /// The layout of a metadata record of `version`: `(log, identity)`,
+    /// `None` for a version this build does not read.
+    pub(crate) const fn layout_of(version: u16) -> Option<(bool, bool)> {
+        match version {
+            META_VERSION => Some((false, false)),
+            LOG_META_VERSION => Some((true, false)),
+            ID_META_VERSION => Some((false, true)),
+            ID_LOG_META_VERSION => Some((true, true)),
+            _ => None,
+        }
+    }
+
+    /// The payload length of a metadata record with (`log`) or without a
+    /// log region area.
+    pub(crate) const fn len_for(log: bool) -> u64 {
+        if log { LOG_META_LEN } else { META_LEN }
+    }
+
+    /// Refuses a record whose layout is not the one the format declares:
+    /// with a log region area exactly when `log`. Both are intact records,
+    /// so the answer is the version mismatch, not damage; the version
+    /// expected is the declared layout with the record's page identity.
+    pub(crate) fn require_log(self, log: bool) -> Result<Self> {
+        if self.log != log {
+            return Err(crate::Error::StorageVersionMismatch {
+                storage: "keyed storage",
+                expected: Self::version_for(log, self.identity),
+                actual: Self::version_for(self.log, self.identity),
+            });
+        }
+        Ok(self)
     }
 
     pub(crate) fn encode(&self) -> [u8; crate::width::small(META_FIXED_LEN)] {
         let mut out = [0u8; crate::width::small(META_FIXED_LEN)];
         out[0..4].copy_from_slice(META_MAGIC);
-        out[4..6].copy_from_slice(&META_VERSION.to_le_bytes());
+        out[4..6].copy_from_slice(&Self::version_for(self.log, self.identity).to_le_bytes());
         out[6..8].copy_from_slice(&self.ratio_permille.to_le_bytes());
         out[8..24].copy_from_slice(&self.creation);
         out[24..32].copy_from_slice(&self.ring.0.to_le_bytes());
@@ -158,14 +249,18 @@ impl Fixed {
             return Err(corrupt("keyed storage metadata"));
         }
         // An intact record of another layout version is not damage.
+        // Every version this build reads has the same fixed part; whether
+        // the record ends in a log region area is its format's declaration
+        // ([`Self::require_log`]), and whether its pages carry an identity
+        // is the file's.
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != META_VERSION {
+        let Some((log, identity)) = Self::layout_of(version) else {
             return Err(crate::Error::StorageVersionMismatch {
                 storage: "keyed storage",
-                expected: META_VERSION,
+                expected: ID_META_VERSION,
                 actual: version,
             });
-        }
+        };
         let ratio_permille = u16::from_le_bytes([bytes[6], bytes[7]]);
         let ring = (word(24), word(32));
         let budget = word(40);
@@ -181,6 +276,8 @@ impl Fixed {
             ring,
             budget,
             creation: bytes[8..24].try_into().expect("sixteen"),
+            log,
+            identity,
         })
     }
 }
@@ -258,18 +355,45 @@ impl State {
             interiors: word(12),
             overflow: word(13),
         };
+        // The counts come from the file: added up checked, so counts that
+        // pass a `u64` are damage and not a sum that wraps.
+        let counted = state
+            .leaves
+            .checked_add(state.interiors)
+            .and_then(|pages| pages.checked_add(state.overflow))
+            .and_then(|pages| pages.checked_add(state.free));
         if word(0) != 0
             || word(1) != 0
             || state.block_used > state.block_pages
             || state.block_pages > MAX_BLOCK_PAGES
-            || state.leaves + state.interiors + state.overflow + state.free != state.pages
+            || counted != Some(state.pages)
             || (state.free == 0) != (state.free_head == NO_PAGE)
+            || !on_page_boundary(state.free_head)
+            || !on_page_boundary(state.free_tail)
+            || !on_page_boundary(state.block_at)
             || word(14) != 0
             || word(15) != 0
         {
             return Err(corrupt("keyed storage state"));
         }
         Ok(state)
+    }
+
+    /// Refuses a state whose free list or open block is not inside a file
+    /// of `file_len` bytes: checked where the state is read with the file's
+    /// length at hand, when keyed storage is opened.
+    pub(crate) fn check_within(&self, file_len: u64) -> Result<()> {
+        let block_end = self
+            .block_pages
+            .checked_mul(PAGE_BYTES)
+            .and_then(|bytes| self.block_at.checked_add(bytes));
+        if !page_within(self.free_head, file_len)
+            || !page_within(self.free_tail, file_len)
+            || block_end.is_none_or(|end| end > file_len)
+        {
+            return Err(corrupt("keyed storage state names pages past the file"));
+        }
+        Ok(())
     }
 }
 
@@ -313,6 +437,15 @@ impl Roots {
             .position(|slot| slot.block_id == block_id)
     }
 
+    /// The height of the tallest tree, 0 when no slot is in use.
+    pub(crate) fn tallest(&self) -> u64 {
+        self.slots[..self.used()]
+            .iter()
+            .map(|slot| u64::from(slot.height))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Slots in use: they come first.
     pub(crate) fn used(&self) -> usize {
         self.slots
@@ -346,13 +479,16 @@ impl Roots {
         }
         let used = roots.used();
         for (index, slot) in roots.slots.iter().enumerate() {
+            // Used slots hold distinct block ids, and distinct root pages on
+            // page boundaries: two trees never share a page.
             let valid = if index < used {
                 slot.page != NO_PAGE
+                    && on_page_boundary(slot.page)
                     && slot.height as usize <= tree::MAX_HEIGHT
                     && slot.block_id != RESERVED_BLOCK
                     && roots.slots[..index]
                         .iter()
-                        .all(|other| other.block_id != slot.block_id)
+                        .all(|other| other.block_id != slot.block_id && other.page != slot.page)
             } else {
                 *slot == TypeRoot::default()
             };
@@ -361,6 +497,43 @@ impl Roots {
             }
         }
         Ok(roots)
+    }
+
+    /// Refuses roots that are not inside a file of `file_len` bytes; see
+    /// [`State::check_within`].
+    pub(crate) fn check_within(&self, file_len: u64) -> Result<()> {
+        if self.slots[..self.used()]
+            .iter()
+            .any(|slot| !page_within(slot.page, file_len))
+        {
+            return Err(corrupt("keyed storage roots name pages past the file"));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `page` is where a page may start: every page of keyed storage
+/// starts on a [`PAGE_BYTES`] boundary of the file ([`NO_PAGE`] is one).
+pub(crate) const fn on_page_boundary(page: u64) -> bool {
+    page.is_multiple_of(PAGE_BYTES)
+}
+
+/// Whether `page` names no page, or a page that ends inside a file of
+/// `file_len` bytes.
+const fn page_within(page: u64, file_len: u64) -> bool {
+    match page.checked_add(PAGE_BYTES) {
+        Some(end) => page == NO_PAGE || end <= file_len,
+        None => false,
+    }
+}
+
+/// Refuses a read of `len` bytes at `at` that ends past the largest file
+/// offset: page offsets come from the file, and one near the top of a
+/// `u64` is damage, never an offset to add to.
+pub(crate) fn check_offset(at: u64, len: usize) -> Result<()> {
+    match at.checked_add(len as u64) {
+        Some(end) if end <= i64::MAX as u64 => Ok(()),
+        _ => Err(corrupt("keyed page offset")),
     }
 }
 
@@ -384,5 +557,23 @@ mod block_growth {
         // A batch asks for what it needs, still within the largest block.
         assert_eq!(next_block_pages(16, 16, 3000), 3000);
         assert_eq!(next_block_pages(0, 0, 1 << 20), MAX_BLOCK_PAGES);
+    }
+
+    #[test]
+    fn a_block_fits_the_record_payload_limit() {
+        let room =
+            |pages: u64| pages * PAGE_BYTES + (crate::matrix_tiles::ring_store::PAGE_ALIGN - 1);
+        for limit in [8191, 1 << 20, (1 << 20) + 4095, 64 << 20, u64::MAX] {
+            let pages = block_pages_within(limit);
+            assert!(pages >= 1);
+            assert!(room(pages) <= limit, "{limit}");
+            assert!(
+                pages == u64::MAX / PAGE_BYTES || room(pages + 1) > limit,
+                "{limit}"
+            );
+        }
+        // 1 MiB holds 255 pages and the alignment room, not 256.
+        assert_eq!(block_pages_within(1 << 20), 255);
+        assert_eq!(block_pages_within(8190), 0);
     }
 }

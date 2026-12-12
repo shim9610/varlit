@@ -43,6 +43,13 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         .ring_growth
         .as_ref()
         .map(|percent| quote!(.with_ring_growth_percent(#percent)));
+    // Experimental: the declaration reaches the spec and its schema hash,
+    // and creating or opening a file of the format is refused until log
+    // regions are written and read.
+    let log_storage_step = input
+        .log_region
+        .as_ref()
+        .map(|_| quote!(.with_log_storage(::varlit::__core::LogStorage::Region)));
     let device_flush_step = if input.device_flush_os {
         quote!(.with_device_flush(::varlit::__core::DeviceFlush::Os))
     } else {
@@ -128,7 +135,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
     let inline_blocks = input.inline_blocks;
     let inline_block_defs = inline_blocks
         .iter()
-        .map(|block| inline_block_tokens(&vis, block, &dims));
+        .map(|block| inline_block_tokens(&vis, block, &dims, input.crate_path.as_ref()));
     let matrix_type_defs = matrix_type_tokens(&vis, &name, &dims, &inline_blocks);
     let inline_block_types = inline_blocks.iter().map(|block| {
         let block = &block.name;
@@ -138,6 +145,34 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         .into_iter()
         .chain(inline_block_types)
         .collect();
+
+    // Keyed storage keeps a root per keyed block type stored in it in its
+    // metadata, room for 64 (`FormatSpec::validate` refuses more at run time
+    // too): checked when the crate compiles, not at the first put of the
+    // 65th type. A type placed in the log takes no root.
+    let keyed_types_check = if input.keyed_storage.is_some() {
+        let keyed = blocks.iter().map(|block| {
+            quote!(
+                (<#block as ::varlit::__core::VarlitBlock>::IDENTITY.is_keyed()
+                    && !::core::matches!(
+                        <#block as ::varlit::__core::VarlitBlock>::IDENTITY.keyed_placement(),
+                        ::varlit::__core::KeyedPlacement::Log
+                    )) as usize
+            )
+        });
+        quote!(
+            const _: () = ::core::assert!(
+                0usize #(+ #keyed)* <= 64,
+                "keyed_storage holds at most 64 keyed block types"
+            );
+        )
+    } else {
+        // A block that declares `keyed_storage = in_place` needs the format
+        // to declare keyed storage; `FormatSpec::validate` refuses it
+        // otherwise. It is not refused here: a spec may gain keyed storage
+        // after `spec()`, with `FormatSpec::with_keyed_storage`.
+        quote!()
+    };
 
     let descriptors = blocks.iter().map(|block| {
         quote! {
@@ -172,6 +207,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
             matrix_commit.as_ref(),
             &matrix_aux,
             input.keyed_storage.is_some(),
+            keyed_offset_chain,
         )
     } else {
         quote!()
@@ -471,6 +507,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         impl #name {
             pub fn spec() -> ::varlit::__core::FormatSpec {
                 #ring_check
+                #keyed_types_check
                 const BLOCKS: &[::varlit::__core::BlockDescriptor] = &[
                     #(#descriptors,)*
                 ];
@@ -500,6 +537,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
                 .with_block_identities(BLOCK_IDENTITIES)
                 .with_layout(#layout)
                 #keyed_storage_step
+                #log_storage_step
                 #device_flush_step
                 #schema_hash_step
             }

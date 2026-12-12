@@ -236,10 +236,6 @@ fn the_plan_extension_length_is_the_length_the_writer_emits() {
         ));
     let slots = HeaderSlots::new(512, HeaderSlotIntegrity::Rolling, &[HEADER_BLOCK]);
 
-    // Mutated only by the `integrity`-gated block below, so without that
-    // feature the `mut` is genuinely unused. Annotated rather than
-    // restructured, so both halves of the case list stay in one place.
-    #[cfg_attr(not(feature = "integrity"), allow(unused_mut))]
     let mut cases: Vec<(&str, FormatSpec)> = vec![
         ("bare", base),
         ("header_slots", base.with_header_slots(slots)),
@@ -255,26 +251,21 @@ fn the_plan_extension_length_is_the_length_the_writer_emits() {
         ),
     ];
 
-    // `header_tails` checksums its slots and so demands `IntegrityPolicy::Crc32`,
-    // which is refused at create when the `integrity` feature is off. The
-    // region under test demands nothing of the sort — that is what its own
-    // feature-independent checksum buys — so only these two cases are gated.
-    #[cfg(feature = "integrity")]
-    {
-        let tails = chained
-            .with_integrity_policy(crate::IntegrityPolicy::Crc32)
-            .with_index_policy(IndexPolicy {
-                header_tails: true,
-                ..IndexPolicy::BlockOffsetChain
-            });
-        cases.push(("header_tails", tails));
-        cases.push((
-            "all three",
-            tails
-                .with_liveness_policy(LivenessPolicy::FooterFlags)
-                .with_header_slots(slots),
-        ));
-    }
+    // `header_tails` checksums its slots and so demands `IntegrityPolicy::Crc32`.
+    // The region under test demands nothing of the sort.
+    let tails = chained
+        .with_integrity_policy(crate::IntegrityPolicy::Crc32)
+        .with_index_policy(IndexPolicy {
+            header_tails: true,
+            ..IndexPolicy::BlockOffsetChain
+        });
+    cases.push(("header_tails", tails));
+    cases.push((
+        "all three",
+        tails
+            .with_liveness_policy(LivenessPolicy::FooterFlags)
+            .with_header_slots(slots),
+    ));
 
     for (name, spec) in cases {
         spec.validate().unwrap_or_else(|e| panic!("{name}: {e}"));

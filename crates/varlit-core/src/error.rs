@@ -238,6 +238,13 @@ pub enum Error {
     #[error("replacement changed the block key")]
     ReplacementKeyMismatch,
 
+    /// No longer returned: integrity checking is always compiled in since
+    /// 0.14.0. The variant stays for one release so that code matching on it
+    /// keeps building, and is removed together with the `integrity` feature.
+    #[deprecated(
+        since = "0.14.0",
+        note = "integrity checking is always compiled in; this error is no longer returned"
+    )]
     #[error("checksum requested, but the integrity feature is not enabled")]
     IntegrityFeatureDisabled,
 
@@ -340,7 +347,7 @@ pub enum Error {
     KeyedChainNotDeclared { block_id: u32 },
 
     #[error(
-        "block {block_id} is keyed and this format stores keyed blocks in place: write it with \
+        "block {block_id} is keyed and this format stores it in keyed storage: write it with \
          put_keyed and remove it with remove_keyed, not by appending to the log"
     )]
     KeyedStorageRequiresPut { block_id: u32 },
@@ -699,6 +706,12 @@ pub enum Error {
 
     #[error("adapter diagnostic: {0}")]
     AdapterDiagnostic(&'static str),
+
+    #[error(
+        "no batch buffer is lent to this writer: lend one with lend_batch_buffer, or pass a \
+         buffer to push_batch"
+    )]
+    BatchBufferNotLent,
 }
 
 impl Error {

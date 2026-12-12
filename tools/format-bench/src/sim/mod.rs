@@ -246,6 +246,11 @@ pub trait SimWriter {
     fn remove_object(&mut self, _key: u64) -> Result<()> {
         Err("objects are not supported by this adapter".into())
     }
+    /// The engine's storage counters, where it has them (see
+    /// [`crate::common::vl_stats`]).
+    fn stats(&self) -> Option<serde_json::Value> {
+        None
+    }
 }
 pub trait SimReader {
     /// Adopt the latest publication; reads until `end` see one snapshot.
@@ -312,8 +317,13 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     let mut m = Metrics::default();
     m.set("candidate", cand.as_str());
     m.set("cells", cells() as u64);
+    // A cell: its field and, on average, 40 particles.
+    m.set(
+        "logical_bytes",
+        (cells() * (FIELD + PARTICLE * MAX_PARTICLES as usize / 2)) as u64,
+    );
 
-    let t = Timer::start();
+    let ph = Phase::start();
     let mut w = create(engine, &cand, &p)?;
     let (mut field, mut list) = ([0u8; FIELD], Vec::new());
     for id in 0..cells() as u32 {
@@ -334,7 +344,9 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     }
     let deaths = keys.map(|_| obj_deaths()).unwrap_or_default();
     w.loaded()?;
-    m.set("init_s", t.secs());
+    let init_s = ph.end(&mut m, "load", cells() as u64);
+    m.set("init_s", init_s);
+    set_stats(&mut m, "load", w.stats());
     let init_bytes = dir_bytes(dir);
     m.set("init_bytes", init_bytes);
 
@@ -367,6 +379,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
 
     let mut pubs = Vec::new();
     let mut stages = Vec::new();
+    let ph = Phase::start();
     let start = std::time::Instant::now();
     let mut write = || -> Result<()> {
         let (mut field, mut list) = ([0u8; FIELD], Vec::new());
@@ -410,6 +423,8 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
             return Err("follower failed".into());
         }
     }
+    ph.end_timed(&mut m, "write", steps(), wall);
+    set_stats(&mut m, "end", w.stats());
     drop(w);
     m.set("write_s", wall);
     // FB_STEP_LOG=<file>: every step's staging and publish time, in order.
@@ -440,9 +455,11 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     let (mut p50, mut p99, mut torn, mut obs, mut corrupt, mut retries) =
         (0f64, 0f64, 0u64, 0u64, 0u64, 0u64);
     let mut first_err = None::<String>;
+    let mut reports = Vec::new();
     for i in 0..readers() {
         let f = dir.join(format!("sim-{i}.json"));
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f)?)?;
+        reports.push(v.clone());
         let mut l: Vec<f64> = v["lags"]
             .as_array()
             .unwrap()
@@ -474,6 +491,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     m.set("corrupt", corrupt);
     m.set("retries", retries);
     m.set("observations", obs);
+    follower_reads(&mut m, &reports);
     m.set("writer_peak_rss_mb", peak_rss_mb());
     let bytes = dir_bytes(dir);
     m.set("bytes", bytes);
@@ -496,6 +514,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     let mut lags = Vec::new();
     let (mut field, mut list, mut want) = ([0u8; FIELD], Vec::new(), Vec::new());
     let mut rng = splitmix(idx as u64 + 7);
+    let mut meter = ReadMeter::default();
     let keys = objects();
     let deaths = keys.map(|_| obj_deaths()).unwrap_or_default();
     let (mut object, mut object_want) = (Vec::new(), Vec::new());
@@ -558,6 +577,8 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
         }
         let now = mono_ns();
         let mut bad = false;
+        let mut reads = 0u64;
+        meter.begin();
         let randoms: Vec<u32> = (0..64)
             .map(|_| {
                 rng = splitmix(rng);
@@ -565,6 +586,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
             })
             .collect();
         for (i, id) in step_cells(b).into_iter().chain(randoms).enumerate() {
+            reads += 1;
             match cell(&mut r, id, &mut corrupt, &mut first_err) {
                 // The step's own cells are at the step; any other cell is at
                 // some step up to it, its field and particles at the same one.
@@ -596,6 +618,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                 rng % obj_born_by(b)
             }));
             for o in picks {
+                reads += 1;
                 match r.read_object(obj_key(o, keys), &mut object) {
                     Ok(found) => {
                         if found != obj_alive(o, b) {
@@ -641,6 +664,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                 }
             }
         }
+        meter.end(reads);
         r.end()?;
         torn += u64::from(bad);
         obs += 1;
@@ -650,6 +674,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     let out = serde_json::json!({
         "lags": lags, "torn": torn, "observations": obs, "corrupt": corrupt,
         "retries": retries, "first_error": first_err, "first_torn": first_torn,
+        "read_meter": meter.json(),
     });
     std::fs::write(dir.join(format!("sim-{idx}.json")), out.to_string())?;
     Ok(())

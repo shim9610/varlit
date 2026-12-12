@@ -586,7 +586,6 @@ fn keyed_tail_spill_allocation_failures_preserve_entries_and_retry() -> Result<(
 /// A segment-chained writer opened at an anchor keeps writing a chain the
 /// segment walk accepts: the cursor it resumed with (from the anchor summary
 /// or the scanned tail) names exactly the records each new segment covers.
-#[cfg(feature = "integrity")]
 #[test]
 fn an_anchored_writer_open_keeps_the_segment_chain_exact() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -779,4 +778,5 @@ include!("tests/checkpoints.rs");
 include!("tests/digest.rs");
 include!("tests/residency.rs");
 include!("tests/replacement.rs");
+include!("tests/batch.rs");
 include!("tests/windows.rs");

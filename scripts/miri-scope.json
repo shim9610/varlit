@@ -60,17 +60,17 @@
     },
     {
       "source": "crates/varlit-core/src/diagnostics/cleanup.rs",
-      "reason": "Operating-system calls (openat, unlinkat, geteuid, Windows equivalents) Miri does not support.",
+      "reason": "Operating-system calls Miri does not support: openat, unlinkat and geteuid on Unix, SetFileInformationByHandle on Windows.",
       "covered_by": "native tests and ASan"
     },
     {
       "source": "crates/varlit-core/src/file/locks.rs",
-      "reason": "Operating-system calls for file identity, locks and process liveness.",
+      "reason": "Operating-system calls for file identity, locks and process liveness: kill on Unix; GetFileInformationByHandle, LockFileEx, UnlockFileEx, OpenProcess, WaitForSingleObject and CloseHandle on Windows.",
       "covered_by": "native tests on Linux, Windows and macOS; ASan on Linux"
     },
     {
       "source": "crates/varlit-core/src/file/publication.rs",
-      "reason": "Windows file calls; not compiled on the Miri host.",
+      "reason": "Windows file calls (GetFileInformationByHandle, ReplaceFileW), compiled only for Windows, where Miri cannot execute foreign calls.",
       "covered_by": "native tests on Windows"
     },
     {
@@ -97,6 +97,11 @@
       "source": "crates/varlit-core/src/verification/decoder_callers.rs",
       "reason": "A Kani proof module, compiled only under cfg(kani): its unsafe code models the allocator or stubs an unsafe function for the model checker.",
       "covered_by": "the Kani harnesses that use it"
+    },
+    {
+      "source": "crates/varlit-core/src/win32.rs",
+      "reason": "Declares the kernel32 functions Varlit calls on Windows; the declarations are compiled only for Windows, where Miri cannot execute foreign calls.",
+      "covered_by": "layout assertions and unit tests on 64-bit and 32-bit targets; native tests on Windows"
     },
     {
       "source": "crates/varlit-core/src/durability.rs",
