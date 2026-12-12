@@ -358,6 +358,7 @@ impl Track for StreamPosition {
 fn frame_until(
     spec: FormatSpec,
     physical: &SnapshotFile,
+    header_len: u64,
     from: u64,
     until: u64,
     track: &mut impl Track,
@@ -365,8 +366,12 @@ fn frame_until(
     if from >= until {
         return Ok(from);
     }
-    let mut scanner =
-        NativeStreamScanner::from_offset_framing_only(spec, physical.with_len(until)?, from)?;
+    let mut scanner = NativeStreamScanner::at_offset_framing_only(
+        spec,
+        physical.with_len(until)?,
+        header_len,
+        from,
+    )?;
     let mut end = from;
     loop {
         let entry = match scanner.next_entry() {
@@ -411,12 +416,19 @@ fn scan_root(
     track: &mut impl Track,
 ) -> Result<u64> {
     if !takeover && let Some(start) = first_link_start(spec, physical, header_len)? {
-        if frame_until(spec, physical, header_len, start, track)? == start {
+        if frame_until(spec, physical, header_len, header_len, start, track)? == start {
             return Ok(start);
         }
         track.forget();
     }
-    frame_until(spec, physical, header_len, physical.len(), track)
+    frame_until(
+        spec,
+        physical,
+        header_len,
+        header_len,
+        physical.len(),
+        track,
+    )
 }
 
 /// The start of the link the file's first sync marker closes.

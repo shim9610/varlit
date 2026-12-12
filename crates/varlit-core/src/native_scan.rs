@@ -75,7 +75,6 @@ impl ScanBuffer for Vec<RecordIndexEntry> {
 #[derive(Debug)]
 pub(super) struct BufferedScan {
     rows: SpillRows<77>,
-    budget: usize,
     committed: bool,
     kept: usize,
     marker_seen: bool,
@@ -90,7 +89,6 @@ impl BufferedScan {
     fn with_budget(budget: usize) -> Self {
         Self {
             rows: SpillRows::new(budget),
-            budget,
             committed: false,
             kept: 0,
             marker_seen: false,
@@ -102,7 +100,7 @@ impl BufferedScan {
     /// A publication replay needs empty logical state, not a second allocation
     /// of the same staging capacity. SpillRows truncation hides every old row
     /// and clears cached reads; subsequent spills overwrite the abandoned tail.
-    /// The normal reset still releases all staging after publication/failure.
+    /// A reset does the same, so a handle's staging is allocated once.
     pub(super) fn rewind_for_replay(&mut self) {
         self.rows.truncate(0);
         self.committed = false;
@@ -153,7 +151,10 @@ impl RecordDirectory for BufferedScan {
 }
 impl ScanBuffer for BufferedScan {
     fn reset(&mut self) {
-        *self = Self::with_budget(self.budget);
+        // The staging buffer is kept: a follower stages every run it adopts
+        // here, and building it again each time would allocate on every
+        // follow. It never holds more than `budget`; past that it spills.
+        self.rewind_for_replay();
     }
     fn reserve_entry(&mut self, spec: FormatSpec) -> Result<()> {
         spec.read_limits
@@ -242,6 +243,8 @@ pub(super) struct FollowScan {
     pub(super) observed_modified: Option<SystemTime>,
     pub(super) writer_marker: Option<File>,
     pub(super) writer_epoch: Option<WriterCacheEpoch>,
+    /// The window every scan of this follower reads through.
+    pub(super) window: ScanWindow,
     marker_path: PathBuf,
 }
 impl FollowScan {
@@ -258,13 +261,16 @@ impl FollowScan {
         let marker_path = PathBuf::from(marker_path);
         let marker = open_follow_marker(&marker_path);
         let writer_epoch = marker.as_ref().and_then(writer_cache_epoch);
+        let mut progress = ScanProgress::new(spec, from, 0, Some(from))?;
+        progress.scanned.reserve_tails(&spec)?;
         Ok(Self {
-            progress: Some(ScanProgress::new(spec, from, 0, Some(from))?),
+            progress: Some(progress),
             rows: BufferedScan::new(spec),
             observed_len: from,
             observed_modified: None,
             writer_marker: marker,
             writer_epoch,
+            window: ScanWindow::new()?,
             marker_path,
         })
     }

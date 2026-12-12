@@ -296,7 +296,7 @@ impl VarlitFile {
             && (!cached || (epoch.is_some() && epoch == pending.writer_epoch));
         if !reusable {
             pending.rows.reset();
-            progress = ScanProgress::new(self.spec, from, 0, Some(from))?;
+            progress = progress.renewed(self.spec, from, Some(from))?;
         }
         let resumed = progress.next > from;
         progress = resume_record_scan(
@@ -306,6 +306,7 @@ impl VarlitFile {
             ScanIntent::Follow,
             &mut pending.rows,
             file_len,
+            &mut pending.window,
         )?;
         // A pending prefix can change before it is committed (replacement or
         // writer recovery). Cached parse state must never authorize publication.
@@ -317,14 +318,14 @@ impl VarlitFile {
                 .is_some_and(|end| end > from)
         {
             pending.rows.rewind_for_replay();
-            drop(progress);
             progress = resume_record_scan(
                 self.spec,
                 &mut file,
-                ScanProgress::new(self.spec, from, 0, Some(from))?,
+                progress.renewed(self.spec, from, Some(from))?,
                 ScanIntent::Follow,
                 &mut pending.rows,
                 file_len,
+                &mut pending.window,
             )?;
         }
         pending.observed_len = file_len;
@@ -370,7 +371,7 @@ impl VarlitFile {
                 "followed records repeat a sequence this handle already holds",
             ));
         }
-        let next_progress = ScanProgress::new(self.spec, logical_len, 0, Some(logical_len))?;
+        let mut next_progress = ScanProgress::new(self.spec, logical_len, 0, Some(logical_len))?;
         let snapshot = self.snapshot.with_len(logical_len)?;
         // A handle that keeps a list, or only a whole-file count, takes the
         // new records in; `extend` stores rows or bumps the count.
@@ -414,6 +415,7 @@ impl VarlitFile {
         // Chunk records in the adopted run, filed into the directory if this
         // handle built one; read before the run's rows are released.
         pending.rows.reset();
+        next_progress.scanned.reuse_tails_of(scanned);
         pending.progress = Some(next_progress);
         self.follow_scan = Some(pending);
         // And a matrix chunk record is an ordinary append-log record, so a run

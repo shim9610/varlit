@@ -1075,7 +1075,7 @@ pub(crate) use scan::prepare_stream_manifest_record;
 pub(crate) use scan::fresh_stream_creation_nonce;
 
 pub(crate) use scan::prepare_stream_creation_nonce_record;
-pub(crate) use scan::prepare_stream_sync_record;
+pub(crate) use scan::prepare_stream_sync_record_into;
 
 #[path = "file/publication.rs"]
 mod publication;

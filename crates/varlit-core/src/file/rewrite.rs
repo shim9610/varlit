@@ -72,7 +72,8 @@ fn validate_generation_file_inner(
     let mut walked = 0usize;
     // The walk is sequential, so it reads through a window rather than three
     // small reads per record; checkpoint rows read positionally underneath.
-    let mut window = scan::WindowedReader::new(file)?;
+    let mut scan_window = scan::ScanWindow::new()?;
+    let mut window = scan::WindowedReader::new(file, &mut scan_window);
     for (position, expected) in directory_records(expected_entries).enumerate() {
         let expected = expected?;
         let expected = &expected;

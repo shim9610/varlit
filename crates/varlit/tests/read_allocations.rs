@@ -603,3 +603,62 @@ fn settled_keyed_reads_allocate_nothing() -> varlit::Result<()> {
     );
     Ok(())
 }
+
+/// A follow that adopts newly published records works through the buffers the
+/// handle set up on its first follow: the scan window, the per-block tails
+/// and the pending range are reused rather than built again each time.
+#[test]
+fn settled_native_follow_allocates_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("follow");
+    let mut w = Plain::spec().create_writer(&path)?;
+    w.push(&Tick { at: 0, value: 0.0 })?;
+    w.sync()?;
+    let mut r = Plain::spec().open_reader(&path)?;
+    let mut at = 1u64;
+    let mut cases: Vec<Case> = Vec::new();
+    cases.push((
+        "push, sync and follow".into(),
+        steady(16, || {
+            w.push(&Tick {
+                at,
+                value: at as f64,
+            })?;
+            w.sync()?;
+            at += 1;
+            assert!(r.follow()? > 0);
+            Ok(())
+        })?,
+    ));
+    cases.push(("idle follow".into(), steady(8, || r.follow().map(drop))?));
+    report("follow", &cases);
+    Ok(())
+}
+
+/// A stream reader's follow verifies each new sync marker's link through a
+/// buffer it made when it opened.
+#[test]
+fn settled_stream_follow_allocates_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("stream_follow");
+    let mut w = Plain::create_stream_writer(&path, StreamOptions::default())?;
+    w.push_tick(&Tick { at: 0, value: 0.0 })?;
+    w.sync()?;
+    let mut r = Plain::open_stream_reader(&path, StreamOptions::default())?;
+    let mut at = 1u64;
+    let cases: Vec<Case> = vec![(
+        "stream push, sync and follow".into(),
+        steady(16, || {
+            w.push_tick(&Tick {
+                at,
+                value: at as f64,
+            })?;
+            w.sync()?;
+            at += 1;
+            assert!(r.follow()? > 0);
+            Ok(())
+        })?,
+    )];
+    report("stream", &cases);
+    Ok(())
+}

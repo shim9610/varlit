@@ -235,7 +235,7 @@ impl VarlitStreamWriter {
                 position.check_record_limit(spec)?;
                 // Durable: a record before it that does not frame is damage,
                 // not a torn tail.
-                let reached = frame_until(spec, &physical, from, end, &mut position)?;
+                let reached = frame_until(spec, &physical, header_len, from, end, &mut position)?;
                 if reached != end {
                     return Err(Error::CorruptTail { offset: reached });
                 }
@@ -245,10 +245,10 @@ impl VarlitStreamWriter {
                 scan_root(spec, &physical, header_len, takeover, &mut position)?
             }
         };
-        let mut tail = crate::sync_marker::MarkedTail::new(start);
+        let mut tail = crate::sync_marker::MarkedTail::new(header_len, start);
         tail.advance(spec, &physical)?;
         let kept = tail.committed();
-        let reached = frame_until(spec, &physical, start, kept, &mut position)?;
+        let reached = frame_until(spec, &physical, header_len, start, kept, &mut position)?;
         if reached != kept {
             return Err(Error::CorruptTail { offset: reached });
         }
@@ -718,11 +718,22 @@ impl VarlitStreamWriter {
         }
         let payload = chain.payload(offset)?;
         let sequence = self.next_sequence()?;
-        let record =
-            crate::file::prepare_stream_sync_record(self.spec, &payload, sequence, offset)?;
-        let info = self
-            .ensure_writable()?
-            .append_prepared(crate::sync_marker::SYNC_BLOCK_ID, record)?;
+        // Framed in the staging buffer, which belongs to the writer: taken
+        // out here and put back on every path, as a push does.
+        let mut bytes = std::mem::take(&mut self.staging);
+        bytes.clear();
+        let result = (|| -> Result<AppendInfo> {
+            let parts = crate::file::prepare_stream_sync_record_into(
+                self.spec, &payload, sequence, offset, &mut bytes,
+            )?;
+            self.ensure_writable()?.append_prepared_chunk(
+                &bytes,
+                &[(crate::sync_marker::SYNC_BLOCK_ID, parts.info)],
+            )?;
+            Ok(parts.info)
+        })();
+        self.staging = bytes;
+        let info = result?;
         self.sync_chain = Some(crate::sync_marker::SyncChain::new(self.snapshot.len()));
         Ok(Some(info))
     }

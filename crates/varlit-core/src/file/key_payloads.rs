@@ -64,6 +64,32 @@ fn encode_logical_payload_limited<T: VarlitEncode>(
     )
 }
 
+/// The record buffer a writable handle gets when it opens: room for a
+/// chunked record's header and table, sized by the format's logical-payload
+/// limit (at most 1 MiB, see `record_chunks::plain_prefix_room`), zeroed, and
+/// 4 KiB more for the payload encoded after it. A record of up to that size,
+/// the first one included, is then written without an allocator call; a
+/// larger one grows the buffer once to its size, and the handle keeps it.
+fn writer_record_buffer(spec: FormatSpec) -> Result<Vec<u8>> {
+    const FIRST_PAYLOAD: usize = 4 * 1024;
+    let room = spec
+        .read_limits
+        .require(ReadLimitKey::LogicalPayloadLen)
+        .ok()
+        .map(|limit| record_chunks::plain_prefix_room(limit.unwrap_or(u64::MAX)).unwrap_or(0))
+        .unwrap_or(0);
+    let mut buffer = Vec::new();
+    let capacity = room.saturating_add(FIRST_PAYLOAD);
+    buffer
+        .try_reserve_exact(capacity)
+        .map_err(|_| Error::AllocationFailed {
+            resource: "writer record buffer",
+            requested: capacity as u64,
+        })?;
+    buffer.resize(room, 0);
+    Ok(buffer)
+}
+
 /// Leaves exactly `room` bytes in `buffer`, zeroed the first time and kept
 /// from then on, for an encoder to append after.
 fn keep_room(buffer: &mut Vec<u8>, room: usize) -> Result<()> {

@@ -279,7 +279,7 @@ fn framed_state(spec: FormatSpec, path: &Path, end: u64) -> Result<WriterState> 
     let physical = SnapshotFile::from_file_with_len(file, len)?;
     let mut position = StreamPosition::initial(spec);
     assert_eq!(
-        frame_until(spec, &physical, header_len, end, &mut position)?,
+        frame_until(spec, &physical, header_len, header_len, end, &mut position)?,
         end
     );
     Ok((
