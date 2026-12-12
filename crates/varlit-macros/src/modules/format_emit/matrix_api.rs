@@ -154,7 +154,10 @@ pub(super) fn matrix_writer_methods(
                 /// Writes and commits a rectangle of cells from values in
                 /// row-major order: the same result as the put method on
                 /// each, staged tile by tile. The region and every value
-                /// are checked before any cell is staged.
+                /// are checked before any cell is staged: `values.len()`
+                /// must equal the region's cell count
+                /// (`Error::MatrixSizeMismatch`). See
+                /// `VarlitFile::put_matrix_region`.
                 pub fn #put_region(
                     &mut self,
                     region: ::varlit::__core::MatrixRegion,
@@ -203,7 +206,8 @@ pub(super) fn matrix_writer_methods(
                 ) -> ::varlit::__core::Result<()>;
 
                 /// Writes and commits a rectangle of cells from values in
-                /// row-major order.
+                /// row-major order; `values.len()` must equal the region's
+                /// cell count (`Error::MatrixSizeMismatch`).
                 fn #put_region(
                     &mut self,
                     region: ::varlit::__core::MatrixRegion,

@@ -3,8 +3,9 @@
 This is a practical public API map for application authors. It is not a
 rustdoc replacement; it explains which API to reach for and what it means.
 
-This page describes Varlit 0.13.2, including read validation selection, range
-streaming and fallible ownership. See [API changes](api-changes.md#0130).
+This page describes the Varlit 0.14.0 API (unreleased), including read
+validation selection, range streaming and fallible ownership. See [API
+changes](api-changes.md#0140-unreleased) for what changed since 0.13.2.
 
 ## Read validation
 
@@ -31,9 +32,12 @@ spec.open_reader_with_resource_limits(path, limits)
 # }
 ```
 
-For stream handles, set `StreamOptions::limits` to that same `limits` value.
-`overlay` replaces an existing selection only when the new one is explicit;
-`tighten` keeps an existing declaration. `effective_read_validation(integrity)`
+The selection is the public field `ReadLimits::read_validation`
+(`Option<ReadValidation>`); `with_read_validation` sets it, and `None` keeps
+the checks the stored integrity policy implies. For stream handles, pass the
+same `limits` value as `StreamOptions::default().with_limits(limits)` (it sets
+the field `StreamOptions::limits`). `overlay` replaces an existing selection
+only when the new one is explicit; `tighten` keeps an existing declaration. `effective_read_validation(integrity)`
 resolves record-payload checks; backend admission also distinguishes the unset
 compatibility case. An explicit CRC-on selection rejects a checksum-free format
 with `InvalidFormatSpec`; reading stored CRCs requires no Cargo feature.
@@ -54,6 +58,10 @@ allocations. Refusal releases partial output and leaves the source unchanged.
 There is no blanket implementation for `T: Clone`: user implementations and any
 hash/equality callbacks must uphold the same contract. Existing public `Clone`
 implementations keep their original behavior.
+`TryClone::try_clone_slice(&[T]) -> Result<Vec<T>>` clones a slice under the
+same contract: it reserves the output once, clones each element with
+`try_clone`, and releases the partial output on the first failure. It has a
+default; the implementations for copy types copy the slice in bulk.
 
 Supported values include `Vec`, `String`, `PathBuf`, `HashMap`, `VecDeque`, `Box`,
 `Option`, scalar/copy arrays, and Varlit's `BlockVec`, `KeyedBlockVec`,
@@ -95,7 +103,18 @@ Direct buffer/box refusal uses `Error::AllocationFailed`; internal shared-owner
 refusal can surface as `Error::Io` with `std::io::ErrorKind::OutOfMemory`.
 After publication, also inspect `Error::ErrorContextAllocationFailed` before
 retrying, because its inline context can indicate an already completed or
-uncertain operation.
+uncertain operation. The context is an `AllocationFailureContext`
+(`#[non_exhaustive]`), which holds only the facts below; the source error and
+path text are lost:
+
+| Variant | What already happened |
+| --- | --- |
+| `Appended { sequence }` | the record was appended; the Immediate boundary it asked for failed. Do not append it again |
+| `Committed { sequence }` | the commit marker was written; its durability is unconfirmed |
+| `PublishedRebind { sequence, parent_sync_pending }` | the replacement was published and this handle could not rebind to it; `parent_sync_pending` says whether the parent-directory sync is also unconfirmed |
+| `ParentSyncPending` | the replacement was published; the parent-directory sync is unconfirmed |
+| `ReusePublished { generation }` | the experimental matrix-reuse generation is durable; its cleanup failed |
+| `ReusePublicationUncertain { generation }` | the experimental matrix-reuse generation may have been published; inspect the file before retrying |
 
 These are scoped allocation-refusal contracts, not a global OOM guarantee. See
 [allocation limitations](known-limitations.md#72-some-allocations-abort-instead-of-returning-an-error).
@@ -211,7 +230,7 @@ does:
 | `with_resource_limits(limits)` | resolve standard/default policy and overlay runtime values |
 | `tighten_read_limits(limits)` | component-wise meet; a finite ceiling can never be widened |
 | `with_index_policy`, `with_liveness_policy`, `with_integrity_policy`, `with_recovery_policy`, `with_manifest_policy` | the policies a `varlit_format!` declaration sets with `index:`, `liveness:`, `integrity:`, `recovery:` and `manifest:` |
-| `with_anchors(AnchorPolicy)` | whether created files carry anchors |
+| `with_anchors(AnchorPolicy)` | whether created files carry anchors: `AnchorPolicy::DEFAULT` (a 4 KiB anchor every 4 MiB), `AnchorPolicy::NONE`, or `AnchorPolicy::every(block_log2, small_hole)` (an anchor every `2^block_log2` bytes, 4 KiB long or 256 bytes with `small_hole`); `is_anchored()` and `spacing()` read a policy back, and `validate()` refuses a spacing past 2^40 bytes or one that leaves less log than anchor between anchors (`InvalidFormatSpec`). See [anchors](#anchors-and-seeking-by-sequence) |
 | `with_header_slots(slots)` | reserve an [editable header region](#an-editable-region-in-the-header); changes the computed schema hash |
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
 | `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)). A block's identity may keep it in the log: `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)` |
@@ -543,7 +562,9 @@ another handle appends afterwards are not visible until it advances with
   sync flush the drive's write cache, `F_FULLFSYNC` on Apple platforms;
   `DeviceFlush::Os` stops at the plain `fsync(2)`. Declare `device_flush: os;`
   or call `FormatSpec::with_device_flush`; it is runtime policy, not part of
-  the schema hash. See
+  the schema hash. `DeviceFlush::differs_on_this_platform()` is `true` only
+  in a build for macOS or iOS, the platforms where the two settings behave
+  differently. See
   [drive cache flush](durability-model.md#drive-cache-flush-deviceflush).
 - **Stream durable boundary.** A stream file carries a `VPUB` block as well,
   although stream formats use no transaction markers: each stream `sync()`
@@ -593,7 +614,12 @@ let buffer = writer.take_batch_buffer();
   `push_<blocks>` takes it for the shape it shares with the stream writer:
   one write carries at most `max_bytes` bytes (and never more than the lent
   buffer holds) and at most `max_records` records. Both only split the batch
-  into more writes.
+  into more writes. `BatchOptions::default()` is 16,384 records and 4 MiB;
+  `BatchOptions::new(max_records, max_bytes)`, `with_max_records(n)` and
+  `with_max_bytes(n)` set them. A zero bound is refused before anything is
+  appended: a `BatchAppendError` with `written` empty and `source`
+  `Error::InvalidBatchOptions { field }`, on this writer and the stream
+  writer alike.
 - **No buffer lent.** `push_iter` / `push_<blocks>` appends nothing and
   returns `Error::BatchBufferNotLent`; it does not allocate one. The lent
   buffer is back in the writer after every call, failed or not, and after a
@@ -741,6 +767,65 @@ All three are bound to this open handle's snapshot, not to a path. The entry is
 yours and is therefore not trusted: an extent past the snapshot is refused.
 Checksum mismatches are refused when the selected read policy verifies data CRCs.
 
+### Reading a record or one field a buffer at a time
+
+These read into a `&mut [u8]` of any size and never grow it; a record or field
+longer than the buffer is read in pages. They exist on `VarlitFile`,
+`VarlitReader` and `VarlitWriter`, take `&self`, and read the handle's snapshot.
+
+| API | Meaning |
+| --- | --- |
+| `read_record_into(&entry, &mut [u8]) -> RecordPage` | the record's logical payload (decompressed if it is compressed), as much as `out` holds |
+| `read_record_from(cursor, &mut [u8]) -> RecordPage` | continue where the page's `RecordCursor` stopped |
+| `view_block::<T>(&entry) -> T::View` | where each field of a variable record of `T` sits, read from the field headers alone |
+| `read_span_into(&entry, span, &mut [u8]) -> RecordPage` | one field's encoded value; continue with `read_record_from` |
+| `decode_field::<F>(&entry, span) -> F` | decode one small field (at most 64 KiB encoded) |
+
+`RecordPage { filled, end, next }` (`#[non_exhaustive]`): `filled` checked
+bytes were written to the front of the buffer, `end` is the logical offset the
+read stops at (the record's length, or the end of the field), and `next` is the
+`RecordCursor` to continue from, `None` once the read reached `end`. A cursor
+reports `record_offset()`, `offset()` (the next byte) and `end()`. Only checked
+bytes count as filled: a long record is checked 64 KiB at a time, a short one
+whole first, and the handle holds at most one chunk of it. The read limits do
+not bound these calls; `out` does. On an error the buffer holds nothing to
+trust.
+
+`#[derive(VarlitBlock)]` and `varlit_format!` give every variable block `T` a
+`VarlitView` implementation whose `View` is a generated `<T>View` struct: one
+public `FieldSpan` per field (`Option<FieldSpan>` for a field with a default).
+`view_block` refuses a block that is not variable (`InvalidFormatSpec`), an
+entry of another block (`UnregisteredBlock`) or another version
+(`BlockVersionMismatch`), a duplicated field, and a required field that is
+missing (`MissingField`). A field whose wire type is not its type's is
+refused with `WireTypeMismatch`.
+
+A `FieldSpan` reports `offset()` and `len()` (the encoded value's place in the
+logical payload), `is_empty()` and `wire_type()`. A value of at most 16 bytes
+is carried in the span: `inline_bytes()` returns it, and `None` for a longer
+one. `data()` narrows a byte, string or sequence field to its raw data past
+the 8-byte length prefix (the bytes of a `Vec<u8>`, the UTF-8 of a `String`,
+the packed elements of a sequence in the record's byte order), refusing other
+wire types and a prefix that disagrees with the span. `decode_field` refuses a
+span whose wire type is not `F`'s (`WireTypeMismatch`) and one over 64 KiB
+(`LimitExceeded`; read it with `read_span_into`), and charges
+`MaterializedBytes`.
+
+```rust,ignore
+let view = reader.view_block::<Frame>(&entry)?;
+let seq: u64 = reader.decode_field(&entry, view.seq)?;
+let pixels = view.pixels.data()?;
+let mut buf = [0u8; 64 * 1024];
+let mut page = reader.read_span_into(&entry, pixels, &mut buf)?;
+loop {
+    sink.write_all(&buf[..page.filled])?;
+    match page.next {
+        Some(cursor) => page = reader.read_record_from(cursor, &mut buf)?,
+        None => break,
+    }
+}
+```
+
 ### Reads resolved through a directory you supply
 
 `with_directory(&directory)` returns the same reads answered against a directory
@@ -821,6 +906,39 @@ prefix it has read. A duplicate sequence past the stopping point is not detected
 until a walk reaches it. A map walked to completion (`fill()`) is the open
 scan's index, entry for entry.
 
+### Anchors and seeking by sequence
+
+An anchored file (`FormatSpec::with_anchors`, on by default) reserves a fixed
+range every anchor spacing past the start of the append log; records flow
+around these ranges, and every record offset the API names is a *logical*
+offset that does not count them. Each range holds one `Anchor`, written once
+when the log first reaches it. `VarlitFile`, `VarlitReader` and `VarlitWriter`
+read them with `&self`:
+
+| API | Meaning |
+| --- | --- |
+| `anchor_layout() -> Option<AnchorLayout>` | where this file's anchors are; `None` for a file without anchors (its own header decides, not the spec's policy) |
+| `anchor(k) -> Result<Option<Anchor>>` | anchor `k` (`k >= 1`): one read at an offset computed from `k`, no index. `None` when the snapshot does not reach it, the file has no anchors or a log region, or the anchor is not intact |
+| `seek_sequence(sequence) -> Result<u64>` | a record boundary from which a forward walk (`record_map_from`) reaches the first record whose sequence is at least `sequence`: a binary search over the anchors, `O(log(file / spacing))` reads, no index and no scan. Without anchors, or before the first one, the start of the append log. A damaged anchor inside the snapshot is `InvalidCanonicalEncoding`; a file with a log region is refused with `InvalidFormatSpec` |
+
+An `Anchor` (`#[non_exhaustive]`) describes the record that contains its
+logical offset or starts at it, as known when the log reached it: `k`,
+`logical` (its logical offset), `record_start` (where that record starts: a
+record boundary a `record_map_from` walk can start at), `record_end` (where
+the first record wholly after the anchor begins) and `sequence` (that record's
+sequence number).
+
+`AnchorLayout` translates between the two kinds of offset. `new(start, block,
+hole)` refuses an anchor under 64 bytes or a spacing that leaves less log
+than anchor between anchors (`InvalidFormatSpec`); `start()`, `block()` and
+`hole()` read it back. `anchor_physical(k)` and `anchor_logical(k)` are the
+physical offset of anchor `k` and the logical offset it sits at (`None` for
+`k = 0` or on overflow); `anchors_before(end)` counts the anchors at logical
+offsets below `end`; `physical(logical)` and `physical_end(logical_end)` map a
+log byte and a log end to the file; `logical_len(physical_len)` is the log
+length of a file of `physical_len` bytes, a partly written anchor ending the
+log where the anchor starts.
+
 ### Marking a record dead
 
 Available on `VarlitFile` and `VarlitWriter` when the format declares
@@ -880,7 +998,12 @@ must be usable; it does not silently switch sources after failure.
 | `VarlitFile::open_lazy[_with_report]`, `VarlitWriter::open_lazy[_with_report]` | Return an error and release the writer lock; no scan or native-tail truncation |
 | `VarlitFile::open_readonly_scan` | Explicitly reconstruct read-only state without retaining a directory |
 | `VarlitFile::open_scan`, `VarlitWriter::open_scan` | Explicitly use normal scanning-writer recovery, including uncommitted-tail truncation |
-| `*_lazy_or_scan[_with_report]` | Preserve the former automatic summary-to-scan behavior |
+| `VarlitFile::open_readonly_lazy_or_scan[_with_report]` | Fall back to a read-only scanning open; preserves the former automatic summary-to-scan behavior |
+| `VarlitFile::open_lazy_or_scan[_with_report]`, `VarlitWriter::open_lazy_or_scan[_with_report]` | Fall back to a scanning writer open, including its recovery of the uncommitted tail; refuses `checkpoint_on_flush` and `segment_on_flush` formats with `LazyWriterIndexPolicy` before trying either |
+
+The `_with_report` forms (`open_readonly_lazy_or_scan_with_report`,
+`open_lazy_or_scan_with_report` and the strict ones) also return the
+`LazyOpenSource` the open used.
 
 `Error::LazyOpenMetadataUnavailable { metadata }` identifies a missing, stale or
 structurally invalid selected summary. This intentionally does not claim to
@@ -931,6 +1054,17 @@ Common `VarlitWriter` APIs:
 | `replace_fixed(index, &block)` | same-size copy-on-write replacement; already-open readers keep their snapshot; refused on `segment_on_flush` and on `open_digest_on_flush` |
 | `unsafe replace_fixed_in_place_exclusive(index, &block)` | expert-only in-place replacement; same two refusals; caller must exclude readers and writers **and must not change a keyed record's key** |
 | `replace_rewrite(index, &block)` | rewrite whole file through temp file |
+| `commit()` | write explicit transaction marker without an implied fsync |
+| `commit_durable()` | write an explicit transaction marker with ordered flush/sync barriers |
+| `flush()` | write buffered records/checkpoints/manifests/marker |
+| `sync()` | request durable persistence |
+| `close()` | consume the writer: `sync`, mark the file cleanly closed, release the writer lock, and return the first of those steps that fails (also on `VarlitFile`, where a read-only handle does nothing) |
+
+Dropping a writer also releases it, but promises no durability and cannot
+report an error; `close` is the way to learn that the last writes reached
+storage. After a failed sync the handle is left to its drop, which keeps the
+file marked for recovery when the failure poisoned the writer. A generated
+writer is closed through `into_inner().close()`.
 
 `replace` takes no strategy argument, because which route is legal follows from
 the declaration rather than from the caller:
@@ -988,10 +1122,6 @@ unsafe contract. What the method does guarantee unconditionally is that the
 affected block's resident keyed-tail map is dropped *before* the first byte is
 written (F-02), so no stale predecessor can be read afterwards even if the
 write fails half-way or the contract is violated.
-| `commit()` | write explicit transaction marker without an implied fsync |
-| `commit_durable()` | write an explicit transaction marker with ordered flush/sync barriers |
-| `flush()` | write buffered records/checkpoints/manifests/marker |
-| `sync()` | request durable persistence |
 
 Keyed appends on a `keyed_offset_chain` format must go through a maintaining
 path. The generic `push` / `push_info` (on both `VarlitWriter` and `VarlitFile`)
@@ -1004,7 +1134,10 @@ contract never depends on call order, and nothing is written. Use `push_keyed` /
 keyed tail offsets and rebuild that cache after reopen. `delete` maintains the
 chain on its own. Unkeyed blocks and formats without `keyed_offset_chain` are
 unaffected, and the generated typed keyed writers already take the maintaining
-path.
+path. The reverse mistake is refused too: `push_with_prev_key_info` and
+`delete_with_prev_key_info` given a previous same-key offset on a format
+without `keyed_offset_chain`, which has no footer field to store it in, fail
+with `Error::KeyedChainNotDeclared { block_id }` and write nothing.
 
 Writer encoding is limit-bounded end to end: push, metadata, replacement, and
 keyed-op entry points encode through a budgeted encoder, so an oversized value
@@ -1152,7 +1285,12 @@ count. It needs no Cargo feature.
 Generated `push_<blocks>(iterator, BatchOptions)` methods coalesce native
 records into bounded writes and return one compact `BatchAppendInfo` rather
 than a per-record vector. The stream writer also exposes `flush()`, `sync()`,
-`immediate()` and `set_immediate_policy(policy)`. In a
+`immediate()` and `set_immediate_policy(policy)`. `VarlitStreamWriter::close()`
+(on a generated stream writer, `into_inner().close()`) consumes the writer,
+makes everything appended durable and visible with `sync()`, then releases
+the writer lock, and returns the first of those steps that fails; dropping
+the writer releases it without reporting an error or promising durability.
+In a
 `keyed_offset_chain` format the stream writer generates no push or delete
 method for a keyed block, because it keeps no previous-key chain. Stream
 readers expose `events()`, `verify_all()`, lazy typed plural methods for
@@ -1168,8 +1306,8 @@ Stream readers also expose
 | Type | Meaning |
 | --- | --- |
 | `ScanCancellationToken` | cloneable cooperative cancellation flag |
-| `ScanProgressOptions` | callback cadence by records and/or bytes |
-| `ScanOptions` | cadence plus an optional borrowed cancellation token |
+| `ScanProgressOptions` | callback cadence by records and/or bytes: `with_every_records(Option<NonZeroU64>)` and `with_every_bytes(Option<NonZeroU64>)` set them, `None` turning that cadence off |
+| `ScanOptions` | cadence plus an optional borrowed cancellation token: `ScanOptions::default().with_progress(cadence).with_cancellation(&token)` |
 | `ScanProgress` | phase, completed records, scanned bytes, absolute current offset, snapshot length |
 | `ScanProgressPhase` | `Started`, `Running`, or final pre-publication `Complete` |
 
@@ -1377,7 +1515,7 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   in the room left is refused with `Error::LimitExceeded` (resource
   `"keyed batch bytes"` or `"keyed batch entries"`), leaving the batch as
   it was: the batch never grows its buffers. `clear()` empties it for
-  reuse, `len()`, `capacity()` and `bytes_used()` report it, and
+  reuse, `len()`, `is_empty()`, `capacity()` and `bytes_used()` report it, and
   `into_parts()` returns the buffers. `put_keyed_batch(&mut batch)` (and
   the generated `put_<block>_batch`) checks that the batch was made for a
   format with this file's byte order and payload limit, sorts it in its
@@ -1424,10 +1562,12 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   `delete_<block>`, `<blocks>_by_key`), and it takes none of the 64 types.
   The keyed storage calls refuse it with `InvalidFormatSpec`, as `push` and
   `delete` refuse a block in keyed storage with `KeyedStorageRequiresPut`.
-  `keyed_storage = in_place` restates the format's choice;
-  `KeyedPlacement::Format`, the default, follows it. `VarlitBlock::KEYED_PLACEMENT`
-  carries a derived block's setting into `VarlitBlock::IDENTITY`, and the
-  identity in the format is what a handle follows.
+  `keyed_storage = in_place` (`KeyedPlacement::InPlace`) restates the
+  format's choice; `KeyedPlacement::Format`, the default, follows it.
+  `VarlitBlock::KEYED_PLACEMENT` carries a derived block's setting into
+  `VarlitBlock::IDENTITY`, `BlockIdentity::keyed_placement()` reads it back,
+  and the identity in the format is what a handle follows
+  (`FormatSpec::keyed_block_in_place(id)` resolves it against the format).
   `FormatSpec::validate` refuses a placement on a block without a key and
   `in_place` in a format without keyed storage. The free space, change
   budget and ring are the format's, not a block's. A block in the log
@@ -1545,9 +1685,14 @@ page; freed pages are reused once no reader can still show them. Beyond the
   matrix blocks.
 - **Stats.** `keyed_storage_stats()` on `VarlitFile`, `VarlitReader`,
   `VarlitWriter` and the generated reader and writer of a keyed-storage format
-  returns `KeyedStorageStats`: the generation shown, keys, live bytes, heap
-  bytes, free region bytes, leaf pages and index pages, the height of the
-  tallest tree (`height`), and cumulative counters since the handle opened:
+  returns `KeyedStorageStats`: the generation shown (`generation`), `keys`,
+  `live_bytes` (the bytes of the stored records: leaf entries and the items of
+  records kept outside the leaves, headers and padding included),
+  `heap_bytes` (every keyed page: leaves, index pages, item pages, the freed
+  item log and pooled pages), `free_region_bytes` (pooled pages waiting for
+  reuse), `leaf_pages` and `index_pages` (the interior pages of the key index),
+  the height of the tallest tree (`height`; 1 when the root is a leaf, 0 when
+  no key was ever stored), and cumulative counters since the handle opened:
   tree `lookups` (a reader's point lookups; a writer's lookups and the
   descents its puts and deletes make) and the whole tree pages they visited,
   found in memory (`page_hits`: a reader's page cache, a writer's page
@@ -1605,11 +1750,26 @@ snapshot, even if the pathname is later replaced.
 | `VarlitMerge` | keyed blocks with user-defined ops |
 | `VarlitMatrixBlock` | matrix cell blocks |
 | `VarlitEncode` / `VarlitDecode` | field and block payload codecs |
+| `VarlitView` | variable blocks: `View` is the generated `<Block>View` of field spans ([field reads](#reading-a-record-or-one-field-a-buffer-at-a-time)) |
 | `VarlitMigration<From, To>` | explicit semantic migration |
 
 Most users get these implementations from `varlit_format!` or
 `#[derive(VarlitBlock)]`. Implement codecs manually only for domain-specific
 value types.
+
+Decoding into a value you already own reuses its storage (vector and string
+capacity) where the codec supports it. Every `_into` call accepts exactly what
+its returning twin accepts, charges the same materialization budget, and on an
+error leaves `out` valid with unspecified contents:
+
+| API | Meaning |
+| --- | --- |
+| `decode_from_slice(bytes, endian)`, `decode_from_slice_into(bytes, endian, &mut out)` | decode a whole slice under the standard materialization limit; trailing bytes are an error |
+| `Decoder::decode_from_slice_limited(bytes, endian, limit)`, `Decoder::decode_from_slice_limited_into(bytes, endian, limit, &mut out)` | the same with an explicit cumulative materialization limit |
+| `Decoder::decode_from_slice_accounted(bytes, endian, &mut remaining)`, `Decoder::decode_from_slice_accounted_into(bytes, endian, &mut remaining, &mut out)` | the same, charging a budget the caller carries across calls; `remaining` is left at what is unspent, also after an error |
+| `decoder.decode_value::<T>()`, `decoder.decode_value_into(&mut out)` | inside a custom codec: decode one value through this decoder's checked frame, input and budget. A codec that returns with a fresh decoder or breaks the cursor or budget boundary is refused |
+| `decoder.decode_nested::<T>(bytes)`, `decoder.decode_nested_into(bytes, &mut out)` | decode a separate byte slice as one complete value, charged to this decoder's remaining budget |
+| `VarlitDecode::decode_varlit_into(&mut out, decoder)` | the in-place hook a codec implements. The default decodes a fresh value through `decode_value` and assigns it; codecs owning heap storage override it to reuse that storage |
 
 Canonical booleans are encoded only as `0` or `1`; other bytes are rejected.
 Decoded `BTreeMap` and `HashMap` values reject duplicate keys instead of silently
@@ -1644,7 +1804,9 @@ cache. Generated formats supply the table automatically. Manual formats attach
 it with `.with_block_identities(&[MyBlock::IDENTITY, OtherBlock::IDENTITY])`;
 import `VarlitBlock` to use these associated constants. Each is a
 `BlockIdentity`, built with `BlockIdentity::new(id, endian, keyed, fingerprint)`
-and read with `id()`, `endian()`, `is_keyed()` and `fingerprint()`. Missing entries return
+and read with `id()`, `endian()`, `is_keyed()`, `fingerprint()` and
+`keyed_placement()` (set with `with_keyed_placement`, see [keyed
+storage](#keyed-storage)). Missing entries return
 `Error::InvalidFormatSpec` before the codec runs. Raw record access does not
 require a typed identity. A manual implementation mirroring a generated block
 must reuse its schema fingerprint.
@@ -1756,12 +1918,23 @@ growth and write-back hint tried for #73 raised publish p99 from 5.3 to
 | `write_matrix_aux(name, offset, bytes)` | write aux bytes (reserved in the matrix metadata, not commit-controlled, published through the ring) |
 | `read_matrix_aux_into(name, offset, len, &mut out)` | read aux bytes into `out` (cleared; ends `len` bytes) |
 | `read_matrix_region_into::<T>(region, out)` / `read_matrix_region_from::<T>(cursor, out)` | read a rectangle row-major into `out`; returns how many cells were filled and a cursor to continue from |
-| `read_matrix_cells_into::<T>(keys, out)` | read the cells `keys` names, in any order and with repeats, into `out` in key order |
+| `read_matrix_region_bytes_into::<T>(region, out)` / `read_matrix_region_bytes_from::<T>(cursor, out)` | the encoded counterparts: `out` receives whole `T::SLOT_STRIDE` payloads and the page's `filled` counts cells. An `out` whose length is not a multiple of the stride is `InvalidMatrixLayout` |
+| `read_matrix_cells_into::<T>(keys, out)` | read the cells `keys` names, in any order and with repeats, into `out` in key order; `out.len()` must equal `keys.len()` (`MatrixSizeMismatch`) |
+| `read_matrix_cells_bytes_into::<T>(keys, out)` | the encoded counterpart: `out` receives `keys.len()` whole payloads in key order, read as one snapshot; another length is `MatrixSizeMismatch`. `out` and 32 bytes per key are charged to `MaterializedBytes` |
 | `matrix_resume_signal(category)` | `Clean` when none or all cells of the category are committed, `Partial` otherwise |
 | `verify_matrix_metadata()` | check every existing tile's header and commit bitmap now and report damaged tiles |
 | `rebuild_matrix_commit_from_crc::<T>()` | rewrite the block's commit bits: committed exactly where a written slot's CRC32 matches |
 | `follow()` | adopt the newest published generation (read-only handles) |
 | `write_matrix_cell_durable` | write/commit with ordered durability barrier, publish, then a post-commit hook |
+
+A region read returns a `MatrixPage { filled, next }`: `filled` cells were
+written to the front of `out`, and `next` is the `MatrixCursor` to pass to the
+`_from` call, `None` once the region is read. A cursor reports `region()` and
+`next_key()`, the next cell the continuation reads. `MatrixRegion::new(rows,
+cols)`, `MatrixRegion::row(row, cols)` and `MatrixRegion::column(col, rows)`
+build a region; `is_empty()` (no rows or no columns), `contains(key)`,
+`cells()` (the cell count, `None` past `u64`) and `first()` (the first cell,
+row-major) read it.
 
 Matrix run and column reads take `&self` on `VarlitFile`, `VarlitReader` and
 `VarlitWriter`. Format-first readers also expose `cell_run_into`,
@@ -1893,6 +2066,20 @@ second declared dimension, the same axes a `MatrixRegion` calls rows and
 columns. Generated format-first wrappers expose block-specific key structs such
 as `CellKey { scan, ch }` and convert them into the runtime key internally.
 
+**Tiles.** A matrix block's cells are stored, allocated and read back in tiles
+of a fixed shape. A block declares it with `tile = [rows, cols]`; otherwise it
+gets as many cells as fit 64 KiB with their 4-byte checksums (a power of two,
+as close to square as powers of two allow, wider than tall). The shape is part
+of the schema hash. `MatrixBlockDescriptor::tile` holds the declared shape
+(`[0, 0]` for the default) and `effective_tile()` the shape in effect.
+`VarlitMatrixBlock::TILE` is the shape a block type was generated with; a
+manual implementation that leaves it out gets the default for its
+`SLOT_STRIDE`, and a typed matrix call whose `T::TILE` differs from the
+format's effective tile is refused with `InvalidMatrixLayout`.
+`FormatSpec::validate` refuses an empty tile, one of more than
+`MATRIX_MAX_TILE_CELLS` (2^20) cells, and one whose slots with their
+checksums exceed `MATRIX_MAX_TILE_BYTES` (64 MiB), with `InvalidFormatSpec`.
+
 Matrix cell read, write, and mmap access enforce the same typed registration
 gate as the append-log APIs before any structural checks: a manual matrix
 block that matches a registered block's id, shape, and stride but declares a
@@ -1968,6 +2155,7 @@ metadata and raw regions.
 | `LayoutReader::read_raw_into(index, &mut out)` | read contiguous raw-region bytes for a segment |
 | `LayoutReader::read_raw_range_into(index, offset, len, &mut out)` | read a checked raw byte range without loading the whole region |
 | `LayoutScanReport` | tolerant scan result with complete segments and optional `LayoutTailInfo` |
+| `LayoutTailInfo` | terminal custom-layout scan status for truncated, invalid, or unmatched tails |
 | `Format::open_layout_reader_with_limits(path, limits)` | open the typed physical reader with runtime tightening |
 | `Format::open_layout_reader_trusted_unbounded(path)` | explicit trusted physical-reader boundary |
 | `Format::open_layout_writer_with_limits(path, limits)` | open the typed physical writer with runtime tightening |
@@ -1981,7 +2169,6 @@ spec; private trusted authorization is never exported from a handle.
 Stream callbacks are prevalidated before the first file mutation. A returned
 callback error rolls back the partial segment when possible. A callback panic is
 not caught: unwinding leaves the writer poisoned so it cannot be reused.
-| `LayoutTailInfo` | terminal custom-layout scan status for truncated, invalid, or unmatched tails |
 
 This path is separate from `create_writer/open_reader`; native append-log APIs
 still write the `VARVE1/2/3` container. TDMS-style files use `preset: none` so
@@ -2161,7 +2348,8 @@ return the value in place of a refused view (`RawView::Decoded`, which
 converting it. Every other refusal is returned as it is.
 
 `mmap_payload_range(a..b)` maps from record `a`'s header to record `b - 1`'s
-end and copies only those entries; read a large file in successive ranges, or
+end and copies only those entries (a reversed range or one past the resident
+records is `MmapRecordRangeOutOfBounds`); read a large file in successive ranges, or
 map `seen..record_count()?` after each `follow()`:
 
 ```rust
@@ -2312,6 +2500,8 @@ Normal typed reads reject block-version mismatch. Migration is explicit.
 | `check_file(path)` | generated typed inspection of a quiescent file; missing coverage cannot pass |
 | `check_file_with_resource_limits(path, limits)` | same inspection with finite runtime limits |
 | `FileCheckReport::{checks, preconditions, passed}` | condition results, external preconditions and strict aggregate result |
+| `FileCheck { code, status, block_id, offset, records_checked, message, error }` | one condition (`#[non_exhaustive]`): its stable code, its status, the block and file offset it concerns if any, how many records it inspected, a fixed message, and the underlying error when one stopped it from passing |
+| `FileCheckStatus::{Passed, Violated, Unverified, NotApplicable}` | `Violated`: the condition failed; `Unverified`: coverage, a limit, the environment or a feature stopped it from finishing; `NotApplicable`: the format does not require it. `passed()` holds when every check is `Passed` or `NotApplicable` and there is at least one |
 | `FormatSelfTest::run_strict()` | all block samples required; warnings and skips fail |
 | `FormatSelfTest::with_block(value)` | append/read sample block |
 | `with_keyed_block(value)` | append/read keyed sample |
@@ -2388,6 +2578,8 @@ minor-version policy as the rest of the library.
 | `MatrixSizeMismatch` | encoded matrix payload does not match slot stride |
 | `FormatVersionMismatch { expected, actual }` | container/layout version is not the one this build writes; the artifact is stale and regenerable. A matrix file written with the removed `VMAT` layout is instead refused with `SchemaHashMismatch` when the format declares a schema hash |
 | `KeyedChainRequiresKeyedApi { block_id }` | generic `push`/`push_info` cannot maintain the keyed offset chain; use `push_keyed`/`push_keyed_info` or the generated keyed writer |
+| `KeyedChainNotDeclared { block_id }` | `push_with_prev_key_info`/`delete_with_prev_key_info` was given a previous same-key offset on a format without `keyed_offset_chain`, which would not store it; nothing was written |
+| `MmapRecordRangeOutOfBounds { start, end, records }` | `mmap_payload_range` was given a reversed range or one past the handle's resident records; nothing was mapped |
 | `LimitExceeded { resource: "variable field ids" }` | decoding charged the materialization budget for distinct variable field ids above 63 and the budget ran out |
 | `LimitExceeded { resource: "merge distinct keys" }` | a `*_with_key_limit` merge/compact hit the caller's `K-ever` ceiling; nothing was published |
 | `BlockSchemaFingerprintMismatch` | a block impl disagrees with the format's declared identity for that block id |
