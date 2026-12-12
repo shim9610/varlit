@@ -241,6 +241,29 @@ impl VarlitFile {
         result
     }
 
+    /// Opens keyed storage that has its own ring as this writable handle's
+    /// keyed writer now, replaying the ring, when the format declares it
+    /// without a matrix and it is not open yet. The writer's reads then show
+    /// what the ring published: a publication whose barrier passed and whose
+    /// ring header a crash lost is adopted before the first read, not at the
+    /// first write (a reader's view of the file would show the one before,
+    /// and a value read through it and written back would undo the adopted
+    /// one).
+    pub(super) fn ensure_keyed_writer_own_ring(&mut self) -> Result<()> {
+        if self.mode != OpenMode::ReadWrite
+            || self.spec.keyed_storage.is_none()
+            || self.keyed_shares_ring()
+            || matches!(self.keyed.get(), Some(KeyedEngine::Writer(_)))
+        {
+            return Ok(());
+        }
+        let meta = self.keyed_meta_offset()?;
+        let writer = self.open_keyed_writer(meta)?;
+        let _ = self.keyed.take();
+        let _ = self.keyed.set(KeyedEngine::Writer(Box::new(writer)));
+        Ok(())
+    }
+
     /// Opens keyed storage that shares the matrix's ring as this writable
     /// handle's keyed writer, when the format declares both and it is not
     /// open yet.
