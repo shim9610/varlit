@@ -74,7 +74,7 @@ fn dims() -> MatrixDimensions {
 
 fn data(cell: u64, step: u64) -> Vec<u8> {
     (0..(cell * 37 + step * 11) % 700 + 1)
-        .map(|at| (at as u64 ^ cell ^ step) as u8)
+        .map(|at| (at ^ cell ^ step) as u8)
         .collect()
 }
 
@@ -129,8 +129,8 @@ fn checkpoints(writer: &VarlitWriter) -> varlit::Result<u64> {
 }
 
 #[test]
-fn a_checkpoint_puts_what_is_published_in_place_and_expires_older_snapshots()
--> varlit::Result<()> {
+fn a_checkpoint_puts_what_is_published_in_place_and_expires_older_snapshots() -> varlit::Result<()>
+{
     let dir = private_tempdir::private_tempdir()?;
     let path = dir.path().join("shared");
     let mut writer = Shared::spec().create_writer_with_dims(&path, dims())?;
@@ -232,7 +232,10 @@ fn a_checkpoint_of_keyed_storage_without_a_matrix() -> varlit::Result<()> {
     assert!(shows(reader.file(), 2)?);
     put(&mut writer, 3)?;
     drop(writer);
-    assert!(shows(keyed_only::KeyedOnly::spec().open_writer(&path)?.file(), 3)?);
+    assert!(shows(
+        keyed_only::KeyedOnly::spec().open_writer(&path)?.file(),
+        3
+    )?);
     Ok(())
 }
 

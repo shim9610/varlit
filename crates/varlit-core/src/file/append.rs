@@ -732,7 +732,7 @@ impl VarlitFile {
     /// Calling it at a moment the caller chooses (between steps, while it
     /// computes the next one) moves that pause there, and each call costs
     /// as much as what was published since the last one: in the 1 GB `sim`
-    /// benchmark, a call after every step kept steps per second unchanged
+    /// benchmark, a call after every step did not lower steps per second
     /// and halved the slowest steps and the followers' lag
     /// ([benchmarks](https://github.com/shim9610/varlit/blob/main/docs/benchmarks.md#sim)).
     ///

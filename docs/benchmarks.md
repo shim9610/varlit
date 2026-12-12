@@ -335,6 +335,20 @@ Where a `sim` step's time goes, measured on Linux at 1 GB on 2026-12-08
 - The batch calls did not change throughput either: single puts, a batch
   and a batch sorted by key all ran within each other's range. They are a
   convenience (see the [API reference](api-reference.md)).
+- A checkpoint the caller times (`VarlitFile::checkpoint`, run with
+  `FB_CHECKPOINT_EVERY=1`) moves the pause out of the full-ring steps.
+  Measured on Linux at 1 GB on 2026-12-12, three runs each, against the same
+  build without the call: steps a second 27.6 to 28.4 (24.9 to 27.1
+  without), the whole step p99 with the checkpoint 47 to 52 ms (113 to
+  134 ms measured on 2026-12-11), follower lag p99 8.5 to 9.4 ms (19 to
+  26 ms), publish p99 5.1 to 6.0 ms (5.2 to 6.7 ms), the step median 34 to
+  35 ms (about 15 ms), no torn or corrupt reads. The checkpoints took 22 to
+  23 s of the 35 to 36 s. A call every 2 steps gave a step p99 of 81 to
+  84 ms, every 4 steps 128 to 159 ms.
+- The lazy checkpoint, early ring growth and write-back hint tried for #73
+  were reverted: they raised publish p99 from 5.3 to 217.5 ms and file
+  growth from 308 to 413 MB
+  ([design note](design/one-publication.md#outcome)).
 
 ## Where Varlit is behind
 

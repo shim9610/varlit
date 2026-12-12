@@ -17,8 +17,8 @@ This release has breaking API changes; see the
   the newest publication gets `SnapshotExpired` on its next read that needs
   the file, as after an automatic checkpoint. A format with no ring (no
   matrix, no keyed storage) only syncs. In the 1 GB `sim` benchmark a call
-  after every step kept steps a second within the run-to-run spread and
-  halved the slowest steps and the followers' lag
+  after every step did not lower steps a second and halved the slowest
+  steps and the followers' lag
   ([benchmarks](docs/benchmarks.md#sim)). The automatic checkpoint is
   unchanged: the lazy checkpoint, early ring growth and write-back hint tried
   for #73 were measured and not adopted

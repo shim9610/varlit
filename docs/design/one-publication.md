@@ -291,10 +291,11 @@ rings made it worse (step p99 130-134 ms at 16 MiB, 146-156 at 8 MiB,
 What did help is letting the caller choose the moment.
 `VarlitFile::checkpoint` runs the synchronous checkpoint between steps. A
 call after every step brought the whole step p99, the checkpoint included,
-from 113-134 ms to 56-60 ms and follower lag p99 from 18-23 ms to 10-15 ms,
-with the total time unchanged (38.7 s against 35.6-39.3 s): the step median
-rose from 15 to 38 ms, because every step now pays its share instead of one
-in four paying all of it. A call every 2 steps gave 81-84 ms, every 4 steps
+from 113-134 ms to 47-60 ms and follower lag p99 from 18-26 ms to 8-15 ms,
+without lowering steps a second (27.6-28.4 against 24.9-27.1 for the same
+build without the call, in separate runs): the step median rose from 15 to
+35-38 ms, because every step now pays its share instead of one in four
+paying all of it. A call every 2 steps gave 81-84 ms, every 4 steps
 128-159 ms. The automatic checkpoint is unchanged; the call is the caller's
 choice ([API reference](../api-reference.md#matrix-api)).
 
