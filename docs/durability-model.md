@@ -449,6 +449,11 @@ each of their ranges in place, syncs, writes a header that moves the ring's
 tail past them, and syncs again. A publication that needs a checkpoint
 therefore costs two more syncs. Nothing runs in the background.
 
+`checkpoint()` runs the same work when the caller asks: it syncs, then puts
+every published generation in place and empties the ring, with the same two
+syncs and the same header order, so a crash during it recovers as one during
+an automatic checkpoint does ([API reference](api-reference.md#matrix-api)).
+
 ### What readers see
 
 A read-only handle opens its matrix when the handle opens. Its snapshot is the
