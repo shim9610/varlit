@@ -482,9 +482,11 @@ impl VarlitFile {
         // writer's ring: both open now.
         // So does a log region: its end is what the matrix's ring published,
         // or keyed storage's own ring in a file without a matrix.
-        if ((opened.spec.keyed_storage.is_some()
-            || matches!(opened.spec.log_storage(), crate::LogStorage::Region))
-            && opened.spec.has_matrix_blocks())
+        // Keyed storage with a ring of its own opens its writer now too, so
+        // that the writer's reads show what its ring published.
+        if opened.spec.keyed_storage.is_some()
+            || (matches!(opened.spec.log_storage(), crate::LogStorage::Region)
+                && opened.spec.has_matrix_blocks())
             || opened.log_region_in_keyed_meta()
         {
             opened.open_tiles_now()?;
