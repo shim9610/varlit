@@ -492,7 +492,7 @@ the first record. Frames are written circularly through the segments.
   valid after eight reads, the result is `InvalidMatrixLayout`. A ring
   keeps the version it was created with: every header a writer writes to a
   ring of version 4 says 4, to a ring of version 3 says 3, and to a ring of
-  version 1 or 2 says 2. Releases up to 0.13.1 accept versions 1 and 2
+  version 1 or 2 says 2. Releases up to 0.13.2 accept versions 1 and 2
   only, so they refuse a file whose ring has version 3 or 4 with
   `InvalidMatrixLayout`, on every open, and write nothing to it; a build
   that knows versions up to 3 refuses version 4 the same way

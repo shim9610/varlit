@@ -1,6 +1,6 @@
 # Known limitations
 
-This describes Varlit 0.13.1. Choose the storage path and budgets for the actual
+This describes Varlit 0.13.2. Choose the storage path and budgets for the actual
 workload; [API reference](api-reference.md) gives the supported options.
 
 <a id="1-matrix-opening-a-matrix-is-not-o1-because-opening-it-verifies-it"></a>
@@ -308,7 +308,7 @@ tail. Save required pending work before closing or recovering that writer.
   frame is durable. The next open then shows a publication holding ranges
   of both, which no `sync` published. Nothing a `sync` acknowledged is lost
   by it. Files this build creates have ring version 4, where the frames of
-  a publication are chained and that sequence is not adopted; 0.13.1 and
+  a publication are chained and that sequence is not adopted; 0.13.2 and
   earlier refuse those files with `InvalidMatrixLayout`. No call upgrades
   the ring of an existing file; copy its contents into a new file.
 - **Rings of version 1, 2 and 3 can adopt a frame mixed from pieces of two
