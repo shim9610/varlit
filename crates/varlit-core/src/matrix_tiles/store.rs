@@ -47,6 +47,11 @@ pub(crate) trait TileStore: TileSource {
     /// Makes every write and append so far durable: the one barrier a
     /// publication pays.
     fn sync(&mut self) -> Result<()>;
+    /// A hint that what was written so far will be made durable by a
+    /// coming [`Self::sync`]: the store may start writing it to the device
+    /// now, so that barrier waits for less. Never a durability point;
+    /// changes nothing but speed. The default ignores it.
+    fn start_writeback(&mut self) {}
 }
 
 /// Whether the 16 bytes at `at` are still `creation`, the identity a handle

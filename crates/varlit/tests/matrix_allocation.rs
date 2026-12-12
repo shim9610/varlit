@@ -126,3 +126,116 @@ fn matrix_data_paths_allocate_nothing_after_open() -> varlit::Result<()> {
     );
     Ok(())
 }
+
+varlit_format! {
+    pub format StepAlloc {
+        magic: b"STEPALC1";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        keyed_storage: in_place;
+        dims { cell: u32, one: u32, }
+        commit: cell_bitmap { keyspace = [cell, one]; categories = [field]; };
+        blocks {
+            matrix Field(id = 1, dims = [cell, one], category = field, tile = [64, 1]) {
+                v: [u8; 64],
+            }
+            variable Particles(id = 2, key = [cell]) {
+                cell: u64,
+                data: Vec<u8>,
+            }
+        }
+    }
+}
+
+/// A simulation's steps on a matrix and keyed storage sharing one ring:
+/// staging, publishing and the checkpoints after publications (spread a
+/// few publications at a time, and all at once) allocate nothing once the
+/// handles are open and warm.
+#[test]
+fn matrix_and_keyed_steps_and_their_checkpoints_allocate_nothing_after_open() -> varlit::Result<()>
+{
+    const CELLS: u64 = 4096;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("steps");
+    let spec = StepAlloc::spec().with_ring_bytes(1 << 20);
+    let dims = MatrixDimensions::from_pairs([("cell", CELLS), ("one", 1)]);
+    let mut writer = varlit::VarlitFile::create_with_dims(spec, &path, dims)?;
+    let mut list = Particles {
+        cell: 0,
+        data: Vec::with_capacity(1024),
+    };
+    let mut step = |writer: &mut varlit::VarlitFile, step: u64| -> varlit::Result<()> {
+        for index in 0..32u64 {
+            let cell = (step * 997 + index * 131) % CELLS;
+            writer.put_matrix_cell(
+                MatrixKey::new(cell, 0),
+                &Field {
+                    v: [step as u8; 64],
+                },
+            )?;
+            list.cell = cell;
+            list.data.clear();
+            list.data
+                .resize(((cell * 7 + step * 13) % 1000) as usize, step as u8);
+            writer.put_keyed(&list)?;
+        }
+        writer.sync()
+    };
+    for cell in 0..CELLS {
+        writer.put_matrix_cell(MatrixKey::new(cell, 0), &Field { v: [0; 64] })?;
+        writer.put_keyed(&Particles {
+            cell,
+            data: vec![0; (cell % 1000) as usize],
+        })?;
+        if cell % 64 == 63 {
+            writer.sync()?;
+        }
+    }
+    let mut reader = StepAlloc::spec()
+        .with_ring_bytes(1 << 20)
+        .open_reader(&path)?;
+    let mut out = Particles {
+        cell: 0,
+        data: Vec::with_capacity(1024),
+    };
+    let mut field = Field::empty();
+    let mut read = |reader: &mut varlit::VarlitReader| -> varlit::Result<()> {
+        reader.follow()?;
+        for cell in (0..CELLS).step_by(61) {
+            reader.read_matrix_cell(MatrixKey::new(cell, 0), &mut field)?;
+            assert!(reader.get_keyed(&cell, &mut out)?, "cell {cell}");
+        }
+        Ok(())
+    };
+    // Warm-up: tiles, tree pages and the ring's segments are appended.
+    for s in 200..260 {
+        step(&mut writer, s)?;
+    }
+    read(&mut reader)?;
+    let before = writer.ring_writer_stats().expect("the ring writer is open");
+    let steps = allocations(|| {
+        for s in 260..460 {
+            step(&mut writer, s)?;
+        }
+        Ok(())
+    })?;
+    let follow = allocations(|| read(&mut reader))?;
+    let after = writer.ring_writer_stats().expect("the ring writer is open");
+    assert!(
+        after.lazy_checkpoints > before.lazy_checkpoints + 20,
+        "too few checkpoints: {before:?} -> {after:?}"
+    );
+    assert_eq!(
+        after.checkpoints - after.lazy_checkpoints,
+        before.checkpoints - before.lazy_checkpoints,
+        "a frame checkpointed mid-staging: {after:?}"
+    );
+    assert_eq!(
+        (steps, follow),
+        (0, 0),
+        "allocations after open: (steps, follow and reads)"
+    );
+    Ok(())
+}

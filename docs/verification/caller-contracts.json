@@ -19,6 +19,7 @@
     "BoundaryProof::contains",
     "DCtx::reset",
     "DiskIndexWriteBatch::commit",
+    "Ends::push",
     "FormatDiagnostics::push",
     "HashSet::contains",
     "ImmediateState::reset",
@@ -2417,7 +2418,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::place(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<u64, error::Error> [body:ed68e26d66914f18]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::place(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<u64, error::Error> [body:35daae2364d57a92]",
             "target": "Ring::plan_frame",
             "result": "model/caller-specific"
           },
@@ -2427,7 +2428,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::checkpoint_choice::{closure#0}(_1: &mut {closure@crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs}, _2: &mut dyn store::TileStore, _3: ScanEvent) -> std::result::Result<(), error::Error> [body:d51fa2c8928c9b47]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::checkpoint_choice::{closure#0}(_1: &{closure@crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs}, _2: u64) -> bool [body:5a53f50d2213f095]",
             "target": "Ring::room",
             "result": "model/caller-specific"
           },
@@ -2452,7 +2453,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::run_written(_1: &mut ring_store::RingStore, _2: u64, _3: &[u8]) -> () [body:8790794098166370]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::run_written(_1: &mut ring_store::RingStore, _2: u64, _3: &[u8]) -> () [body:69ee14c983a11a69]",
             "target": "run_step",
             "result": "model/caller-specific"
           },
@@ -2544,7 +2545,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::place(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<u64, error::Error> [body:ed68e26d66914f18]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::place(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<u64, error::Error> [body:35daae2364d57a92]",
             "target": "Ring::plan_frame",
             "result": "model/caller-specific"
           },
@@ -2554,7 +2555,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::checkpoint_choice::{closure#0}(_1: &mut {closure@crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs}, _2: &mut dyn store::TileStore, _3: ScanEvent) -> std::result::Result<(), error::Error> [body:d51fa2c8928c9b47]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs>::checkpoint_choice::{closure#0}(_1: &{closure@crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs}, _2: u64) -> bool [body:5a53f50d2213f095]",
             "target": "Ring::room",
             "result": "model/caller-specific"
           },
@@ -2579,7 +2580,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::run_written(_1: &mut ring_store::RingStore, _2: u64, _3: &[u8]) -> () [body:8790794098166370]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::run_written(_1: &mut ring_store::RingStore, _2: u64, _3: &[u8]) -> () [body:69ee14c983a11a69]",
             "target": "run_step",
             "result": "model/caller-specific"
           },

@@ -231,4 +231,6 @@ pub mod __private {
     pub use crate::file::FieldWalk;
     pub use crate::format::{MATRIX_DEFAULT_TILE_BYTES, matrix_default_tile};
     pub use crate::sync_marker::SYNC_BLOCK_ID;
+    // Ring writer counters, for this repository's tests and benchmarks.
+    pub use crate::matrix_tiles::ring_store::WriterStats as RingWriterStats;
 }

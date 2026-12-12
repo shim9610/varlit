@@ -1553,6 +1553,78 @@ fn a_reader_reads_a_published_chunk_offset_once() {
     assert!(source.reads.get() > before);
 }
 
+/// A checkpoint chooses its generations from the table of where published
+/// generations end, as a scan of the ring would; with more generations in
+/// the ring than the table holds, it reads the ring instead.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
+fn the_table_of_generation_ends_chooses_as_the_ring_does_and_falls_back_past_it() {
+    use super::ring_store::RingStore;
+    use super::store::TileStore;
+    let mut store = MemStore::new();
+    let head = store
+        .append_zeroed(super::RecordKind::Meta, &[], 8)
+        .unwrap();
+    let data = store
+        .append_zeroed(super::RecordKind::Meta, &[], 4096)
+        .unwrap();
+    let mut ring = RingStore::create(&mut store, 1 << 20, head).unwrap();
+    ring.set_max_segments(1);
+    // The data record is published space: staged bytes go through the ring.
+    ring.close_fresh(&store).unwrap();
+    let mut model = [0u8; 4096];
+    let publish =
+        |ring: &mut RingStore, store: &mut MemStore, model: &mut [u8; 4096], generation: u64| {
+            let at = (generation % 256) as usize * 16;
+            let bytes = [generation as u8; 16];
+            model[at..at + 16].copy_from_slice(&bytes);
+            ring.stage(store, data + at as u64, &bytes).unwrap();
+            ring.publish(store).unwrap();
+        };
+    let accepts: [&dyn Fn(u64) -> bool; 4] =
+        [&|_| true, &|_| false, &|end| end % 64 == 0, &|end| {
+            end > 60_000
+        }];
+    let agree = |ring: &mut RingStore, store: &mut MemStore| -> bool {
+        let mut held = true;
+        for accept in accepts {
+            let (table, scanned) = ring.first_end_both_ways(store, accept).unwrap();
+            match table {
+                Some(table) => assert_eq!(table, scanned),
+                None => held = false,
+            }
+        }
+        held
+    };
+    for generation in 1..=300 {
+        publish(&mut ring, &mut store, &mut model, generation);
+        assert!(agree(&mut ring, &mut store), "generation {generation}");
+    }
+    // Reopened, the writer finds the ends in the frames.
+    let base = (ring.ring.base, ring.ring.len);
+    let mut ring = RingStore::open(&mut store, base, head).unwrap();
+    ring.set_max_segments(1);
+    assert!(agree(&mut ring, &mut store), "reopened");
+    // More generations in the ring than the table holds: the choice reads
+    // the ring, and the checkpoint puts the right bytes in place.
+    for generation in 301..=1500 {
+        publish(&mut ring, &mut store, &mut model, generation);
+    }
+    assert!(!agree(&mut ring, &mut store), "the table held 1200");
+    let missed = ring.ends_missed;
+    ring.checkpoint(&mut store, 1 << 10).unwrap();
+    assert!(ring.ends_missed > missed, "the checkpoint read the table");
+    ring.checkpoint_all(&mut store).unwrap();
+    let mut file = [0u8; 4096];
+    store.read_at(data, &mut file).unwrap();
+    assert_eq!(file, model);
+    // Once in place, the table holds the generations that follow.
+    for generation in 1501..=1600 {
+        publish(&mut ring, &mut store, &mut model, generation);
+        assert!(agree(&mut ring, &mut store), "generation {generation}");
+    }
+}
+
 // ---- runs of adjacent direct writes ----
 
 /// Where the log bytes of a [`RunFile`] start in its region.

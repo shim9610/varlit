@@ -915,6 +915,24 @@ impl VarlitFile {
         Ok(true)
     }
 
+    /// The counters of this writable handle's in-place ring writer (keyed
+    /// storage's own ring, else the matrix's), `None` before it is open.
+    ///
+    /// Hidden: for this repository's tests and benchmarks; the counters
+    /// change with the implementation.
+    #[doc(hidden)]
+    pub fn ring_writer_stats(&self) -> Option<crate::__private::RingWriterStats> {
+        if let Some(KeyedEngine::Writer(writer)) = self.keyed.get()
+            && let Ok(ring) = self.keyed_writer_ring(writer)
+        {
+            return Some(ring.stats);
+        }
+        self.tiles
+            .get()
+            .and_then(|tiles| tiles.ring().ok())
+            .map(|ring| ring.stats)
+    }
+
     /// Reads the encoded value of `key`'s record from byte `offset` on, in
     /// parts through `buf`: each part fills `buf` (the last one may be
     /// shorter) and is passed to `visit`, which returns `false` to stop.

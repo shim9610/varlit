@@ -439,6 +439,25 @@ impl PrimaryFile {
         crate::durability::sync_data(&self.file, self.flush)
     }
 
+    /// Asks the kernel to start writing this file's dirty pages to the
+    /// device now, without waiting for them: the barrier that follows then
+    /// waits for less. Only a hint, never a durability point: nothing is
+    /// promised until [`Self::sync_data`], and a refusal changes nothing but
+    /// speed. Linux only (`sync_file_range`); elsewhere it does nothing.
+    #[allow(unsafe_code, reason = "a write-back hint to the kernel")]
+    pub(crate) fn start_writeback(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the descriptor is this handle's open file for the
+            // whole call, and `sync_file_range` reads nothing but its
+            // integer arguments. Offset and length zero name the whole file.
+            unsafe {
+                libc::sync_file_range(self.file.as_raw_fd(), 0, 0, libc::SYNC_FILE_RANGE_WRITE);
+            }
+        }
+    }
+
     /// Truncates or extends the log to logical length `len`. Anchors before
     /// the new end are kept; one at or after it is removed with the log.
     pub(crate) fn set_len(&self, len: u64) -> std::io::Result<()> {

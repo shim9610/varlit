@@ -400,6 +400,9 @@ fn a_new_ring_has_a_header_version_an_earlier_build_refuses() {
     assert_eq!(wal::VERSION_CHAINED, 3);
     assert_eq!(wal::VERSION_SEPARATE, 2);
     let mut f = run_file(1 << 17, 53);
+    // One segment: its publications wrap instead of growing the ring, so
+    // each pays the one barrier of writes into space the file holds.
+    f.w.engine.set_max_segments(1);
     // Headers written by a create, publications and a checkpoint.
     for round in 0..4u8 {
         published_in_frames(&mut f, round);
@@ -993,6 +996,10 @@ fn any_frames_two_crashed_writers_leave_are_one_publication_or_none() {
             for kept in crash_subsets(&f.store, f.ring()) {
                 let crashed = f.store.crashed_keeping(&|i| kept[i]);
                 let mut second = f.reopened(&crashed);
+                // No more segments than the ring has: writer 2 wraps
+                // where a writer that may grow appends a segment, and an
+                // appended segment costs its publication a second barrier.
+                second.set_max_segments(second.ring.count);
                 if second.published() == published + 1 {
                     let whole = frame_bytes(&f.store.crashed_keeping(&|_| true), f.ring());
                     assert!(frame_bytes(&crashed, f.ring()) == whole, "{kept:?}");

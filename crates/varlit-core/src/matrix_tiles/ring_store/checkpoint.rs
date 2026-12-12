@@ -3,6 +3,10 @@
 
 // Included by `ring_store.rs`, whose module it shares.
 
+/// What [`RingStore::first_end`] finds: the oldest generation accepted and
+/// the newest published, each with where its frames end.
+type EndChoice = (Option<(u64, u64)>, Option<(u64, u64)>);
+
 impl RingStore {
     /// The fewest, oldest published generations whose checkpoint leaves
     /// room for a frame of `need` bytes and half the ring: the newest of
@@ -14,11 +18,60 @@ impl RingStore {
         let area = self.ring.area();
         let ring = self.ring;
         let cursor = self.cursor;
+        let (chosen, last) = self.first_end(store, &|end| {
+            // The largest frame that fits once frames before `end` are
+            // gone, by the rule `place` then applies. Free half the ring at
+            // least, not just this frame's room: a ring kept just full
+            // would checkpoint (two more syncs) on every publish.
+            let (at_cursor, at_start) = ring.room(end, cursor);
+            let free_total = area - ring.used(end, cursor);
+            (at_cursor.max(at_start) >= need && free_total >= area / 2) || end == cursor
+        })?;
+        let Some(last) = last else {
+            return Err(Error::InvalidMatrixLayout);
+        };
+        if last.0 != header.published {
+            return Err(Error::InvalidMatrixLayout);
+        }
+        Ok(chosen.unwrap_or(last))
+    }
+
+    /// The oldest published generation not in place whose frames end where
+    /// `accept` takes, with where they end, and the newest published one
+    /// with where its frames end: from the table of ends when it holds every
+    /// generation not in place, else from a scan of the ring.
+    fn first_end(
+        &mut self,
+        store: &mut dyn TileStore,
+        accept: &dyn Fn(u64) -> bool,
+    ) -> Result<EndChoice> {
+        let header = self.header;
+        self.ends.forget_through(header.checkpointed);
+        if self.ends.holds(header.checkpointed + 1, header.published) {
+            let chosen = (0..self.ends.len)
+                .map(|index| self.ends.get(index))
+                .find(|&(_, end)| accept(end));
+            return Ok((chosen, Some(self.ends.get(self.ends.len - 1))));
+        }
+        #[cfg(test)]
+        {
+            self.ends_missed += 1;
+        }
+        self.scan_first_end(store, accept)
+    }
+
+    /// [`Self::first_end`] read from the frames.
+    fn scan_first_end(
+        &mut self,
+        store: &mut dyn TileStore,
+        accept: &dyn Fn(u64) -> bool,
+    ) -> Result<EndChoice> {
+        let header = self.header;
         let mut chosen: Option<(u64, u64)> = None;
         let mut last: Option<(u64, u64)> = None;
         wal::scan_commits(
             store,
-            ring,
+            self.ring,
             header.rule,
             header.tail,
             header.checkpointed + 1,
@@ -27,31 +80,30 @@ impl RingStore {
             &mut |_, event| {
                 if let ScanEvent::Committed(generation, end) = event {
                     last = Some((generation, end));
-                    if chosen.is_none() {
-                        // The largest frame that fits once frames before
-                        // `end` are gone, by the rule `place` then applies.
-                        // Free half the ring at least, not just this frame's
-                        // room: a ring kept just full would checkpoint (two
-                        // more syncs) on every publish.
-                        let (at_cursor, at_start) = ring.room(end, cursor);
-                        let free_total = area - ring.used(end, cursor);
-                        if (at_cursor.max(at_start) >= need && free_total >= area / 2)
-                            || end == cursor
-                        {
-                            chosen = Some((generation, end));
-                        }
+                    if chosen.is_none() && accept(end) {
+                        chosen = Some((generation, end));
                     }
                 }
                 Ok(())
             },
         )?;
-        let Some(last) = last else {
-            return Err(Error::InvalidMatrixLayout);
-        };
-        if last.0 != header.published {
-            return Err(Error::InvalidMatrixLayout);
-        }
-        Ok(chosen.unwrap_or(last))
+        Ok((chosen, last))
+    }
+
+    /// The choice [`Self::first_end`] makes for `accept`, from the table of
+    /// ends (`None` when it does not hold the generations) and from the
+    /// frames (tests).
+    #[cfg(test)]
+    pub(crate) fn first_end_both_ways(
+        &mut self,
+        store: &mut dyn TileStore,
+        accept: &dyn Fn(u64) -> bool,
+    ) -> Result<(Option<EndChoice>, EndChoice)> {
+        let missed = self.ends_missed;
+        let table = self.first_end(store, accept)?;
+        let held = self.ends_missed == missed;
+        self.ends_missed = missed;
+        Ok((held.then_some(table), self.scan_first_end(store, accept)?))
     }
 
     /// Puts the oldest published generations in place until at least `need`
@@ -100,6 +152,10 @@ impl RingStore {
     /// reused; a frame that needs it settles it at once. Nothing to do while
     /// an earlier one settles.
     pub(crate) fn checkpoint_lazily(&mut self, store: &mut dyn TileStore, keep: u64) -> Result<()> {
+        #[cfg(test)]
+        if self.no_lazy {
+            return Ok(());
+        }
         if self.settling.is_some() || self.header.published == self.header.checkpointed {
             return Ok(());
         }
@@ -111,6 +167,9 @@ impl RingStore {
             self.oldest_leaving(store, keep)?
         };
         self.copy_in_place(store, target, tail)?;
+        // The pages just put in place become durable with the next
+        // barrier: the device can start on them while the caller works.
+        store.start_writeback();
         self.settling = Some(Settling {
             stage: Settle::Copied,
             target,
@@ -118,6 +177,7 @@ impl RingStore {
             before,
         });
         self.stats.checkpoints += 1;
+        self.stats.lazy_checkpoints += 1;
         Ok(())
     }
 
@@ -127,25 +187,7 @@ impl RingStore {
     fn oldest_leaving(&mut self, store: &mut dyn TileStore, keep: u64) -> Result<(u64, u64)> {
         let header = self.header;
         let ring = self.ring;
-        let mut chosen: Option<(u64, u64)> = None;
-        wal::scan_commits(
-            store,
-            ring,
-            header.rule,
-            header.tail,
-            header.checkpointed + 1,
-            header.published,
-            &mut self.scratch,
-            &mut |_, event| {
-                if let ScanEvent::Committed(generation, end) = event
-                    && chosen.is_none()
-                    && ring.used(end, header.head) <= keep
-                {
-                    chosen = Some((generation, end));
-                }
-                Ok(())
-            },
-        )?;
+        let (chosen, _) = self.first_end(store, &|end| ring.used(end, header.head) <= keep)?;
         Ok(chosen.unwrap_or((header.published, header.head)))
     }
 
@@ -439,7 +481,9 @@ impl RingStore {
     fn adopt_published(&mut self, store: &mut dyn TileStore, max_gen: u64) -> Result<wal::ScanEnd> {
         let header = self.header;
         self.layers.clear();
+        self.ends.clear();
         let layers = &mut self.layers;
+        let ends = &mut self.ends;
         wal::scan(
             store,
             self.ring,
@@ -466,7 +510,11 @@ impl RingStore {
                     }
                 }
                 ScanEvent::Index(generation, root) => layers.push_index(generation, root),
-                ScanEvent::Committed(..) | ScanEvent::Check(..) => Ok(()),
+                ScanEvent::Committed(generation, end) => {
+                    ends.push(generation, end);
+                    Ok(())
+                }
+                ScanEvent::Check(..) => Ok(()),
             },
         )
     }

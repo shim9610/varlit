@@ -135,6 +135,10 @@ impl TileStore for FileTiles<'_> {
         self.file.file.sync_data()?;
         Ok(())
     }
+
+    fn start_writeback(&mut self) {
+        self.file.file.start_writeback();
+    }
 }
 
 /// A reader's source: positional reads of the primary handle.

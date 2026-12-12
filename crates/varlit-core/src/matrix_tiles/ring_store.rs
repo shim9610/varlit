@@ -8,7 +8,8 @@
 //! a record nothing published points at yet, into a ring frame, or, for a
 //! publication too large for the ring, into overflow space recorded by an
 //! on-disk index. The writer's memory is allocated when it is opened (the
-//! overlay, the index page cache, two scan and copy buffers) and never grows:
+//! overlay, the index page cache, two scan and copy buffers, the table of where
+//! published generations end) and never grows:
 //! staging, publishing and checkpointing allocate nothing.
 
 use std::sync::Mutex;
@@ -33,6 +34,8 @@ pub(crate) const COALESCE_BYTES: usize = 64 * 1024;
 /// barrier before its commit frame instead.
 const MAX_CHECKS: usize = 256;
 
+/// Counters of one ring writer since it was opened. Hidden: for this
+/// repository's tests and tools ([`crate::__private`]), not part of the API.
 /// Runs of adjacent direct writes one generation keeps growing at a time.
 /// A region appended to needs one: when its writes stop being adjacent (the
 /// next region record, whose framing lies between), the earlier run is
@@ -67,12 +70,17 @@ struct OpenRun {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WriterStats {
+pub struct WriterStats {
+    /// Durability barriers (`fdatasync` or the platform's equivalent).
     pub barriers: u64,
     /// Publications whose direct writes a frame of checks covered instead of
     /// a barrier before the commit frame.
     pub checked_publications: u64,
+    /// Checkpoints of every kind; `lazy_checkpoints` of them settled on the
+    /// barriers of later publications, the rest paid two barriers of their
+    /// own.
     pub checkpoints: u64,
+    pub lazy_checkpoints: u64,
     pub frames: u64,
     pub in_place_writes: u64,
     /// Overflow regions taken: reused ones and appended ones.
@@ -484,6 +492,14 @@ pub(crate) struct RingStore {
     /// A checkpoint whose pages are in place but whose header may not be
     /// durable yet.
     settling: Option<Settling>,
+    /// Where the published generations not yet in place end in the ring.
+    ends: Ends,
+    /// Ring bytes the newest publication's frames took.
+    newest_bytes: u64,
+    /// Checkpoint choices that read the ring because `ends` did not hold
+    /// their generations (tests).
+    #[cfg(test)]
+    pub(crate) ends_missed: u64,
     pub(crate) stats: WriterStats,
     /// The share of the file, in percent, the ring may grow to.
     growth_percent: u64,
@@ -508,6 +524,10 @@ pub(crate) struct RingStore {
     /// A fixed most of segments instead (tests).
     #[cfg(test)]
     fixed_max: Option<usize>,
+    /// Lazy checkpoints are skipped (tests: publications as a matrix makes
+    /// them, which checkpoint only when a frame finds no room).
+    #[cfg(test)]
+    no_lazy: bool,
     /// Another bound in place of [`RUN_READ_BACK_LIMIT`] (tests).
     #[cfg(test)]
     fixed_read_back: Option<u64>,
@@ -530,6 +550,80 @@ struct Settling {
     tail: u64,
     /// The header fields a crash may still show.
     before: RingHeader,
+}
+
+/// Published generations whose ring ends [`Ends`] holds: enough for every
+/// generation a lazy checkpoint keeps in the ring unless publications are
+/// tiny. 16 KiB, taken when the writer opens.
+const MAX_ENDS: usize = 1024;
+
+/// Where the frames of each published generation end in the ring, oldest
+/// first, for the newest [`MAX_ENDS`] consecutive generations: what a
+/// checkpoint chooses its generations by, without reading the ring to find
+/// them. A cache of what the frames say, and the frames stay the authority:
+/// a recovery reads them, and a choice whose generations the table does not
+/// all hold scans the ring instead.
+struct Ends {
+    slots: Box<[(u64, u64)]>,
+    /// Index of the oldest held, and how many are held.
+    first: usize,
+    len: usize,
+}
+
+impl Ends {
+    fn new() -> Result<Self> {
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(MAX_ENDS)
+            .map_err(|_| Error::AllocationFailed {
+                resource: "matrix ring generation ends",
+                requested: (MAX_ENDS * std::mem::size_of::<(u64, u64)>()) as u64,
+            })?;
+        slots.resize(MAX_ENDS, (0, 0));
+        Ok(Self {
+            slots: slots.into_boxed_slice(),
+            first: 0,
+            len: 0,
+        })
+    }
+
+    fn clear(&mut self) {
+        self.first = 0;
+        self.len = 0;
+    }
+
+    fn get(&self, index: usize) -> (u64, u64) {
+        self.slots[(self.first + index) % self.slots.len()]
+    }
+
+    /// Records that `generation`'s frames end at ring offset `end`. A gap
+    /// after the newest held forgets them all; past [`MAX_ENDS`] the oldest
+    /// is forgotten.
+    fn push(&mut self, generation: u64, end: u64) {
+        if self.len > 0 && self.get(self.len - 1).0.checked_add(1) != Some(generation) {
+            self.clear();
+        }
+        if self.len == self.slots.len() {
+            self.first = (self.first + 1) % self.slots.len();
+            self.len -= 1;
+        }
+        let at = (self.first + self.len) % self.slots.len();
+        self.slots[at] = (generation, end);
+        self.len += 1;
+    }
+
+    /// Forgets the generations up to `checkpointed`, which are in place.
+    fn forget_through(&mut self, checkpointed: u64) {
+        while self.len > 0 && self.get(0).0 <= checkpointed {
+            self.first = (self.first + 1) % self.slots.len();
+            self.len -= 1;
+        }
+    }
+
+    /// Whether it holds every generation from `from` to `to`, none other.
+    fn holds(&self, from: u64, to: u64) -> bool {
+        self.len > 0 && self.get(0).0 == from && self.get(self.len - 1).0 == to
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -631,6 +725,10 @@ impl RingStore {
             open_ring_bytes: 0,
             space: Space::new(),
             settling: None,
+            ends: Ends::new()?,
+            newest_bytes: 0,
+            #[cfg(test)]
+            ends_missed: 0,
             stats: WriterStats::default(),
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
             runs: [const { None }; MAX_OPEN_RUNS],
@@ -639,6 +737,8 @@ impl RingStore {
             session: Self::new_session(),
             #[cfg(test)]
             fixed_max: None,
+            #[cfg(test)]
+            no_lazy: false,
             #[cfg(test)]
             fixed_read_back: None,
         })
@@ -744,9 +844,11 @@ impl RingStore {
         self.link = None;
         self.barrier(store)?;
         let mut header = self.header;
+        self.newest_bytes = self.ring.used(header.head, self.cursor);
         header.published = generation;
         header.head = self.cursor;
         self.write_header(store, header)?;
+        self.ends.push(generation, self.cursor);
         self.spilled = false;
         self.open_ring_bytes = 0;
         // Published now: later changes to them must not reach a reader early.
@@ -771,6 +873,16 @@ impl RingStore {
             }
             match plan {
                 FramePlan::AtCursor => return Ok(self.cursor),
+                // At the end of the last segment of a ring that may still
+                // grow, a segment is added instead of wrapping to the start:
+                // a wrapped ring cannot grow until its frames are put in
+                // place, and the lazy checkpoint's threshold counts on the
+                // ring growing while it may (see `checkpoint_after`).
+                FramePlan::AtStart
+                    if self.ring.next_start(self.cursor) == 0 && self.can_grow_now() =>
+                {
+                    self.grow(store)?;
+                }
                 FramePlan::AtStart => {
                     self.wrap(store)?;
                     return Ok(self.cursor);
@@ -818,6 +930,19 @@ impl RingStore {
         self.fixed_max = Some(max_segments.clamp(1, wal::MAX_SEGMENTS));
     }
 
+    /// Skips lazy checkpoints while `off`.
+    #[cfg(test)]
+    pub(crate) fn set_lazy_off(&mut self, off: bool) {
+        self.no_lazy = off;
+    }
+
+    /// Whether the frames kept wrap past the end of the ring: no segment can
+    /// be added until they are checkpointed.
+    #[cfg(test)]
+    pub(crate) fn is_wrapped(&self) -> bool {
+        self.kept_tail() > self.cursor
+    }
+
     /// Bounds the bytes a publication puts under running checks by `limit`
     /// instead of [`RUN_READ_BACK_LIMIT`].
     #[cfg(test)]
@@ -853,9 +978,18 @@ impl RingStore {
     }
 
     /// The ring bytes the published generations may take before a lazy
-    /// checkpoint puts them in place: half of what the ring may grow to.
+    /// checkpoint puts them in place: half of what the ring may grow to,
+    /// while it may grow now; half of the ring it has otherwise. A ring that
+    /// wrapped cannot take a segment until its frames are checkpointed, so a
+    /// threshold counted from segments it may never get would never be
+    /// reached, and every frame that found no room would checkpoint
+    /// synchronously, in the middle of staging, with two barriers of its own.
     pub(crate) fn checkpoint_after(&self) -> u64 {
-        self.ring.seg_area() * self.max_segments() as u64 / 2
+        if self.can_grow_now() {
+            self.ring.seg_area() * self.max_segments() as u64 / 2
+        } else {
+            self.ring.area() / 2
+        }
     }
 
     /// Whether the ring may take another segment: below its most, and the
