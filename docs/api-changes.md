@@ -6,7 +6,7 @@
 
 The CRC code behind `integrity: crc32` and `integrity: crc32_with_header`,
 the per-chunk CRCs of `ChunkedBytes`, the `header_tails` index and the
-verified copy of `defragment` is now part of every build. Until 0.13.1 it
+verified copy of `defragment` is now part of every build. Until 0.13.2 it
 needed the `integrity` cargo feature, and a build without it refused these
 operations with `Error::IntegrityFeatureDisabled`: whether a format could be
 used depended on the features chosen elsewhere in the dependency graph.
@@ -31,7 +31,7 @@ What to change:
   crate's own feature, not to varlit's, and is unaffected.
 
 Files are unchanged: the bytes written and the checks made for a given format
-are the ones a 0.13.1 build with the feature wrote and made. No dependency is
+are the ones a 0.13.2 build with the feature wrote and made. No dependency is
 added, because `crc32fast` was already compiled in every configuration for the
 matrix, keyed-storage and sync-marker checksums.
 
@@ -140,6 +140,30 @@ What to change:
   push. The call changed nothing; the writer can still flush and close. A
   matrix or keyed write that has to extend the file returns the same error,
   and the file stays within the limit.
+
+## 0.13.2
+
+Update the Cargo dependency requirement to `0.13.2`. No public item changed
+and the file format is unchanged. Calls that could already fail fail in more
+cases:
+
+- Opening a matrix file whose stored extents exceed the format's declared
+  matrix limits returns the limit error `create` returns, and one whose
+  stored extents do not match the length of its metadata record returns
+  `InvalidMatrixLayout`.
+- A native or stream open that starts from an anchor counts the records
+  before the anchor toward `max_records` and returns `LimitExceeded` past it;
+  a stream reader's `follow` returns `LimitExceeded` where it stopped without
+  an error.
+- `merge_keyed_files`, `compact_keyed_files`, their `_with_key_limit` forms
+  and `compact_keyed_file` return an `Io` error of kind `NotFound` when the
+  name of their temporary file no longer names the file they created.
+- `replace`, `replace_block`, `replace_rewrite`, `replace_fixed` and
+  `defragment` return `PublishedButRebindFailed` when the file found at the
+  writer's path after the rename is not the one published.
+- A writer's open fails with the read error when a read inside the file fails
+  while it checks a publication it would reject, instead of counting the read
+  as a mismatch.
 
 ## 0.13.1
 

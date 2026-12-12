@@ -188,6 +188,20 @@ the matrix.
 - `matrix_recovery_clear_category_and_cell_actions_are_applied`
   (`crates/varlit/tests/matrix.rs`): clear-category and `ClearCell` hide
   committed cells; the resume signal afterwards is `Clean`.
+- `a_rejected_publication_of_a_page_is_not_adopted_when_the_page_is_written_again`
+  and `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`
+  (`crates/varlit-core/src/matrix_tiles/tests.rs`): a publication a
+  writer's open dropped, because bytes it wrote in place did not arrive,
+  stays dropped when those bytes are written again, whatever a crash
+  inside that open keeps.
+- `a_commit_frame_is_not_adopted_after_another_writers_first_frame`,
+  `a_middle_frame_of_another_writer_is_not_adopted` and
+  `any_frames_two_crashed_writers_leave_are_one_publication_or_none`
+  (`crates/varlit-core/src/matrix_tiles/tests/chain.rs`): each frame after
+  the first checks the frame before it, so frames a writer left in the ring
+  without publishing them are never adopted together with frames of a later
+  writer. A ring of header version 1 or 2 keeps its unchained rule and stays
+  exposed to this (see the [known limitations](known-limitations.md)).
 - The ring crash tests in `crates/varlit-core/src/matrix_tiles/tests.rs`,
   listed in the [durability model](durability-model.md#crash-and-reopen).
 - `a_frame_mixed_from_the_pieces_of_two_writers_is_not_adopted` and

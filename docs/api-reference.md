@@ -3,7 +3,7 @@
 This is a practical public API map for application authors. It is not a
 rustdoc replacement; it explains which API to reach for and what it means.
 
-This page describes Varlit 0.13.1, including read validation selection, range
+This page describes Varlit 0.13.2, including read validation selection, range
 streaming and fallible ownership. See [API changes](api-changes.md#0130).
 
 ## Read validation
@@ -2357,7 +2357,7 @@ survives.
 | `integrity` | nothing | **deprecated** since 0.14.0: kept for one release so that `features = ["integrity"]` still builds; delete it from dependency feature lists |
 
 Record, chunk, matrix and keyed-storage CRC checks, and the sync-marker and
-published-end checksums, are compiled into every build. Until 0.13.1 the CRC
+published-end checksums, are compiled into every build. Until 0.13.2 the CRC
 checks needed the `integrity` feature, and a build without it refused a format
 that declared `integrity: crc32` with `IntegrityFeatureDisabled`.
 All optional features are off by default. Resident, matrix, stream and

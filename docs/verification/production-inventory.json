@@ -363,8 +363,8 @@
   },
   "schema": 1,
   "sources": {
-    "Cargo.lock": "55dc1a04e603d1b0",
-    "Cargo.toml": "7715ccb71d2b8128",
+    "Cargo.lock": "0bc2b48b7436b7e2",
+    "Cargo.toml": "b413691e0f142015",
     "crates/varlit-core/Cargo.toml": "fc36de00b9a55206",
     "crates/varlit-core/src/adapter.rs": "55cd2259bce7d985",
     "crates/varlit-core/src/anchor.rs": "a5cfc577ca590efe",
@@ -603,7 +603,7 @@
     "crates/varlit-macros/src/modules/format_parse/format_input.rs": "c03e10b66979313a",
     "crates/varlit-macros/src/modules/format_parse/settings.rs": "18fc54b4ef6bf120",
     "crates/varlit-macros/src/modules/format_parse/validation.rs": "9109fbd7f6124219",
-    "crates/varlit/Cargo.toml": "a681ccc5bc8d7418",
+    "crates/varlit/Cargo.toml": "ea8b3be917333942",
     "crates/varlit/src/lib.rs": "f73d4d5fd37e5f7e"
   }
 }
