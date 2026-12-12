@@ -149,7 +149,7 @@ impl VarlitFile {
     pub(super) fn open_tiles_now(&mut self) -> Result<()> {
         self.check_keyed_storage_created()?;
         if !self.spec.has_matrix_blocks() {
-            return Ok(());
+            return self.ensure_keyed_writer_own_ring();
         }
         if self.mode == OpenMode::ReadWrite {
             self.ensure_tiles_writer()?;

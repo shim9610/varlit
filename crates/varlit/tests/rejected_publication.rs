@@ -204,7 +204,8 @@ fn shows(file: &VarlitFile, built: &Rejected, what: &str) -> varlit::Result<()> 
 }
 
 /// Opens the storage engine of a writer handle without changing anything:
-/// a handle opens it at its first keyed write, and a recovery runs then.
+/// a writable handle opens it when the handle opens, and a recovery runs
+/// then; the call leaves the file as the open left it.
 fn open_engine(writer: &mut varlit::VarlitWriter) -> varlit::Result<()> {
     assert!(!writer.remove_keyed::<Item>(&u64::MAX)?, "no such key");
     Ok(())

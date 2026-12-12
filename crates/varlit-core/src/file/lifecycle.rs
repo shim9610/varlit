@@ -465,8 +465,10 @@ impl VarlitFile {
             opened.recover_marked_tail(from)?;
         }
         // Keyed storage on the matrix's ring reads through the matrix
-        // writer's ring: both open now.
-        if opened.spec.keyed_storage.is_some() && opened.spec.has_matrix_blocks() {
+        // writer's ring: both open now. Keyed storage with a ring of its own
+        // opens its writer now too, so that the writer's reads show what its
+        // ring published.
+        if opened.spec.keyed_storage.is_some() {
             opened.open_tiles_now()?;
         }
         opened.open_published_end()?;

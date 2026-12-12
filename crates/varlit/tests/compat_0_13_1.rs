@@ -112,3 +112,72 @@ fn a_keyed_storage_file_is_read_and_continued() -> varlit::Result<()> {
     assert_eq!(crate::pages::all_blocks!(reader.inner(), Visit)?.0, all);
     Ok(())
 }
+
+/// Where the ring record's payload starts: at the first of its two header
+/// slots.
+fn ring_base(bytes: &[u8]) -> usize {
+    let slots: Vec<usize> = (0..bytes.len() - 4)
+        .filter(|&at| &bytes[at..at + 4] == b"VRNG")
+        .collect();
+    assert_eq!(slots.len(), 2, "one ring of two header slots");
+    assert_eq!(slots[1] - slots[0], 128);
+    slots[0]
+}
+
+fn accounts_of(path: &Path) -> varlit::Result<Vec<Option<Account>>> {
+    let reader = Compat::open_reader(path)?;
+    let mut out = Account::empty();
+    (0..ACCOUNTS)
+        .map(|id| Ok(reader.get_account(&id, &mut out)?.then(|| out.clone())))
+        .collect()
+}
+
+/// A crash after a publication's barrier that loses only the ring header
+/// leaves the publication in the ring's frames. A writer that opens the file
+/// adopts it before its first read, and a reader opened after that writer
+/// shows it, in a 0.13.1 file and in one this build creates. A writer that
+/// showed the publication before until its first write would hand back
+/// values the ring had already replaced, and a value read and written back
+/// would undo the adopted publication's change to it.
+#[test]
+fn a_writer_reads_the_publication_its_open_adopts() -> varlit::Result<()> {
+    for created in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("adopted.varlit");
+        if created {
+            formats::write(&path)?;
+        } else {
+            std::fs::copy(fixture(), &path).expect("copy the fixture");
+        }
+        let before = std::fs::read(&path)?;
+        let mut writer = Compat::open_writer(&path)?;
+        for id in 0..ACCOUNTS {
+            writer.put_account(&account(id, 3))?;
+        }
+        writer.sync()?;
+        drop(writer);
+        let mut crashed = std::fs::read(&path)?;
+        let base = ring_base(&crashed);
+        assert_eq!(base, ring_base(&before), "created {created}");
+        crashed[base..base + 256].copy_from_slice(&before[base..base + 256]);
+        std::fs::write(&path, &crashed)?;
+        // A reader alone shows what the ring header names.
+        assert_eq!(
+            accounts_of(&path)?[5],
+            Some(account(5, 1)),
+            "created {created}"
+        );
+
+        let writer = Compat::open_writer(&path)?;
+        let mut out = Account::empty();
+        for id in (0..ACCOUNTS).filter(|id| id % 7 == 5) {
+            assert!(writer.get_account(&id, &mut out)?, "created {created}");
+            assert_eq!(out, account(id, 3), "created {created}, account {id}");
+        }
+        let expected: Vec<Option<Account>> = (0..ACCOUNTS).map(|id| Some(account(id, 3))).collect();
+        assert_eq!(accounts_of(&path)?, expected, "created {created}");
+        drop(writer);
+        assert_eq!(accounts_of(&path)?, expected, "created {created}");
+    }
+    Ok(())
+}
