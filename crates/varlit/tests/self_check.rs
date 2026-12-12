@@ -756,3 +756,49 @@ fn cleanup(path: &Path) {
     let _ = remove_file(path);
     let _ = remove_file(lock_marker(path));
 }
+
+varlit_format! {
+    pub format InPlaceSelfCheck {
+        magic: b"SCHKKEYS";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        keyed_storage: in_place;
+        blocks {
+            variable Balance(id = 1, key = [account]) {
+                account: u64,
+                note: Vec<u8>,
+            }
+        }
+    }
+}
+
+/// A format that places a keyed block in keyed storage refuses to append it
+/// to the log: the self test writes it with `put_keyed` and reads it back
+/// with `get_keyed`, as such a format's callers do.
+#[test]
+fn self_test_writes_a_keyed_storage_block_with_put_keyed() {
+    let path = temp_path("keyed-storage");
+    cleanup(&path);
+
+    let report = InPlaceSelfCheck::self_test(&path)
+        .with_keyed_block(Balance {
+            account: 7,
+            note: vec![1, 2, 3],
+        })
+        .cleanup(true)
+        .run();
+
+    assert!(report.passed(), "{report:#?}");
+    for name in ["write keyed block 1 key 7", "read keyed block 1 key 7"] {
+        assert!(
+            report
+                .steps
+                .iter()
+                .any(|step| step.name == name && step.status == SelfTestStepStatus::Passed),
+            "{name}: {report:#?}"
+        );
+    }
+    cleanup(&path);
+}

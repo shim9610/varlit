@@ -139,6 +139,11 @@ This release has breaking API changes; see the
   version 1 to 3 keep their version and rule and stay exposed to this case
   ([limitations](docs/known-limitations.md#concurrency-and-publication),
   [frame check](docs/spec.md#write-ahead-ring)).
+- Fixed: `FormatSelfTest::with_keyed_block` failed its write step for a
+  block the format places in keyed storage (`keyed_storage: in_place`):
+  it appended the value to the log, which such a format refuses with
+  `KeyedStorageRequiresPut`. The self test now writes such a block with
+  `put_keyed` and reads it back with `get_keyed`.
 - Fixed: a writer handle of a format with keyed storage and no matrix
   blocks read keyed storage through a reader's view until its first write.
   After a crash that kept a `sync`'s ring frames and lost the ring header

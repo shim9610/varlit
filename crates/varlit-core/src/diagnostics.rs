@@ -301,15 +301,25 @@ impl FormatSelfTest {
             value_block: Some(T::ID),
             name: format!("keyed block {} key {:?}", T::ID, key),
             write: Some(Box::new(move |file| {
-                // keyed self-test writes go through the maintaining
-                // keyed path, so a keyed-chaining format is exercised with a
-                // real predecessor chain rather than a truncated one.
-                file.push_keyed(&write_value)?;
+                // A block the format places in keyed storage is written
+                // there; any other keyed self-test write goes through the
+                // maintaining keyed path, so a keyed-chaining format is
+                // exercised with a real predecessor chain rather than a
+                // truncated one.
+                if file.spec().keyed_block_in_place(T::ID) {
+                    file.put_keyed(&write_value)?;
+                } else {
+                    file.push_keyed(&write_value)?;
+                }
                 Ok(())
             })),
             read: Some(Box::new(move |file| {
                 let mut actual = expected.clone();
-                let found = file.keyed_blocks::<T>()?.get(&key, &mut actual)?;
+                let found = if file.spec().keyed_block_in_place(T::ID) {
+                    file.get_keyed(&key, &mut actual)?
+                } else {
+                    file.keyed_blocks::<T>()?.get(&key, &mut actual)?
+                };
                 if found && actual == expected {
                     Ok(())
                 } else {
