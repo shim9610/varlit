@@ -230,6 +230,10 @@ impl SimWriter for W {
     fn publish(&mut self) -> Result<()> {
         self.sync()
     }
+    fn checkpoint(&mut self) -> Result<()> {
+        self.f.checkpoint()?;
+        Ok(())
+    }
     fn put_object(&mut self, key: u64, data: &[u8]) -> Result<()> {
         self.obj.key = key;
         self.obj.data.clear();

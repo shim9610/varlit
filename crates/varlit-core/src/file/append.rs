@@ -721,6 +721,53 @@ impl VarlitFile {
         Ok(())
     }
 
+    /// Syncs, then puts everything published in place and empties the
+    /// write-ahead ring, now instead of when the ring next fills.
+    ///
+    /// Matrix cells, keyed storage values and log region records are
+    /// published through the write-ahead ring and copied to their places
+    /// later, by a checkpoint. Without this call a checkpoint runs when a
+    /// publication finds the ring full, inside that `sync` or inside the put
+    /// that filled it, and takes as long as the publications it gathered.
+    /// Calling it at a moment the caller chooses (between steps, while it
+    /// computes the next one) moves that pause there, and each call costs
+    /// as much as what was published since the last one: in the 1 GB `sim`
+    /// benchmark, a call after every step kept steps per second unchanged
+    /// and halved the slowest steps and the followers' lag
+    /// ([benchmarks](https://github.com/shim9610/varlit/blob/main/docs/benchmarks.md#sim)).
+    ///
+    /// The checkpoint pays two barriers. A reader whose snapshot is older
+    /// than the newest publication keeps answering from pages it already
+    /// holds; a read that needs the file then gets
+    /// [`Error::SnapshotExpired`](crate::Error::SnapshotExpired) instead of a
+    /// mix of generations, as after a checkpoint the ring runs itself, and
+    /// reads again after [`VarlitReader::follow`](crate::VarlitReader::follow).
+    /// A file with no matrix and no keyed storage has no ring: the call then
+    /// only syncs.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::sync`]; `PermissionDenied` on a read-only
+    /// handle. A failed checkpoint poisons the writer, as a failed
+    /// publication does: what is published stays durable in the ring, and
+    /// the next writer's open finishes the checkpoint.
+    pub fn checkpoint(&mut self) -> Result<()> {
+        self.check_write()?;
+        self.sync()?;
+        let _permit = self.ensure_not_poisoned()?;
+        let result = if self.spec.has_matrix_blocks() {
+            self.with_tiles(|tiles, store| tiles.ring_mut()?.checkpoint_all(store))
+        } else if self.spec.keyed_storage.is_some() {
+            self.with_keyed_writer(|_heap, ring, store| ring.checkpoint_all(store))
+        } else {
+            Ok(())
+        };
+        if result.is_err() {
+            self.poison.poison();
+        }
+        result
+    }
+
     /// Syncs, then releases the writer, reporting the failures a drop has
     /// to swallow.
     ///

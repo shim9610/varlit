@@ -9,6 +9,21 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Added: `VarlitFile::checkpoint`, `VarlitWriter::checkpoint` and
+  `checkpoint` on the writers `varlit_format!` generates. The call syncs, then
+  puts everything published in place and empties the write-ahead ring now,
+  instead of in the `sync` or put that next finds the ring full, so the caller
+  chooses when that pause happens. It pays two barriers; a reader older than
+  the newest publication gets `SnapshotExpired` on its next read that needs
+  the file, as after an automatic checkpoint. A format with no ring (no
+  matrix, no keyed storage) only syncs. In the 1 GB `sim` benchmark a call
+  after every step kept steps a second within the run-to-run spread and
+  halved the slowest steps and the followers' lag
+  ([benchmarks](docs/benchmarks.md#sim)). The automatic checkpoint is
+  unchanged: the lazy checkpoint, early ring growth and write-back hint tried
+  for #73 were measured and not adopted
+  ([design note](docs/design/one-publication.md#outcome)).
+
 - Added (experimental): `log_storage: region;` in `varlit_format!`,
   `LogStorage`, `FormatSpec::with_log_storage` and `FormatSpec::log_storage`
   declare that a format's log goes into a shared region published through

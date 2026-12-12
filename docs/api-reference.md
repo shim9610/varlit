@@ -1693,6 +1693,23 @@ holds the matrix. `FormatSpec::with_ring_bytes(bytes)` sets the ring
 size of new files; keyed storage in the same format shares it. `compact_matrix()` was removed in 0.13.0: overwrites
 do not grow the file, so there is nothing to reclaim. See [durability](durability-model.md#matrix-storage-and-publication).
 
+**Checkpoints the caller times.** A publication goes into the write-ahead ring;
+a checkpoint later copies what the ring holds to its places and empties it.
+The writer runs one itself when a publication finds the ring full, inside that
+`sync()` or inside the put that filled it, and that step then takes as long as
+the publications the ring gathered. `checkpoint()` (on `VarlitFile`,
+`VarlitWriter` and the writers `varlit_format!` generates) syncs, then runs one
+now, so the caller can put that pause where it costs least, between steps or
+while it computes the next one. It pays two barriers and costs as much as
+what was published since the last checkpoint; the ring empties, so the next
+automatic one comes later. A reader whose snapshot is older than the newest
+publication keeps answering from pages it already holds, and a read that
+needs the file gets `SnapshotExpired` until it calls `follow()`, as after a
+checkpoint the writer runs itself. A format with neither matrix blocks nor
+keyed storage has no ring: the call only syncs. A failed checkpoint poisons
+the writer, as a failed publication does, and the next writer's open finishes
+it. The [sim benchmark](benchmarks.md#sim) measures a call after every step.
+
 | API | Meaning |
 | --- | --- |
 | `create_writer_with_dims(path, dims)` | create matrix file with runtime dimensions |

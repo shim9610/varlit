@@ -291,6 +291,12 @@ pub(super) fn typed_api_tokens(
                 self.inner.sync()
             }
 
+            /// Syncs, then puts everything published in place and empties
+            /// the write-ahead ring; see `VarlitFile::checkpoint`.
+            pub fn checkpoint(&mut self) -> ::varlit::__core::Result<()> {
+                self.inner.checkpoint()
+            }
+
             pub fn immediate(&mut self) -> ::varlit::__core::Result<()> {
                 self.inner.immediate()
             }

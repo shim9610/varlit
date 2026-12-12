@@ -21,7 +21,8 @@ when there is room, otherwise appended as an internal record; cells are
 then overwritten in place. Each publication goes through a write-ahead ring in
 the same file and syncs the file once (twice when it appended tiles) before it
 is visible; a publication that needs ring space also runs a checkpoint, which
-syncs twice more. A reader that falls further behind than the ring holds gets
+syncs twice more, unless the writer ran one with `checkpoint()` at a moment it
+chose. A reader that falls further behind than the ring holds gets
 `SnapshotExpired` and must `follow()`; the ring is sized once per format
 (`ring_bytes`, `FormatSpec::with_ring_bytes`), at most 64 MiB. `verify_matrix_metadata()` visits the tiles that exist; its cost is
 proportional to written tiles, not to the cells a reader intends to access.
@@ -200,8 +201,9 @@ An entry changed to point at other well-formed tiles is not detected.
   over 1 KiB fill overflow pages but the last.
 - **Readers expire at rounds and checkpoints.** The writer raises the
   ring's mark to its last publication at the end of every round and at each
-  checkpoint: a reader older than that gets `SnapshotExpired` and must
-  `follow`.
+  checkpoint, its own or one the caller asks for with `checkpoint()`: a
+  reader older than that gets `SnapshotExpired` on its next read that needs
+  the file and must `follow`.
 - **Deletes leave pages in the file.** Freed pages wait in a free list that
   new keys take from before the file grows; the file itself does not
   shrink. To reclaim it, copy the keys into a new file with `range_*` and

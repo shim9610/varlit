@@ -283,8 +283,8 @@ impl RingStore {
         Ok(())
     }
 
-    /// Puts every published generation in place and empties the ring.
-    #[cfg(test)]
+    /// Puts every published generation in place and empties the ring
+    /// ([`crate::VarlitFile::checkpoint`]).
     pub(crate) fn checkpoint_all(&mut self, store: &mut dyn TileStore) -> Result<()> {
         self.checkpoint(store, u64::MAX)
     }

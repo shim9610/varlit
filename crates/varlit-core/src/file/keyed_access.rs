@@ -443,7 +443,7 @@ impl VarlitFile {
 
     /// Runs `op` on the keyed storage writer and its ring, opening it
     /// first.
-    fn with_keyed_writer<R>(
+    pub(super) fn with_keyed_writer<R>(
         &mut self,
         op: impl FnOnce(&mut KeyedHeap, &mut RingStore, &mut FileTiles<'_>) -> Result<R>,
     ) -> Result<R> {

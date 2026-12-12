@@ -708,6 +708,12 @@ impl VarlitWriter {
         self.file.sync()
     }
 
+    /// Syncs, then puts everything published in place and empties the
+    /// write-ahead ring; see [`VarlitFile::checkpoint`].
+    pub fn checkpoint(&mut self) -> Result<()> {
+        self.file.checkpoint()
+    }
+
     /// Syncs and releases the writer, reporting every failure; see
     /// [`VarlitFile::close`].
     pub fn close(self) -> Result<()> {
