@@ -178,7 +178,10 @@ impl VarlitWriter {
     }
 
     /// See [`VarlitFile::put_keyed_batch`].
-    pub fn put_keyed_batch<T: VarlitKeyedBlock>(&mut self, batch: &mut KeyedBatch<T>) -> Result<()> {
+    pub fn put_keyed_batch<T: VarlitKeyedBlock>(
+        &mut self,
+        batch: &mut KeyedBatch<T>,
+    ) -> Result<()> {
         self.file.put_keyed_batch(batch)
     }
 

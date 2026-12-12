@@ -135,7 +135,11 @@ pub(super) fn typed_api_tokens(
         .filter(|block| {
             batch_names(block).iter().all(|name| {
                 !singular_names.contains(name)
-                    && all_batch_names.iter().filter(|other| *other == name).count() == 1
+                    && all_batch_names
+                        .iter()
+                        .filter(|other| *other == name)
+                        .count()
+                        == 1
             })
         })
         .flat_map(|block| writer_batch_methods(block));

@@ -286,9 +286,7 @@ impl LayoutWriter {
         // Before the first byte of the segment: its lead-in and footer alone
         // must fit a declared `max_file_len`. The payload is held to it when
         // its length is known, below, and the segment is rolled back.
-        self.spec
-            .read_limits
-            .check_file_len(minimum_segment_end)?;
+        self.spec.read_limits.check_file_len(minimum_segment_end)?;
         self.spec
             .read_limits
             .check(ReadLimitKey::ScanBytes, minimum_segment_end)?;

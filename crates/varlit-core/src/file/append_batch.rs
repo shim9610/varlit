@@ -42,7 +42,11 @@ impl StagedChunk {
 
 /// The header of the staged record at `bytes[at..]`, and the record's whole
 /// length.
-fn staged_record(bytes: &[u8], at: usize, footer_len: usize) -> Result<(RecordHeaderFields, usize)> {
+fn staged_record(
+    bytes: &[u8],
+    at: usize,
+    footer_len: usize,
+) -> Result<(RecordHeaderFields, usize)> {
     const TORN: Error = Error::InvalidCanonicalEncoding("staged batch record is not whole");
     let mut header = bytes.get(at..).ok_or(TORN)?;
     let room = header.len();
@@ -457,8 +461,13 @@ impl VarlitFile {
             keep_room(record, room)?;
             encode_logical_payload_limited_after(self.spec, value, endian, record)?;
             self.check_write()?;
-            let payload =
-                prepare_user_record_payload_in_room(self.spec, T::ID, T::KIND, &mut record[..], room)?;
+            let payload = prepare_user_record_payload_in_room(
+                self.spec,
+                T::ID,
+                T::KIND,
+                &mut record[..],
+                room,
+            )?;
             let fits = payload
                 .bytes
                 .len()
@@ -697,12 +706,9 @@ impl FileMutationPermit<'_> {
         };
         // The last fallible step, so a refusal leaves nothing reserved for a
         // record that was not staged.
-        if !self
-            .index
-            .reserve_row(&mut chunk.reserved, resident, || {
-                index_bytes_for_count(record_count)
-            })?
-        {
+        if !self.index.reserve_row(&mut chunk.reserved, resident, || {
+            index_bytes_for_count(record_count)
+        })? {
             return Ok(None);
         }
         let (staged_header, rest) = room.split_at_mut(header_bytes.len());
