@@ -146,3 +146,61 @@ fn a_chunk_inside_keyed_storage_is_refused() -> varlit::Result<()> {
     spec.open_writer(&path)?;
     Ok(())
 }
+
+/// A writer open replays the ring before it reads the log region's area. A
+/// crash that kept a publication's frames and lost the ring header update
+/// leaves that publication for the next writer to adopt: the open writes
+/// the header that names it, then finds chunk 0 inside the ring and is
+/// refused. That header is the only change, the one any writer open makes
+/// to such a file; the area and everything else stay as they were, and
+/// readers and writers refuse the file the same way afterwards.
+#[test]
+fn a_refused_writer_open_changes_only_the_ring_header_its_recovery_writes() -> varlit::Result<()> {
+    use fixture::Field;
+    use varlit::MatrixKey;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("crashed");
+    let spec = RegionFixture::spec();
+    {
+        let mut writer = spec.create_writer_with_dims(&path, fixture::dims())?;
+        writer.put_matrix_cell(MatrixKey::new(0, 0), &Field { rho: 1.0 })?;
+        writer.sync()?;
+    }
+    let before = std::fs::read(&path)?;
+    {
+        let mut writer = spec.open_writer(&path)?;
+        for step in 0..5 {
+            writer.push(&fixture::event(step))?;
+        }
+        writer.put_matrix_cell(MatrixKey::new(1, 0), &Field { rho: 2.0 })?;
+        writer.sync()?;
+    }
+    let mut crashed = std::fs::read(&path)?;
+    let ring = find(&crashed, b"VRNG");
+    crashed[ring..ring + 256].copy_from_slice(&before[ring..ring + 256]);
+    let at = chunk0_at(&crashed);
+    crashed[at..at + 8].copy_from_slice(&(ring as u64).to_le_bytes());
+
+    // A reader writes nothing.
+    std::fs::write(&path, &crashed)?;
+    assert!(overlap(spec.open_reader(&path)));
+    assert_eq!(std::fs::read(&path)?, crashed);
+
+    assert!(overlap(spec.open_writer(&path)));
+    let after = std::fs::read(&path)?;
+    assert_eq!(after.len(), crashed.len());
+    let changed: Vec<usize> = (0..after.len())
+        .filter(|&i| after[i] != crashed[i])
+        .collect();
+    assert!(!changed.is_empty(), "the recovery wrote the header");
+    assert!(
+        changed.iter().all(|&i| (ring..ring + 256).contains(&i)),
+        "outside the ring header: {changed:?}"
+    );
+    assert!(overlap(spec.open_reader(&path)));
+    assert!(overlap(spec.open_writer(&path)));
+    // The second refused writer open finds the header written and writes
+    // nothing.
+    assert_eq!(std::fs::read(&path)?, after);
+    Ok(())
+}

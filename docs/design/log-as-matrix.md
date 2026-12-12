@@ -1222,7 +1222,13 @@ there needed a refusal.
 - The refusals step 4 left untested: `push_op`, `replace_block`, and a file
   whose area sets the chained flag (made by setting the flag, sealing the
   fixed part again and moving chunk 0's offset to where a chained area
-  keeps it), refused by both opens with the file unchanged.
+  keeps it), refused by both opens with the file unchanged. A writer open
+  replays the ring before it reads the area, so after a crash that kept a
+  publication's frames and lost the ring header update, a writer open the
+  area refuses has already written the header that adopts that
+  publication, the write any writer open of such a file makes; nothing
+  else changes (`log_region_bounds.rs`,
+  `a_refused_writer_open_changes_only_the_ring_header_its_recovery_writes`).
 - At file level, with the harnesses that exist for a matrix with keyed
   storage: a writer process killed 16 times while it publishes steps of 64
   cells, 64 keyed values and two log records leaves a step that is whole in
