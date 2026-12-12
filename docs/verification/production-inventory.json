@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "b44470c77033c8df",
+    "catalogue": "8bed1b54635f3c87",
     "count": 3976
   },
   "schema": 1,
@@ -382,7 +382,7 @@
     "crates/varlit-core/src/compression_steps.rs": "e52a53a6498a325c",
     "crates/varlit-core/src/conformance.rs": "f1887fa3b6e56a30",
     "crates/varlit-core/src/decode_state.rs": "c9c4d05e6ef86f32",
-    "crates/varlit-core/src/diagnostics.rs": "804f95719eea443c",
+    "crates/varlit-core/src/diagnostics.rs": "60fbeb7edd7049e7",
     "crates/varlit-core/src/diagnostics/cleanup.rs": "5ce6807691d0959d",
     "crates/varlit-core/src/diagnostics/diagnose.rs": "177b672c375e0780",
     "crates/varlit-core/src/diagnostics/tests.rs": "5a01d9adc2b14e5e",

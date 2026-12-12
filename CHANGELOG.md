@@ -139,6 +139,11 @@ This release has breaking API changes; see the
   version 1 to 3 keep their version and rule and stay exposed to this case
   ([limitations](docs/known-limitations.md#concurrency-and-publication),
   [frame check](docs/spec.md#write-ahead-ring)).
+- Fixed: `FormatSelfTest::with_keyed_block` failed its write step for a
+  block the format places in keyed storage (`keyed_storage: in_place`):
+  it appended the value to the log, which such a format refuses with
+  `KeyedStorageRequiresPut`. The self test now writes such a block with
+  `put_keyed` and reads it back with `get_keyed`.
 - Fixed: a writer handle of a format with keyed storage and no matrix
   blocks read keyed storage through a reader's view until its first write.
   After a crash that kept a `sync`'s ring frames and lost the ring header
@@ -200,8 +205,17 @@ This release has breaking API changes; see the
   extents to the limits and refuses a metadata record of another length
   with `InvalidMatrixLayout`.
 - Fixed: a tiled matrix format whose channel dimension is not one of the
-  first block's two dimensions placed its per-channel commit flags and aux
-  regions at a different offset after a reopen than at create.
+  first block's two dimensions took the first block's second extent for the
+  channel count after a reopen. A reopened handle refused the per-channel
+  commit flags of channels at or past that extent with
+  `MatrixCommitMissing`, and when the two extents need a different number
+  of 256-byte flag pages (2048 channels each) it placed the later flag
+  categories and the aux regions at other offsets than create did: it did
+  not find aux bytes the creating handle wrote, and wrote its own elsewhere
+  in the record. A reopen now takes the channel extent from the block that
+  spans it and uses the count and offsets of create; flags and aux bytes
+  that a reopened 0.13.0 or 0.13.1 handle wrote at the other offsets of
+  such a file are not found.
 - Fixed: keyed storage whose stored counts or page offsets were damaged
   could overflow an addition or subtraction instead of returning an error.
   Those are checked, and an open refuses root pages, free-list ends and a
