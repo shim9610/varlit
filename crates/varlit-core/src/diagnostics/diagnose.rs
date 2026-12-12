@@ -482,8 +482,7 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
                 storage: "matrix",
                 expected: LOG_LAYOUT_VERSION,
                 actual: LAYOUT_VERSION,
-            }
-            => true,
+            } => true,
             Error::StorageVersionMismatch {
                 storage: "keyed storage",
                 expected,
@@ -515,8 +514,7 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
             storage: "matrix",
             expected: LAYOUT_VERSION,
             actual: LOG_LAYOUT_VERSION,
-        }
-        => true,
+        } => true,
         Error::StorageVersionMismatch {
             storage: "keyed storage",
             expected,

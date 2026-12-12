@@ -115,7 +115,8 @@ impl VarlitStreamWriter {
             )?,
             None,
         )
-        .with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit());
+        .with_device_flush(spec.device_flush)
+        .with_len_limit(spec.read_limits.file_len_limit());
         // Bind the authoritative object lock onto the freshly created file. The
         // acquire-time probe cannot lock a file that did not exist yet, so
         // without this a hard-link alias opened after creation would win a
@@ -210,7 +211,8 @@ impl VarlitStreamWriter {
             crate::primary_file::open_data_file(OpenOptions::new().read(true).write(true), &path)?,
             None,
         )
-        .with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit());
+        .with_device_flush(spec.device_flush)
+        .with_len_limit(spec.read_limits.file_len_limit());
         let (header_len, extensions) = read_primary_header(spec, &mut file)?;
         let root = RootSource {
             header_len,

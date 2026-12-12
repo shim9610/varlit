@@ -370,8 +370,8 @@ fn a_reader_of_the_append_log_refuses_the_declared_hash() -> varlit::Result<()> 
                 opened,
                 Some(Error::StorageVersionMismatch {
                     storage: "keyed storage",
-                    expected: 7,
-                    actual: 8,
+                    expected: 9,
+                    actual: 10,
                 })
             ),
             "{opened:?}"

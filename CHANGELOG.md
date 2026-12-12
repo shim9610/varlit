@@ -139,6 +139,14 @@ This release has breaking API changes; see the
   version 1 to 3 keep their version and rule and stay exposed to this case
   ([limitations](docs/known-limitations.md#concurrency-and-publication),
   [frame check](docs/spec.md#write-ahead-ring)).
+- Fixed: a writer handle of a format with keyed storage and no matrix
+  blocks read keyed storage through a reader's view until its first write.
+  After a crash that kept a `sync`'s ring frames and lost the ring header
+  update, its reads showed the publication before that `sync`, and its
+  first write then adopted the newer one; a value read before that write
+  and written back undid the acknowledged change. The writer now replays
+  the ring when the handle opens, so its reads show the publication its
+  recovery adopts. Readers still show what the ring header names.
 - Fixed: a publication that a writer's recovery had rejected could be
   adopted by a later recovery. A `sync` whose pages or log records are
   written into space the file already held pays one barrier, and a crash

@@ -133,7 +133,10 @@ impl VarlitFile {
         let mut file = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained_created(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadWrite,
@@ -271,7 +274,10 @@ impl VarlitFile {
         let mut file = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained_created(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadWrite,
@@ -440,7 +446,10 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained_opened(
                 snapshot.clone(),
                 spec,
@@ -482,9 +491,11 @@ impl VarlitFile {
         // writer's ring: both open now.
         // So does a log region: its end is what the matrix's ring published,
         // or keyed storage's own ring in a file without a matrix.
-        if ((opened.spec.keyed_storage.is_some()
-            || matches!(opened.spec.log_storage(), crate::LogStorage::Region))
-            && opened.spec.has_matrix_blocks())
+        // Keyed storage with a ring of its own opens its writer now too, so
+        // that the writer's reads show what its ring published.
+        if opened.spec.keyed_storage.is_some()
+            || (matches!(opened.spec.log_storage(), crate::LogStorage::Region)
+                && opened.spec.has_matrix_blocks())
             || opened.log_region_in_keyed_meta()
         {
             opened.open_tiles_now()?;
@@ -614,7 +625,10 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: match retention {
                 // Not "built and then dropped": a caller that asked for no
                 // directory never has one allocated on its behalf. `N` slots is
@@ -922,7 +936,10 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path: path.to_path_buf(),
-            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index,
             snapshot,
             mode: OpenMode::ReadWrite,
@@ -996,7 +1013,10 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path: path.to_path_buf(),
-            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained(snapshot.clone(), spec),
             snapshot,
             mode: OpenMode::ReadOnly,
@@ -1110,7 +1130,10 @@ impl VarlitFile {
         let mut opened = Self {
             spec,
             path,
-            file: RecordFile::new(file.with_device_flush(spec.device_flush).with_len_limit(spec.read_limits.file_len_limit())),
+            file: RecordFile::new(
+                file.with_device_flush(spec.device_flush)
+                    .with_len_limit(spec.read_limits.file_len_limit()),
+            ),
             index: ResidentIndex::none_retained_opened(
                 snapshot.clone(),
                 spec,

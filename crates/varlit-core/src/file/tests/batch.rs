@@ -61,7 +61,10 @@ fn a_failed_first_chunk_leaves_the_writer_as_a_failed_single_push_does() -> Resu
         .map_err(Error::from)?;
     file.push_info(&ReplaceTestBlock { value: 13 })?;
     drop(file);
-    assert_eq!(std::fs::read(&path)?, single_push_bytes(&batch_values(0..14))?);
+    assert_eq!(
+        std::fs::read(&path)?,
+        single_push_bytes(&batch_values(0..14))?
+    );
     Ok(())
 }
 
@@ -100,7 +103,10 @@ fn a_failed_later_chunk_keeps_the_chunks_before_it() -> Result<()> {
     file.push_batch::<ReplaceTestBlock, _>(batch_values(8..40), &mut buffer)
         .map_err(Error::from)?;
     drop(file);
-    assert_eq!(std::fs::read(&path)?, single_push_bytes(&batch_values(0..40))?);
+    assert_eq!(
+        std::fs::read(&path)?,
+        single_push_bytes(&batch_values(0..40))?
+    );
     Ok(())
 }
 
@@ -171,9 +177,8 @@ fn a_lent_buffer_is_back_after_a_failed_chunk_write() -> Result<()> {
 fn a_batch_fills_a_kept_directory() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("batch-kept.varlit");
-    let spec = batch_spec().with_read_limits(
-        crate::ReadLimits::finite_all(u64::MAX).with_max_index_bytes(1024),
-    );
+    let spec = batch_spec()
+        .with_read_limits(crate::ReadLimits::finite_all(u64::MAX).with_max_index_bytes(1024));
     let mut file = VarlitFile::create(spec, &path)?;
     let mut entries = Vec::new();
     for value in batch_values(0..4) {

@@ -198,6 +198,16 @@ impl VarlitFile {
                 self.open_keyed_now()?;
                 return self.attach_log_region();
             }
+            // A writable handle opens keyed storage's writer now, replaying
+            // the ring, so that its reads show what the ring published: a
+            // publication whose barrier passed and whose ring header a crash
+            // lost is adopted before the first read, not at the first write
+            // (a reader's view of the file would show the one before, and a
+            // value read through it and written back would undo the
+            // adopted one).
+            if self.mode == OpenMode::ReadWrite && self.spec.keyed_storage.is_some() {
+                self.open_keyed_now()?;
+            }
             return Ok(());
         }
         if self.mode == OpenMode::ReadWrite {
