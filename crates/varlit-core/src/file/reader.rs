@@ -30,6 +30,16 @@ impl VarlitReader {
     }
 
     /// See [`VarlitFile::is_current`].
+    /// See [`VarlitFile::snapshot_status`].
+    pub fn snapshot_status(&mut self) -> Result<crate::SnapshotStatus> {
+        self.file.snapshot_status()
+    }
+
+    /// See [`VarlitFile::committed_len`].
+    pub fn committed_len(&self) -> u64 {
+        self.file.committed_len()
+    }
+
     pub fn is_current(&self) -> Result<bool> {
         self.file.is_current()
     }
@@ -271,6 +281,18 @@ impl VarlitReader {
     /// Verifies every record's stored checksum. See [`VarlitFile::verify_all`].
     pub fn verify_all(&self) -> Result<usize> {
         self.file.verify_all()
+    }
+
+    /// See [`VarlitFile::verify_all_with_progress`].
+    pub fn verify_all_with_progress<F>(
+        &self,
+        scan: crate::ScanOptions<'_>,
+        observer: F,
+    ) -> Result<usize>
+    where
+        F: FnMut(crate::ScanProgress),
+    {
+        self.file.verify_all_with_progress(scan, observer)
     }
 
     /// See [`VarlitFile::index_entries`].

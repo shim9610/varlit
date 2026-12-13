@@ -9,6 +9,15 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Added: native readers can follow a writer the way stream readers do
+  (#101). `VarlitFile` and `VarlitReader` gain `committed_len`,
+  `snapshot_status` (what `follow` would adopt now, framed once and kept
+  for that `follow`) and `verify_all_with_progress` (progress reports and
+  cancellation), and `Page` gains `resume`, the cursor a paged read
+  continues from after `follow`. This is the first step of folding the
+  stream handles into the native ones
+  ([design](docs/design/stream-into-native.md)).
+
 - Added (experimental): a hash chain over the log (#99). `hash_chain:
   sha256 | hmac_sha256 | custom(N)` in `varlit_format!` (or
   `FormatSpec::with_hash_chain`) folds every log record into a running hash

@@ -541,6 +541,27 @@ another handle appends afterwards are not visible until it advances with
 `follow()` or is reopened. See
 [Known Limitations §2.1](known-limitations.md#21-varlitfile-scans-the-whole-file-at-open-and-holds-a-record-index).
 
+### Following a writer with a native reader
+
+A read-only `VarlitFile` or `VarlitReader` answers, besides `follow()`:
+
+| API | Meaning |
+| --- | --- |
+| `committed_len() -> u64` | the end of the prefix the handle holds |
+| `snapshot_status(&mut self) -> Result<SnapshotStatus>` | `committed_len`, and the records and bytes `follow()` would adopt now |
+| `verify_all_with_progress(ScanOptions, observer) -> Result<usize>` | `verify_all` with progress reports and cooperative cancellation (`Error::ScanCancelled`); the [scan control](#scalable-stream-handles) types are shared with the stream readers |
+| `Page::resume` | where a paged read continues after a `follow()` (see [Reading a block type page by page](#reading-a-block-type-page-by-page)) |
+
+`snapshot_status` frames the records past the handle's end into the
+reader's follow cache and keeps them there, so the `follow()` that comes next
+does not read them again; it does not adopt them, and asking twice gives the
+same answer. Under a transaction-marker policy it counts only records whose
+commit marker is published; under other policies it counts every record whose
+frame and checksum verify. On a writer it reports nothing behind. A file that
+was emptied and created again at the same path is `Error::FileRecreated`.
+`verify_all_with_progress` reports offsets in the append log and, like
+`verify_all`, allocates nothing per record.
+
 ### Files a handle accepts and how commits reach storage
 
 - **Regular files only.** Every native and stream open and create checks the
@@ -709,7 +730,7 @@ buffer and say where the next page starts:
 pub fn blocks<T: VarlitBlock>(&self, payload: &mut Vec<u8>, out: &mut [T]) -> Result<Page>;
 pub fn blocks_from<T: VarlitBlock>(&self, from: PageCursor, payload: &mut Vec<u8>, out: &mut [T]) -> Result<Page>;
 
-pub struct Page { pub filled: usize, pub next: Option<PageCursor> }
+pub struct Page { pub filled: usize, pub next: Option<PageCursor>, pub resume: PageCursor }
 ```
 
 - `out.len()` is the page size. The first `page.filled` elements hold this page,
@@ -720,6 +741,10 @@ pub struct Page { pub filled: usize, pub next: Option<PageCursor> }
   read ahead to find out.
 - A `PageCursor` names a record boundary in the append log, so it stays valid
   across appends: a later page simply sees more records.
+- `page.resume` is where a read of records published later starts: the end of
+  the records this walk saw. To read in pages and then follow, read until
+  `next` is `None`, keep that page's `resume`, call `follow()`, and read from
+  `resume`; only the records the follow adopted come back.
 - Each record's materialization is charged on its own. A record of `T` written
   under another block version is refused, not skipped.
 - Every handle answers it, including one opened without a directory.

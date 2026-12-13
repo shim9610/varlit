@@ -86,6 +86,12 @@ move. See [Verdict](#verdict) for the conditions.
 Whether a native reader can resume a paged read exactly where a follow left
 off, as `follow_blocks` does, was *not checked*.
 
+Update: the native handles now have `snapshot_status`, `committed_len`,
+`verify_all_with_progress` with cancellation, and `Page::resume`, a cursor
+from which a paged read continues after `follow()` and returns only the
+records it adopted. `follow_events` and `follow_blocks` are that pattern
+(see [API Reference](../api-reference.md#following-a-writer-with-a-native-reader)).
+
 ### Open
 
 | | Stream | Native (default open) |

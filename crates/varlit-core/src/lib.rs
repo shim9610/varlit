@@ -228,10 +228,11 @@ pub mod __private {
     pub use crate::conformance::RecordValidator;
     pub use crate::fallible::{try_box, try_box_uninit, try_box_with};
     pub use crate::file::{
-        COMMIT_BLOCK_ID, CREATION_NONCE_BLOCK_ID, FIELD_INLINE, FieldsCodec, INDEX_BLOCK_ID,
-        MANIFEST_BLOCK_ID, MATRIX_CHUNK_BLOCK_ID, MATRIX_TILE_BLOCK_ID, METADATA_BLOCK_ID,
-        OP_BLOCK_ID, OPEN_DIGEST_BLOCK_ID, RECORD_MUTABLE_FLAG_DEAD, RecordField, RecordFields,
-        SEGMENT_BLOCK_ID, TOMBSTONE_BLOCK_ID, view_set, view_wire_mismatch,
+        CHAIN_LINK_BLOCK_ID, COMMIT_BLOCK_ID, CREATION_NONCE_BLOCK_ID, FIELD_INLINE, FieldsCodec,
+        INDEX_BLOCK_ID, MANIFEST_BLOCK_ID, MATRIX_CHUNK_BLOCK_ID, MATRIX_TILE_BLOCK_ID,
+        METADATA_BLOCK_ID, OP_BLOCK_ID, OPEN_DIGEST_BLOCK_ID, RECORD_MUTABLE_FLAG_DEAD,
+        RecordField, RecordFields, SEGMENT_BLOCK_ID, TOMBSTONE_BLOCK_ID, view_set,
+        view_wire_mismatch,
     };
     // Generated `VarlitView` impls name the walk type; generated matrix blocks
     // compute their default tile.

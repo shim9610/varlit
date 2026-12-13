@@ -298,6 +298,14 @@ fn settled_native_reads_allocate_nothing() -> varlit::Result<()> {
     );
     cases.push(("verify_all".into(), steady(4, || r.verify_all().map(drop))?));
     cases.push((
+        "verify_all_with_progress".into(),
+        steady(4, || {
+            let mut reports = 0u64;
+            r.verify_all_with_progress(varlit::ScanOptions::default(), |_| reports += 1)
+                .map(drop)
+        })?,
+    ));
+    cases.push((
         "scan".into(),
         steady(4, || {
             for event in r.scan() {
