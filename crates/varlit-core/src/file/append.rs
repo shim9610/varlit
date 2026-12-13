@@ -546,6 +546,9 @@ impl VarlitFile {
             ));
         }
         self.write_embedded_manifest_if_needed()?;
+        // The durable end before this commit: a linked commit that moves the
+        // published end further than the bound makes it durable at once.
+        let durable_before = self.file.published_end();
         if !self.has_uncommitted_since_last_commit()
             && let Some(entry) = self.newest_commit_marker()?
         {
@@ -553,6 +556,12 @@ impl VarlitFile {
             self.close_commit_point();
             self.file.flush()?;
             self.file.sync_all()?;
+            if self.spec.commit_policy.linked() {
+                self.publish_linked_end(durable_before, info.sequence)?;
+                self.sync_created_pathname_once()?;
+                self.immediate_state.reset();
+                return Ok(info);
+            }
             // After a completed barrier the newest marker is the anchor.
             self.anchor_after_barrier(entry.record_offset);
             self.publish_visible_end();
@@ -568,10 +577,13 @@ impl VarlitFile {
         // A single-barrier commit does not order the records before the
         // marker: the marker names them, and open verifies that they arrived
         // whole before treating it as a commit point.
-        if !self.spec.commit_policy.single_barrier() {
+        //
+        // A linked commit does not order them either: its marker carries the
+        // CRC of every byte it commits, and a writer open checks it.
+        if !self.spec.commit_policy.single_barrier() && !self.spec.commit_policy.linked() {
             self.file.sync_data()?;
         }
-        let info = self.write_commit_marker()?;
+        let info = self.write_commit_marker_for(true)?;
         // The segment closes the commit point, so it is appended after the
         // marker and before the durability request that makes both durable.
         // `close_commit_point` cannot report a failure for the same
@@ -605,6 +617,12 @@ impl VarlitFile {
             ));
         }
         self.anchor_after_barrier(info.record_offset);
+        if self.spec.commit_policy.linked() {
+            self.publish_linked_end(durable_before, info.sequence)?;
+            self.sync_created_pathname_once()?;
+            self.immediate_state.reset();
+            return Ok(info);
+        }
         // Only now, with the barrier complete, may readers adopt the marker.
         self.publish_visible_end();
         let publication = self.publish_matrix_generation();
@@ -612,6 +630,46 @@ impl VarlitFile {
         self.sync_created_pathname_once()?;
         self.immediate_state.reset();
         Ok(info)
+    }
+
+    /// Publishes the end of the newest linked marker after the barrier that
+    /// made it durable. When that end lies more than
+    /// [`crate::LINKED_COMMIT_BOUND`] past `durable_before`, a second barrier
+    /// makes the published end itself durable before the commit returns, so
+    /// a writer open never has to look further than the bound past the
+    /// published end it finds.
+    ///
+    /// The commit has happened by the time this runs, so a failure is
+    /// reported as [`Error::CommittedButDurabilityUnproven`]: the caller must
+    /// not re-run it.
+    fn publish_linked_end(&mut self, durable_before: Option<u64>, sequence: u64) -> Result<()> {
+        self.publish_linked_end_uncounted(durable_before).map_err(|source| {
+            crate::fallible::boxed_error(
+                source,
+                Error::ErrorContextAllocationFailed {
+                    context: crate::AllocationFailureContext::Committed { sequence },
+                },
+                |source| Error::CommittedButDurabilityUnproven { sequence, source },
+            )
+        })
+    }
+
+    /// [`Self::publish_linked_end`] reporting a failure as it is, for a sync
+    /// that committed nothing of its own.
+    fn publish_linked_end_uncounted(&mut self, durable_before: Option<u64>) -> Result<()> {
+        let end = self.linked_link_start()?;
+        if self.file.published_end() == Some(end) {
+            return Ok(());
+        }
+        let before = match durable_before {
+            Some(end) => end,
+            None => append_log_start_for_file(self)?,
+        };
+        self.file.publish_end(end)?;
+        if end.saturating_sub(before) > crate::LINKED_COMMIT_BOUND {
+            self.file.sync_data()?;
+        }
+        Ok(())
     }
 
     /// A completed storage barrier makes `marker_offset` the newest marker
@@ -674,6 +732,18 @@ impl VarlitFile {
         // A committed chunked cell lives in memory until its chunk is written,
         // so syncing the file without writing the chunk made `sync()` return `Ok` having
         // made nothing durable — while the same call on a region row did.
+        // A linked on-flush format commits what it holds: a sync is a durable
+        // commit, as a stream sync was.
+        let durable_before = self.file.published_end();
+        let mut linked_commit = None;
+        if self.mode == OpenMode::ReadWrite
+            && self.spec.commit_policy.linked()
+            && self.spec.commit_policy.marker_on_flush()
+            && self.has_uncommitted_since_last_commit()
+        {
+            self.write_embedded_manifest_if_needed()?;
+            linked_commit = Some(self.write_commit_marker_for(true)?.sequence);
+        }
         if self.mode == OpenMode::ReadWrite {
             // The write is an ordinary record append, so it lands *past* any
             // digest or segment this file already ends with — and a digest that
@@ -718,6 +788,12 @@ impl VarlitFile {
             self.file.sync_all()?;
         }
         // The barrier above covers every record appended before it.
+        if self.mode == OpenMode::ReadWrite && self.spec.commit_policy.linked() {
+            match linked_commit {
+                Some(sequence) => self.publish_linked_end(durable_before, sequence)?,
+                None => self.publish_linked_end_uncounted(durable_before)?,
+            }
+        }
         self.publish_visible_end();
         self.sync_created_pathname_once()?;
         self.immediate_state.reset();

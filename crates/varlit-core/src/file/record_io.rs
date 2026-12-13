@@ -253,7 +253,9 @@ pub(crate) fn admit_append_end(spec: FormatSpec, block_id: u32, end: u64) -> Res
     };
     let reserve =
         if block_id < RESERVED_BLOCK_ID_START && spec.commit_policy.is_transaction_marker() {
-            RECORD_HEADER_LEN + COMMIT_MARKER_V2_LEN as u64 + record_footer_len(spec)
+            RECORD_HEADER_LEN
+                + (COMMIT_MARKER_V2_LEN.max(crate::linked_commit::PAYLOAD_LEN)) as u64
+                + record_footer_len(spec)
         } else {
             0
         };
@@ -278,6 +280,12 @@ where
         ));
     }
     Ok(())
+}
+
+/// The length of a linked commit marker record: fixed, so the end of the
+/// newest marker follows from its offset.
+fn linked_marker_record_len(spec: FormatSpec) -> u64 {
+    RECORD_HEADER_LEN + crate::linked_commit::PAYLOAD_LEN as u64 + record_footer_len(spec)
 }
 
 fn record_footer_len(spec: FormatSpec) -> u64 {

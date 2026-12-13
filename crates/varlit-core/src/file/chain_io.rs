@@ -328,6 +328,13 @@ impl VarlitFile {
         if self.spec.hash_chain().is_some() {
             return Err(Error::InvalidFormatSpec(what));
         }
+        // A linked marker holds the CRC of the bytes it commits, so rewriting
+        // a committed record is refused for the same reason.
+        if self.spec.commit_policy.linked() {
+            return Err(Error::InvalidFormatSpec(
+                "record replacement and defragmentation are not supported with linked commits",
+            ));
+        }
         Ok(())
     }
 

@@ -40,6 +40,7 @@ mod sealed {
 mod format;
 mod immediate;
 mod keyed_heap;
+mod linked_commit;
 mod scratch_index;
 
 #[cfg(feature = "experimental-matrix-reuse")]
@@ -158,8 +159,8 @@ pub use format::{
     CompressionLevel, CompressionPolicy, Endian, FieldDescriptor, FieldPresence,
     FileHeaderDescriptor, FooterDescriptor, FormatSpec, FormatSpecBuilder, GrowingMatrixDimension,
     HeaderSlotIntegrity, HeaderSlots, IndexPolicy, IntegrityPolicy, IntegrityVerification,
-    KeyedPlacement, KeyedStorage, KeyedStorageStats, LayoutAnchor, LayoutBytesSource,
-    LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType, LayoutFinalize,
+    KeyedPlacement, KeyedStorage, KeyedStorageStats, LINKED_COMMIT_BOUND, LayoutAnchor,
+    LayoutBytesSource, LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType, LayoutFinalize,
     LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec, LeadInDescriptor,
     LivenessPolicy, LogStorage, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS, ManifestPolicy,
     MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor, MatrixCommitKind,

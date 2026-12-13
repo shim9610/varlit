@@ -124,6 +124,8 @@ pub(super) enum CommitChoice {
     TransactionMarkerExplicit,
     TransactionMarkerOnFlushSingleBarrier,
     TransactionMarkerExplicitSingleBarrier,
+    TransactionMarkerOnFlushLinked,
+    TransactionMarkerExplicitLinked,
 }
 
 pub(super) enum ParsedCommitChoice {

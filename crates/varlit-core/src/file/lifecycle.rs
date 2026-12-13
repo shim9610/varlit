@@ -416,8 +416,15 @@ impl VarlitFile {
         // Logical: measured once the header has installed the anchor layout.
         check_open_file_len(spec, &file)?;
         let append_start = header_len;
-        let mut index =
-            load_generation_index(spec, &mut file, append_start, ScanIntent::Writer, scratch)?;
+        let until = linked_committed_end(spec, &file, append_start, &header_extensions)?;
+        let mut index = load_generation_index_until(
+            spec,
+            &mut file,
+            append_start,
+            ScanIntent::Writer,
+            scratch,
+            until,
+        )?;
         // The sequence high-water mark and the block tails come from the scan
         // rather than from the index, because the index is filtered: a
         // non-resident block's records are on disk and not in it.
@@ -1111,8 +1118,15 @@ impl VarlitFile {
         let original_len = check_open_file_len(spec, &file)?;
         let (header_len, header_extensions) = read_primary_header(spec, &mut file)?;
         let append_start = header_len;
-        let mut index =
-            load_generation_index(spec, &mut file, append_start, ScanIntent::Recover, scratch)?;
+        let until = linked_committed_end(spec, &file, append_start, &header_extensions)?;
+        let mut index = load_generation_index_until(
+            spec,
+            &mut file,
+            append_start,
+            ScanIntent::Recover,
+            scratch,
+            until,
+        )?;
         let sequence_state = index.sequence_state();
         let block_tails = index.block_tails()?.for_writer(spec)?;
         let frames_verified = index.frames_verified;
@@ -1179,4 +1193,37 @@ impl VarlitFile {
         opened.clear_ring_free_space()?;
         Ok((opened, report))
     }
+}
+
+/// Where a linked-commit file's committed prefix ends, for a writer opening
+/// it: the published end, then at most [`crate::LINKED_COMMIT_BOUND`] bytes
+/// of verified links past it. `None` for every other commit policy, whose
+/// writers load to the end of the file.
+fn linked_committed_end(
+    spec: FormatSpec,
+    file: &PrimaryFile,
+    append_start: u64,
+    header_extensions: &[u8],
+) -> Result<Option<u64>> {
+    if !spec.commit_policy.linked() {
+        return Ok(None);
+    }
+    let published = match published_end_slots_at(append_start, header_extensions)? {
+        Some(slots_at) => match file.published_at(slots_at)? {
+            crate::published_end::Published::Bounded(end) => end.max(append_start),
+            crate::published_end::Published::Unbounded => append_start,
+            crate::published_end::Published::Unreadable => {
+                return Err(Error::InvalidCanonicalEncoding(
+                    "the published end slots are damaged",
+                ));
+            }
+        },
+        None => append_start,
+    };
+    let len = file.len()?;
+    if published > len {
+        return Err(Error::CorruptTail { offset: len });
+    }
+    let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, len)?;
+    crate::linked_commit::committed_end(spec, &snapshot, append_start, published).map(Some)
 }

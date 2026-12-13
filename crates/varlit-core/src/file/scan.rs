@@ -262,6 +262,19 @@ pub(super) fn read_record_entry_at(
         // records it commits; every other format writes the bare magic.
         if spec.commit_policy.single_barrier() {
             read_commit_marker_v2(file, &entry)?;
+        } else if spec.commit_policy.linked() {
+            // A linked marker is checked against its link only where that
+            // matters, at a writer open (`linked_commit::committed_end`);
+            // here it must at least be one.
+            if entry.payload_len != crate::linked_commit::PAYLOAD_LEN as u64 {
+                return Err(Error::InvalidCommitMarker { offset });
+            }
+            let mut payload = [0; crate::linked_commit::PAYLOAD_LEN];
+            file.seek(SeekFrom::Start(entry.payload_offset))?;
+            file.read_exact(&mut payload)?;
+            if crate::linked_commit::LinkedMarker::decode(&payload).is_none() {
+                return Err(Error::InvalidCommitMarker { offset });
+            }
         } else {
             if entry.payload_len != COMMIT_PAYLOAD_MAGIC.len() as u64 {
                 return Err(Error::InvalidCommitMarker { offset });
@@ -400,6 +413,17 @@ impl NativeStreamScanner {
     }
 
     pub(crate) fn next_entry(&mut self) -> Result<Option<RecordIndexEntry>> {
+        self.next_entry_admitting(false)
+    }
+
+    /// [`Self::next_entry`] that frames every record, internal ones (commit
+    /// markers, merge operations) included, for the linked commit check at a
+    /// writer open (`linked_commit::committed_end`), which only frames.
+    pub(crate) fn next_entry_framing_all(&mut self) -> Result<Option<RecordIndexEntry>> {
+        self.next_entry_admitting(true)
+    }
+
+    fn next_entry_admitting(&mut self, all: bool) -> Result<Option<RecordIndexEntry>> {
         if self.offset == self.snapshot.len() {
             return Ok(None);
         }
@@ -430,10 +454,12 @@ impl NativeStreamScanner {
                 });
             }
         };
-        if matches!(
-            entry.block_id,
-            OP_BLOCK_ID | INDEX_BLOCK_ID | COMMIT_BLOCK_ID | SEGMENT_BLOCK_ID
-        ) {
+        if !all
+            && matches!(
+                entry.block_id,
+                OP_BLOCK_ID | INDEX_BLOCK_ID | COMMIT_BLOCK_ID | SEGMENT_BLOCK_ID
+            )
+        {
             return Err(Error::StreamingUnsupported);
         }
         if self

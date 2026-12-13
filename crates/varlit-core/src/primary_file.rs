@@ -259,6 +259,15 @@ impl PrimaryFile {
         });
     }
 
+    /// What the `VPUB` slots at `slots_at` publish, for an open that has to
+    /// know before it is bound by them.
+    pub(crate) fn published_at(
+        &self,
+        slots_at: u64,
+    ) -> std::io::Result<crate::published_end::Published> {
+        self.read_published(slots_at)
+    }
+
     /// Reads both `VPUB` slots, retrying a read whose slots do not hold (a
     /// writer may be rewriting one).
     fn read_published(&self, slots_at: u64) -> std::io::Result<crate::published_end::Published> {

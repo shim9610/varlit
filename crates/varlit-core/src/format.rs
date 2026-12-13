@@ -725,6 +725,11 @@ pub struct IndexPolicy {
 
 include!("format/index_policy.rs");
 
+/// The most bytes a linked commit leaves between the durable end and a
+/// published end that is not yet durable; see [`CommitPolicy::linked`]. A
+/// writer open checks at most this many bytes past the published end.
+pub const LINKED_COMMIT_BOUND: u64 = 4 << 20;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TransactionMarkerMode {
@@ -736,6 +741,10 @@ pub enum TransactionMarkerMode {
     /// [`Self::Explicit`] with a single-barrier durable commit; see
     /// [`CommitPolicy::single_barrier`].
     ExplicitSingleBarrier,
+    /// [`Self::OnFlush`] with linked commits; see [`CommitPolicy::linked`].
+    OnFlushLinked,
+    /// [`Self::Explicit`] with linked commits; see [`CommitPolicy::linked`].
+    ExplicitLinked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -748,14 +757,16 @@ pub enum CommitPolicy {
 
 impl CommitPolicy {
     pub const fn requires_record_footer(self) -> bool {
-        !matches!(self, Self::None)
+        !matches!(self, Self::None) && !self.linked()
     }
 
     pub const fn marker_on_flush(self) -> bool {
         matches!(
             self,
             Self::TransactionMarker(
-                TransactionMarkerMode::OnFlush | TransactionMarkerMode::OnFlushSingleBarrier
+                TransactionMarkerMode::OnFlush
+                    | TransactionMarkerMode::OnFlushSingleBarrier
+                    | TransactionMarkerMode::OnFlushLinked
             )
         )
     }
@@ -779,6 +790,33 @@ impl CommitPolicy {
             Self::TransactionMarker(
                 TransactionMarkerMode::OnFlushSingleBarrier
                     | TransactionMarkerMode::ExplicitSingleBarrier
+            )
+        )
+    }
+
+    /// Whether commits are linked: each marker carries the CRC of every byte
+    /// since the previous marker, as a stream sync marker does, so records
+    /// need no footer and an open checks a bounded window instead of the
+    /// newest transaction.
+    ///
+    /// A durable commit takes one storage barrier, then publishes its end. A
+    /// durable commit that leaves more than [`LINKED_COMMIT_BOUND`] bytes past
+    /// the previous durable end takes a second barrier so that its published
+    /// end is durable before it returns. A non-durable commit (`commit`,
+    /// `flush`) writes its marker and publishes nothing: readers see it after
+    /// the next durable commit. A writer open therefore checks at most
+    /// [`LINKED_COMMIT_BOUND`] bytes past the published end, and a reader open
+    /// checks nothing, whatever the size of the file or of any transaction.
+    ///
+    /// The mode requires anchors and refuses the options that would walk
+    /// history or rewrite hashed bytes: segments, open digests, header tails,
+    /// `mark_tail` recovery, matrix blocks, keyed storage and in-place
+    /// replacement. See `docs/design/linked-commits.md`.
+    pub const fn linked(self) -> bool {
+        matches!(
+            self,
+            Self::TransactionMarker(
+                TransactionMarkerMode::OnFlushLinked | TransactionMarkerMode::ExplicitLinked
             )
         )
     }
