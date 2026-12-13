@@ -171,10 +171,10 @@ visible to readers from that `sync` on
 `schema_hash: computed` and changes the hash; releases before this
 declaration refuse such a file. A format with neither matrix blocks nor
 keyed storage that declares it is refused, as are the policies and calls a
-region does not hold (commit markers, segments, digests, offset chains, ops and
-metadata entries in the log, mmap record views, among others; the design
-note lists them). A `delete` of a keyed block placed in the log is kept:
-its tombstone goes into the region as history. `log_storage: linear;`, the
+region does not hold (commit markers, segments, digests, offset chains,
+mmap record views, among others; the design note lists them). A `delete` of
+a keyed block placed in the log is kept: its tombstone goes into the region
+as history, and so do the records of `push_op` and `write_metadata`. `log_storage: linear;`, the
 default, is the append log.
 
 ### A hash chain over the log: `hash_chain`

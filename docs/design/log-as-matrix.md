@@ -922,7 +922,6 @@ after open.
 | `checkpoint_on_flush`, `segment_on_flush`, `open_digest_on_flush`, `header_tails` | `validate` | `InvalidFormatSpec` |
 | `block_offset_chain`, `keyed_offset_chain` | `validate` | `InvalidFormatSpec` |
 | an embedded manifest, `liveness: footer_flags`, a block left out of the record list | `validate` | `InvalidFormatSpec` |
-| `push_op`, `write_metadata` | the call | `InvalidFormatSpec`: a file with a log region holds user records and tombstones only |
 | `commit`, `commit_durable` | the call | `InvalidFormatSpec`, as without a marker policy |
 | `replace_block`, `replace_rewrite`, `defragment`, `mark_record_dead` | the call | `InvalidFormatSpec`, as for any matrix file |
 | `seek_sequence` | the call | `InvalidFormatSpec` |
@@ -1402,8 +1401,10 @@ damages files with a matrix only.
    so that nothing committed is in the linear log? *Settled for tombstones
    (2026-12-13):* `delete` of a log-placed keyed block appends its tombstone
    to the region, where it is published with the rest of its `sync` and kept
-   as history; the read side already interpreted it. Ops and metadata entries
-   are still refused.
+   as history; the read side already interpreted it. *Settled for ops and
+   metadata entries (2026-12-13):* `push_op` and `write_metadata` append to
+   the region the same way; `metadata` reads the newest entry per key from
+   the region's records.
 4. Does a log-only format get a minimal ring, or does it keep the linear log
    and the stream rule?
 5. May a region file drop visible-once-written for `none` and

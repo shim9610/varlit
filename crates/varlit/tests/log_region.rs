@@ -919,7 +919,6 @@ fn declarations_a_log_region_does_not_support_are_refused() {
 #[test]
 fn operations_a_log_region_does_not_support_are_refused() -> varlit::Result<()> {
     use ledger::{Audit, Balance, Ledger, Tick};
-    const USER_ONLY: &str = "a file with a log region holds user records and tombstones only: ops, metadata entries, manifests and markers are not supported";
     #[cfg(feature = "mmap")]
     const NO_MMAP: &str = "mmap record views are not supported on a file with a log region: a record of the region is not one run of the file's bytes";
     let dir = tempfile::tempdir()?;
@@ -940,9 +939,9 @@ fn operations_a_log_region_does_not_support_are_refused() -> varlit::Result<()> 
     })?;
     writer.sync()?;
 
-    // No metadata entry or marker goes into the region (a tombstone does;
-    // see `a_delete_in_a_log_region_is_kept_as_history`).
-    assert_eq!(refusal(writer.write_metadata("key", b"value")), USER_ONLY);
+    // No marker goes into the region (tombstones, ops and metadata entries
+    // do; see `a_delete_in_a_log_region_is_kept_as_history` and
+    // `metadata_entries_in_a_log_region_are_published_and_kept`).
     assert_eq!(
         refusal(writer.commit()),
         "commit markers require transaction_marker commit policy"
@@ -1338,5 +1337,51 @@ fn a_delete_is_published_with_the_rest_of_its_publication_or_not_at_all() -> var
         assert!(after < 10_000, "the publication never completed");
     }
     assert!(failed > 0 && absent > 0, "{failed} failed, {absent} absent");
+    Ok(())
+}
+
+/// `write_metadata` in a region file appends its entry to the region: it is
+/// visible to the writer at once, to readers from the `sync` that publishes
+/// it, and the newest entry per key wins, across reopen.
+#[test]
+fn metadata_entries_in_a_log_region_are_published_and_kept() -> varlit::Result<()> {
+    use ledger::{Ledger, Tick};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("metadata");
+    let mut writer = Ledger::spec().create_writer_with_dims(&path, dims())?;
+    writer.push(&Tick { step: 1, at: 2 })?;
+    writer.write_metadata("run", b"first")?;
+    writer.write_metadata("units", b"si")?;
+    assert_eq!(
+        writer.file().metadata("run")?.as_deref(),
+        Some(&b"first"[..])
+    );
+    let reader = Ledger::spec().open_reader(&path)?;
+    assert_eq!(reader.metadata("run")?, None);
+    drop(reader);
+    writer.sync()?;
+    let reader = Ledger::spec().open_reader(&path)?;
+    assert_eq!(reader.metadata("run")?.as_deref(), Some(&b"first"[..]));
+    drop(reader);
+    writer.write_metadata("run", b"second")?;
+    writer.sync()?;
+    drop(writer);
+
+    let reader = Ledger::spec().open_reader(&path)?;
+    assert_eq!(reader.metadata("run")?.as_deref(), Some(&b"second"[..]));
+    let mut out = Vec::new();
+    assert!(reader.metadata_into("units", &mut out)?);
+    assert_eq!(out, b"si");
+    assert_eq!(reader.metadata("absent")?, None);
+    // Every entry stays as history: one tick and three entries.
+    assert_eq!(reader.record_count()?, 4);
+    drop(reader);
+    let mut writer = Ledger::spec().open_writer(&path)?;
+    writer.write_metadata("run", b"third")?;
+    writer.sync()?;
+    assert_eq!(
+        writer.file().metadata("run")?.as_deref(),
+        Some(&b"third"[..])
+    );
     Ok(())
 }

@@ -29,13 +29,18 @@ This release has breaking API changes; see the
   verification allocate nothing
   ([design](docs/design/log-hash-chain.md#implementation)).
 
+- Changed (experimental): in a file with a shared log region,
+  `push_op` and `write_metadata` are accepted instead of refused. Their
+  records go into the region and are published with the rest of their
+  `sync`; `metadata` returns the newest entry per key, and every entry stays
+  in the file as history (#85).
+
 - Changed (experimental): in a file with a shared log region
   (`log_storage: region;`), `delete` of a keyed block placed in the log is
   accepted instead of refused. Its tombstone is appended to the region and
   published with the rest of its `sync`, all or nothing; the deleted value
   and the delete both stay in the file as history, and the delete allocates
-  nothing once the writer has settled. `push_op` and `write_metadata` are
-  still refused (#85).
+  nothing once the writer has settled.
 
 - Added: `VarlitFile::checkpoint`, `VarlitWriter::checkpoint` and
   `checkpoint` on the writers `varlit_format!` generates. The call syncs, then

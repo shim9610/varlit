@@ -126,10 +126,11 @@ An entry changed to point at other well-formed tiles is not detected.
 - **A record is visible to readers from the next `sync`.** `flush` does not
   publish it. Records pushed and not synced before the writer closes or
   crashes are not in the file for anyone afterwards.
-- **A region file holds user records and tombstones only.** `delete` of a
-  keyed block placed in the log appends a tombstone to the region: the
-  deleted value and the delete both stay in the file as history, published
-  with the rest of their `sync`. `push_op`, `write_metadata`, commit markers, segments,
+- **A region file holds user records, tombstones, ops and metadata entries
+  only.** `delete` of a keyed block placed in the log appends a tombstone to
+  the region, and `push_op` and `write_metadata` append their records there:
+  each stays in the file as history, published with the rest of its `sync`.
+  Keyed merge and compaction still refuse a file with keyed storage. Commit markers, segments,
   digests, header tails, index checkpoints, offset chains, an embedded
   manifest and liveness flags are refused, at validation or by the call.
   `seek_sequence` and the mmap record views are refused; `anchor` answers
