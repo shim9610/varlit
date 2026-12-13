@@ -2515,6 +2515,41 @@ payload heap allocations and allocator overhead.
 
 Normal typed reads reject block-version mismatch. Migration is explicit.
 
+### Converting a stream file into a native file
+
+```rust
+pub fn convert_from_stream(
+    source_spec: FormatSpec, source: impl AsRef<Path>,
+    target_spec: FormatSpec, target: impl AsRef<Path>,
+    payload: &mut Vec<u8>,
+) -> Result<ConvertReport>; // on VarlitFile
+
+pub struct ConvertReport { pub records: u64, pub tombstones: u64, pub skipped: u64 }
+```
+
+- It reads `source` through a stream reader of `source_spec`, so it copies
+  the confirmed records only: nothing appended after the last `sync`.
+- `target` must not exist; it is created with `target_spec`. The target
+  format declares every block of the source with the same id, version,
+  kind, keyedness, codec fingerprint and resolved byte order; otherwise the
+  call returns `Error::InvalidFormatSpec` before it creates anything. The
+  target may change the commit policy, integrity, compression and limits.
+- Declare the target with `transaction_marker(..., single_barrier)` and
+  `integrity: crc32_with_header` to keep what the stream's sync markers gave
+  readers: a native reader then sees whole commits only.
+- Each record's logical bytes go through `payload` and the target's write
+  path, so compression and chunking follow the target. Deletes are copied as
+  deletes. Sync markers and the creation nonce are left out (`skipped`).
+- The new file is committed every 16,384 records or 4 MiB and made durable
+  at the end. A failed conversion leaves an incomplete target: remove it and
+  convert again.
+- Refused: a target with `keyed_offset_chain` when the source holds keyed
+  records or deletes (`KeyedChainRequiresKeyedApi`; a stream file stores no
+  links to copy), and a target that keeps a source keyed block in keyed
+  storage (`KeyedStorageRequiresPut`).
+- Memory: `payload` and the target writer's own record buffer. A compressed
+  source record is decompressed into a new buffer, as every read of one is.
+
 ## Diagnostics And Self-Test
 
 | API | Meaning |

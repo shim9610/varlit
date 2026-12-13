@@ -381,6 +381,12 @@ measured*; the two single pushes are already equal.
 
 ### Gap 2: existing stream files
 
+Update: existing stream files are now converted rather than opened natively:
+`VarlitFile::convert_from_stream` copies a stream file's confirmed records into
+a native file of a commit-marker format (see
+[API Reference](../api-reference.md#converting-a-stream-file-into-a-native-file)).
+The read-side closer below remains an option if converting is not wanted.
+
 Cause: `AnchorSummary::decode` accepts only its own flag set
 (`anchor.rs:629`), and a stream summary uses flag `0x0008`
 (`anchor.rs:514`), so a native open treats every anchor of a stream file as

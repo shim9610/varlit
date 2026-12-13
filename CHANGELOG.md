@@ -9,6 +9,13 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Added: `VarlitFile::convert_from_stream` copies the confirmed records of
+  a stream file, deletes included, into a new native file of a format that
+  declares the same blocks, typically with `transaction_marker(...,
+  single_barrier)`, and returns a `ConvertReport` (#101). This is the
+  upgrade path for files written by the stream handles
+  ([API reference](docs/api-reference.md#converting-a-stream-file-into-a-native-file)).
+
 - Added: native readers can follow a writer the way stream readers do
   (#101). `VarlitFile` and `VarlitReader` gain `committed_len`,
   `snapshot_status` (what `follow` would adopt now, framed once and kept
