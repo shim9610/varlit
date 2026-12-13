@@ -16,6 +16,7 @@
 //! `FB_SIM_LOG_BYTES` (256) to the append log before its `sync`;
 //! `log-region...`: the same records in a shared log region
 //! (`log_storage: region`), published by the same `sync` as the step.
+//! Followers count the `Event` records each snapshot shows.
 //! app-built: nothing
 use super::*;
 use varlit::{MatrixKey, VarlitEmpty, VarlitFile, VarlitReader, varlit_format};
@@ -218,7 +219,7 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
         lists: Vec::new(),
         used: 0,
         log_events: if cand.starts_with("log") {
-            env_usize("FB_SIM_LOG_EVENTS", 64)
+            log_events() as usize
         } else {
             0
         },
@@ -292,8 +293,15 @@ impl SimWriter for W {
     }
 }
 
+/// The block id `SimGrid` declares for `Event`.
+const EVENT_BLOCK: u32 = 4;
+
 pub struct R {
     r: VarlitReader,
+    /// Whether the candidate appends log records (`log...`).
+    log: bool,
+    /// The record index, reused across snapshots.
+    entries: Vec<varlit::RecordIndexEntry>,
     field: Field,
     list: Particles,
     obj: Obj,
@@ -308,6 +316,8 @@ pub fn open(p: &Path, cand: &str) -> Result<Box<dyn SimReader>> {
     }
     Ok(Box::new(R {
         r: vl_spec(spec(cand)).open_reader(p)?,
+        log: cand.starts_with("log"),
+        entries: Vec::new(),
         field: Field::empty(),
         list: Particles::empty(),
         obj: Obj::empty(),
@@ -320,6 +330,22 @@ fn retry(e: varlit::Error) -> Box<dyn std::error::Error + Send + Sync> {
     }
 }
 impl SimReader for R {
+    fn log_records(&mut self) -> Result<Option<u64>> {
+        if !self.log {
+            return Ok(None);
+        }
+        // The directory also holds the writer's own records, so count the
+        // `Event` entries alone.
+        self.r
+            .index_entries_into(&mut self.entries)
+            .map_err(retry)?;
+        let events = self
+            .entries
+            .iter()
+            .filter(|e| e.block_id() == EVENT_BLOCK)
+            .count();
+        Ok(Some(events as u64))
+    }
     fn read_object(&mut self, key: u64, out: &mut Vec<u8>) -> Result<bool> {
         if !self.r.get_keyed(&key, &mut self.obj).map_err(retry)? {
             return Ok(false);
