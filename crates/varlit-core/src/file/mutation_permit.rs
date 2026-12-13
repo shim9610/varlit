@@ -191,16 +191,18 @@ impl FileMutationPermit<'_> {
         self.spec
             .read_limits
             .check(ReadLimitKey::LogicalPayloadLen, logical_len)?;
-        // A file with a log region keeps its log records there, user records
-        // and the tombstones `delete` appends: a delete is a record of the
-        // history, not a removal. Storage records are still appended to the
-        // file; nothing else is.
+        // A file with a log region keeps its log records there: user
+        // records, and the tombstones, ops and metadata entries of the
+        // history (a delete is a record, not a removal). Storage records are
+        // still appended to the file; nothing else is.
         if self.has_log_region() && block_id != MATRIX_TILE_BLOCK_ID {
             return match payload {
                 AppendPayload::Bytes(bytes)
                     if block_id < RESERVED_BLOCK_ID_START
-                        || (block_id == TOMBSTONE_BLOCK_ID
-                            && prev_same_key_offset.is_none()) =>
+                        || (matches!(
+                            block_id,
+                            TOMBSTONE_BLOCK_ID | OP_BLOCK_ID | METADATA_BLOCK_ID
+                        ) && prev_same_key_offset.is_none()) =>
                 {
                     self
                     .write_log_region_record(
@@ -212,7 +214,7 @@ impl FileMutationPermit<'_> {
                     )
                 }
                 _ => Err(log_region_io::log_region_refusal(
-                    "a file with a log region holds user records and tombstones only: ops, metadata entries, manifests and markers are not supported",
+                    "a file with a log region holds user records, tombstones, ops and metadata entries only: manifests and markers are not supported",
                 )),
             };
         }

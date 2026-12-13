@@ -996,10 +996,10 @@ fn refusal<T>(result: varlit::Result<T>) -> &'static str {
     }
 }
 
-/// `push_op` and `replace_block` on a region file: refused by name, with
-/// nothing written.
+/// `replace_block` on a region file is refused by name, with nothing
+/// written; `push_op` appends its op to the region.
 #[test]
-fn merge_ops_and_replacement_are_refused_on_a_region_file() -> varlit::Result<()> {
+fn replacement_is_refused_and_merge_ops_are_kept_on_a_region_file() -> varlit::Result<()> {
     use ledger::{Audit, AuditOp, Tick, ToolsLedger};
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("refused");
@@ -1015,15 +1015,6 @@ fn merge_ops_and_replacement_are_refused_on_a_region_file() -> varlit::Result<()
     let before = std::fs::read(&path)?;
     let records = entries(writer.file())?;
     assert_eq!(
-        refusal(writer.push_op::<Audit>(
-            &1,
-            &AuditOp {
-                change: "merged".into()
-            }
-        )),
-        "a file with a log region holds user records and tombstones only: ops, metadata entries, manifests and markers are not supported"
-    );
-    assert_eq!(
         refusal(writer.replace_block(0, &Tick { step: 1, at: 3 })),
         "replacement is not supported for matrix storage"
     );
@@ -1032,11 +1023,24 @@ fn merge_ops_and_replacement_are_refused_on_a_region_file() -> varlit::Result<()
     writer.sync()?;
     assert_eq!(std::fs::read(&path)?, before);
     writer.push(&Tick { step: 2, at: 4 })?;
+    // An op is a record of the history like a tombstone: it goes into the
+    // region and is published with the `sync`.
+    writer.push_op::<Audit>(
+        &1,
+        &AuditOp {
+            change: "merged".into(),
+        },
+    )?;
     writer.sync()?;
+    let ops = entries(writer.file())?
+        .iter()
+        .filter(|entry| entry.block_id() == 0xFFFF_FFFD)
+        .count();
+    assert_eq!(ops, 1);
     drop(writer);
     let reader = spec.open_reader(&path)?;
-    assert_eq!(reader.record_count()?, 3);
-    assert_eq!(reader.verify_all()?, 3);
+    assert_eq!(reader.record_count()?, 4);
+    assert_eq!(reader.verify_all()?, 4);
     let audits = reader.file().keyed_blocks::<Audit>()?;
     assert_eq!(audits.len(), 1);
     let mut audit = Audit::empty();
