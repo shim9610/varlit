@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "841d45d778f38573",
+    "catalogue": "f5da099d789b4d49",
     "count": 4112
   },
   "schema": 1,
@@ -368,7 +368,7 @@
     "crates/varlit-core/Cargo.toml": "bde83f9675fe52f3",
     "crates/varlit-core/src/adapter.rs": "55cd2259bce7d985",
     "crates/varlit-core/src/anchor.rs": "a5cfc577ca590efe",
-    "crates/varlit-core/src/chain.rs": "71c92a54057dfd46",
+    "crates/varlit-core/src/chain.rs": "b001597fc3869de6",
     "crates/varlit-core/src/chain/tests.rs": "91bda7fec1faf104",
     "crates/varlit-core/src/chunks.rs": "13cdcfb74c8bdea4",
     "crates/varlit-core/src/codec.rs": "8f9ffe6544c27480",
@@ -401,9 +401,9 @@
     "crates/varlit-core/src/file/append.rs": "25f26ff1a35a947b",
     "crates/varlit-core/src/file/append/durability.rs": "2e2f44e78074ffd3",
     "crates/varlit-core/src/file/append/probes.rs": "1811a6688b20bc2a",
-    "crates/varlit-core/src/file/append_batch.rs": "dd855c182fe2bdce",
+    "crates/varlit-core/src/file/append_batch.rs": "6dae9d3453e0f1ef",
     "crates/varlit-core/src/file/bypass_catalogue.rs": "e87467379d7cff3a",
-    "crates/varlit-core/src/file/chain_io.rs": "57b14a39ecb7dda4",
+    "crates/varlit-core/src/file/chain_io.rs": "638653703d436dac",
     "crates/varlit-core/src/file/convert.rs": "4a8188a1fbe74aaa",
     "crates/varlit-core/src/file/directory.rs": "4b41334e0831120b",
     "crates/varlit-core/src/file/directory/blocks.rs": "528d6c83a5035d34",
@@ -546,7 +546,7 @@
     "crates/varlit-core/src/published_end/proofs.rs": "016126212cf0f3b3",
     "crates/varlit-core/src/scalable_extent.rs": "b09d14a0c9b55908",
     "crates/varlit-core/src/scalable_fault.rs": "81e77e962dbb1aec",
-    "crates/varlit-core/src/scan_control.rs": "e531c7232043860b",
+    "crates/varlit-core/src/scan_control.rs": "9e9324a0c94a1cbd",
     "crates/varlit-core/src/scratch_index.rs": "594c70a7271a7b42",
     "crates/varlit-core/src/scratch_index/oracle.rs": "3393c8ce061bc0c6",
     "crates/varlit-core/src/scratch_index/tree.rs": "53440620d581532b",

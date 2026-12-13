@@ -140,7 +140,7 @@ const fn mismatch(kind: ChainMismatchKind, link_index: u64, offset: u64) -> Erro
 
 impl VarlitFile {
     /// Lends the hasher this handle computes the format's hash chain with:
-    /// an [`crate::HmacSha256Chain`] under the key for
+    /// an `HmacSha256Chain` (feature `hash-chain`) under the key for
     /// [`crate::HashChain::HMAC_SHA256`], or the application's own
     /// [`ChainHash`] for [`crate::HashChain::custom`]. A writer of such a
     /// format refuses to append until it has one; a reader needs one to

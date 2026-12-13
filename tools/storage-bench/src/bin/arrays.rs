@@ -1,4 +1,5 @@
-#![allow(deprecated)] // exercises the deprecated stream handles
+#![allow(deprecated)]
+// exercises the deprecated stream handles
 
 // Handles live on worker stacks; avoid an extra benchmark-only allocation/indirection.
 #![allow(clippy::large_enum_variant)]

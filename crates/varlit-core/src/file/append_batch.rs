@@ -251,7 +251,7 @@ impl VarlitFile {
     ///
     /// # Errors
     ///
-    /// [`BatchAppendError::written`] says how many records were appended
+    /// [`crate::BatchAppendError::written`] says how many records were appended
     /// before the error; those are in the file and in the writer's state as
     /// after as many single pushes. A failed write appends none of the
     /// records staged with it: the file is cut back to where that write
