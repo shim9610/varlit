@@ -362,6 +362,36 @@ impl NativeStreamScanner {
         Ok(scanner)
     }
 
+    /// [`Self::from_offset_framing_only`] for a handle that read the file
+    /// header when it opened and knows its length: the header is not read
+    /// again, so a follow frames its new records without an allocator call.
+    pub(crate) fn at_offset_framing_only(
+        spec: FormatSpec,
+        snapshot: SnapshotFile,
+        header_len: u64,
+        offset: u64,
+    ) -> Result<Self> {
+        if offset < header_len || offset > snapshot.len() {
+            return Err(Error::InvalidFollowCursor(
+                "stream scan offset is outside the append log",
+            ));
+        }
+        let mut accounting = ScanAccounting::default();
+        accounting.advance(spec, header_len)?;
+        #[cfg(test)]
+        STREAM_SCANNER_CONSTRUCTIONS.set(STREAM_SCANNER_CONSTRUCTIONS.get() + 1);
+        Ok(Self {
+            spec,
+            verify_checksums: false,
+            file: snapshot.reader(),
+            snapshot,
+            offset,
+            accounting,
+            records: 0,
+            previous_sequence: None,
+        })
+    }
+
     pub(crate) fn extend_snapshot(&mut self, snapshot: SnapshotFile) {
         debug_assert!(self.snapshot.same_file_object(&snapshot));
         debug_assert!(self.snapshot.len() <= snapshot.len());

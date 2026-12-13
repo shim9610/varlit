@@ -122,7 +122,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:6c916ab1d607d1c2]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:a304719b98b4091c]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -182,7 +182,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: &mut impl Track) -> std::result::Result<u64, error::Error> [body:a4dfd37888966e74]",
+            "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: u64, _6: &mut impl Track) -> std::result::Result<u64, error::Error> [body:e07b822d6baa6dfa]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -217,12 +217,12 @@
             "result": "registered-function-item"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64) -> std::result::Result<scan::ScanProgress, error::Error> [body:073e5d0315b6fff4]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:0c1c79981640c064]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64) -> std::result::Result<scan::ScanProgress, error::Error> [body:073e5d0315b6fff4]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:0c1c79981640c064]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -237,7 +237,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "sync_marker::<impl at crates/varlit-core/src/sync_marker.rs>::advance(_1: &mut MarkedTail, _2: format::FormatSpec, _3: &snapshot::SnapshotFile) -> std::result::Result<bool, error::Error> [body:c8f6080b0fa45ad9]",
+            "caller": "sync_marker::<impl at crates/varlit-core/src/sync_marker.rs>::advance(_1: &mut MarkedTail, _2: format::FormatSpec, _3: &snapshot::SnapshotFile) -> std::result::Result<bool, error::Error> [body:701be4b648883bb6]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -247,7 +247,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "validate_generation_file_inner(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &dyn file::RecordDirectory, _5: bool) -> std::result::Result<(), error::Error> [body:e2d022316e383a4d]",
+            "caller": "validate_generation_file_inner(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &dyn file::RecordDirectory, _5: bool) -> std::result::Result<(), error::Error> [body:a1add9186ca4db30]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -314,7 +314,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:6c916ab1d607d1c2]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:a304719b98b4091c]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -384,7 +384,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: &mut impl Track) -> std::result::Result<u64, error::Error> [body:a4dfd37888966e74]",
+            "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: u64, _6: &mut impl Track) -> std::result::Result<u64, error::Error> [body:e07b822d6baa6dfa]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -424,12 +424,12 @@
             "result": "registered-function-item"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64) -> std::result::Result<scan::ScanProgress, error::Error> [body:073e5d0315b6fff4]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:0c1c79981640c064]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64) -> std::result::Result<scan::ScanProgress, error::Error> [body:073e5d0315b6fff4]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:0c1c79981640c064]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -444,7 +444,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "sync_marker::<impl at crates/varlit-core/src/sync_marker.rs>::advance(_1: &mut MarkedTail, _2: format::FormatSpec, _3: &snapshot::SnapshotFile) -> std::result::Result<bool, error::Error> [body:c8f6080b0fa45ad9]",
+            "caller": "sync_marker::<impl at crates/varlit-core/src/sync_marker.rs>::advance(_1: &mut MarkedTail, _2: format::FormatSpec, _3: &snapshot::SnapshotFile) -> std::result::Result<bool, error::Error> [body:701be4b648883bb6]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -454,7 +454,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "validate_generation_file_inner(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &dyn file::RecordDirectory, _5: bool) -> std::result::Result<(), error::Error> [body:e2d022316e383a4d]",
+            "caller": "validate_generation_file_inner(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &dyn file::RecordDirectory, _5: bool) -> std::result::Result<(), error::Error> [body:a1add9186ca4db30]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -583,7 +583,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:2421c0122580caec]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:70d8c7d22c7eee52]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -605,7 +605,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:2421c0122580caec]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:70d8c7d22c7eee52]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -1883,7 +1883,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:6c916ab1d607d1c2]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:a304719b98b4091c]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -1913,7 +1913,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::<impl at crates/varlit-core/src/file/scan/progress.rs>::new(_1: &mut PrimaryFile) -> std::result::Result<WindowedReader<'_>, error::Error> [body:13623b9d16e0c4ec]",
+            "caller": "scan::<impl at crates/varlit-core/src/file/scan/progress.rs>::new() -> std::result::Result<scan::ScanWindow, error::Error> [body:e7b95e7511cbda5d]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2025,7 +2025,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:6c916ab1d607d1c2]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:a304719b98b4091c]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2055,7 +2055,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::<impl at crates/varlit-core/src/file/scan/progress.rs>::new(_1: &mut PrimaryFile) -> std::result::Result<WindowedReader<'_>, error::Error> [body:13623b9d16e0c4ec]",
+            "caller": "scan::<impl at crates/varlit-core/src/file/scan/progress.rs>::new() -> std::result::Result<scan::ScanWindow, error::Error> [body:e7b95e7511cbda5d]",
             "target": "try_box",
             "result": "model/caller-specific"
           },

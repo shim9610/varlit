@@ -256,6 +256,26 @@ impl BlockTails {
         Self { tails: Vec::new() }
     }
 
+    /// Room for one tail per block identity the schema and the format itself
+    /// use, made when a writable handle opens so its first append of each
+    /// block makes no allocator call. A file that carries more identities
+    /// than that (blocks a newer schema skipped) grows it once per identity.
+    fn reserve_for(&mut self, spec: FormatSpec) -> Result<()> {
+        let wanted = spec.block_residency.len().saturating_add(8);
+        let more = wanted.saturating_sub(self.tails.len());
+        self.tails
+            .try_reserve_exact(more)
+            .map_err(|_| Error::AllocationFailed {
+                resource: "block tails",
+                requested: (wanted as u64).saturating_mul(16),
+            })
+    }
+
+    fn for_writer(mut self, spec: FormatSpec) -> Result<Self> {
+        self.reserve_for(spec)?;
+        Ok(self)
+    }
+
     /// Recovers the tails with one forward pass over the resident index, so a
     /// reopen pays the pass exactly once instead of every append paying its own
     /// reverse scan.

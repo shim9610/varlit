@@ -50,7 +50,7 @@ impl VarlitStreamReader {
                 scan_root(spec, &physical, header_len, takeover, &mut NoPosition)?
             }
         };
-        let mut tail = crate::sync_marker::MarkedTail::new(start);
+        let mut tail = crate::sync_marker::MarkedTail::new(header_len, start);
         tail.advance(spec, &physical)?;
         Ok(Self {
             spec,
@@ -94,7 +94,7 @@ impl VarlitStreamReader {
         if let StreamRoot::Published(end) = published
             && end > tail.committed()
         {
-            tail = crate::sync_marker::MarkedTail::new(end);
+            tail = crate::sync_marker::MarkedTail::new(self.root.header_len, end);
         }
         tail.advance(self.spec, &physical)?;
         let from = self.snapshot.len();
@@ -103,7 +103,14 @@ impl VarlitStreamReader {
             return Ok(None);
         }
         let mut added = CountPosition(0);
-        frame_until(self.spec, &physical, from, to, &mut added)?;
+        frame_until(
+            self.spec,
+            &physical,
+            self.root.header_len,
+            from,
+            to,
+            &mut added,
+        )?;
         Ok(Some(FollowedGeneration {
             snapshot: physical.with_len(to)?,
             tail,

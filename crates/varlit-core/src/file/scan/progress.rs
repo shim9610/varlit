@@ -64,6 +64,22 @@ impl ScanProgress {
     }
 }
 
+impl ScanProgress {
+    /// Progress for a new range, built in place of this one: the per-block
+    /// tail table is cleared and kept, so a handle that scans again and again
+    /// (a follow) does not build it anew each time.
+    pub(super) fn renewed(
+        self,
+        spec: FormatSpec,
+        from: u64,
+        resume_commit_end: Option<u64>,
+    ) -> Result<Self> {
+        let mut next = Self::new(spec, from, 0, resume_commit_end)?;
+        next.scanned.reuse_tails(self.scanned.newest);
+        Ok(next)
+    }
+}
+
 /// A positional reader for forward scans that keeps a window across absolute
 /// seeks.
 ///
@@ -76,12 +92,24 @@ impl ScanProgress {
 pub(super) struct WindowedReader<'f> {
     file: &'f mut crate::primary_file::PrimaryFile,
     pos: u64,
-    window: Box<[u8; SCAN_WINDOW]>,
+    window: &'f mut [u8; SCAN_WINDOW],
     start: u64,
     len: usize,
 }
 
 const SCAN_WINDOW: usize = 16 * 1024;
+
+/// The buffer a [`WindowedReader`] reads through. A scan run once at open
+/// makes its own; a handle that scans again later (a follow) keeps one and
+/// lends it to every scan, so a later scan allocates nothing for it.
+#[derive(Debug)]
+pub(super) struct ScanWindow(Box<[u8; SCAN_WINDOW]>);
+
+impl ScanWindow {
+    pub(super) fn new() -> Result<Self> {
+        Ok(Self(crate::fallible::try_box([0u8; SCAN_WINDOW])?))
+    }
+}
 
 impl<'f> WindowedReader<'f> {
     /// The file underneath, for what is not a sequential read. The window is
@@ -91,14 +119,17 @@ impl<'f> WindowedReader<'f> {
         self.file
     }
 
-    pub(super) fn new(file: &'f mut crate::primary_file::PrimaryFile) -> Result<Self> {
-        Ok(Self {
+    pub(super) fn new(
+        file: &'f mut crate::primary_file::PrimaryFile,
+        window: &'f mut ScanWindow,
+    ) -> Self {
+        Self {
             file,
             pos: 0,
-            window: crate::fallible::try_box([0u8; SCAN_WINDOW])?,
+            window: &mut window.0,
             start: 0,
             len: 0,
-        })
+        }
     }
 }
 
@@ -161,6 +192,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
     intent: ScanIntent,
     entries: &mut B,
     file_len: u64,
+    window: &mut ScanWindow,
 ) -> Result<ScanProgress> {
     let ScanProgress {
         from,
@@ -172,7 +204,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
     } = progress;
     let header_len = from;
     let has_nonresident = spec.block_residency.iter().any(|block| !block.resident);
-    let mut window = WindowedReader::new(file)?;
+    let mut window = WindowedReader::new(file, window);
     let file = &mut window;
     while offset < file_len {
         let partial_boundary = match spec.commit_policy {
@@ -335,7 +367,9 @@ pub(super) fn scan_records_range_at_len<B: ScanBuffer>(
             resident_index::boundary_budget(spec),
         ));
     }
-    let mut progress = resume_record_scan(spec, file, progress, intent, entries, file_len)?;
+    let mut window = ScanWindow::new()?;
+    let mut progress =
+        resume_record_scan(spec, file, progress, intent, entries, file_len, &mut window)?;
     entries.finish(spec, &mut progress.scanned)?;
     Ok(progress.scanned)
 }

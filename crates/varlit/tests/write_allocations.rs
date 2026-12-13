@@ -399,3 +399,52 @@ fn a_batching_writer_holds_what_a_single_push_writer_holds() -> varlit::Result<(
     );
     Ok(())
 }
+
+/// The buffers a writer encodes and frames records in are made when it
+/// opens: its first push of each shape, and the sync after it, make no
+/// allocator call.
+#[test]
+fn a_new_writers_first_pushes_allocate_nothing() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut file = Mixed::spec().create(directory.path().join("first.varlit"))?;
+    let mut note = Note::empty();
+    note.tag.push_str("first");
+    note.body.resize(900, 3);
+    let before = ALLOCATIONS.with(Cell::get);
+    file.push(&Tick { at: 1, value: 2 })?;
+    file.push(&note)?;
+    file.sync()?;
+    let made = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!(
+        made, 0,
+        "a new writer's first pushes made {made} allocator calls"
+    );
+    Ok(())
+}
+
+/// A stream writer's push and sync, the sync marker record included, go
+/// through buffers it made when it opened.
+#[test]
+fn settled_stream_pushes_and_syncs_allocate_nothing() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut stream = Mixed::create_stream_writer(
+        directory.path().join("stream.varlit"),
+        varlit::StreamOptions::default(),
+    )?;
+    let mut note = Note::empty();
+    note.tag.push_str("stream");
+    note.body.resize(900, 5);
+    let mut before = 0;
+    for at in 0..12 {
+        if at == 4 {
+            before = ALLOCATIONS.with(Cell::get);
+        }
+        stream.push_tick(&Tick { at, value: at })?;
+        note.id = at;
+        stream.push_note(&note)?;
+        stream.sync()?;
+    }
+    let made = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!(made, 0, "settled stream writes made {made} allocator calls");
+    Ok(())
+}

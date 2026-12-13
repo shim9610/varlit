@@ -223,6 +223,9 @@ const LINK_READ: usize = 256 * 1024;
 /// once and hashes each committed byte once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MarkedTail {
+    /// The file header's length, read when the handle opened: framing
+    /// starts from a known boundary without reading the header again.
+    header_len: u64,
     committed: u64,
     frontier: u64,
     /// Whether framing met a record rewritten in place since `committed`:
@@ -232,8 +235,9 @@ pub(crate) struct MarkedTail {
 }
 
 impl MarkedTail {
-    pub(crate) const fn new(confirmed_eof: u64) -> Self {
+    pub(crate) const fn new(header_len: u64, confirmed_eof: u64) -> Self {
         Self {
+            header_len,
             committed: confirmed_eof,
             frontier: confirmed_eof,
             in_place: false,
@@ -257,9 +261,10 @@ impl MarkedTail {
         if self.frontier >= snapshot.len() {
             return Ok(false);
         }
-        let mut scanner = crate::file::NativeStreamScanner::from_offset_framing_only(
+        let mut scanner = crate::file::NativeStreamScanner::at_offset_framing_only(
             spec,
             snapshot.clone(),
+            self.header_len,
             self.frontier,
         )?;
         let mut moved = false;

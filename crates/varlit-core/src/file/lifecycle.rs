@@ -144,11 +144,11 @@ impl VarlitFile {
             batch_buffer: None,
             header_extensions,
             sequence_state: SequenceState::Available(0),
-            block_tails: BlockTails::new_empty(),
+            block_tails: BlockTails::new_empty().for_writer(spec)?,
             segment_cursor: SegmentCursor::new_empty(),
             uncommitted_since_commit: false,
             commit_scope: CommitScope::FRESH,
-            record_buffer: Vec::new(),
+            record_buffer: writer_record_buffer(spec)?,
             immediate_state: Default::default(),
             appended_since_digest: false,
             last_resident_block_id: None,
@@ -285,11 +285,11 @@ impl VarlitFile {
             batch_buffer: None,
             header_extensions,
             sequence_state: SequenceState::Available(0),
-            block_tails: BlockTails::new_empty(),
+            block_tails: BlockTails::new_empty().for_writer(spec)?,
             segment_cursor: SegmentCursor::new_empty(),
             uncommitted_since_commit: false,
             commit_scope: CommitScope::FRESH,
-            record_buffer: Vec::new(),
+            record_buffer: writer_record_buffer(spec)?,
             immediate_state: Default::default(),
             appended_since_digest: false,
             last_resident_block_id: None,
@@ -420,7 +420,7 @@ impl VarlitFile {
         // rather than from the index, because the index is filtered: a
         // non-resident block's records are on disk and not in it.
         let sequence_state = index.sequence_state();
-        let block_tails = index.block_tails()?;
+        let block_tails = index.block_tails()?.for_writer(spec)?;
         let frames_verified = index.frames_verified;
         let boundaries = index.boundaries.take();
         let base_records = index.base_records;
@@ -471,7 +471,7 @@ impl VarlitFile {
             segment_cursor,
             uncommitted_since_commit: false,
             commit_scope: CommitScope::FRESH,
-            record_buffer: Vec::new(),
+            record_buffer: writer_record_buffer(spec)?,
             immediate_state: Default::default(),
             appended_since_digest: false,
             last_resident_block_id: index.last_entry()?.map(|entry| entry.block_id),
@@ -954,14 +954,14 @@ impl VarlitFile {
             // Both are refused above rather than approximated: see
             // `open_lazy`'s doc. Empty is what "never used" looks like.
             segment_cursor: SegmentCursor::new_empty(),
-            block_tails: digest.block_tails,
+            block_tails: digest.block_tails.for_writer(spec)?,
             tiles: std::cell::OnceCell::new(),
             keyed: std::cell::OnceCell::new(),
             record_cache: std::cell::RefCell::new(ChunkCache::for_spec(spec)?),
             keyed_scratch: std::cell::RefCell::new(keyed_access::scratch_for_spec(spec)?),
             uncommitted_since_commit: false,
             commit_scope: CommitScope::FRESH,
-            record_buffer: Vec::new(),
+            record_buffer: writer_record_buffer(spec)?,
             immediate_state: Default::default(),
             // The file ends with a digest describing everything before it, so
             // there is nothing to describe until something is appended. Both
@@ -1107,7 +1107,7 @@ impl VarlitFile {
         let mut index =
             load_generation_index(spec, &mut file, append_start, ScanIntent::Recover, scratch)?;
         let sequence_state = index.sequence_state();
-        let block_tails = index.block_tails()?;
+        let block_tails = index.block_tails()?.for_writer(spec)?;
         let frames_verified = index.frames_verified;
         let boundaries = index.boundaries.take();
         let base_records = index.base_records;
@@ -1155,7 +1155,7 @@ impl VarlitFile {
             segment_cursor,
             uncommitted_since_commit: false,
             commit_scope: CommitScope::FRESH,
-            record_buffer: Vec::new(),
+            record_buffer: writer_record_buffer(spec)?,
             immediate_state: Default::default(),
             appended_since_digest: false,
             last_resident_block_id: index.last_entry()?.map(|entry| entry.block_id),
