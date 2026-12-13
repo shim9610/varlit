@@ -272,6 +272,7 @@ impl FormatSpec {
             }
         }
         self.validate_log_storage()?;
+        self.validate_hash_chain()?;
         // The write-ahead ring is one record: a declared ring the record
         // payload limit cannot hold could never be created. (One past the
         // format's bound is refused at create, as it always was.)
@@ -686,6 +687,40 @@ impl FormatSpec {
                 Ok(())
             }
         }
+    }
+
+    /// A declared hash chain: what it needs of the format. Its links are
+    /// written just before a commit point, so the format must have one that
+    /// every record waits for.
+    fn validate_hash_chain(self) -> Result<()> {
+        let Some(chain) = self.hash_chain else {
+            return Ok(());
+        };
+        if !chain.is_known() {
+            return Err(Error::InvalidFormatSpec(
+                "unknown hash chain function: use sha256, hmac_sha256, or an application id of 128 or above",
+            ));
+        }
+        // The schema hash is what makes a build that knows no chain refuse
+        // the file instead of appending records no link covers.
+        if self.schema_hash == 0 {
+            return Err(Error::InvalidFormatSpec(
+                "a hash chain requires a pinned schema hash",
+            ));
+        }
+        if !matches!(self.log_storage, LogStorage::Region)
+            && !self.commit_policy.is_transaction_marker()
+        {
+            return Err(Error::InvalidFormatSpec(
+                "a hash chain links records at commit points: it requires a transaction_marker commit policy or log_storage: region",
+            ));
+        }
+        if self.index_policy.header_tails {
+            return Err(Error::InvalidFormatSpec(
+                "header tails are not supported with a hash chain",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_matrix_spec(self) -> Result<()> {

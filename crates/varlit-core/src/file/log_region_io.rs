@@ -203,14 +203,16 @@ impl VarlitFile {
         }
         let (area, _) = self.log_region_place()?;
         let region = self.read_log_region_now()?;
+        // The schema hash already tells a chained format from one without;
+        // the area's own flag must say the same.
+        if region.layout.chained != self.spec.hash_chain().is_some() {
+            return Err(log_region_refusal(
+                "the file's log region and the format disagree on a hash chain",
+            ));
+        }
         let writer = if self.mode == OpenMode::ReadWrite {
             Some(LogWriter::resume(area, region)?)
         } else {
-            if region.layout.chained {
-                return Err(log_region_refusal(
-                    "the file's log region carries a hash chain, which this build does not read",
-                ));
-            }
             None
         };
         let map = crate::fallible::try_arc(StreamMap::new(&region))?;
@@ -292,6 +294,17 @@ impl VarlitFile {
             SequenceState::Exhausted => return Err(Error::SequenceExhausted),
         };
         self.with_log_writer(|writer, ring, store| writer.stage_tail(ring, store, next_sequence))
+    }
+
+    /// Sets the hash chain head the region's next tail entry carries.
+    pub(super) fn set_log_region_head(&mut self, head: [u8; 32]) -> Result<()> {
+        self.log
+            .as_mut()
+            .and_then(|log| log.writer.as_mut())
+            .ok_or(Error::InvalidFormatSpec(
+                "the file has no log region writer",
+            ))?
+            .set_head(head)
     }
 
     /// The log region of this handle's file, `None` when the file has none:

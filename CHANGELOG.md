@@ -9,6 +9,26 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Added (experimental): a hash chain over the log (#99). `hash_chain:
+  sha256 | hmac_sha256 | custom(N)` in `varlit_format!` (or
+  `FormatSpec::with_hash_chain`) folds every log record into a running hash
+  whose head the file keeps: in a link record before each commit marker of
+  an append-log file, or in the tail entry of a log region at `sync`.
+  `chain_head` exports a 48-byte head to keep outside the file;
+  `verify_chain` and `verify_chain_with` recompute the chain, from the start
+  or from a held head, and check it against the stored heads and the held
+  one, with `ChainMismatch` naming what failed. SHA-256 and HMAC-SHA-256
+  (keyed, so a rewrite without the key cannot produce verifying heads) come
+  with the new off-by-default `hash-chain` cargo feature, which adds the
+  `sha2` crate; any other function plugs in through the `ChainHash` trait
+  with ids 128 to 255 and needs no feature. A block opts out with
+  `hash_chain = off`. The chain needs a computed schema hash and a
+  `transaction_marker` policy or a log region; the calls that rewrite
+  history are refused on such a format. Folding happens at the commit
+  point by reading back what was appended, and settled commits, syncs and
+  verification allocate nothing
+  ([design](docs/design/log-hash-chain.md#implementation)).
+
 - Changed (experimental): in a file with a shared log region
   (`log_storage: region;`), `delete` of a keyed block placed in the log is
   accepted instead of refused. Its tombstone is appended to the region and

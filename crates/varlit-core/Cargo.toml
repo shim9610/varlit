@@ -34,6 +34,10 @@ integrity = []
 mmap = ["dep:memmap2"]
 zero-copy = ["mmap", "dep:zerocopy"]
 compression-zstd = ["dep:zstd"]
+# SHA-256 and HMAC-SHA-256 for hash chains over log records. A format that
+# declares either is refused by a build without this feature; a chain over an
+# application's own `ChainHash` needs no feature.
+hash-chain = ["dep:sha2"]
 __test-fault-injection = []
 experimental-matrix-reuse = []
 
@@ -41,6 +45,7 @@ experimental-matrix-reuse = []
 # Stable fallible shared ownership; no weak references are needed internally.
 triomphe = { version = "=0.1.17", default-features = false, features = ["std"] }
 crc32fast.workspace = true
+sha2 = { workspace = true, optional = true }
 memmap2 = { workspace = true, optional = true }
 thiserror.workspace = true
 zerocopy = { workspace = true, optional = true, features = ["derive"] }

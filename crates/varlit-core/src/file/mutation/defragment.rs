@@ -39,6 +39,9 @@ impl VarlitFile {
     /// the resident directory, so a lazily opened handle refuses by name.
     pub fn defragment(&mut self) -> Result<DefragmentReport> {
         let _permit = self.ensure_write()?;
+        self.refuse_with_hash_chain(
+            "defragment is not supported with a hash chain: it drops and moves records the chain covers",
+        )?;
         if self.spec.liveness_policy != LivenessPolicy::FooterFlags {
             return Err(Error::InvalidFormatSpec(
                 "defragment requires liveness: footer_flags — without it no record is ever dead",

@@ -66,6 +66,7 @@ pub(crate) const INTERNAL_BLOCK_IDS: &[u32] = &[
     OPEN_DIGEST_BLOCK_ID,
     crate::sync_marker::SYNC_BLOCK_ID,
     MATRIX_TILE_BLOCK_ID,
+    CHAIN_LINK_BLOCK_ID,
 ];
 
 /// Matrix storage records: a matrix's metadata, its write-ahead ring and its
@@ -73,6 +74,9 @@ pub(crate) const INTERNAL_BLOCK_IDS: &[u32] = &[
 /// `matrix_tiles::RecordKind`); every one is appended once and then changed
 /// in place, so each carries the in-place record flag.
 pub const MATRIX_TILE_BLOCK_ID: u32 = 0xFFFF_FFF3;
+
+/// A hash chain link (see `crate::chain`).
+pub const CHAIN_LINK_BLOCK_ID: u32 = crate::chain::CHAIN_LINK_BLOCK_ID;
 
 const _: () = {
     let mut index = 0;
@@ -413,7 +417,8 @@ const HEADER_TAILS_RESERVED_ENTRIES: usize = 10;
 // it as a tail, and matrix storage records exist only in matrix files, which
 // refuse `header_tails`; the reservation still covers every id that can
 // co-occur.
-const _: () = assert!(INTERNAL_BLOCK_IDS.len() == HEADER_TAILS_RESERVED_ENTRIES + 2);
+// The chain link added since is refused with header tails.
+const _: () = assert!(INTERNAL_BLOCK_IDS.len() == HEADER_TAILS_RESERVED_ENTRIES + 3);
 /// `version u16 | flags u16 | capacity u32 | count u32 | generation u64 |
 /// commit_offset u64`.
 ///
@@ -524,6 +529,7 @@ pub use keyed_access::KeyedValuePart;
 #[path = "file/keyed_batch.rs"]
 mod keyed_batch;
 pub use keyed_batch::{KeyedBatch, KeyedBatchEntry};
+mod chain_io;
 #[path = "file/log_region_io.rs"]
 mod log_region_io;
 #[path = "file/matrix_tiles_io.rs"]
@@ -686,6 +692,9 @@ pub struct VarlitFile {
     /// Holds a keyed read's encoded key and then its payload; reserved at
     /// open for a format with keyed storage (`keyed_access::scratch_for_spec`).
     keyed_scratch: std::cell::RefCell<Vec<u8>>,
+    /// The hash chain's hasher and a writer's progress, when the format
+    /// declares a chain (`chain_io`).
+    chain: std::cell::RefCell<chain_io::ChainIo>,
     // O(1) commit-point state for the internal segment chain; must equal
     // `SegmentCursor::from_index(&index)` at all times.
     segment_cursor: SegmentCursor,

@@ -613,9 +613,11 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
 
         // The integrity variant is deprecated and no longer returned.
         #[allow(deprecated)]
-        Error::IntegrityFeatureDisabled | Error::CompressionFeatureDisabled => {
-            DiagnosticDomain::FeatureGate
-        }
+        Error::IntegrityFeatureDisabled
+        | Error::CompressionFeatureDisabled
+        | Error::HashChainFeatureDisabled => DiagnosticDomain::FeatureGate,
+
+        Error::ChainHashRequired { .. } => DiagnosticDomain::CallerUsage,
 
         Error::InvalidFollowCursor(_) | Error::InvalidImmediatePolicy => DiagnosticDomain::CallerUsage,
 
@@ -657,6 +659,7 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
         | Error::InvalidIndexSegment
         | Error::BlockNotResident { .. }
         | Error::ChecksumMismatch { .. }
+        | Error::ChainMismatch { .. }
         | Error::UnsupportedCompressionAlgorithm(_)
         | Error::InvalidCompressionHeader
         | Error::InvalidChunkedBytes

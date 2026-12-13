@@ -30,6 +30,7 @@ mod finite_key;
 /// | `endian = "little" \| "big"` | per-block byte-order override; otherwise the format's byte order applies |
 /// | `durability = "immediate" \| "deferred"` | append/delete durability boundary; defaults to deferred |
 /// | `immediate_if = "path::predicate"` | pure `fn(&Self) -> bool` condition on appended values |
+/// | `hash_chain = "on" \| "off"` | whether the format's hash chain covers this block's records; defaults to `on`, and a format without `hash_chain` ignores it |
 /// | `crate = <path>` | path to the `varlit` facade; defaults to `::varlit` (see below) |
 ///
 /// Each key may be given once. The values also have the bare spellings an
@@ -149,6 +150,7 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// | `index`, `commit`, `manifest`, `integrity`, `compression` | policies |
 /// | `keyed_storage` | keep keyed blocks once per key in an in-file B-tree, updated in place; a keyed block opts out with `keyed_storage = log` |
 /// | `log_storage` | `linear` (the default: records are appended to the log) or `region` (experimental: the log goes into a shared region published through the write-ahead ring; needs matrix blocks or `keyed_storage`, and `schema_hash: computed`). A file of such a format keeps its log records in the region, and `sync` publishes them together with matrix and keyed changes; the policies and calls a region does not hold are refused (`docs/design/log-as-matrix.md`) |
+/// | `hash_chain` | `sha256`, `hmac_sha256` (both need the `hash-chain` cargo feature) or `custom(N)` with `N` from 128 to 255 (a caller-supplied `ChainHash`): fold every log record into a running hash and keep the head, so a reader can prove the log was not changed (`docs/design/log-hash-chain.md`). Needs `schema_hash: computed`, and `commit: transaction_marker` or `log_storage: region`; a block opts out with `hash_chain = off`, and the calls that rewrite history are refused |
 /// | `device_flush` | whether durable syncs flush the drive cache (`full`, the default) or stop at the OS (`os`); runtime policy, not stored in the file |
 /// | `dims`, `commit: cell_bitmap`, `aux` | tiled-matrix declarations |
 /// | `layout { … }` | custom physical layout, for non-Varlit-native byte shapes |
@@ -479,6 +481,12 @@ mod tests {
         }
     }
 
+    fn expand_block_derive_source(tokens: TokenStream2) -> String {
+        expand_varlit_block(syn::parse2(tokens).expect("derive input parses"))
+            .expect("derive expands")
+            .to_string()
+    }
+
     fn expand_format_source(tokens: TokenStream2) -> String {
         let input: FormatInput = syn::parse2(tokens).expect("format input parses");
         expand_format(input).to_string()
@@ -801,6 +809,125 @@ mod tests {
                 }
             },
             "duplicate varlit_format key",
+        );
+    }
+
+    /// `hash_chain:` reaches the spec through its setter before the schema
+    /// hash is computed, and a block's `hash_chain = off` reaches its type.
+    #[test]
+    fn a_hash_chain_declaration_emits_its_setters() {
+        let format = |chain: TokenStream2| {
+            expand_format_source(quote! {
+                pub format Chained {
+                    magic: b"CHAI";
+                    version: 1;
+                    schema_hash: computed;
+                    commit: transaction_marker(on_flush);
+                    #chain
+                    blocks {
+                        fixed Event(id = 1) { at: u64, }
+                        fixed Noise(id = 2, hash_chain = off) { at: u64, }
+                    }
+                }
+            })
+        };
+        for (decl, setter) in [
+            (
+                quote!(hash_chain: sha256;),
+                ". with_hash_chain (:: varlit :: __core :: HashChain :: SHA256)",
+            ),
+            (
+                quote!(hash_chain: hmac_sha256;),
+                ". with_hash_chain (:: varlit :: __core :: HashChain :: HMAC_SHA256)",
+            ),
+            (
+                quote!(hash_chain: custom(200);),
+                ". with_hash_chain (:: varlit :: __core :: HashChain :: custom (200))",
+            ),
+        ] {
+            let declared = format(decl);
+            let set = declared.find(setter).expect("the setter");
+            let hashed = declared
+                .find(". with_computed_schema_hash ()")
+                .expect("the computed hash");
+            assert!(set < hashed, "the hash must cover the declaration");
+            assert!(declared.contains("hash_chain = \"off\""), "{declared}");
+        }
+        assert!(!format(quote!()).contains("with_hash_chain"));
+
+        let derived = expand_block_derive_source(quote! {
+            #[varlit(id = 3, hash_chain = off)]
+            struct Quiet { at: u64 }
+        });
+        assert!(
+            derived.contains("const HASH_CHAIN : bool = false"),
+            "{derived}"
+        );
+        let derived = expand_block_derive_source(quote! {
+            #[varlit(id = 3)]
+            struct Loud { at: u64 }
+        });
+        assert!(!derived.contains("HASH_CHAIN"));
+    }
+
+    /// A hash chain without a computed schema hash, with a reserved custom
+    /// id, of an unknown function, or a block setting other than on or off
+    /// is refused when parsed.
+    #[test]
+    fn a_hash_chain_declaration_is_refused_where_it_cannot_hold() {
+        let refused = |tokens: TokenStream2, message: &str| {
+            let error = match syn::parse2::<FormatInput>(tokens) {
+                Ok(_) => panic!("expected {message:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(message), "{error}");
+        };
+        refused(
+            quote! {
+                pub format Unpinned {
+                    magic: b"UNPI";
+                    version: 1;
+                    hash_chain: sha256;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "hash_chain requires schema_hash: computed",
+        );
+        refused(
+            quote! {
+                pub format Reserved {
+                    magic: b"RESE";
+                    version: 1;
+                    schema_hash: computed;
+                    hash_chain: custom(7);
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "custom hash ids run from 128 to 255",
+        );
+        refused(
+            quote! {
+                pub format Unknown {
+                    magic: b"UNKN";
+                    version: 1;
+                    schema_hash: computed;
+                    hash_chain: md5;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "expected sha256, hmac_sha256, or custom(N)",
+        );
+        refused(
+            quote! {
+                pub format Maybe {
+                    magic: b"MAYB";
+                    version: 1;
+                    schema_hash: computed;
+                    hash_chain: sha256;
+                    blocks { fixed Item(id = 1, hash_chain = sometimes) { id: u64 } }
+                }
+            },
+            "expected on or off",
         );
     }
 

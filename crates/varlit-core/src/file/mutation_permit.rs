@@ -157,6 +157,11 @@ impl FileMutationPermit<'_> {
         prev_same_key_offset: Option<u64>,
     ) -> Result<AppendInfo> {
         self.check()?;
+        // No log record goes into a chained file before its commit point can
+        // link it.
+        if block_id != MATRIX_TILE_BLOCK_ID && block_id != CHAIN_LINK_BLOCK_ID {
+            self.require_chain_hash()?;
+        }
         let payload_len = payload.len()?;
         self.spec
             .read_limits

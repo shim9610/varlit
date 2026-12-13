@@ -696,9 +696,12 @@ impl VarlitFile {
             self.close_commit_point();
         }
         // A log region's records are published with the ring: its tail entry
-        // joins the generation the publication below commits.
+        // joins the generation the publication below commits, with the hash
+        // chain's head over them when the format declares one.
         if self.mode == OpenMode::ReadWrite
-            && let Err(error) = self.stage_log_region_tail()
+            && let Err(error) = self
+                .fold_chain_into_region_tail()
+                .and_then(|()| self.stage_log_region_tail())
         {
             self.poison.poison();
             return Err(error);

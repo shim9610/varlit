@@ -18,6 +18,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     let mut immediate_if: Option<syn::Path> = None;
     let mut key_fields: Vec<Ident> = Vec::new();
     let mut keyed_placement: Option<(KeyedPlacementDecl, syn::Path)> = None;
+    let mut hash_chain: Option<bool> = None;
     let mut facade: Option<syn::Path> = None;
     let mut seen = Vec::new();
 
@@ -65,6 +66,13 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                 let placement =
                     parse_keyed_placement_decl(meta.value()?).map_err(|error| meta.error(error))?;
                 keyed_placement = Some((placement, meta.path.clone()));
+                Ok(())
+            } else if meta.path.is_ident("hash_chain") {
+                note_block_setting(&mut seen, "hash_chain", &meta.path)?;
+                hash_chain = Some(
+                    parse_hash_chain_member_decl(meta.value()?)
+                        .map_err(|error| meta.error(error))?,
+                );
                 Ok(())
             } else if meta.path.is_ident("crate") {
                 if facade.is_some() {
@@ -135,6 +143,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                 ::varlit::__core::KeyedPlacement::#variant;
         }
     });
+    let hash_chain = hash_chain.map(|member| quote!(const HASH_CHAIN: bool = #member;));
     let fields = match input.data {
         Data::Struct(data) => match data.fields {
             Fields::Named(fields) => fields.named,
@@ -761,6 +770,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             const ENDIAN: ::core::option::Option<::varlit::__core::Endian> = #endian;
             const IS_KEYED: bool = #is_keyed;
             #keyed_placement
+            #hash_chain
             const IMMEDIATE: bool = #immediate;
             #immediate_method
             const SCHEMA_FINGERPRINT: u64 = #schema_fingerprint;

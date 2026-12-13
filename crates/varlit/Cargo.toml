@@ -29,6 +29,7 @@ integrity = []
 mmap = ["varlit-core/mmap"]
 zero-copy = ["mmap", "varlit-core/zero-copy"]
 compression-zstd = ["varlit-core/compression-zstd"]
+hash-chain = ["varlit-core/hash-chain"]
 experimental-matrix-reuse = ["varlit-core/experimental-matrix-reuse"]
 __test-fault-injection = [
     "varlit-core/__test-fault-injection",

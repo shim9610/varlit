@@ -542,6 +542,9 @@ impl VarlitFile {
 
     fn write_commit_marker(&mut self) -> Result<AppendInfo> {
         self.check_write()?;
+        // A chained format links what this marker commits first, so the
+        // link is committed with the records it covers.
+        self.link_chain_before_commit()?;
         if self.spec.commit_policy.single_barrier() {
             // The marker names what it commits. A handle's first record
             // establishes its anchor, so do that before reading the scope.

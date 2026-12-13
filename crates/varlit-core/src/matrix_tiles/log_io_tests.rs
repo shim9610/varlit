@@ -179,7 +179,7 @@ impl Fixture {
         let area = head_at + 16;
         let mut engine = RingStore::create(&mut store, MIN_RING, head_at).unwrap();
         let ring = (engine.ring.base, engine.ring.len);
-        lay_out(&mut engine, &mut store, area).unwrap();
+        lay_out(&mut engine, &mut store, area, false).unwrap();
         store.sync().unwrap();
         let writer = LogWriter::open(&engine, &store, area, &[]).unwrap();
         assert_eq!(writer.tail().end, 0);
@@ -452,15 +452,17 @@ fn a_leaked_chunk_does_not_break_the_next_writer() {
     assert!(seen.stream == f.stream);
 }
 
-/// A region whose area declares a hash chain is one this build does not
-/// write: its writer is refused, and nothing is appended to it.
+/// A region whose area declares a hash chain opens with its head, and only
+/// such a region takes one.
 #[test]
-fn a_chained_region_is_refused_by_the_writer() {
+fn a_chained_region_carries_a_head_and_an_unchained_one_refuses_it() {
     let f = Fixture::new(u64::MAX);
     let mut store = f.store.clone();
     let mut region = *f.writer.region();
+    let mut plain = LogWriter::resume(f.area, region).unwrap();
+    assert!(plain.set_head([1; 32]).is_err());
     region.layout.chained = true;
-    region.tail = TailEntry::empty(Some([0; 32]));
+    region.tail = TailEntry::empty(Some([7; 32]));
     store.write_at(f.area, &region.layout.encode()).unwrap();
     let mut staged = [0u8; crate::matrix_tiles::log_region::LOG_STAGED_MAX];
     let staged = &mut staged[..region.layout.staged_len() as usize];
@@ -472,10 +474,11 @@ fn a_chained_region_is_refused_by_the_writer() {
         )
         .unwrap();
     let engine = RingStore::open(&mut store.clone(), f.ring, f.head_at).unwrap();
-    assert!(matches!(
-        LogWriter::open(&engine, &store, f.area, &f.taken()),
-        Err(Error::InvalidFormatSpec(message)) if message.contains("hash chain")
-    ));
+    let mut writer = LogWriter::open(&engine, &store, f.area, &f.taken()).unwrap();
+    assert!(writer.chained());
+    assert_eq!(writer.head(), Some([7; 32]));
+    writer.set_head([9; 32]).unwrap();
+    assert_eq!(writer.head(), Some([9; 32]));
 }
 
 impl Fixture {

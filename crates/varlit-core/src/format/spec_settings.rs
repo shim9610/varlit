@@ -56,6 +56,7 @@ impl FormatSpec {
             ring_growth_percent: Self::DEFAULT_RING_GROWTH_PERCENT,
             keyed_storage: None,
             log_storage: LogStorage::Linear,
+            hash_chain: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
             read_limits: ReadLimits::MISSING,
@@ -290,6 +291,20 @@ impl FormatSpec {
     /// [`FormatSpec::with_computed_schema_hash`].
     pub const fn with_log_storage(mut self, storage: LogStorage) -> Self {
         self.log_storage = storage;
+        self
+    }
+
+    /// Declares a hash chain over the format's log records (see
+    /// [`crate::HashChain`]): every log block is covered unless its
+    /// identity opts out ([`BlockIdentity::without_hash_chain`]), and so are
+    /// tombstones, ops and metadata entries. Changes the computed schema
+    /// hash; set it before [`FormatSpec::with_computed_schema_hash`].
+    /// [`FormatSpec::validate`] refuses it without a pinned schema hash,
+    /// without a commit point (a `transaction_marker` policy or
+    /// `log_storage: region`), with header tails, and with an unknown
+    /// function id.
+    pub const fn with_hash_chain(mut self, chain: crate::HashChain) -> Self {
+        self.hash_chain = Some(chain);
         self
     }
 

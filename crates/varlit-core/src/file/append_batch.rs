@@ -750,6 +750,7 @@ impl FileMutationPermit<'_> {
         chunk: StagedChunk,
     ) -> Result<()> {
         self.check()?;
+        self.require_chain_hash()?;
         let StagedChunk {
             start,
             first_sequence,

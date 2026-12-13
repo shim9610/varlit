@@ -522,6 +522,7 @@ impl VarlitFile {
                 .keyed_storage
                 .map_or(0, |keyed| keyed.batch_order() as usize),
             log_region: self.log_region_in_keyed_meta(),
+            log_chained: self.spec.hash_chain().is_some(),
             ..Tuning::DEFAULT
         }
     }

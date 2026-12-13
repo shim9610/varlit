@@ -154,7 +154,7 @@ and a string spelling, and both forms take either one.
 
 Format settings (`magic`, `version`, `limits`, `endian`, `schema_hash`,
 `extension`, `index`, `commit`, `integrity`, `liveness`, `recovery`,
-`manifest`, `compression`, `keyed_storage`, `log_storage`, `ring_bytes`,
+`manifest`, `compression`, `keyed_storage`, `log_storage`, `hash_chain`, `ring_bytes`,
 `ring_growth`, `device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
 belong to the format and have no block or derive counterpart (a block's
 `keyed_storage = ..` chooses a placement; the storage and its options are the
@@ -176,6 +176,40 @@ metadata entries in the log, mmap record views, among others; the design
 note lists them). A `delete` of a keyed block placed in the log is kept:
 its tombstone goes into the region as history. `log_storage: linear;`, the
 default, is the append log.
+
+### A hash chain over the log: `hash_chain`
+
+`hash_chain: sha256;` (experimental) folds every log record into a running
+hash and keeps its head in the file, so a reader can show the log was not
+changed after a head was taken. Keep a head outside the file (after a
+`commit` or `sync`, `chain_head()?` gives one; `ChainHead::to_bytes` makes
+48 bytes of it) and check the file against it later with
+`verify_chain(None, Some(head))`. Without a held head, a pass shows only that
+the records agree with the heads stored beside them: someone who rewrites
+the file can recompute those.
+
+- `sha256` and `hmac_sha256` need the `hash-chain` cargo feature, off by
+  default; a build without it refuses the format with
+  `HashChainFeatureDisabled`. `hmac_sha256` is keyed: lend the writer an
+  `HmacSha256Chain::new(&key)` with `set_chain_hash`, and verify with the
+  same key. Without the key, a rewrite cannot produce heads that verify.
+- `custom(N)`, `N` from 128 to 255, is your own function: implement
+  `ChainHash` and lend it with `set_chain_hash` before the first append. No
+  feature is needed.
+- Every log block is covered, with its deletes, ops and metadata entries;
+  a block opts out with `hash_chain = off` (inline or in `#[varlit(..)]`).
+- It needs `schema_hash: computed` (the chain changes the hash, so a build
+  that does not know it refuses the file) and either `commit:
+  transaction_marker(..)` (a link record goes before each commit marker) or
+  `log_storage: region;` (the head goes into the region's tail entry at
+  `sync`).
+- Calls that rewrite history are refused: `defragment`, `replace_block`,
+  in-place replacement, `mark_record_dead`, keyed merge and compaction,
+  stream handles, and `header_slots`.
+
+The construction and the record layouts are in the
+[spec](spec.md#hash-chain) and the
+[design note](design/log-hash-chain.md#implementation).
 
 ### Naming the facade: `crate`
 

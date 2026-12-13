@@ -76,6 +76,7 @@ and compile-time schema validation.
   | `0xFFFF_FFF5` | open digest |
   | `0xFFFF_FFF4` | sync marker `VSYN` (see [Stream records](#stream-records)) |
   | `0xFFFF_FFF3` | matrix and keyed-storage tile/ring/page records (in place) |
+  | `0xFFFF_FFF2` | hash chain link `VHCL` (experimental, see [Hash chain](#hash-chain)) |
 - Fixed blocks use canonical field encoding, not raw Rust memory layout.
 - Variable blocks encode fields as `field_id + wire_type + length + payload`, allowing unknown fields to be skipped.
 - Variable user blocks may be compressed after canonical field encoding and before record write. A format may set one global variable-block compression policy, or opt individual variable block ids into record-explicit compression with `BlockCompressionDescriptor`. Fixed blocks and internal records are not compressed.
@@ -146,6 +147,41 @@ and compile-time schema validation.
   order-sensitive splitmix64 finaliser
   (`x = chain ^ rotl(offset, 17) ^ rotl(sequence, 41) ^ checksum`, then the
   splitmix64 output mix). See the [durability model](durability-model.md#single-barrier-commit).
+
+### Hash chain
+
+Experimental, behind the `hash-chain` cargo feature for the built-in
+functions; see [the design note](design/log-hash-chain.md#implementation).
+
+- A format declares a chain with `FormatSpec::with_hash_chain` and a function
+  id: 1 SHA-256, 2 HMAC-SHA-256 (32-byte key), 128..=255 an application's
+  function. Ids 3..=127 are reserved. The declaration needs a pinned schema
+  hash, folds `b"hash-chain-v1"`, the function id and the ids of the blocks
+  that opted out into the computed one, and needs a `transaction_marker`
+  policy or a log region. Header tails are refused with it.
+- Covered records: every log record of a user block that did not opt out,
+  tombstones (`0xFFFF_FFFE`), ops (`0xFFFF_FFFD`) and metadata entries
+  (`0xFFFF_FFFC`). Nothing else.
+- `genesis = H(0x02 | "varlit-chain-v1" | magic length u64 | magic | version
+  u16 | schema hash u64 | function u8 | keyed u8)`;
+  `leaf = H(0x00 | block id u32 | block version u16 | flags u16 | sequence u64
+  | payload length u64 | uncompressed length hint u32 | stored payload)`;
+  `running = H(0x01 | running | leaf)`. Integers are little-endian. The stored
+  head is the running value.
+- In an append log, a link record (`0xFFFF_FFF2`, version 1, internal) is
+  appended before each commit marker that follows new covered records. Its
+  88-byte little-endian payload is `"VHCL" | version u16 = 1 | function u8 |
+  flags u8 (bit 0: keyed; others 0) | link index u64 | previous link offset
+  u64 (u64::MAX for none) | covered start u64 | covered end u64 | records
+  u64 (covered records since the log start) | head [32] | reserved u64 = 0`.
+  The covered range runs from the end of the previous link (the log start for
+  the first) to this link's offset.
+- In a file with a log region, the region's tail entry carries the head in
+  the 32 bytes after its four words (area flag `LOG_FLAG_CHAINED`); it covers
+  every region record below the published end.
+- A held head is 48 bytes: `"VHCH" | version u8 = 1 | function u8 | 0 u8 |
+  0 u8 | position u64 | head [32]`, where `position` is the link's offset or
+  the region's published end.
 
 ### Stream records
 

@@ -153,6 +153,23 @@ pub(super) fn parse_keyed_placement_decl(input: ParseStream<'_>) -> Result<Keyed
     }
 }
 
+/// `on` / `off`, bare or as a string: whether a format's hash chain covers
+/// the block's records.
+pub(super) fn parse_hash_chain_member_decl(input: ParseStream<'_>) -> Result<bool> {
+    let (name, span) = if input.peek(LitStr) {
+        let value: LitStr = input.parse()?;
+        (value.value(), value.span())
+    } else {
+        let value: Ident = input.parse()?;
+        (value.to_string(), value.span())
+    };
+    match name.as_str() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(syn::Error::new(span, "expected on or off")),
+    }
+}
+
 /// The message for a `keyed_storage` placement on a block without a key.
 pub(super) const KEYED_PLACEMENT_NEEDS_KEY: &str =
     "keyed_storage places a keyed block; this block declares no key";

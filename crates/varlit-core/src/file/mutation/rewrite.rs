@@ -30,6 +30,9 @@ impl VarlitFile {
     /// publication or an explicit directory sync).
     pub fn replace_rewrite<T: VarlitBlock>(&mut self, index: usize, block: &T) -> Result<u64> {
         let _permit = self.ensure_write()?;
+        self.refuse_with_hash_chain(
+            "replace_rewrite is not supported with a hash chain: it changes a record the chain covers",
+        )?;
         if self.spec.spec_needs_record_footer() {
             return Err(Error::InvalidFormatSpec(
                 "replace is not supported for record-footer formats",

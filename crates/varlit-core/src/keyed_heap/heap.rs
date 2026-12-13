@@ -90,6 +90,8 @@ pub(crate) struct Tuning {
     /// record then carries [`super::LOG_META_VERSION`], and the file's
     /// `sync` alone publishes (see [`KeyedHeap::after_change`]).
     pub log_region: bool,
+    /// Whether that log region carries a hash chain head in its tail entry.
+    pub log_chained: bool,
 }
 
 impl Tuning {
@@ -98,6 +100,7 @@ impl Tuning {
         verify: true,
         batch_order: crate::KeyedStorage::DEFAULT_BATCH_ORDER as usize,
         log_region: false,
+        log_chained: false,
         #[cfg(test)]
         without_identity: false,
     };
@@ -174,7 +177,12 @@ impl KeyedHeap {
         let mut ring = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
         let heap = Self::lay_out(store, &mut ring, meta, fixed, tuning)?;
         if fixed.log {
-            crate::matrix_tiles::log_io::lay_out(&mut ring, store, meta + META_LOG_AREA_AT)?;
+            crate::matrix_tiles::log_io::lay_out(
+                &mut ring,
+                store,
+                meta + META_LOG_AREA_AT,
+                tuning.log_chained,
+            )?;
             store.sync()?;
         }
         Ok((heap, ring))
