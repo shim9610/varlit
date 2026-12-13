@@ -1021,7 +1021,7 @@ fn merge_ops_and_replacement_are_refused_on_a_region_file() -> varlit::Result<()
                 change: "merged".into()
             }
         )),
-        "a file with a log region holds user records only: tombstones, ops, metadata entries, manifests and markers are not supported"
+        "a file with a log region holds user records and tombstones only: ops, metadata entries, manifests and markers are not supported"
     );
     assert_eq!(
         refusal(writer.replace_block(0, &Tick { step: 1, at: 3 })),

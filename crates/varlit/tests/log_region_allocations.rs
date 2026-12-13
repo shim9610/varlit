@@ -4,7 +4,8 @@
 //! chunks the region grows by, syncs (of one barrier, the log records
 //! checked by the ring as runs, and of two), a reader's follow and the
 //! paged reads all work from the caller's buffers and from what the handle
-//! allocated when it opened.
+//! allocated when it opened. So do deletes of a keyed block placed in the
+//! log, whose tombstones the region keeps.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -179,5 +180,66 @@ fn settled_pushes_syncs_and_reads_of_a_log_region_allocate_nothing() -> varlit::
     assert_eq!(own, (records, walked));
     assert_eq!(written, 0, "allocator calls in settled pushes and syncs");
     assert_eq!(reads, 0, "allocator calls in a settled follow and reads");
+    Ok(())
+}
+
+varlit_format! {
+    pub format Ledger {
+        magic: b"LOGRGALD";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        keyed_storage: in_place;
+        log_storage: region;
+        dims { cell: u32, one: u32, }
+        commit: cell_bitmap { keyspace = [cell, one]; categories = [field]; };
+        blocks {
+            matrix Rate(id = 1, dims = [cell, one], category = field, tile = [64, 1]) {
+                rho: f64,
+            }
+            variable Audit(id = 5, key = [account], keyed_storage = log) {
+                account: u64,
+                change: Vec<u8>,
+            }
+        }
+    }
+}
+
+#[test]
+fn settled_deletes_in_a_log_region_allocate_nothing() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("ledger.varlit");
+    let dims = MatrixDimensions::from_pairs([("cell", 64), ("one", 1)]);
+    let mut writer = Ledger::spec().create_writer_with_dims(&path, dims)?;
+    let mut audit = Audit {
+        account: 0,
+        change: vec![3; 40],
+    };
+    // One round: every account written, then half of them deleted, the
+    // tombstones kept in the region as history.
+    let mut round = |writer: &mut varlit::VarlitWriter| -> varlit::Result<()> {
+        for account in 0..32 {
+            audit.account = account;
+            writer.push_keyed(&audit)?;
+        }
+        for account in (0..32).step_by(2) {
+            writer.delete::<Audit>(&account)?;
+        }
+        writer.sync()
+    };
+    for _ in 0..8 {
+        round(&mut writer)?;
+    }
+    let before = allocations();
+    for _ in 0..64 {
+        round(&mut writer)?;
+    }
+    let written = allocations() - before;
+    assert_eq!(writer.file().record_count()?, 72 * 48);
+    assert_eq!(
+        written, 0,
+        "allocator calls in settled pushes, deletes and syncs"
+    );
     Ok(())
 }
