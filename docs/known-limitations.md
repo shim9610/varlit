@@ -69,6 +69,16 @@ from the page cache 27 % slower
 ([measurement](../tools/format-bench/results-mac/20261202-prefetch.md)). A
 macOS-specific read path is future work.
 
+A cell update reads the cell first (`read_matrix_cell`, then
+`put_matrix_cell`), so updates to cells outside the page cache wait for one
+disk read each, as cold reads do. In the `oltp` benchmark on Linux (1000
+transactions of 20 cell reads and writes and one `sync`), the transactions
+took 0.16 to 0.19 s at every size from 0.5 GB to 10 GB with the file in the
+page cache, and under a 1 GiB memory cap 0.30 s at 1 GB, 1.1 s at 4 GB and
+1.2 s at 10 GB: about one 50 µs disk read per cell read, bounded once the
+file no longer fits, not growing with the size (issue #74,
+[measurement](../tools/format-bench/results-linux/20261213-oltp-scaling.md)).
+
 The checksum of the matrix metadata record covers its fixed fields (layout
 version, extents, the ring's place, the creation nonce). A block's region entry
 (tiles per record, record stride, extents, chunk offsets) changes through the
