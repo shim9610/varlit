@@ -548,10 +548,21 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n");
+    // The second field is `link`, the running CRC of a linked commit's link
+    // (`transaction_marker(.., linked)`): the CRC-32 of every byte appended
+    // since the last linked marker, so the next marker does not read the link
+    // back. It has to live here because this module is the only place that
+    // sees every write: each append extends it, and every overwrite that
+    // lands in the link drops it, so a CRC it hands out always describes the
+    // bytes in the file. It is not an offset: its `start` and `end` only
+    // name the range the CRC covers, and nothing seeks, reads or writes by
+    // them.
     assert!(
-        gate_code.contains("    pub struct RecordFile {\n        file: PrimaryFile,\n    }"),
-        "the wrapped handle must stay the only, private field of `RecordFile`; any further one \
-         has to be argued for here. \
+        gate_code.contains(
+            "    pub struct RecordFile {\n        file: PrimaryFile,\n        link: Option<LinkCrc>,\n    }"
+        ),
+        "the wrapped handle and the linked-commit CRC must stay the only, private fields of \
+         `RecordFile`; any further one has to be argued for here. \
          \
          A cached file offset is the field this gate is now specifically here to keep out. There \
          was one — `cursor: Option<u64>`, to spare the append path an `lseek` per record — and it \
@@ -567,6 +578,13 @@ fn the_primary_record_handle_is_only_written_through_its_four_gated_operations()
          The handle is a `PrimaryFile` because anchors sit inside the log and only that type \
          translates logical offsets around them; see the gate on `PrimaryFile` below for why \
          its `position` is not the cached offset this paragraph excludes"
+    );
+    assert!(
+        gate_code.contains(
+            "    struct LinkCrc {\n        start: u64,\n        end: u64,\n        hasher: crc32fast::Hasher,\n    }"
+        ),
+        "`LinkCrc` must stay a range and a hasher: a further field, an offset to seek by above \
+         all, has to be argued for here"
     );
     // `PrimaryFile` implements `Write`, so lending one is lending a write.
     assert!(
