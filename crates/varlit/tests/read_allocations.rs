@@ -5,6 +5,7 @@
 //! vectors, a scratch buffer) and the handle's, then counts allocator calls
 //! over further identical reads.
 #![cfg(feature = "compression-zstd")]
+#![allow(deprecated)] // exercises the deprecated stream handles
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

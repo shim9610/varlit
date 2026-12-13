@@ -3,6 +3,8 @@
 //! matrix's ring, so one `sync` publishes log records, matrix cells and
 //! keyed values together.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use varlit::{Error, FormatSpec, MatrixDimensions, MatrixKey, VarlitEmpty, varlit_format};
 
 varlit_format! {

@@ -49,6 +49,7 @@ fn macro_compile_contracts() {
     }
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/fail_builtin_codec_constructor.rs");
+    tests.compile_fail("tests/ui/fail_stream_handles_deprecated.rs");
     tests.compile_fail("tests/ui/fail_builtin_codec_evidence_reuse.rs");
     tests.compile_fail("tests/ui/fail_ring_bytes_without_ring.rs");
     tests.compile_fail("tests/ui/fail_ring_bytes_out_of_range.rs");

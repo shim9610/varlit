@@ -2,6 +2,8 @@
 //! write cache. It is runtime policy: declared in the DSL or set on a spec,
 //! never stored in the file, and every handle kind honours it.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use varlit::{
     DeviceFlush, StreamOptions, VarlitEmpty, VarlitStreamReader, VarlitStreamWriter, varlit_format,
 };

@@ -10,6 +10,7 @@
 //! publication that already happened is reported as
 //! `PublishedButParentSyncPending` rather than promoted to plain success.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
 #![allow(unexpected_cfgs)]
 #[path = "support/pages.rs"]
 mod pages;

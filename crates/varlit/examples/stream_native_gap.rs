@@ -17,6 +17,9 @@
 //! Both handles get the same format, the same checksum setting, the same
 //! records and the same `sync` cadence. The native handle is used through its
 //! default `create_writer` / `open_writer` / `open_reader`.
+
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};

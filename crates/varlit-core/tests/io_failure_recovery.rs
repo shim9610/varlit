@@ -1,6 +1,7 @@
 //! Real kernel short writes, isolated in a child so file-size/signal limits
 //! cannot affect other tests. This is not a simulated power failure.
 #![cfg(target_os = "linux")]
+#![allow(deprecated)] // exercises the deprecated stream handles
 
 use std::{
     fs,

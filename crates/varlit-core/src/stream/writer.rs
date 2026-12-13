@@ -62,6 +62,7 @@ impl VarlitStreamWriter {
         self.writer_permit(context)
     }
 
+    #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
     pub fn create(
         spec: FormatSpec,
         path: impl AsRef<Path>,
@@ -198,6 +199,7 @@ impl VarlitStreamWriter {
     /// end is synced and published before the first append. A file with no
     /// published end (one written before the block existed, or last written by
     /// a native writer) is framed from its header to find it.
+    #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
     pub fn open(spec: FormatSpec, path: impl AsRef<Path>, options: StreamOptions) -> Result<Self> {
         refuse_matrix_stream(spec)?;
         Self::open_recovered(spec, path.as_ref(), options)

@@ -1296,6 +1296,16 @@ wherever it ends (`header_tails_and_header_slots_combine_with_a_matrix`).
 
 ## Scalable Stream Handles
 
+> **Deprecated since 0.14.0.** The stream entry points
+> (`VarlitStreamWriter::create`/`open`, `VarlitStreamReader::open` and the
+> generated `create_stream_writer`, `open_stream_writer`,
+> `open_stream_reader`) warn and are planned for removal in the next release.
+> Write with the native handles and a `transaction_marker(...,
+> single_barrier)` format, follow with
+> [a native reader](#following-a-writer-with-a-native-reader), and convert
+> existing files with
+> [`convert_from_stream`](#converting-a-stream-file-into-a-native-file).
+
 The default `varlit_format!` expansion generates a stream handle family for
 files whose open and append cost must not depend on total file bytes or record
 count. It needs no Cargo feature.

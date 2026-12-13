@@ -3,6 +3,8 @@
 //! path (native, stream) produces them and every whole-record read path
 //! reads them back, verified.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use varlit::{Error, StreamOptions, VarlitEmpty, varlit_format};
 
 varlit_format! {

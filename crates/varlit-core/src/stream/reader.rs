@@ -27,6 +27,7 @@ impl VarlitStreamReader {
     /// Opens the confirmed prefix: the durable end the writer published, and
     /// every sync after it whose marker verifies. Nothing past the last
     /// verified marker is visible.
+    #[deprecated(since = "0.14.0", note = "read with the native handles (`VarlitReader::follow`, `snapshot_status`, `verify_all_with_progress`); convert stream files with `VarlitFile::convert_from_stream`")]
     pub fn open(spec: FormatSpec, path: impl AsRef<Path>, options: StreamOptions) -> Result<Self> {
         refuse_matrix_stream(spec)?;
         let spec = stream_spec(spec, options, false)?;

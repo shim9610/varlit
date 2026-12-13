@@ -9,6 +9,13 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Deprecated: the stream handles' entry points (`VarlitStreamWriter::create`
+  and `open`, `VarlitStreamReader::open`, and the generated
+  `create_stream_writer`, `open_stream_writer`, `open_stream_reader`), to be
+  removed in the next release. Native handles with a `transaction_marker`
+  format cover what they did; see the
+  [upgrade notes](docs/api-changes.md#the-stream-handles-are-deprecated) (#101).
+
 - Added: `VarlitFile::convert_from_stream` copies the confirmed records of
   a stream file, deletes included, into a new native file of a format that
   declares the same blocks, typically with `transaction_marker(...,

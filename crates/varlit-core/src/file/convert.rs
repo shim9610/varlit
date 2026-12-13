@@ -51,6 +51,8 @@ impl VarlitFile {
         target: impl AsRef<Path>,
         payload: &mut Vec<u8>,
     ) -> Result<ConvertReport> {
+        // The one supported use left: reading a file to convert it.
+        #[allow(deprecated)]
         let reader = crate::VarlitStreamReader::open(
             source_spec,
             source,
