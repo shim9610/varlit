@@ -381,7 +381,9 @@ impl Writer {
     fn sync(&mut self) -> AnyResult<()> {
         match self {
             Self::Stream(writer) => writer.sync()?,
-            Self::Native(writer) => writer.sync()?,
+            Self::Native(writer) => {
+                writer.sync()?;
+            }
             // The replacement for a stream `sync`: one durable commit.
             Self::Marked(writer, _) => drop(writer.commit_durable()?),
             Self::Linked(writer, _) => drop(writer.commit_durable()?),

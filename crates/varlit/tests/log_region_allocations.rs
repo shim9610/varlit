@@ -99,7 +99,7 @@ fn step(
     writer.put_matrix_cell(MatrixKey::new(step % 64, 0), &Field { rho: step as f64 })?;
     particles.cell = step % 64;
     writer.put_keyed(&*particles)?;
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn settled_deletes_in_a_log_region_allocate_nothing() -> varlit::Result<()> {
         for account in (0..32).step_by(2) {
             writer.delete::<Audit>(&account)?;
         }
-        writer.sync()
+        writer.sync().map(|_| ())
     };
     for _ in 0..8 {
         round(&mut writer)?;

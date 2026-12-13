@@ -149,7 +149,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:b36bf90e805a7179]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:5d3b463c6e236a4e]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -366,7 +366,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:b36bf90e805a7179]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:5d3b463c6e236a4e]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -1935,17 +1935,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:e311f05ecaa48a0e]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:3c0b886ada7aa124]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:0257a70f899192b0]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:cc5c16c4ecb5b81c]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:0257a70f899192b0]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:cc5c16c4ecb5b81c]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -1960,7 +1960,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:0eba2350090db4cf]",
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:8fb1eb2aedb19ad7]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2052,12 +2052,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "experimental_matrix::<impl at crates/varlit-core/src/experimental_matrix.rs>::sync(_1: &mut MatrixWriter) -> std::result::Result<(), MatrixReuseError> [body:0d59e32d1c7965b0]",
+            "caller": "experimental_matrix::<impl at crates/varlit-core/src/experimental_matrix.rs>::sync(_1: &mut MatrixWriter) -> std::result::Result<(), MatrixReuseError> [body:9ca500e6c48f1948]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "experimental_matrix::<impl at crates/varlit-core/src/experimental_matrix.rs>::sync(_1: &mut MatrixWriter) -> std::result::Result<(), MatrixReuseError> [body:0d59e32d1c7965b0]",
+            "caller": "experimental_matrix::<impl at crates/varlit-core/src/experimental_matrix.rs>::sync(_1: &mut MatrixWriter) -> std::result::Result<(), MatrixReuseError> [body:9ca500e6c48f1948]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2077,17 +2077,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:e311f05ecaa48a0e]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:3c0b886ada7aa124]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:0257a70f899192b0]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:cc5c16c4ecb5b81c]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:0257a70f899192b0]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:cc5c16c4ecb5b81c]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2102,7 +2102,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:9ea9a6bf9124b676]",
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:e8798f17941b1ae1]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },

@@ -88,7 +88,7 @@ fn matrix_data_paths_allocate_nothing_after_open() -> varlit::Result<()> {
             writer.write_matrix_cell(key, &cell)?;
             writer.commit_matrix_cell::<Wide>(key)?;
         }
-        writer.sync()
+        writer.sync().map(|_| ())
     };
     let mut writer = WideAlloc::spec().create_writer_with_dims(&path, dims(rows, cols))?;
     let mut reader = WideAlloc::spec().open_reader(&path)?;

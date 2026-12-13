@@ -155,18 +155,18 @@ pub use file::{
 pub use file::{MmapMatrix, MmapPayloadWindow, MmapPayloads};
 pub use format::{
     BlockCompressionDescriptor, BlockDescriptor, BlockIdentity, BlockKind,
-    BlockResidencyDescriptor, CommitPolicy, CompressionAlgorithm, CompressionHeaderMode,
-    CompressionLevel, CompressionPolicy, Endian, FieldDescriptor, FieldPresence,
-    FileHeaderDescriptor, FooterDescriptor, FormatSpec, FormatSpecBuilder, GrowingMatrixDimension,
-    HeaderSlotIntegrity, HeaderSlots, IndexPolicy, IntegrityPolicy, IntegrityVerification,
-    KeyedPlacement, KeyedStorage, KeyedStorageStats, LINKED_COMMIT_BOUND, LayoutAnchor,
-    LayoutBytesSource, LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType, LayoutFinalize,
-    LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec, LeadInDescriptor,
-    LivenessPolicy, LogStorage, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS, ManifestPolicy,
-    MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor, MatrixCommitKind,
-    MatrixDimensionDescriptor, MetadataDescriptor, RawRegionDescriptor, ReadLimit, ReadLimits,
-    ReadValidation, RecoveryPolicy, ResourceLimits, SegmentDescriptor, SegmentRepeat, StorageStats,
-    TransactionMarkerMode, VariableCompression,
+    BlockResidencyDescriptor, CommitOutcome, CommitPolicy, CompressionAlgorithm,
+    CompressionHeaderMode, CompressionLevel, CompressionPolicy, Endian, FieldDescriptor,
+    FieldPresence, FileHeaderDescriptor, FooterDescriptor, FormatSpec, FormatSpecBuilder,
+    GrowingMatrixDimension, HeaderSlotIntegrity, HeaderSlots, IndexPolicy, IntegrityPolicy,
+    IntegrityVerification, KeyedPlacement, KeyedStorage, KeyedStorageStats, LINKED_COMMIT_BOUND,
+    LayoutAnchor, LayoutBytesSource, LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType,
+    LayoutFinalize, LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec,
+    LeadInDescriptor, LivenessPolicy, LogStorage, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS,
+    ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor,
+    MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor, RawRegionDescriptor,
+    ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits, SegmentDescriptor,
+    SegmentRepeat, StorageStats, TransactionLimit, TransactionMarkerMode, VariableCompression,
 };
 /// Introspection of a format's resolved physical layout. Unstable: these
 /// types follow the implementation and may change in any release.

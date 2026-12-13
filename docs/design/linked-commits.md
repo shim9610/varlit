@@ -198,7 +198,14 @@ The cost bounds are:
 | Short durable commit | One barrier; the CRC is kept as bytes are appended (the first commit after open reads at most `B` bytes back) |
 | Long durable commit | Two barriers, and no CRC |
 
-None of these depends on the file size or the transaction size.
+None of these depends on the file size or the transaction size, except
+the `set_len`: a file system frees the cut tail's extents one by one, and a
+4 GiB tail took about two seconds on ext4. A writer commits on its own,
+durably, once a transaction reaches the format's transaction limit
+(`max_transaction_bytes`, 4 MiB unless declared), so the tail an open cuts
+is at most about that limit. A format that declares
+`max_transaction_bytes: inf;` keeps transactions whole and gives that bound
+up.
 
 ## What existing modes keep
 
@@ -209,6 +216,8 @@ Two problems remain in them:
 - A writer open walks the uncommitted tail past the newest anchor when no
   commit marker follows it.
 
-Both are proportional to how much was written since the last commit.
-Linked commits are the mode without that dependence. The stream deprecation
+Both are proportional to how much was written since the last commit, which
+the transaction limit (`max_transaction_bytes`, 4 MiB unless declared)
+bounds unless a format declares `inf`. Linked commits are the mode without
+that dependence. The stream deprecation
 note will point to linked commits.

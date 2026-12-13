@@ -692,19 +692,23 @@ impl VarlitWriter {
         self.file.replace(index, block)
     }
 
-    pub fn flush(&mut self) -> Result<()> {
+    /// See [`VarlitFile::flush`].
+    pub fn flush(&mut self) -> Result<crate::CommitOutcome> {
         self.file.flush()
     }
 
-    pub fn commit(&mut self) -> Result<AppendInfo> {
+    /// See [`VarlitFile::commit`].
+    pub fn commit(&mut self) -> Result<crate::CommitOutcome> {
         self.file.commit()
     }
 
-    pub fn commit_durable(&mut self) -> Result<AppendInfo> {
+    /// See [`VarlitFile::commit_durable`].
+    pub fn commit_durable(&mut self) -> Result<crate::CommitOutcome> {
         self.file.commit_durable()
     }
 
-    pub fn sync(&mut self) -> Result<()> {
+    /// See [`VarlitFile::sync`].
+    pub fn sync(&mut self) -> Result<crate::CommitOutcome> {
         self.file.sync()
     }
 

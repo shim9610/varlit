@@ -114,7 +114,7 @@ impl<T: varlit::VarlitMatrixBlock + VarlitEmpty> Grid<T> {
         for cell in 0..self.cells {
             writer.put_matrix_cell(MatrixKey::new(cell, 0), &(self.cell)(value))?;
         }
-        writer.sync()
+        writer.sync().map(|_| ())
     }
 
     /// What a reader of the file shows in every cell.

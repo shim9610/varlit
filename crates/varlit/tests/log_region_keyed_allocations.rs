@@ -94,7 +94,7 @@ fn step(
         .push_iter::<Event, _>(&events[1..], varlit::BatchOptions::default())?;
     particles.cell = step % 64;
     writer.put_keyed(&*particles)?;
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 #[test]

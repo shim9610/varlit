@@ -779,6 +779,27 @@ default) and refuses `segment_on_flush`, `open_digest_on_flush`,
 `header_tails`, `recovery: mark_tail`, matrix blocks and keyed storage. See
 [linked commit](durability-model.md#linked-commit).
 
+A transaction is bounded: once one holds 4 MiB, the writer commits it on
+its own before the next record (durably under `linked`), so a crash never
+leaves more than about that much for an open to cut. The commit that closes
+the transaction returns `CommitOutcome::Split { last, auto_commits }`
+instead of `Committed(info)`. `max_transaction_bytes: N;` sets another
+limit (at least 4096), and `max_transaction_bytes: inf;` keeps every
+transaction whole, with an open cost that grows with the uncommitted tail.
+The key is accepted only with `commit: transaction_marker(...)`. See
+[transaction limit](durability-model.md#transaction-limit).
+
+```rust
+varlit::varlit_format! {
+    struct Telemetry {
+        magic: b"TELEMTRY"; version: 1; endian: little;
+        commit: transaction_marker(explicit, linked);
+        max_transaction_bytes: 16777216;
+        blocks: [Sample];
+    }
+}
+```
+
 `device_flush: os;` makes every durable sync stop at the operating system's
 plain sync instead of also flushing the drive's write cache; it changes
 anything only on Apple platforms and is not part of the schema. See

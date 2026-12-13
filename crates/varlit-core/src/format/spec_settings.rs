@@ -62,6 +62,7 @@ impl FormatSpec {
             read_limits: ReadLimits::MISSING,
             anchors: crate::AnchorPolicy::DEFAULT,
             device_flush: crate::DeviceFlush::Full,
+            transaction_limit: TransactionLimit::DEFAULT,
         }
     }
 
@@ -346,6 +347,15 @@ impl FormatSpec {
     /// [`crate::DeviceFlush`]. Not part of the schema hash.
     pub const fn with_device_flush(mut self, device_flush: crate::DeviceFlush) -> Self {
         self.device_flush = device_flush;
+        self
+    }
+
+    /// Sets how many bytes one transaction may hold before the writer
+    /// commits it on its own; see [`TransactionLimit`]. Only formats with a
+    /// transaction-marker commit policy have transactions to limit. Not part
+    /// of the schema hash.
+    pub const fn with_transaction_limit(mut self, limit: TransactionLimit) -> Self {
+        self.transaction_limit = limit;
         self
     }
 

@@ -476,7 +476,7 @@ fn maintenance_file(spec: FormatSpec, path: &std::path::Path) -> varlit::Result<
     for n in 0..4 {
         file.push(&Note { n })?;
     }
-    file.sync()
+    file.sync().map(|_| ())
 }
 
 fn all_accounts_intact(spec: FormatSpec, path: &std::path::Path) -> varlit::Result<()> {

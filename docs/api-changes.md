@@ -166,6 +166,40 @@ What to change:
   matrix or keyed write that has to extend the file returns the same error,
   and the file stays within the limit.
 
+### Transactions are bounded and commits return `CommitOutcome`
+
+A writer open cuts an uncommitted tail with one `set_len` whose cost grows
+with the tail, about two seconds for 4 GiB on ext4. Every
+`transaction_marker` format now bounds a transaction at 4 MiB
+(`TransactionLimit::DEFAULT`): before a record that would append to a
+transaction already holding the limit, the writer commits it on its own,
+durably under `linked`. See
+[transaction limit](durability-model.md#transaction-limit).
+
+`VarlitFile` and `VarlitWriter`'s `commit`, `commit_durable`, `flush` and
+`sync`, and the generated typed writers' methods, return
+`Result<CommitOutcome>` instead of `Result<()>`:
+
+| Outcome | Meaning |
+| --- | --- |
+| `Committed(info)` | the transaction was committed whole; `info` names its marker |
+| `Split { last, auto_commits }` | the writer committed `auto_commits` pieces before `last` |
+| `NotCommitted` | the call wrote no marker |
+
+What to change:
+
+- `writer.commit()?;` compiles as before. A function that ended with
+  `writer.sync()` as its `Result<()>` value needs `.map(|_| ())`, or
+  `writer.sync()?; Ok(())`. A match arm that returned the call's value
+  needs the same.
+- Code that relied on a transaction larger than 4 MiB being all or nothing
+  must declare `max_transaction_bytes: inf;`
+  (`FormatSpec::with_transaction_limit(TransactionLimit::Unbounded)`), or
+  a limit larger than its transactions.
+- `max_transaction_bytes: N;` sets another limit, at least
+  `TransactionLimit::MIN_BYTES` (4096). The DSL refuses the key without
+  `commit: transaction_marker(...)`.
+
 ## 0.13.2
 
 Update the Cargo dependency requirement to `0.13.2`. No public item changed

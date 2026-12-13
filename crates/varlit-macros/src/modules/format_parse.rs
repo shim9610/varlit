@@ -21,6 +21,8 @@ pub(super) struct FormatInput {
     pub(super) ring_bytes: Option<LitInt>,
     /// `ring_growth: P`: the percent of the file the ring may grow to.
     pub(super) ring_growth: Option<LitInt>,
+    /// `max_transaction_bytes: N | inf`: when a writer commits on its own.
+    pub(super) transaction_limit: Option<TransactionLimitDecl>,
     /// `log_storage: region`: the log goes into a shared region published
     /// through the ring (experimental). `None` for the append log, declared
     /// as `linear` or not at all.
@@ -126,6 +128,12 @@ pub(super) enum CommitChoice {
     TransactionMarkerExplicitSingleBarrier,
     TransactionMarkerOnFlushLinked,
     TransactionMarkerExplicitLinked,
+}
+
+/// `max_transaction_bytes: N` or `max_transaction_bytes: inf`.
+pub(super) enum TransactionLimitDecl {
+    Bytes(LitInt),
+    Unbounded(Ident),
 }
 
 pub(super) enum ParsedCommitChoice {

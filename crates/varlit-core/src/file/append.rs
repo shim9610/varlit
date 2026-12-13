@@ -256,6 +256,7 @@ impl VarlitFile {
         prev_same_key_offset: Option<u64>,
     ) -> Result<AppendInfo> {
         self.check_write()?;
+        self.commit_if_transaction_full()?;
         // A keyed block placed in keyed storage lives in the heap: a log
         // copy would be a second, stale version no keyed read sees.
         if T::IS_KEYED && self.spec.keyed_block_in_place(T::ID) {
@@ -448,6 +449,7 @@ impl VarlitFile {
         self.check_write()?;
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
+        self.commit_if_transaction_full()?;
         let info = self.ensure_write()?.write_record_with_prev_key(
             TOMBSTONE_BLOCK_ID,
             1,
@@ -468,6 +470,7 @@ impl VarlitFile {
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let payload = encode_internal_op_payload::<T>(self.spec, key, op)?;
+        self.commit_if_transaction_full()?;
         self.write_record(OP_BLOCK_ID, 1, RECORD_FLAG_INTERNAL, &payload)
     }
 
@@ -491,12 +494,14 @@ impl VarlitFile {
             &(key.to_string(), value.to_vec()),
             self.spec.endian,
         )?;
+        self.commit_if_transaction_full()?;
         self.write_record(METADATA_BLOCK_ID, 1, RECORD_FLAG_INTERNAL, &payload)
     }
 
-    pub fn flush(&mut self) -> Result<()> {
+    pub fn flush(&mut self) -> Result<crate::CommitOutcome> {
         let _permit = self.ensure_not_poisoned()?;
         self.write_embedded_manifest_if_needed()?;
+        let mut committed = None;
         // First, before the checkpoint and before the marker. A chunk is an
         // ordinary record: writing the chunk after the marker would leave it outside the
         // committed prefix, and writing it after the checkpoint would leave it out
@@ -505,17 +510,102 @@ impl VarlitFile {
             && self.spec.commit_policy.marker_on_flush()
             && self.has_uncommitted_since_last_commit()
         {
-            self.write_commit_marker()?;
+            committed = Some(self.write_commit_marker()?);
         }
         // Last, and after the marker: the chain is found from the end of the
         // file, so anything appended behind this record hides it.
         self.close_commit_point();
         self.file.flush()?;
         self.publish_visible_end();
+        Ok(self.commit_outcome(committed))
+    }
+
+    /// Commits what was appended since the last commit, without a barrier.
+    /// [`crate::CommitOutcome::Split`] when the writer committed pieces of it on
+    /// its own because the transaction reached the format's
+    /// [`crate::TransactionLimit`].
+    pub fn commit(&mut self) -> Result<crate::CommitOutcome> {
+        let info = self.commit_marker()?;
+        Ok(self.commit_outcome(Some(info)))
+    }
+
+    /// [`Self::commit`], durable: the marker and everything before it are
+    /// behind a barrier when this returns.
+    pub fn commit_durable(&mut self) -> Result<crate::CommitOutcome> {
+        let info = self.commit_durable_marker()?;
+        Ok(self.commit_outcome(Some(info)))
+    }
+
+    /// What a call that may commit reports, taking the count of the commits
+    /// the writer made on its own: `committed` is the marker it wrote (or the
+    /// newest one it stands on), `None` when it committed nothing, in which
+    /// case the count waits for the next commit.
+    fn commit_outcome(&mut self, committed: Option<AppendInfo>) -> crate::CommitOutcome {
+        match committed {
+            None => crate::CommitOutcome::NotCommitted,
+            Some(info) => match std::mem::take(&mut self.auto_commits) {
+                0 => crate::CommitOutcome::Committed(info),
+                auto_commits => crate::CommitOutcome::Split {
+                    last: info,
+                    auto_commits,
+                },
+            },
+        }
+    }
+
+    /// Commits the open transaction on its own when it already holds the
+    /// format's [`crate::TransactionLimit`] bytes plus `staged` bytes not yet
+    /// written, before a user record is appended: so a crash never leaves
+    /// more than about the limit uncommitted, and nothing an open does with
+    /// that tail grows past it. The commit is the one [`Self::commit`]
+    /// makes, or under a linked policy the one [`Self::commit_durable`]
+    /// makes: a linked writer open checks only [`crate::LINKED_COMMIT_BOUND`]
+    /// past the published end and cuts the rest, and only a durable commit
+    /// moves that end. It is counted for the next commit's
+    /// [`crate::CommitOutcome`].
+    ///
+    /// Before the record, not after: when the commit fails, the push fails
+    /// with nothing of its own written, so retrying it appends it once.
+    fn commit_if_transaction_full(&mut self) -> Result<()> {
+        if !self.transaction_full(0)? {
+            return Ok(());
+        }
+        if self.spec.commit_policy.linked() {
+            self.commit_durable_marker()?;
+        } else {
+            self.commit_marker()?;
+        }
+        self.auto_commits = self.auto_commits.saturating_add(1);
         Ok(())
     }
 
-    pub fn commit(&mut self) -> Result<AppendInfo> {
+    /// Whether the open transaction, with `staged` more bytes, has reached
+    /// the format's transaction limit. Never for a policy without markers.
+    fn transaction_full(&self, staged: u64) -> Result<bool> {
+        if self.mode != OpenMode::ReadWrite
+            || !self.spec.commit_policy.is_transaction_marker()
+            || (!self.has_uncommitted_since_last_commit() && staged == 0)
+        {
+            return Ok(false);
+        }
+        let Some(limit) = self.spec.transaction_limit.bytes() else {
+            return Ok(false);
+        };
+        // The transaction starts at the newest marker; before the first, at
+        // the published end or the start of the log. The marker's own bytes
+        // count toward it: a limit is a bound, not a byte-exact size.
+        let start = match self.block_tails.tail(COMMIT_BLOCK_ID) {
+            Some(offset) => offset,
+            None => match self.file.published_end() {
+                Some(end) => end,
+                None => append_log_start_for_file(self)?,
+            },
+        };
+        let pending = self.snapshot.len().saturating_sub(start).saturating_add(staged);
+        Ok(pending >= limit)
+    }
+
+    fn commit_marker(&mut self) -> Result<AppendInfo> {
         let _permit = self.ensure_write()?;
         if !self.spec.commit_policy.is_transaction_marker() {
             return Err(Error::InvalidFormatSpec(
@@ -538,7 +628,7 @@ impl VarlitFile {
         Ok(info)
     }
 
-    pub fn commit_durable(&mut self) -> Result<AppendInfo> {
+    fn commit_durable_marker(&mut self) -> Result<AppendInfo> {
         let _permit = self.ensure_write()?;
         if !self.spec.commit_policy.is_transaction_marker() {
             return Err(Error::InvalidFormatSpec(
@@ -727,7 +817,7 @@ impl VarlitFile {
     /// and the pathname is visible, only its directory entry's durability is
     /// unconfirmed - and leaves the request pending, so a later `sync` retries
     /// it.
-    pub fn sync(&mut self) -> Result<()> {
+    pub fn sync(&mut self) -> Result<crate::CommitOutcome> {
         let _permit = self.ensure_not_poisoned()?;
         // A committed chunked cell lives in memory until its chunk is written,
         // so syncing the file without writing the chunk made `sync()` return `Ok` having
@@ -742,7 +832,7 @@ impl VarlitFile {
             && self.has_uncommitted_since_last_commit()
         {
             self.write_embedded_manifest_if_needed()?;
-            linked_commit = Some(self.write_commit_marker_for(true)?.sequence);
+            linked_commit = Some(self.write_commit_marker_for(true)?);
         }
         if self.mode == OpenMode::ReadWrite {
             // The write is an ordinary record append, so it lands *past* any
@@ -790,14 +880,14 @@ impl VarlitFile {
         // The barrier above covers every record appended before it.
         if self.mode == OpenMode::ReadWrite && self.spec.commit_policy.linked() {
             match linked_commit {
-                Some(sequence) => self.publish_linked_end(durable_before, sequence)?,
+                Some(info) => self.publish_linked_end(durable_before, info.sequence)?,
                 None => self.publish_linked_end_uncounted(durable_before)?,
             }
         }
         self.publish_visible_end();
         self.sync_created_pathname_once()?;
         self.immediate_state.reset();
-        Ok(())
+        Ok(self.commit_outcome(linked_commit))
     }
 
     /// Syncs, then puts everything published in place and empties the
@@ -874,7 +964,7 @@ impl VarlitFile {
 
     /// Persist all preceding writes. Does not append a transaction commit marker.
     pub fn immediate(&mut self) -> Result<()> {
-        self.sync()
+        self.sync().map(|_| ())
     }
 
     /// Install OR-combined conditions for native user appends and deletions.

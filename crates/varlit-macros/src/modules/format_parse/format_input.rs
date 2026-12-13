@@ -34,6 +34,7 @@ impl Parse for FormatInput {
         let mut header_slots: Option<HeaderSlotsChoice> = None;
         let mut keyed_storage: Option<KeyedStorageChoice> = None;
         let mut ring_bytes: Option<LitInt> = None;
+        let mut transaction_limit: Option<TransactionLimitDecl> = None;
         let mut ring_growth: Option<LitInt> = None;
         let mut log_region: Option<Ident> = None;
         let mut hash_chain: Option<(HashChainDecl, Ident)> = None;
@@ -167,6 +168,21 @@ impl Parse for FormatInput {
                 }
             } else if key == "keyed_storage" {
                 keyed_storage = Some(parse_keyed_storage(&content)?);
+            } else if key == "max_transaction_bytes" {
+                transaction_limit = Some(if content.peek(Ident) {
+                    let value: Ident = content.parse()?;
+                    if value != "inf" {
+                        return Err(syn::Error::new_spanned(
+                            value,
+                            "expected a byte count or inf",
+                        ));
+                    }
+                    TransactionLimitDecl::Unbounded(value)
+                } else {
+                    let value: LitInt = content.parse()?;
+                    value.base10_parse::<u64>()?;
+                    TransactionLimitDecl::Bytes(value)
+                });
             } else if key == "ring_bytes" {
                 let value: LitInt = content.parse()?;
                 value.base10_parse::<u64>()?;
@@ -361,6 +377,23 @@ impl Parse for FormatInput {
                 "keyed_storage = in_place places a block in keyed storage; this format declares none: add `keyed_storage: in_place;`",
             ));
         }
+        if let Some(limit) = &transaction_limit
+            && !matches!(
+                commit,
+                CommitChoice::TransactionMarkerOnFlush
+                    | CommitChoice::TransactionMarkerExplicit
+                    | CommitChoice::TransactionMarkerOnFlushSingleBarrier
+                    | CommitChoice::TransactionMarkerExplicitSingleBarrier
+                    | CommitChoice::TransactionMarkerOnFlushLinked
+                    | CommitChoice::TransactionMarkerExplicitLinked
+            )
+        {
+            let message = "max_transaction_bytes limits transactions, which only commit: transaction_marker(...) has";
+            return Err(match limit {
+                TransactionLimitDecl::Bytes(value) => syn::Error::new_spanned(value, message),
+                TransactionLimitDecl::Unbounded(value) => syn::Error::new_spanned(value, message),
+            });
+        }
         if let Some(value) = &ring_bytes
             && dims.is_empty()
             && keyed_storage.is_none()
@@ -420,6 +453,7 @@ impl Parse for FormatInput {
             keyed_storage,
             ring_bytes,
             ring_growth,
+            transaction_limit,
             log_region,
             hash_chain,
             device_flush_os: device_flush_os.unwrap_or(false),

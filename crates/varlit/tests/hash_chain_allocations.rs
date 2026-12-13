@@ -136,7 +136,7 @@ fn settled_syncs_and_verification_of_a_region_chain_allocate_nothing() -> varlit
         event.step = step;
         writer.push(&event)?;
         writer.put_matrix_cell(MatrixKey::new(step % 64, 0), &Field { rho: step as f64 })?;
-        writer.sync()
+        writer.sync().map(|_| ())
     };
     for step in 0..64 {
         round(&mut writer, step)?;

@@ -104,7 +104,7 @@ fn batches_larger_than_their_order_allocate_nothing() -> varlit::Result<()> {
         }
         file.put_keyed_many(&blocks)?;
         file.remove_keyed_many::<Entry>(&keys)?;
-        file.sync()
+        file.sync().map(|_| ())
     };
     for n in 0..4 {
         round(&mut file, n)?;
@@ -133,7 +133,7 @@ fn batches_larger_than_their_order_allocate_nothing() -> varlit::Result<()> {
             value.value += n;
         }
         grid.put_matrix_cells(&keys, &values)?;
-        grid.sync()
+        grid.sync().map(|_| ())
     };
     for n in 0..3 {
         round(&mut grid, n)?;
@@ -173,7 +173,7 @@ fn region_writes_allocate_nothing() -> varlit::Result<()> {
             let cells = region.cells().unwrap_or(0) as usize;
             grid.put_matrix_region(region, &values[..cells])?;
         }
-        grid.sync()
+        grid.sync().map(|_| ())
     };
     for n in 0..3 {
         round(&mut grid, n)?;
@@ -270,7 +270,7 @@ fn settled_appends_deletes_and_syncs_allocate_nothing() -> varlit::Result<()> {
         }
         file.delete::<Note>(&(batch * 2))?;
         file.flush()?;
-        file.sync()
+        file.sync().map(|_| ())
     };
     for batch in 0..4 {
         round(&mut file, batch)?;
@@ -323,7 +323,7 @@ fn settled_batch_pushes_allocate_nothing() -> varlit::Result<()> {
             file.push_iter::<Tick, _>(&ticks, varlit::BatchOptions::default())?;
             file.push_iter::<Note, _>(notes.iter(), varlit::BatchOptions::new(2, 1 << 20))?;
             file.flush()?;
-            file.sync()
+            file.sync().map(|_| ())
         };
     assert!(file.lend_batch_buffer(lent).is_none());
     for _ in 0..2 {

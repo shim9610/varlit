@@ -32,6 +32,7 @@ impl FormatSpecBuilder {
             read_limits: ReadLimits::MISSING,
             anchors: crate::AnchorPolicy::DEFAULT,
             device_flush: crate::DeviceFlush::Full,
+            transaction_limit: TransactionLimit::DEFAULT,
         }
     }
 
@@ -187,6 +188,12 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// See [`FormatSpec::with_transaction_limit`].
+    pub const fn transaction_limit(mut self, limit: TransactionLimit) -> Self {
+        self.transaction_limit = limit;
+        self
+    }
+
     pub const fn layout(mut self, layout: LayoutSpec) -> Self {
         self.layout = layout;
         self
@@ -235,7 +242,8 @@ impl FormatSpecBuilder {
         .with_read_limits(self.read_limits)
         .with_ring_growth_percent(self.ring_growth_percent)
         .with_anchors(self.anchors)
-        .with_device_flush(self.device_flush);
+        .with_device_flush(self.device_flush)
+        .with_transaction_limit(self.transaction_limit);
         let spec = match self.ring_bytes {
             Some(bytes) => spec.with_ring_bytes(bytes),
             None => spec,
