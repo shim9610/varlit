@@ -794,6 +794,7 @@ include!("file/append_batch.rs");
 include!("file/directory.rs");
 include!("file/mutation.rs");
 include!("file/follow.rs");
+include!("file/convert.rs");
 include!("file/matrix_access.rs");
 include!("file/mapped_access.rs");
 include!("file/header_slots.rs");

@@ -1553,6 +1553,45 @@ fn follow_probe(
     Ok((directory, path, writer))
 }
 
+varlit::varlit_format! {
+    struct ProbeMarked { magic: b"VCONTMARK"; version: 1; endian: little; integrity: crc32_with_header; commit: transaction_marker(explicit, single_barrier); blocks: [Probe]; }
+}
+
+/// Writes `Probe`s 0..3 through a stream writer and returns the directory,
+/// the stream file and a path for the converted file.
+fn stream_probe()
+-> Result<(tempfile::TempDir, std::path::PathBuf, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let dir = private_tempdir::private_tempdir()?;
+    let (source, out) = (dir.path().join("s.varlit"), dir.path().join("t.varlit"));
+    let mut writer = varlit::VarlitStreamWriter::create(
+        ProbeFormat::spec(),
+        &source,
+        varlit::StreamOptions::default(),
+    )?;
+    for value in 0..3 {
+        writer.push_info(&Probe { value })?;
+    }
+    writer.sync()?;
+    drop(writer);
+    Ok((dir, source, out))
+}
+
+/// The `Probe` values a converted file holds.
+fn probe_values(
+    spec: varlit::FormatSpec,
+    path: &std::path::Path,
+) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+    let reader = spec.open_reader(path)?;
+    let (mut entries, mut scratch, mut values) = (Vec::new(), Vec::new(), Vec::new());
+    reader.block_entries_into::<Probe>(&mut entries)?;
+    for entry in &entries {
+        let mut probe = Probe { value: 0 };
+        reader.decode_block_into(entry, &mut scratch, &mut probe)?;
+        values.push(probe.value);
+    }
+    Ok(values)
+}
+
 const CONTRACTS: &[Contract] = &[
     contract!("core/codec.rs::codec::VarlitDecode::const:__VARLIT_BULK@0849371dcc74d2a2",
         valid { let (_d, path) = walk_fixture()?; let h = WalkFmt::spec().open_reader(&path)?; let mut entries = Vec::new(); h.block_entries_into::<WalkRow>(&mut entries)?; let mut scratch = Vec::new(); let mut row = <WalkRow as varlit::VarlitEmpty>::empty(); h.decode_block_into(&entries[0], &mut scratch, &mut row)?; assert_eq!(row, walk_row()); assert!(scratch.capacity() < 4096); let bulk: Option<varlit::__core::__private::BulkCodec<Vec<u32>>> = <Vec<u32> as varlit::VarlitDecode>::__VARLIT_BULK; assert!(bulk.is_some()); let unfilled: Option<fn(&mut varlit::__core::__private::BulkField<'_>)> = None; assert!(unfilled.is_none()); let codec: Option<varlit::__core::__private::FieldsCodec<WalkRow>> = <WalkRow as varlit::VarlitBlock>::__VARLIT_FIELDS; assert!(codec.is_some()); let walked = walk_with(&path, |out: &mut WalkRow, fields: &mut varlit::__core::__private::RecordFields<'_>| { let mut seen = 0; while let Some(field) = fields.next()? { let field: varlit::__core::__private::RecordField = field; seen += 1; assert_eq!(field.id(), seen); match field.id() { 1 => { assert_eq!(field.wire_type(), <u64 as varlit::VarlitDecode>::WIRE_TYPE); fields.decode_into(&field, &mut out.id)? } 2 => fields.decode_into(&field, &mut out.samples)?, 3 => fields.decode_into(&field, &mut out.text)?, _ => fields.decode_into(&field, &mut out.flags)?, } } assert_eq!(seen, 4); Ok(()) })?; assert_eq!(walked, walk_row()); Ok(()) },
@@ -4987,6 +5026,30 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/error.rs::error::Error::variant:HashChainFeatureDisabled@160fa0c70088039c",
         valid { let error = varlit::Error::HashChainFeatureDisabled; assert!(!error.to_string().is_empty()); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let result = varlit::VarlitFile::create(ChainProbe::spec().with_hash_chain(varlit::HashChain::SHA256), dir.path().join("s")); #[cfg(feature = "hash-chain")] assert!(!matches!(result, Err(varlit::Error::HashChainFeatureDisabled))); #[cfg(not(feature = "hash-chain"))] assert!(matches!(result, Err(varlit::Error::HashChainFeatureDisabled))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:convert_from_stream@e295d7de74f1784f",
+        valid { let (_d, source, out) = stream_probe()?; let report = varlit::VarlitFile::convert_from_stream(ProbeFormat::spec(), &source, ProbeMarked::spec(), &out, &mut Vec::new())?; assert_eq!(report.records, 3); assert_eq!(probe_values(ProbeMarked::spec(), &out)?, [0, 1, 2]); Ok(()) },
+        invalid { let (_d, source, out) = stream_probe()?; let report = varlit::VarlitFile::convert_from_stream(ProbeFormat::spec(), &source, IntoStream::spec(), &out, &mut Vec::new()); assert!(matches!(report, Err(varlit::Error::InvalidFormatSpec(_))), "a target without the source's blocks"); assert!(!out.exists()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::struct:ConvertReport@cbf29ce484222325",
+        valid { let report: varlit::ConvertReport = { let (_d, source, out) = stream_probe()?; varlit::VarlitFile::convert_from_stream(ProbeFormat::spec(), &source, ProbeMarked::spec(), &out, &mut Vec::new())? }; assert_eq!((report.records, report.tombstones), (3, 0)); Ok(()) },
+        invalid { let report = varlit::ConvertReport::default(); assert_eq!((report.records, report.tombstones, report.skipped), (0, 0, 0)); Ok(()) }
+    ),
+    contract!("core/file.rs::file::ConvertReport::field:records@4d35d3193e8d66f2",
+        valid { assert_eq!({ let (_d, source, out) = stream_probe()?; varlit::VarlitFile::convert_from_stream(ProbeFormat::spec(), &source, ProbeMarked::spec(), &out, &mut Vec::new())? }.records, 3); Ok(()) },
+        invalid { assert_eq!(varlit::ConvertReport::default().records, 0); Ok(()) }
+    ),
+    contract!("core/file.rs::file::ConvertReport::field:tombstones@4d35d3193e8d66f2",
+        valid { assert_eq!({ let (_d, source, out) = stream_probe()?; varlit::VarlitFile::convert_from_stream(ProbeFormat::spec(), &source, ProbeMarked::spec(), &out, &mut Vec::new())? }.tombstones, 0, "the probe stream deletes nothing"); Ok(()) },
+        invalid { assert_eq!(varlit::ConvertReport::default().tombstones, 0); Ok(()) }
+    ),
+    contract!("core/file.rs::file::ConvertReport::field:skipped@4d35d3193e8d66f2",
+        valid { assert!({ let (_d, source, out) = stream_probe()?; varlit::VarlitFile::convert_from_stream(ProbeFormat::spec(), &source, ProbeMarked::spec(), &out, &mut Vec::new())? }.skipped >= 2, "the nonce and the sync marker"); Ok(()) },
+        invalid { assert_eq!(varlit::ConvertReport::default().skipped, 0); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:ConvertReport@5ba2d962a15ccaee",
+        valid { let report: varlit::ConvertReport = { let (_d, source, out) = stream_probe()?; varlit::VarlitFile::convert_from_stream(ProbeFormat::spec(), &source, ProbeMarked::spec(), &out, &mut Vec::new())? }; assert_eq!(report.records, 3); Ok(()) },
+        invalid { let report: varlit::ConvertReport = Default::default(); assert_eq!(report.records, 0); Ok(()) }
     ),
     contract!("core/file.rs::file::Page::field:resume@2e00094f7b598764",
         valid { let (_d, path, mut w) = follow_probe(3)?; let mut r = ProbeFormat::spec().open_reader(&path)?; let mut out: [Probe; 8] = std::array::from_fn(|_| Probe { value: 0 }); let page = r.blocks::<Probe>(&mut Vec::new(), &mut out)?; assert_eq!(page.resume.offset(), r.committed_len()); w.push(&Probe { value: 9 })?; w.flush()?; w.sync()?; r.follow()?; let next = r.blocks_from::<Probe>(page.resume, &mut Vec::new(), &mut out)?; assert_eq!((next.filled, out[0].value), (1, 9)); Ok(()) },

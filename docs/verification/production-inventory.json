@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "d6ff36a971cb56ff",
-    "count": 4072
+    "catalogue": "f13bdc5853d3b5ec",
+    "count": 4077
   },
   "schema": 1,
   "sources": {
@@ -397,13 +397,14 @@
     "crates/varlit-core/src/fallible.rs": "1196c6baece66eaa",
     "crates/varlit-core/src/fallible/memory_proofs.rs": "4eea1dc71b1748cf",
     "crates/varlit-core/src/fallible/proofs.rs": "ce2f7f38c0326c02",
-    "crates/varlit-core/src/file.rs": "80974980aca07851",
+    "crates/varlit-core/src/file.rs": "93de660e69e743e9",
     "crates/varlit-core/src/file/append.rs": "47462062446c6bb5",
     "crates/varlit-core/src/file/append/durability.rs": "9565f72cc0cc3dfc",
     "crates/varlit-core/src/file/append/probes.rs": "1811a6688b20bc2a",
     "crates/varlit-core/src/file/append_batch.rs": "1103cfbe47f13c16",
     "crates/varlit-core/src/file/bypass_catalogue.rs": "e87467379d7cff3a",
     "crates/varlit-core/src/file/chain_io.rs": "2f8cd2368ba13729",
+    "crates/varlit-core/src/file/convert.rs": "cf8b4fe09fd0e941",
     "crates/varlit-core/src/file/directory.rs": "4b41334e0831120b",
     "crates/varlit-core/src/file/directory/blocks.rs": "528d6c83a5035d34",
     "crates/varlit-core/src/file/directory/scan.rs": "60b25c60e2f704fc",
@@ -498,7 +499,7 @@
     "crates/varlit-core/src/layout/scan.rs": "85950bf74e1a94cb",
     "crates/varlit-core/src/layout/values.rs": "aa1a61ffd58046d7",
     "crates/varlit-core/src/layout/writer.rs": "c8ca5c4df862d49d",
-    "crates/varlit-core/src/lib.rs": "d1f59fbe6b278d31",
+    "crates/varlit-core/src/lib.rs": "92128f3023bd4fd2",
     "crates/varlit-core/src/matrix.rs": "a3dff4e5c55ee4c6",
     "crates/varlit-core/src/matrix_bulk.rs": "56ec114b0c38ea7b",
     "crates/varlit-core/src/matrix_tiles/api.rs": "c7cb8f6f58b99018",
@@ -556,7 +557,7 @@
     "crates/varlit-core/src/stream.rs": "3f3bb9f5878e2638",
     "crates/varlit-core/src/stream/blocks.rs": "36880f4d83764b93",
     "crates/varlit-core/src/stream/permit.rs": "8348ac9cec69d442",
-    "crates/varlit-core/src/stream/reader.rs": "1324ec440db60327",
+    "crates/varlit-core/src/stream/reader.rs": "c2206483d044ec1c",
     "crates/varlit-core/src/stream/roots.rs": "79ab8cbc8e3d661f",
     "crates/varlit-core/src/stream/tests.rs": "f7437303dc46ab15",
     "crates/varlit-core/src/stream/writer.rs": "c4da3bc623a2d1b6",

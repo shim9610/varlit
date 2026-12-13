@@ -140,7 +140,7 @@ pub use fallible::TryClone;
 #[cfg(feature = "zero-copy")]
 pub use file::RawView;
 pub use file::{
-    AppendInfo, BlockChain, BlockEvent, DefragmentReport, DirectoryRead, FieldSpan,
+    AppendInfo, BlockChain, BlockEvent, ConvertReport, DefragmentReport, DirectoryRead, FieldSpan,
     FileMatrixDurabilityBarrier, KeyedBatch, KeyedBatchEntry, KeyedChain, KeyedMergeEstimate,
     KeyedValuePart, LazyOpenSource, MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page,
     PageCursor, RecordCursor, RecordDirectory, RecordIndexEntry, RecordMap, RecordPage,

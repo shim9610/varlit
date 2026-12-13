@@ -244,6 +244,11 @@ impl VarlitStreamReader {
     pub fn resident_state(&self) -> StreamResidentState {
         resident_state(self.spec)
     }
+
+    /// The confirmed prefix this reader holds, for crate-internal walks.
+    pub(crate) fn confirmed_snapshot(&self) -> &SnapshotFile {
+        &self.snapshot
+    }
 }
 
 /// A cursor owned by its creating thread (`!Send + !Sync`).
