@@ -323,6 +323,24 @@ impl VarlitFile {
     /// Moves a reader's view of the region to the generation of the ring
     /// that publishes it, after that followed a publication. Returns the stream bytes the view grew
     /// by.
+    /// The records and bytes the newest published log region holds past
+    /// this handle's end: what [`Self::follow_log_region`] would adopt.
+    pub(super) fn log_region_behind(&self) -> Result<(u64, u64)> {
+        if self.log.is_none() {
+            return Ok((0, 0));
+        }
+        let region = self.read_log_region_now()?;
+        let from = self.snapshot.len();
+        if region.tail.end < from {
+            return Err(Error::InvalidCanonicalEncoding("log region end moved back"));
+        }
+        let held = u64::try_from(self.index.len()).unwrap_or(u64::MAX);
+        Ok((
+            region.tail.records.saturating_sub(held),
+            region.tail.end - from,
+        ))
+    }
+
     pub(super) fn follow_log_region(&mut self) -> Result<u64> {
         let Some(log) = self.log.as_ref() else {
             return Ok(0);

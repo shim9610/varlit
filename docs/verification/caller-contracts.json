@@ -134,7 +134,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:a2ae292f5125c723]",
+            "caller": "file::<impl at crates/varlit-core/src/file/directory/scan.rs>::verify_all_in(_1: &file::VarlitFile, _2: &D, _3: &mut ScanProgressDriver<'_>, _4: &mut F) -> std::result::Result<usize, error::Error> [body:5cd8ed80829ab9d0]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "file::<impl at crates/varlit-core/src/file/directory/scan.rs>::verify_all_paged::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/directory/scan.rs}, _2: usize, _3: &file::RecordIndexEntry, _4: Option<&[u8]>) -> std::result::Result<bool, error::Error> [body:0c0e50049b62d6f6]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:b36bf90e805a7179]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -336,7 +346,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:a2ae292f5125c723]",
+            "caller": "file::<impl at crates/varlit-core/src/file/directory/scan.rs>::verify_all_in(_1: &file::VarlitFile, _2: &D, _3: &mut ScanProgressDriver<'_>, _4: &mut F) -> std::result::Result<usize, error::Error> [body:5cd8ed80829ab9d0]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "file::<impl at crates/varlit-core/src/file/directory/scan.rs>::verify_all_paged::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/directory/scan.rs}, _2: usize, _3: &file::RecordIndexEntry, _4: Option<&[u8]>) -> std::result::Result<bool, error::Error> [body:0c0e50049b62d6f6]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:b36bf90e805a7179]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -1905,7 +1925,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:a2ae292f5125c723]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:e311f05ecaa48a0e]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2047,7 +2067,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::follow(_1: &mut file::VarlitFile) -> std::result::Result<u64, error::Error> [body:a2ae292f5125c723]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:e311f05ecaa48a0e]",
             "target": "try_box",
             "result": "model/caller-specific"
           },

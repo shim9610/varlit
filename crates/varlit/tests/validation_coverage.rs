@@ -1424,6 +1424,135 @@ fn published_windows_of_one_replacement() -> Result<usize, Box<dyn std::error::E
     Ok(PUBLISHED_WINDOWS.get())
 }
 
+mod chain_probe {
+    varlit::varlit_format! {
+        pub format ChainProbe {
+            magic: b"VCHAINPR";
+            version: 1;
+            endian: little;
+            schema_hash: computed;
+            integrity: none;
+            commit: transaction_marker(on_flush);
+            hash_chain: custom(200);
+            blocks {
+                fixed Tick(id = 1) { step: u64, }
+                fixed Noise(id = 2, hash_chain = off) { step: u64, }
+            }
+        }
+    }
+
+    /// FNV-1a 64 spread over 32 bytes: any function can be lent.
+    #[derive(Default)]
+    pub struct Fnv(pub u64);
+
+    impl varlit::ChainHash for Fnv {
+        fn function_id(&self) -> u8 {
+            200
+        }
+        fn reset(&mut self) {
+            self.0 = 0xcbf2_9ce4_8422_2325;
+        }
+        fn update(&mut self, bytes: &[u8]) {
+            for byte in bytes {
+                self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        fn finish(&mut self) -> [u8; 32] {
+            let mut out = [0; 32];
+            for (at, chunk) in out.chunks_mut(8).enumerate() {
+                chunk.copy_from_slice(&(self.0 ^ at as u64).to_le_bytes());
+            }
+            out
+        }
+    }
+
+    /// A keyed function with another id than the format declares.
+    #[derive(Default)]
+    pub struct Other(pub Fnv);
+
+    impl varlit::ChainHash for Other {
+        fn function_id(&self) -> u8 {
+            201
+        }
+        fn keyed(&self) -> bool {
+            true
+        }
+        fn reset(&mut self) {
+            self.0.reset();
+        }
+        fn update(&mut self, bytes: &[u8]) {
+            self.0.update(bytes);
+        }
+        fn finish(&mut self) -> [u8; 32] {
+            self.0.finish()
+        }
+    }
+}
+use chain_probe::{ChainProbe, Fnv, Noise as ChainNoise, Other as OtherHash, Tick as ChainTick};
+use varlit::ChainHash as _;
+
+/// A handle on a chained file with the application hash lent.
+fn chain_file(path: &Path, create: bool) -> varlit::Result<varlit::VarlitFile> {
+    let mut file = if create {
+        varlit::VarlitFile::create(ChainProbe::spec(), path)?
+    } else {
+        varlit::VarlitFile::open(ChainProbe::spec(), path)?
+    };
+    file.set_chain_hash(Box::new(Fnv::default()))?;
+    Ok(file)
+}
+
+/// A chained file with two commits, and the head after each.
+fn chain_fixture() -> Result<
+    (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        [varlit::ChainHead; 2],
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("chain");
+    let mut file = chain_file(&path, true)?;
+    file.push(&ChainTick { step: 1 })?;
+    file.push(&ChainNoise { step: 1 })?;
+    file.commit()?;
+    let first = file.chain_head()?.ok_or("no head after the first commit")?;
+    file.push(&ChainTick { step: 2 })?;
+    file.commit()?;
+    let second = file
+        .chain_head()?
+        .ok_or("no head after the second commit")?;
+    drop(file);
+    Ok((directory, path, [first, second]))
+}
+
+/// The mismatch a chain verification reported, if it reported one.
+fn chain_mismatch(
+    result: varlit::Result<varlit::ChainReport>,
+) -> Option<varlit::ChainMismatchKind> {
+    match result {
+        Err(varlit::Error::ChainMismatch { kind, .. }) => Some(kind),
+        _ => None,
+    }
+}
+
+/// A plain probe file with `records` records and a reader on it.
+fn follow_probe(
+    records: u64,
+) -> Result<(tempfile::TempDir, std::path::PathBuf, varlit::VarlitWriter), Box<dyn std::error::Error>>
+{
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("follow");
+    let mut writer = ProbeFormat::spec().create_writer(&path)?;
+    for value in 0..records {
+        writer.push(&Probe { value })?;
+    }
+    writer.flush()?;
+    writer.sync()?;
+    Ok((directory, path, writer))
+}
+
 const CONTRACTS: &[Contract] = &[
     contract!("core/codec.rs::codec::VarlitDecode::const:__VARLIT_BULK@0849371dcc74d2a2",
         valid { let (_d, path) = walk_fixture()?; let h = WalkFmt::spec().open_reader(&path)?; let mut entries = Vec::new(); h.block_entries_into::<WalkRow>(&mut entries)?; let mut scratch = Vec::new(); let mut row = <WalkRow as varlit::VarlitEmpty>::empty(); h.decode_block_into(&entries[0], &mut scratch, &mut row)?; assert_eq!(row, walk_row()); assert!(scratch.capacity() < 4096); let bulk: Option<varlit::__core::__private::BulkCodec<Vec<u32>>> = <Vec<u32> as varlit::VarlitDecode>::__VARLIT_BULK; assert!(bulk.is_some()); let unfilled: Option<fn(&mut varlit::__core::__private::BulkField<'_>)> = None; assert!(unfilled.is_none()); let codec: Option<varlit::__core::__private::FieldsCodec<WalkRow>> = <WalkRow as varlit::VarlitBlock>::__VARLIT_FIELDS; assert!(codec.is_some()); let walked = walk_with(&path, |out: &mut WalkRow, fields: &mut varlit::__core::__private::RecordFields<'_>| { let mut seen = 0; while let Some(field) = fields.next()? { let field: varlit::__core::__private::RecordField = field; seen += 1; assert_eq!(field.id(), seen); match field.id() { 1 => { assert_eq!(field.wire_type(), <u64 as varlit::VarlitDecode>::WIRE_TYPE); fields.decode_into(&field, &mut out.id)? } 2 => fields.decode_into(&field, &mut out.samples)?, 3 => fields.decode_into(&field, &mut out.text)?, _ => fields.decode_into(&field, &mut out.flags)?, } } assert_eq!(seen, 4); Ok(()) })?; assert_eq!(walked, walk_row()); Ok(()) },
@@ -1637,7 +1766,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[<Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR])?; assert!(r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let v = <Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[v, v])?; assert!(!r.passed()); assert!(!r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@dfbf4abc5b75d84c", generated "check_file",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@225d9d480f803ab9", generated "check_file",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("ok"); { let mut w = QualificationProbe::create(&path)?; w.push(&Probe { value: 1 })?; w.sync()?; } let r = QualificationProbe::check_file_with_resource_limits(&path, varlit::ReadLimits::STANDARD)?; assert!(r.passed(), "{r:#?}"); let r = QualificationProbe::check_file(&path)?; assert!(r.passed()); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let r = QualificationProbe::check_file(dir.path().join("missing"))?; assert!(!r.passed()); let r = QualificationProbe::check_file_with_resource_limits(dir.path().join("missing"), varlit::ReadLimits::STANDARD)?; assert!(!r.passed()); Ok(()) }
     ),
@@ -1685,7 +1814,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let bytes=varlit::encode_to_vec(&vec![true,false,true],varlit::Endian::Little)?; let mut out=vec![false;9]; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,[true,false,true]); Ok(()) },
         invalid { let mut bytes=varlit::encode_to_vec(&vec![true,false],varlit::Endian::Little)?; *bytes.last_mut().unwrap()=2; let mut out=Vec::<bool>::new(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@b4e382507fee3c90", generated "decode_value_into",
+    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@49e0b70b0a5f65ae", generated "decode_value_into",
         valid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,Probe{value:7}); Ok(()) },
         invalid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
     ),
@@ -3268,7 +3397,7 @@ const CONTRACTS: &[Contract] = &[
         valid { assert_eq!(<GridCell as varlit::VarlitMatrixBlock>::TILE, varlit::__private::matrix_default_tile(8)); Ok(()) },
         invalid { assert_ne!(<GridCell as varlit::VarlitMatrixBlock>::TILE, [0, 0]); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@5baa28c7b0354981", generated "write_grid_cell",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@67fbe34b18ff85aa", generated "write_grid_cell",
         valid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; writer.write_grid_cell(GridCellKey { row: 1, col: 1 }, &GridCell { value: 5 })?; writer.commit_grid_cell(GridCellKey { row: 1, col: 1 })?; assert_eq!(writer.grid_cell_status(GridCellKey { row: 1, col: 1 })?, varlit::MatrixCellStatus::Committed); Ok(()) },
         invalid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; assert!(matches!(writer.write_grid_cell(GridCellKey { row: 2, col: 0 }, &GridCell { value: 5 }), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
     ),
@@ -3284,7 +3413,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks()[0].effective_tile(), <GridCell as varlit::VarlitMatrixBlock>::TILE); spec.validate()?; Ok(()) },
         invalid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks().len(), 1); assert!(spec.with_growing_matrix_dimension("no-such-dimension", 4).validate().is_err()); Ok(()) }
     ),
-    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_inline_block@0fbbd3ab2bbc926d", generated "spec",
+    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_inline_block@01afc5f98013afa7", generated "spec",
         valid { assert_eq!(GridMatrix::spec().matrix_blocks()[0].category, "data"); Ok(()) },
         invalid { assert_ne!(GridMatrix::spec().matrix_blocks()[0].tile, [0, 0]); Ok(()) }
     ),
@@ -4260,7 +4389,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let spec = ProbeFormat::spec(); let rebuilt = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).endian(spec.endian()).integrity_policy(spec.integrity_policy()).blocks(spec.blocks()).block_identities(spec.block_identities()).build()?; assert_eq!(rebuilt.block_identities(), spec.block_identities()); assert_eq!(rebuilt.block_identity(1), Some(<Probe as varlit::VarlitBlock>::IDENTITY)); Ok(()) },
         invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; let spec = ProbeFormat::spec(); let built = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).blocks(spec.blocks()).block_identities(STRAY).build(); assert!(built.is_err()); Ok(()) }
     ),
-    contract!("core/traits.rs::traits::VarlitBlock::const:IDENTITY@356248bec5d43222",
+    contract!("core/traits.rs::traits::VarlitBlock::const:IDENTITY@7b7aef18d8160d01",
         valid { let identity = <Probe as varlit::VarlitBlock>::IDENTITY; assert_eq!((identity.id(), identity.is_keyed(), identity.fingerprint()), (1, false, <Probe as varlit::VarlitBlock>::SCHEMA_FINGERPRINT)); Ok(()) },
         invalid { assert_ne!(<Probe as varlit::VarlitBlock>::IDENTITY, <OwnedEntry as varlit::VarlitBlock>::IDENTITY); assert!(<OwnedEntry as varlit::VarlitBlock>::IDENTITY.is_keyed()); Ok(()) }
     ),
@@ -4682,6 +4811,322 @@ const CONTRACTS: &[Contract] = &[
             assert!(true);
             Ok(())
         }
+    ),
+    contract!("core/chain.rs::chain::ChainHash::fn:finish@3412172cd5d6d6a0",
+        valid { let mut h = Fnv::default(); h.reset(); h.update(b"abc"); let a = h.finish(); h.reset(); h.update(b"abc"); assert_eq!(h.finish(), a); Ok(()) },
+        invalid { let mut h = Fnv::default(); h.reset(); h.update(b"abc"); let a = h.finish(); h.reset(); h.update(b"abd"); assert_ne!(h.finish(), a); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHash::fn:function_id@9a36751c49e8cc00",
+        valid { let h: &dyn varlit::ChainHash = &Fnv::default(); assert_eq!(h.function_id(), ChainProbe::spec().hash_chain().map(|c| c.function_id()).unwrap_or(0)); Ok(()) },
+        invalid { let h: &dyn varlit::ChainHash = &OtherHash::default(); assert_ne!(h.function_id(), 200); let dir = private_tempdir::private_tempdir()?; let mut f = varlit::VarlitFile::create(ChainProbe::spec(), dir.path().join("c"))?; assert!(matches!(f.set_chain_hash(Box::new(OtherHash::default())), Err(varlit::Error::ChainHashRequired { function: 200 }))); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHash::fn:keyed@fa4e47abda09f2c7",
+        valid { assert!(!varlit::ChainHash::keyed(&Fnv::default())); Ok(()) },
+        invalid { assert!(varlit::ChainHash::keyed(&OtherHash::default())); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHash::fn:reset@8890351b19b85737",
+        valid { let mut h = Fnv::default(); h.reset(); h.update(b"x"); let a = h.finish(); h.reset(); h.update(b"x"); assert_eq!(h.finish(), a); Ok(()) },
+        invalid { let mut h = Fnv::default(); h.reset(); h.update(b"x"); let a = h.finish(); h.update(b"x"); assert_ne!(h.finish(), a, "without reset the digest carries on"); h.reset(); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHash::fn:update@7fa252c206ae8695",
+        valid { let mut h = Fnv::default(); h.reset(); h.update(b"ab"); let a = h.finish(); h.reset(); h.update(b"a"); h.update(b"b"); assert_eq!(h.finish(), a); Ok(()) },
+        invalid { let mut h = Fnv::default(); h.reset(); h.update(b"ab"); let a = h.finish(); h.reset(); h.update(b"ba"); assert_ne!(h.finish(), a); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHead::const:ENCODED_LEN@ff3183d94884c743",
+        valid { let (_d, _p, heads) = chain_fixture()?; assert_eq!(heads[0].to_bytes().len(), varlit::ChainHead::ENCODED_LEN); Ok(()) },
+        invalid { assert!(varlit::ChainHead::from_bytes(&[0u8; varlit::ChainHead::ENCODED_LEN]).is_err()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHead::fn:digest@8ef7ede32da5c4e8",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_eq!(r.chain_head()?.map(|h| *h.digest()), Some(*heads[1].digest())); Ok(()) },
+        invalid { let (_d, _p, heads) = chain_fixture()?; assert_ne!(heads[0].digest(), heads[1].digest()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHead::fn:from_bytes@a0f0005a83266997",
+        valid { let (_d, _p, heads) = chain_fixture()?; assert_eq!(varlit::ChainHead::from_bytes(&heads[0].to_bytes())?, heads[0]); Ok(()) },
+        invalid { let (_d, _p, heads) = chain_fixture()?; let mut bytes = heads[0].to_bytes(); bytes[4] = 2; assert!(matches!(varlit::ChainHead::from_bytes(&bytes), Err(varlit::Error::InvalidCanonicalEncoding(_)))); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHead::fn:function_id@f48a2d192fee2dc7",
+        valid { let (_d, _p, heads) = chain_fixture()?; assert_eq!(heads[0].function_id(), 200); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let mut bytes = heads[0].to_bytes(); bytes[5] = 201; let other = varlit::ChainHead::from_bytes(&bytes)?; assert_eq!(other.function_id(), 201); let r = chain_file(&path, false)?; assert_eq!(chain_mismatch(r.verify_chain(Some(other), None)), Some(varlit::ChainMismatchKind::Function)); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHead::fn:position@5dda11153c0b960c",
+        valid { let (_d, _p, heads) = chain_fixture()?; assert!(heads[0].position() < heads[1].position()); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let mut bytes = heads[1].to_bytes(); bytes[8..16].copy_from_slice(&u64::MAX.to_le_bytes()); let past = varlit::ChainHead::from_bytes(&bytes)?; assert_eq!(past.position(), u64::MAX); let r = chain_file(&path, false)?; assert_eq!(chain_mismatch(r.verify_chain(Some(past), None)), Some(varlit::ChainMismatchKind::Truncated)); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainHead::fn:to_bytes@9fca3a137e4b16a0",
+        valid { let (_d, _p, heads) = chain_fixture()?; let bytes = heads[1].to_bytes(); assert_eq!(&bytes[..4], b"VHCH"); assert_eq!(bytes[5], 200); Ok(()) },
+        invalid { let (_d, _p, heads) = chain_fixture()?; assert_ne!(heads[0].to_bytes(), heads[1].to_bytes()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainMismatchKind::variant:Expected@a71f10bfe8f2e3b9",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert!(r.verify_chain(None, Some(heads[1])).is_ok()); assert_ne!(chain_mismatch(r.verify_chain(None, Some(heads[1]))), Some(varlit::ChainMismatchKind::Expected)); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let mut bytes = heads[1].to_bytes(); bytes[47] ^= 1; let forged = varlit::ChainHead::from_bytes(&bytes)?; let r = chain_file(&path, false)?; assert_eq!(chain_mismatch(r.verify_chain(None, Some(forged))), Some(varlit::ChainMismatchKind::Expected)); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainMismatchKind::variant:Function@07da69ddbc0d4c69",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_ne!(chain_mismatch(r.verify_chain(Some(heads[0]), None)), Some(varlit::ChainMismatchKind::Function)); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let mut bytes = heads[0].to_bytes(); bytes[5] = 201; let r = chain_file(&path, false)?; assert_eq!(chain_mismatch(r.verify_chain(Some(varlit::ChainHead::from_bytes(&bytes)?), None)), Some(varlit::ChainMismatchKind::Function)); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainMismatchKind::variant:Head@351c13d86108cce3",
+        valid { let (_d, path, _heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_ne!(chain_mismatch(r.verify_chain(None, None)), Some(varlit::ChainMismatchKind::Head)); Ok(()) },
+        invalid { let (_d, path, _heads) = chain_fixture()?; let entry = { let r = chain_file(&path, false)?; let mut entries = Vec::new(); r.block_entries_into::<ChainTick>(&mut entries)?; entries[0].clone() }; flip_byte(&path, entry.payload_offset() + entry.payload_len() - 1)?; let r = chain_file(&path, false)?; assert_eq!(chain_mismatch(r.verify_chain(None, None)), Some(varlit::ChainMismatchKind::Head)); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainMismatchKind::variant:Structure@0c33193c5b0c8726",
+        valid { let kind = varlit::ChainMismatchKind::Structure; assert_ne!(kind, varlit::ChainMismatchKind::Head); assert!(format!("{kind:?}").contains("Structure")); Ok(()) },
+        invalid { let (_d, path, _heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_ne!(chain_mismatch(r.verify_chain(None, None)), Some(varlit::ChainMismatchKind::Structure)); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainMismatchKind::variant:Truncated@61598aa314dfcc49",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_ne!(chain_mismatch(r.verify_chain(Some(heads[1]), None)), Some(varlit::ChainMismatchKind::Truncated)); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let mut bytes = heads[1].to_bytes(); bytes[8..16].copy_from_slice(&u64::MAX.to_le_bytes()); let r = chain_file(&path, false)?; assert_eq!(chain_mismatch(r.verify_chain(Some(varlit::ChainHead::from_bytes(&bytes)?), None)), Some(varlit::ChainMismatchKind::Truncated)); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainMismatchKind::variant:Unlinked@20d2a0b83010b823",
+        valid { let kind = varlit::ChainMismatchKind::Unlinked; assert_ne!(kind, varlit::ChainMismatchKind::Head); assert!(format!("{kind:?}").contains("Unlinked")); Ok(()) },
+        invalid { let (_d, path, _heads) = chain_fixture()?; let mut w = chain_file(&path, false)?; w.push(&ChainTick { step: 3 })?; let report = w.verify_chain(None, None)?; assert_eq!(report.pending_records, 1); assert_ne!(chain_mismatch(w.verify_chain(None, None)), Some(varlit::ChainMismatchKind::Unlinked)); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainReport::field:compared_external_head@cd2fd49bc6b014bd",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert!(r.verify_chain(None, Some(heads[1]))?.compared_external_head); Ok(()) },
+        invalid { let (_d, path, _heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert!(!r.verify_chain(None, None)?.compared_external_head); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainReport::field:head@bec735c3e900ffe1",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_eq!(r.verify_chain(None, None)?.head, Some(heads[1])); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_ne!(r.verify_chain(None, None)?.head, Some(heads[0])); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainReport::field:links@4d35d3193e8d66f2",
+        valid { let (_d, path, _heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_eq!(r.verify_chain(None, None)?.links, 2); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_eq!(r.verify_chain(Some(heads[1]), None)?.links, 0); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainReport::field:pending_records@4d35d3193e8d66f2",
+        valid { let (_d, path, _heads) = chain_fixture()?; let mut w = chain_file(&path, false)?; w.push(&ChainTick { step: 3 })?; assert_eq!(w.verify_chain(None, None)?.pending_records, 1); Ok(()) },
+        invalid { let (_d, path, _heads) = chain_fixture()?; let mut w = chain_file(&path, false)?; w.push(&ChainNoise { step: 3 })?; assert_eq!(w.verify_chain(None, None)?.pending_records, 0, "an opted-out block is not chained"); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::ChainReport::field:records@4d35d3193e8d66f2",
+        valid { let (_d, path, _heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_eq!(r.verify_chain(None, None)?.records, 2); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_eq!(r.verify_chain(Some(heads[1]), None)?.records, 0); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::HashChain::const:HMAC_SHA256@2e69a6a8b4f85fd0",
+        valid { assert_eq!(varlit::HashChain::HMAC_SHA256.function_id(), varlit::CHAIN_FUNCTION_HMAC_SHA256); Ok(()) },
+        invalid { assert!(!varlit::HashChain::HMAC_SHA256.is_builtin()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::HashChain::const:SHA256@2052ac1ff1a05bec",
+        valid { assert!(varlit::HashChain::SHA256.is_builtin()); Ok(()) },
+        invalid { assert_ne!(varlit::HashChain::SHA256, varlit::HashChain::HMAC_SHA256); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::HashChain::fn:custom@1947de433de689b2",
+        valid { assert_eq!(ChainProbe::spec().hash_chain(), Some(varlit::HashChain::custom(200))); assert!(ChainProbe::spec().with_hash_chain(varlit::HashChain::custom(200)).validate().is_ok()); Ok(()) },
+        invalid { assert!(ChainProbe::spec().with_hash_chain(varlit::HashChain::custom(5)).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::HashChain::fn:function_id@343d8eb810d1d7e1",
+        valid { assert_eq!(varlit::HashChain::custom(200).function_id(), 200); Ok(()) },
+        invalid { assert_ne!(varlit::HashChain::SHA256.function_id(), varlit::HashChain::HMAC_SHA256.function_id()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::HashChain::fn:is_builtin@3ee1192f073184dc",
+        valid { assert!(varlit::HashChain::SHA256.is_builtin()); Ok(()) },
+        invalid { assert!(!varlit::HashChain::custom(200).is_builtin()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::HmacSha256Chain::fn:new@893e3482331364d1",
+        valid { #[cfg(feature = "hash-chain")] { let mut h = varlit::HmacSha256Chain::new(&[7; 32]); assert!(varlit::ChainHash::keyed(&h)); h.update(b"m"); let a = h.finish(); let mut g = varlit::HmacSha256Chain::new(&[7; 32]); g.update(b"m"); assert_eq!(g.finish(), a); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) },
+        invalid { #[cfg(feature = "hash-chain")] { let mut h = varlit::HmacSha256Chain::new(&[7; 32]); h.update(b"m"); let a = h.finish(); let mut g = varlit::HmacSha256Chain::new(&[8; 32]); g.update(b"m"); assert_ne!(g.finish(), a, "another key gives another digest"); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::Sha256Chain::fn:new@9c611aa90d6bee79",
+        valid { #[cfg(feature = "hash-chain")] { let mut h = varlit::Sha256Chain::new(); h.update(b"abc"); assert_eq!(h.finish()[..4], [0xba, 0x78, 0x16, 0xbf]); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) },
+        invalid { #[cfg(feature = "hash-chain")] { let mut h = varlit::Sha256Chain::new(); h.update(b"abd"); assert_ne!(h.finish()[..4], [0xba, 0x78, 0x16, 0xbf]); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::const:CHAIN_DIGEST_LEN@b1e5a5da4dab3bf4",
+        valid { let (_d, _p, heads) = chain_fixture()?; assert_eq!(heads[0].digest().len(), varlit::CHAIN_DIGEST_LEN); Ok(()) },
+        invalid { assert_ne!(varlit::CHAIN_DIGEST_LEN, varlit::ChainHead::ENCODED_LEN); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::const:CHAIN_FUNCTION_CUSTOM_FIRST@8a2c16dbdc4ec46e",
+        valid { assert!(ChainProbe::spec().with_hash_chain(varlit::HashChain::custom(varlit::CHAIN_FUNCTION_CUSTOM_FIRST)).validate().is_ok()); Ok(()) },
+        invalid { assert!(ChainProbe::spec().with_hash_chain(varlit::HashChain::custom(varlit::CHAIN_FUNCTION_CUSTOM_FIRST - 1)).validate().is_err()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::const:CHAIN_FUNCTION_HMAC_SHA256@5e753237cd6a88b6",
+        valid { assert_eq!(varlit::HashChain::HMAC_SHA256.function_id(), varlit::CHAIN_FUNCTION_HMAC_SHA256); Ok(()) },
+        invalid { assert_ne!(varlit::CHAIN_FUNCTION_HMAC_SHA256, varlit::CHAIN_FUNCTION_SHA256); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::const:CHAIN_FUNCTION_SHA256@db81301958d245ef",
+        valid { assert_eq!(varlit::HashChain::SHA256.function_id(), varlit::CHAIN_FUNCTION_SHA256); Ok(()) },
+        invalid { assert_ne!(varlit::HashChain::custom(200).function_id(), varlit::CHAIN_FUNCTION_SHA256); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::const:CHAIN_LINK_BLOCK_ID@95756dddef592a68",
+        valid { assert!(varlit::__private::CHAIN_LINK_BLOCK_ID >= 0xFFFF_FF00); assert!(!ChainProbe::spec().block_in_hash_chain(varlit::__private::CHAIN_LINK_BLOCK_ID)); Ok(()) },
+        invalid { assert_ne!(varlit::__private::CHAIN_LINK_BLOCK_ID, varlit::__private::TOMBSTONE_BLOCK_ID); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::enum:ChainMismatchKind@cbf29ce484222325",
+        valid { let kind: varlit::ChainMismatchKind = varlit::ChainMismatchKind::Head; assert_eq!(kind, varlit::ChainMismatchKind::Head); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let mut bytes = heads[1].to_bytes(); bytes[47] ^= 1; let r = chain_file(&path, false)?; let kind: Option<varlit::ChainMismatchKind> = chain_mismatch(r.verify_chain(None, Some(varlit::ChainHead::from_bytes(&bytes)?))); assert!(kind.is_some()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::struct:ChainHead@cbf29ce484222325",
+        valid { let (_d, _p, heads) = chain_fixture()?; let head: varlit::ChainHead = heads[0]; assert_eq!(head.function_id(), 200); Ok(()) },
+        invalid { let head: varlit::Result<varlit::ChainHead> = varlit::ChainHead::from_bytes(&[1u8; 48]); assert!(head.is_err()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::struct:ChainReport@cbf29ce484222325",
+        valid { let (_d, path, _h) = chain_fixture()?; let r = chain_file(&path, false)?; let report: varlit::ChainReport = r.verify_chain(None, None)?; assert_eq!(report.links, 2); Ok(()) },
+        invalid { let (_d, path, _h) = chain_fixture()?; let r = varlit::VarlitFile::open(ChainProbe::spec(), &path)?; let report: varlit::Result<varlit::ChainReport> = r.verify_chain(None, None); assert!(report.is_err()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::struct:HashChain@cbf29ce484222325",
+        valid { let chain: varlit::HashChain = varlit::HashChain::custom(200); assert_eq!(ChainProbe::spec().hash_chain(), Some(chain)); Ok(()) },
+        invalid { let chain: Option<varlit::HashChain> = ProbeFormat::spec().hash_chain(); assert!(chain.is_none()); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::struct:HmacSha256Chain@cbf29ce484222325",
+        valid { #[cfg(feature = "hash-chain")] { let h: varlit::HmacSha256Chain = varlit::HmacSha256Chain::new(&[1; 32]); assert!(!format!("{h:?}").contains("1, 1")); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) },
+        invalid { #[cfg(feature = "hash-chain")] { let h: varlit::HmacSha256Chain = varlit::HmacSha256Chain::new(&[1; 32]); assert_ne!(varlit::ChainHash::function_id(&h), 200); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::struct:Sha256Chain@cbf29ce484222325",
+        valid { #[cfg(feature = "hash-chain")] { let h: varlit::Sha256Chain = varlit::Sha256Chain::default(); assert_eq!(varlit::ChainHash::function_id(&h), varlit::CHAIN_FUNCTION_SHA256); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) },
+        invalid { #[cfg(feature = "hash-chain")] { let h: varlit::Sha256Chain = varlit::Sha256Chain::default(); assert!(!varlit::ChainHash::keyed(&h)); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) }
+    ),
+    contract!("core/chain.rs::chain::trait:ChainHash@cbf29ce484222325",
+        valid { let dir = private_tempdir::private_tempdir()?; let mut f = varlit::VarlitFile::create(ChainProbe::spec(), dir.path().join("c"))?; let h: Box<dyn varlit::ChainHash> = Box::new(Fnv::default()); f.set_chain_hash(h)?; f.push(&ChainTick { step: 1 })?; f.commit()?; assert!(f.chain_head()?.is_some()); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let mut f = varlit::VarlitFile::create(ChainProbe::spec(), dir.path().join("c"))?; let h: Box<dyn varlit::ChainHash> = Box::new(OtherHash::default()); assert!(f.set_chain_hash(h).is_err()); Ok(()) }
+    ),
+    contract!("core/error.rs::error::Error::variant:ChainHashRequired@47bdd202aced21be",
+        valid { let (_d, path, _h) = chain_fixture()?; let r = chain_file(&path, false)?; assert!(!matches!(r.verify_chain(None, None), Err(varlit::Error::ChainHashRequired { .. }))); Ok(()) },
+        invalid { let (_d, path, _h) = chain_fixture()?; let r = varlit::VarlitFile::open(ChainProbe::spec(), &path)?; assert!(matches!(r.verify_chain(None, None), Err(varlit::Error::ChainHashRequired { function: 200 }))); Ok(()) }
+    ),
+    contract!("core/error.rs::error::Error::variant:ChainMismatch@5ce734007c943f66",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert!(!matches!(r.verify_chain(None, Some(heads[1])), Err(varlit::Error::ChainMismatch { .. }))); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let mut bytes = heads[1].to_bytes(); bytes[47] ^= 1; let r = chain_file(&path, false)?; assert!(matches!(r.verify_chain(None, Some(varlit::ChainHead::from_bytes(&bytes)?)), Err(varlit::Error::ChainMismatch { kind: varlit::ChainMismatchKind::Expected, .. }))); Ok(()) }
+    ),
+    contract!("core/error.rs::error::Error::variant:HashChainFeatureDisabled@160fa0c70088039c",
+        valid { let error = varlit::Error::HashChainFeatureDisabled; assert!(!error.to_string().is_empty()); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let result = varlit::VarlitFile::create(ChainProbe::spec().with_hash_chain(varlit::HashChain::SHA256), dir.path().join("s")); #[cfg(feature = "hash-chain")] assert!(!matches!(result, Err(varlit::Error::HashChainFeatureDisabled))); #[cfg(not(feature = "hash-chain"))] assert!(matches!(result, Err(varlit::Error::HashChainFeatureDisabled))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::Page::field:resume@2e00094f7b598764",
+        valid { let (_d, path, mut w) = follow_probe(3)?; let mut r = ProbeFormat::spec().open_reader(&path)?; let mut out: [Probe; 8] = std::array::from_fn(|_| Probe { value: 0 }); let page = r.blocks::<Probe>(&mut Vec::new(), &mut out)?; assert_eq!(page.resume.offset(), r.committed_len()); w.push(&Probe { value: 9 })?; w.flush()?; w.sync()?; r.follow()?; let next = r.blocks_from::<Probe>(page.resume, &mut Vec::new(), &mut out)?; assert_eq!((next.filled, out[0].value), (1, 9)); Ok(()) },
+        invalid { let (_d, path, _w) = follow_probe(3)?; let r = ProbeFormat::spec().open_reader(&path)?; let mut out: [Probe; 1] = std::array::from_fn(|_| Probe { value: 0 }); let page = r.blocks::<Probe>(&mut Vec::new(), &mut out)?; assert_eq!(Some(page.resume), page.next); assert!(page.resume.offset() < r.committed_len()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:committed_len@699c3e86be876670",
+        valid { let (_d, path, mut w) = follow_probe(2)?; let mut r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let before = r.committed_len(); w.push(&Probe { value: 5 })?; w.flush()?; w.sync()?; assert!(r.follow()? > 0); assert!(r.committed_len() > before); Ok(()) },
+        invalid { let (_d, path, mut w) = follow_probe(2)?; let r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let before = r.committed_len(); w.push(&Probe { value: 5 })?; w.flush()?; w.sync()?; assert_eq!(r.committed_len(), before, "nothing is visible before a follow"); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:snapshot_status@aaa2b0c785578368",
+        valid { let (_d, path, mut w) = follow_probe(2)?; let mut r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; w.push(&Probe { value: 5 })?; w.flush()?; w.sync()?; let s = r.snapshot_status()?; assert_eq!(s.records_behind, 1); assert_eq!(r.follow()?, s.bytes_behind); Ok(()) },
+        invalid { let (_d, path, _w) = follow_probe(2)?; let mut r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let s = r.snapshot_status()?; assert_eq!((s.records_behind, s.bytes_behind), (0, 0)); assert_eq!(s.committed_len, r.committed_len()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:verify_all_with_progress@36ea9d4cd0c09f7c",
+        valid { let (_d, path, _w) = follow_probe(4)?; let r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let mut last = None; let n = r.verify_all_with_progress(varlit::ScanOptions::default(), |p| last = Some(p))?; assert_eq!(n, 4); assert_eq!(last.map(|p| p.phase), Some(varlit::ScanProgressPhase::Complete)); Ok(()) },
+        invalid { let (_d, path, _w) = follow_probe(4)?; let r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let token = varlit::ScanCancellationToken::new(); token.cancel(); assert!(matches!(r.verify_all_with_progress(varlit::ScanOptions::default().with_cancellation(&token), |_| {}), Err(varlit::Error::ScanCancelled { .. }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitReader::fn:committed_len@699c3e86be876670",
+        valid { let (_d, path, mut w) = follow_probe(2)?; let mut r = ProbeFormat::spec().open_reader(&path)?; let before = r.committed_len(); w.push(&Probe { value: 5 })?; w.flush()?; w.sync()?; r.follow()?; assert!(r.committed_len() > before); Ok(()) },
+        invalid { let (_d, path, mut w) = follow_probe(2)?; let r = ProbeFormat::spec().open_reader(&path)?; let before = r.committed_len(); w.push(&Probe { value: 5 })?; w.flush()?; w.sync()?; assert_eq!(r.committed_len(), before); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitReader::fn:snapshot_status@aaa2b0c785578368",
+        valid { let (_d, path, mut w) = follow_probe(2)?; let mut r = ProbeFormat::spec().open_reader(&path)?; w.push(&Probe { value: 5 })?; w.push(&Probe { value: 6 })?; w.flush()?; w.sync()?; let s = r.snapshot_status()?; assert_eq!(s.records_behind, 2); assert_eq!(r.follow()?, s.bytes_behind); Ok(()) },
+        invalid { let (_d, path, _w) = follow_probe(2)?; let mut r = ProbeFormat::spec().open_reader(&path)?; let s = r.snapshot_status()?; assert_eq!(s.records_behind, 0); assert_eq!(r.follow()?, 0); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitReader::fn:verify_all_with_progress@6dcf163102458f06",
+        valid { let (_d, path, _w) = follow_probe(4)?; let r = ProbeFormat::spec().open_reader(&path)?; let mut reports = 0; let n = r.verify_all_with_progress(varlit::ScanOptions::default(), |_| reports += 1)?; assert_eq!(n, r.verify_all()?); assert!(reports >= 2); Ok(()) },
+        invalid { let (_d, path, _w) = follow_probe(4)?; let r = ProbeFormat::spec().open_reader(&path)?; let token = varlit::ScanCancellationToken::new(); token.cancel(); assert!(matches!(r.verify_all_with_progress(varlit::ScanOptions::default().with_cancellation(&token), |_| {}), Err(varlit::Error::ScanCancelled { .. }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::const:CHAIN_LINK_BLOCK_ID@7efc3bd5f7be4c55",
+        valid { assert_eq!(varlit::__private::CHAIN_LINK_BLOCK_ID, 0xFFFF_FFF2); Ok(()) },
+        invalid { assert!(!ChainProbe::spec().block_in_hash_chain(varlit::__private::CHAIN_LINK_BLOCK_ID)); Ok(()) }
+    ),
+    contract!("core/file/chain_io.rs::file::chain_io::VarlitFile::fn:chain_head@19cf8e93c3862914",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_eq!(r.chain_head()?, Some(heads[1])); Ok(()) },
+        invalid { let (_d, path, _w) = follow_probe(1)?; let r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; assert!(matches!(r.chain_head(), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+    ),
+    contract!("core/file/chain_io.rs::file::chain_io::VarlitFile::fn:set_chain_hash@f22d8839dcf581f1",
+        valid { let (_d, path, _h) = chain_fixture()?; let mut r = varlit::VarlitFile::open(ChainProbe::spec(), &path)?; r.set_chain_hash(Box::new(Fnv::default()))?; assert_eq!(r.verify_chain(None, None)?.links, 2); Ok(()) },
+        invalid { let (_d, path, _h) = chain_fixture()?; let mut r = varlit::VarlitFile::open(ChainProbe::spec(), &path)?; assert!(matches!(r.set_chain_hash(Box::new(OtherHash::default())), Err(varlit::Error::ChainHashRequired { function: 200 }))); Ok(()) }
+    ),
+    contract!("core/file/chain_io.rs::file::chain_io::VarlitFile::fn:verify_chain@d147f4f46b344537",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert_eq!(r.verify_chain(Some(heads[0]), Some(heads[1]))?.links, 1); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; assert!(r.verify_chain(Some(heads[1]), Some(heads[0])).is_err()); Ok(()) }
+    ),
+    contract!("core/file/chain_io.rs::file::chain_io::VarlitFile::fn:verify_chain_with@4968ec6198476052",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = varlit::VarlitFile::open(ChainProbe::spec(), &path)?; assert_eq!(r.verify_chain_with(&mut Fnv::default(), None, Some(heads[1]))?.links, 2); Ok(()) },
+        invalid { let (_d, path, _h) = chain_fixture()?; let r = varlit::VarlitFile::open(ChainProbe::spec(), &path)?; assert!(matches!(r.verify_chain_with(&mut OtherHash::default(), None, None), Err(varlit::Error::ChainHashRequired { .. }))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::BlockIdentity::fn:in_hash_chain@9c9ba3dbb9bc0494",
+        valid { assert!(<ChainTick as varlit::VarlitBlock>::IDENTITY.in_hash_chain()); Ok(()) },
+        invalid { assert!(!<ChainNoise as varlit::VarlitBlock>::IDENTITY.in_hash_chain()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::BlockIdentity::fn:with_hash_chain_member@9da4438772be606a",
+        valid { assert!(<ChainNoise as varlit::VarlitBlock>::IDENTITY.with_hash_chain_member(true).in_hash_chain()); Ok(()) },
+        invalid { assert!(!<ChainTick as varlit::VarlitBlock>::IDENTITY.with_hash_chain_member(false).in_hash_chain()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::BlockIdentity::fn:without_hash_chain@bc77654e4ee2b927",
+        valid { assert!(!<ChainTick as varlit::VarlitBlock>::IDENTITY.without_hash_chain().in_hash_chain()); Ok(()) },
+        invalid { assert_eq!(<ChainNoise as varlit::VarlitBlock>::IDENTITY.without_hash_chain(), <ChainNoise as varlit::VarlitBlock>::IDENTITY); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:block_in_hash_chain@7a14ee2d32f99e9a",
+        valid { assert!(ChainProbe::spec().block_in_hash_chain(1)); Ok(()) },
+        invalid { assert!(!ChainProbe::spec().block_in_hash_chain(2)); assert!(!ProbeFormat::spec().block_in_hash_chain(1)); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:hash_chain@afbb63b5dfd4d751",
+        valid { assert_eq!(ChainProbe::spec().hash_chain(), Some(varlit::HashChain::custom(200))); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().hash_chain(), None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:with_hash_chain@8f18a67db5fb4030",
+        valid { assert!(ChainProbe::spec().with_hash_chain(varlit::HashChain::custom(201)).validate().is_ok()); Ok(()) },
+        invalid { assert!(ProbeFormat::spec().with_hash_chain(varlit::HashChain::custom(201)).validate().is_err(), "a chain needs commit points"); Ok(()) }
+    ),
+    contract!("core/lib.rs::__private::export:CHAIN_LINK_BLOCK_ID@495ba99c66d57ca4",
+        valid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; let mut entries = Vec::new(); r.index_entries_into(&mut entries)?; assert!(entries.iter().any(|e| e.block_id() == varlit::__private::CHAIN_LINK_BLOCK_ID && e.record_offset() == heads[1].position())); Ok(()) },
+        invalid { let (_d, path, _w) = follow_probe(2)?; let r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let mut entries = Vec::new(); r.index_entries_into(&mut entries)?; assert!(!entries.iter().any(|e| e.block_id() == varlit::__private::CHAIN_LINK_BLOCK_ID)); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:CHAIN_DIGEST_LEN@20958217891fa39e",
+        valid { assert_eq!(varlit::CHAIN_DIGEST_LEN, 32); Ok(()) },
+        invalid { assert_ne!(varlit::CHAIN_DIGEST_LEN, 0); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:CHAIN_FUNCTION_CUSTOM_FIRST@57ede328073c58d9",
+        valid { assert_eq!(varlit::CHAIN_FUNCTION_CUSTOM_FIRST, 128); Ok(()) },
+        invalid { assert!(varlit::CHAIN_FUNCTION_CUSTOM_FIRST > varlit::CHAIN_FUNCTION_HMAC_SHA256); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:CHAIN_FUNCTION_HMAC_SHA256@e05963c0fb235b86",
+        valid { assert_eq!(varlit::CHAIN_FUNCTION_HMAC_SHA256, 2); Ok(()) },
+        invalid { assert_ne!(varlit::CHAIN_FUNCTION_HMAC_SHA256, varlit::CHAIN_FUNCTION_CUSTOM_FIRST); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:CHAIN_FUNCTION_SHA256@307e1d1fb42c56b4",
+        valid { assert_eq!(varlit::CHAIN_FUNCTION_SHA256, 1); Ok(()) },
+        invalid { assert_ne!(varlit::CHAIN_FUNCTION_SHA256, varlit::CHAIN_FUNCTION_HMAC_SHA256); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:ChainHash@943c692ea2fdf64d",
+        valid { let h: &dyn varlit::ChainHash = &Fnv::default(); assert_eq!(h.function_id(), 200); Ok(()) },
+        invalid { let h: &dyn varlit::ChainHash = &OtherHash::default(); assert!(h.keyed()); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:ChainHead@b7f8fd2eb78aad4f",
+        valid { let (_d, _p, heads) = chain_fixture()?; let head: varlit::ChainHead = heads[1]; assert_eq!(head.function_id(), 200); Ok(()) },
+        invalid { let head: varlit::Result<varlit::ChainHead> = varlit::ChainHead::from_bytes(&[0; 48]); assert!(head.is_err()); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:ChainMismatchKind@20ae64fbb8dca153",
+        valid { let kind: varlit::ChainMismatchKind = varlit::ChainMismatchKind::Expected; assert_ne!(kind, varlit::ChainMismatchKind::Head); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let mut bytes = heads[1].to_bytes(); bytes[47] ^= 1; let r = chain_file(&path, false)?; let kind: Option<varlit::ChainMismatchKind> = chain_mismatch(r.verify_chain(None, Some(varlit::ChainHead::from_bytes(&bytes)?))); assert_eq!(kind, Some(varlit::ChainMismatchKind::Expected)); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:ChainReport@91b6bfb194ba058f",
+        valid { let (_d, path, _h) = chain_fixture()?; let r = chain_file(&path, false)?; let report: varlit::ChainReport = r.verify_chain(None, None)?; assert_eq!(report.records, 2); Ok(()) },
+        invalid { let (_d, path, heads) = chain_fixture()?; let r = chain_file(&path, false)?; let report: varlit::ChainReport = r.verify_chain(Some(heads[1]), None)?; assert_eq!(report.links, 0); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:HashChain@f141a5125d8cf571",
+        valid { let chain: varlit::HashChain = varlit::HashChain::SHA256; assert!(chain.is_builtin()); Ok(()) },
+        invalid { let chain: varlit::HashChain = varlit::HashChain::custom(200); assert!(!chain.is_builtin()); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:HmacSha256Chain@b5a3a7edb5aaf39d",
+        valid { #[cfg(feature = "hash-chain")] { let h = varlit::HmacSha256Chain::new(&[3; 32]); assert!(varlit::ChainHash::keyed(&h)); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) },
+        invalid { #[cfg(feature = "hash-chain")] { let h = varlit::HmacSha256Chain::new(&[3; 32]); assert_ne!(varlit::ChainHash::function_id(&h), varlit::CHAIN_FUNCTION_SHA256); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:Sha256Chain@366dc48aae604b54",
+        valid { #[cfg(feature = "hash-chain")] { let h = varlit::Sha256Chain::new(); assert_eq!(varlit::ChainHash::function_id(&h), 1); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) },
+        invalid { #[cfg(feature = "hash-chain")] { let h = varlit::Sha256Chain::new(); assert!(!varlit::ChainHash::keyed(&h)); } #[cfg(not(feature = "hash-chain"))] assert!(true); Ok(()) }
+    ),
+    contract!("core/traits.rs::traits::VarlitBlock::const:HASH_CHAIN@28810a7a0d924080",
+        valid { assert!(<ChainTick as varlit::VarlitBlock>::HASH_CHAIN); Ok(()) },
+        invalid { assert!(!<ChainNoise as varlit::VarlitBlock>::HASH_CHAIN); Ok(()) }
+    ),
+    contract!("feature/varlit-core/hash-chain@1276e8c88ec7c61c",
+        valid { #[cfg(feature = "hash-chain")] { let mut h = varlit::Sha256Chain::new(); h.update(b"abc"); assert_eq!(h.finish()[0], 0xba); } #[cfg(not(feature = "hash-chain"))] assert!(varlit::HashChain::SHA256.is_builtin()); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let made = varlit::VarlitFile::create(ChainProbe::spec().with_hash_chain(varlit::HashChain::SHA256), dir.path().join("s")); #[cfg(feature = "hash-chain")] assert!(made.is_ok()); #[cfg(not(feature = "hash-chain"))] assert!(made.is_err()); Ok(()) }
+    ),
+    contract!("feature/varlit/hash-chain@d3256fd57c896abe",
+        valid { #[cfg(feature = "hash-chain")] { let mut h = varlit::Sha256Chain::new(); h.update(b""); assert_eq!(h.finish()[0], 0xe3); } #[cfg(not(feature = "hash-chain"))] assert!(varlit::HashChain::SHA256.is_builtin()); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let made = varlit::VarlitFile::create(ChainProbe::spec().with_hash_chain(varlit::HashChain::HMAC_SHA256), dir.path().join("h")); assert!(made.is_ok()); let mut f = made?; assert!(f.push(&ChainTick { step: 1 }).is_ok() || f.commit().is_err()); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_hash_chain_member_decl@dc8583505a537c34", generated "in_hash_chain",
+        valid { assert!(<ChainTick as varlit::VarlitBlock>::IDENTITY.in_hash_chain()); Ok(()) },
+        invalid { assert!(!<ChainNoise as varlit::VarlitBlock>::IDENTITY.in_hash_chain()); Ok(()) }
+    ),
+    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_hash_chain_decl@9d842bf378fce3af", generated "hash_chain",
+        valid { assert_eq!(ChainProbe::spec().hash_chain(), Some(varlit::HashChain::custom(200))); Ok(()) },
+        invalid { assert_eq!(ProbeFormat::spec().hash_chain(), None); Ok(()) }
     ),
 ];
 

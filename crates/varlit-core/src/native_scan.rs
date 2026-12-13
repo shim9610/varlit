@@ -101,6 +101,15 @@ impl BufferedScan {
     /// of the same staging capacity. SpillRows truncation hides every old row
     /// and clears cached reads; subsequent spills overwrite the abandoned tail.
     /// A reset does the same, so a handle's staging is allocated once.
+    /// How many of the framed rows a follow adopts: those up to the commit
+    /// point under a transaction-marker policy, every row under any other.
+    pub(super) fn adoptable_records(&self, spec: FormatSpec) -> usize {
+        if spec.commit_policy.is_transaction_marker() {
+            self.kept
+        } else {
+            self.rows.len()
+        }
+    }
     pub(super) fn rewind_for_replay(&mut self) {
         self.rows.truncate(0);
         self.committed = false;

@@ -304,6 +304,14 @@ impl<'a> RecordMap<'a> {
         (!self.is_complete()).then_some(PageCursor { offset: self.next })
     }
 
+    /// Where the walk stopped, whether or not it reached the end: the cursor
+    /// a later page resumes from once the handle has followed.
+    pub(crate) fn resume_cursor(&self) -> PageCursor {
+        PageCursor {
+            offset: self.next.min(self.end),
+        }
+    }
+
     /// Frames the next record, appends it, and returns it; `None` at the end of
     /// the walk.
     ///
@@ -764,12 +772,19 @@ impl PageCursor {
 /// walk reached the end of the file. A full buffer whose remaining records turn
 /// out not to match still reports `Some`, and the next call returns an empty,
 /// final page: the walk does not read ahead to find out.
+///
+/// `resume` is where this walk stopped, also at the end of the file: hand it
+/// to the same `_from` method after [`VarlitFile::follow`] to read only the
+/// records published since, without reading the ones already seen again.
+/// This is how a follower tails a file in pages: read until `next` is
+/// `None`, keep `resume`, follow, read from `resume`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 #[non_exhaustive]
 pub struct Page {
     pub filled: usize,
     pub next: Option<PageCursor>,
+    pub resume: PageCursor,
 }
 
 /// A [`VarlitFile`]'s reads, resolved through a caller-supplied directory.
@@ -886,7 +901,7 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
     }
 
     pub fn verify_all(&self) -> Result<usize> {
-        self.file.verify_all_in(self.directory)
+        self.file.verify_all_in_directory(self.directory)
     }
 
     /// Reads through an entry the caller holds; see

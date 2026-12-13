@@ -92,12 +92,57 @@ impl VarlitFile {
     /// Returns the number of records verified. A mismatch is
     /// [`Error::ChecksumMismatch`] naming the offending record's offset.
     pub fn verify_all(&self) -> Result<usize> {
-        if self.spec.integrity_policy == IntegrityPolicy::None {
-            return Ok(0);
-        }
-        if self.index.kept().is_some() {
-            return self.verify_all_in(&self.resident_directory("verify_all")?);
-        }
+        self.verify_all_with_progress(crate::scan_control::silent_scan_options(), |_| {})
+    }
+
+    /// [`verify_all`](Self::verify_all), reporting progress to `observer`
+    /// and stopping when `scan`'s cancellation token is cancelled.
+    ///
+    /// `observer` sees a `Started` report, `Running` reports at the cadence
+    /// `scan` sets, and a `Complete` report before the count is returned.
+    /// `current_offset` advances through the resident records in file order;
+    /// the records of a `resident: false` block, verified afterwards through
+    /// their chain, add to `records` without moving it. A cancelled pass
+    /// returns [`Error::ScanCancelled`] with the progress made; it changes
+    /// nothing, and a later call starts again from the first record.
+    ///
+    /// Allocates nothing: the progress bookkeeping is on the stack and the
+    /// records are checked in the handle's own scratch.
+    pub fn verify_all_with_progress<F>(&self, scan: crate::ScanOptions<'_>, mut observer: F) -> Result<usize>
+    where
+        F: FnMut(crate::ScanProgress),
+    {
+        let start = append_log_start_for_file(self)?.min(self.snapshot.len());
+        let mut progress =
+            crate::scan_control::ScanProgressDriver::new(scan, start, self.snapshot.len());
+        progress
+            .start(&mut observer)
+            .map_err(crate::scan_control::cancelled_error)?;
+        let verified = if self.spec.integrity_policy == IntegrityPolicy::None {
+            0
+        } else if self.index.kept().is_some() {
+            self.verify_all_in(
+                &self.resident_directory("verify_all")?,
+                &mut progress,
+                &mut observer,
+            )?
+        } else {
+            self.verify_all_paged(&mut progress, &mut observer)?
+        };
+        progress
+            .complete(&mut observer)
+            .map_err(crate::scan_control::cancelled_error)?;
+        Ok(verified)
+    }
+
+    fn verify_all_paged<F>(
+        &self,
+        progress: &mut crate::scan_control::ScanProgressDriver<'_>,
+        observer: &mut F,
+    ) -> Result<usize>
+    where
+        F: FnMut(crate::ScanProgress),
+    {
         // No kept list: walk the file once with the read window, so a small
         // record is checked from the bytes framing it already read instead of
         // with a read of its own.
@@ -108,14 +153,18 @@ impl VarlitFile {
             let mut from = None;
             loop {
                 let page = self.fill_page(from, 4096, |_, entry, whole| {
-                    if let Some(whole) = whole
-                        && entry
+                    let checked = match whole {
+                        Some(whole) => entry
                             .payload_from_whole(spec, &self.snapshot, whole)?
-                            .is_some()
-                    {
-                        return Ok(true);
+                            .is_some(),
+                        None => false,
+                    };
+                    if !checked {
+                        self.verify_one(entry, &mut payload)?;
                     }
-                    self.verify_one(entry, &mut payload)?;
+                    progress
+                        .record_completed(entry.checked_physical_end()?, observer)
+                        .map_err(crate::scan_control::cancelled_error)?;
                     Ok(true)
                 })?;
                 verified += page.filled;
@@ -125,13 +174,32 @@ impl VarlitFile {
                 }
             }
         }
-        Ok(verified + self.verify_non_resident()?)
+        Ok(verified + self.verify_non_resident(progress, observer)?)
     }
 
-    fn verify_all_in<D: RecordDirectory + ?Sized>(&self, dir: &D) -> Result<usize> {
+    /// [`verify_all`](Self::verify_all) against a caller-supplied directory.
+    fn verify_all_in_directory<D: RecordDirectory + ?Sized>(&self, dir: &D) -> Result<usize> {
         if self.spec.integrity_policy == IntegrityPolicy::None {
             return Ok(0);
         }
+        let start = append_log_start_for_file(self)?.min(self.snapshot.len());
+        let mut progress = crate::scan_control::ScanProgressDriver::new(
+            crate::scan_control::silent_scan_options(),
+            start,
+            self.snapshot.len(),
+        );
+        self.verify_all_in(dir, &mut progress, &mut |_| {})
+    }
+
+    fn verify_all_in<D: RecordDirectory + ?Sized, F>(
+        &self,
+        dir: &D,
+        progress: &mut crate::scan_control::ScanProgressDriver<'_>,
+        observer: &mut F,
+    ) -> Result<usize>
+    where
+        F: FnMut(crate::ScanProgress),
+    {
         let mut verified = 0usize;
         // The bytes are read to check their checksum and then dropped, so one
         // buffer serves the whole pass. This was an allocation per record.
@@ -140,14 +208,24 @@ impl VarlitFile {
             let entry = entry?;
             self.verify_one(&entry, &mut payload)?;
             verified += 1;
+            progress
+                .record_completed(entry.checked_physical_end()?, observer)
+                .map_err(crate::scan_control::cancelled_error)?;
         }
         drop(payload);
-        Ok(verified + self.verify_non_resident()?)
+        Ok(verified + self.verify_non_resident(progress, observer)?)
     }
 
     /// The non-resident blocks' records, which no walk of the resident
     /// records lists.
-    fn verify_non_resident(&self) -> Result<usize> {
+    fn verify_non_resident<F>(
+        &self,
+        progress: &mut crate::scan_control::ScanProgressDriver<'_>,
+        observer: &mut F,
+    ) -> Result<usize>
+    where
+        F: FnMut(crate::ScanProgress),
+    {
         let mut verified = 0usize;
         let mut payload = ScratchLoan::new(&self.record_cache);
         // A non-resident block's records are never in `self.index` (a
@@ -166,6 +244,11 @@ impl VarlitFile {
                 let entry = entry?;
                 self.verify_one(&entry, &mut payload)?;
                 verified += 1;
+                // A chain is walked newest first, so these records do not
+                // advance the offset the resident pass reached.
+                progress
+                    .record_completed(progress.current_offset(), observer)
+                    .map_err(crate::scan_control::cancelled_error)?;
             }
         }
         Ok(verified)
@@ -307,9 +390,14 @@ impl VarlitFile {
             }
         }
         let next = if complete { None } else { walk.page_cursor() };
+        let resume = walk.resume_cursor();
         return_window(&self.record_cache, walk.into_window());
         stored?;
-        Ok(Page { filled, next })
+        Ok(Page {
+            filled,
+            next,
+            resume,
+        })
     }
 
     /// Fills the caller's buffer with the record index.
