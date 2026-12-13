@@ -323,7 +323,7 @@ fn trusted_handle_spec_is_sanitized_before_it_can_escape() -> varlit::Result<()>
 fn write_native_value(path: &Path, value: u64) -> varlit::Result<()> {
     let mut file = NativeSecurityFormat::create(path)?;
     file.push(&NativeValue { value })?;
-    file.flush()
+    file.flush().map(|_| ())
 }
 
 struct TempPath {

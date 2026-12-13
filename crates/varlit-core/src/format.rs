@@ -730,6 +730,85 @@ include!("format/index_policy.rs");
 /// writer open checks at most this many bytes past the published end.
 pub const LINKED_COMMIT_BOUND: u64 = 4 << 20;
 
+/// How many bytes one transaction may hold before the writer commits it on
+/// its own: see [`FormatSpec::with_transaction_limit`].
+///
+/// A writer appends records before they are committed, so a crash leaves
+/// the uncommitted ones in the file, and the next writer open cuts them
+/// off. Cutting a file back costs the filesystem time in proportion to
+/// what it frees, and some opens read the newest transaction again. A
+/// limit bounds both. Past it the writer writes a commit marker before the
+/// next record, as [`crate::VarlitFile::commit`] would, so the transaction
+/// is committed in pieces; the commit that closes it reports how many
+/// ([`CommitOutcome::Split`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TransactionLimit {
+    /// Commit on its own once a transaction holds this many bytes.
+    Bytes(u64),
+    /// No limit: every transaction stays whole however large it grows, and
+    /// a crash in one leaves all of it for the next open to cut.
+    Unbounded,
+}
+
+impl TransactionLimit {
+    /// The limit a format gets unless it declares one: as many bytes as a
+    /// linked commit checks, so every link carries its CRC.
+    pub const DEFAULT: Self = Self::Bytes(LINKED_COMMIT_BOUND);
+    /// The smallest limit a format may declare.
+    pub const MIN_BYTES: u64 = 4096;
+
+    /// The limit in bytes, `None` when unbounded.
+    pub const fn bytes(self) -> Option<u64> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Unbounded => None,
+        }
+    }
+}
+
+/// What a call that may commit did: [`crate::VarlitFile::commit`],
+/// [`crate::VarlitFile::commit_durable`], [`crate::VarlitFile::flush`] and
+/// [`crate::VarlitFile::sync`]. Failures are the call's `Err`, as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommitOutcome {
+    /// The transaction was committed whole by this call; `info` is its
+    /// marker (or the newest one, when nothing was written since).
+    Committed(crate::AppendInfo),
+    /// The transaction passed the format's [`TransactionLimit`], so the
+    /// writer committed `auto_commits` pieces of it on its own before this
+    /// call committed the rest. A crash before this call would have kept
+    /// those pieces.
+    Split {
+        last: crate::AppendInfo,
+        auto_commits: u64,
+    },
+    /// Nothing was committed: the call made what was written durable or
+    /// visible without a commit marker (a `sync` or `flush` under an explicit
+    /// commit policy, or a policy without markers). Pieces the writer has
+    /// committed on its own are reported by the next commit.
+    NotCommitted,
+}
+
+impl CommitOutcome {
+    /// The marker this call committed, if it committed.
+    pub const fn info(&self) -> Option<crate::AppendInfo> {
+        match self {
+            Self::Committed(info) | Self::Split { last: info, .. } => Some(*info),
+            Self::NotCommitted => None,
+        }
+    }
+
+    /// Pieces the writer committed on its own before this call.
+    pub const fn auto_commits(&self) -> u64 {
+        match self {
+            Self::Split { auto_commits, .. } => *auto_commits,
+            Self::Committed(_) | Self::NotCommitted => 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TransactionMarkerMode {
@@ -1078,6 +1157,9 @@ pub struct FormatSpec {
     /// how it is read and appended to. See [`crate::AnchorPolicy`].
     pub(crate) anchors: crate::AnchorPolicy,
     pub(crate) device_flush: crate::DeviceFlush,
+    /// When a writer commits on its own; see [`TransactionLimit`]. Not part
+    /// of the schema hash: it decides where markers go, not how a file reads.
+    pub(crate) transaction_limit: TransactionLimit,
 }
 
 /// Where a format's log records go.
@@ -1306,6 +1388,7 @@ pub struct FormatSpecBuilder {
     read_limits: ReadLimits,
     anchors: crate::AnchorPolicy,
     device_flush: crate::DeviceFlush,
+    transaction_limit: TransactionLimit,
 }
 
 // The implementation is split by concern across these files, included here

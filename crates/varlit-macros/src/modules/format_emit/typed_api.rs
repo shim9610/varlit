@@ -187,10 +187,10 @@ pub(super) fn typed_api_tokens(
             #matrix_writer_trait_methods
             #matrix_writer_aux_trait_methods
 
-            fn commit(&mut self) -> ::varlit::__core::Result<::varlit::__core::AppendInfo>;
-            fn commit_durable(&mut self) -> ::varlit::__core::Result<::varlit::__core::AppendInfo>;
-            fn flush(&mut self) -> ::varlit::__core::Result<()>;
-            fn sync(&mut self) -> ::varlit::__core::Result<()>;
+            fn commit(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome>;
+            fn commit_durable(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome>;
+            fn flush(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome>;
+            fn sync(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome>;
         }
 
         #[derive(Debug)]
@@ -275,19 +275,19 @@ pub(super) fn typed_api_tokens(
                 self.inner.path()
             }
 
-            pub fn commit(&mut self) -> ::varlit::__core::Result<::varlit::__core::AppendInfo> {
+            pub fn commit(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome> {
                 self.inner.commit()
             }
 
-            pub fn commit_durable(&mut self) -> ::varlit::__core::Result<::varlit::__core::AppendInfo> {
+            pub fn commit_durable(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome> {
                 self.inner.commit_durable()
             }
 
-            pub fn flush(&mut self) -> ::varlit::__core::Result<()> {
+            pub fn flush(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome> {
                 self.inner.flush()
             }
 
-            pub fn sync(&mut self) -> ::varlit::__core::Result<()> {
+            pub fn sync(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome> {
                 self.inner.sync()
             }
 
@@ -397,19 +397,19 @@ pub(super) fn typed_api_tokens(
             #matrix_writer_trait_impl_methods
             #matrix_writer_aux_trait_impl_methods
 
-            fn commit(&mut self) -> ::varlit::__core::Result<::varlit::__core::AppendInfo> {
+            fn commit(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome> {
                 self.commit()
             }
 
-            fn commit_durable(&mut self) -> ::varlit::__core::Result<::varlit::__core::AppendInfo> {
+            fn commit_durable(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome> {
                 self.commit_durable()
             }
 
-            fn flush(&mut self) -> ::varlit::__core::Result<()> {
+            fn flush(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome> {
                 self.flush()
             }
 
-            fn sync(&mut self) -> ::varlit::__core::Result<()> {
+            fn sync(&mut self) -> ::varlit::__core::Result<::varlit::__core::CommitOutcome> {
                 self.sync()
             }
         }

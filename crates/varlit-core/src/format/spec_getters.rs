@@ -230,4 +230,10 @@ impl FormatSpec {
     pub const fn device_flush(&self) -> crate::DeviceFlush {
         self.device_flush
     }
+
+    /// How many bytes one transaction may hold before the writer commits it
+    /// on its own. See [`crate::TransactionLimit`].
+    pub const fn transaction_limit(&self) -> crate::TransactionLimit {
+        self.transaction_limit
+    }
 }

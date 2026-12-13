@@ -626,6 +626,38 @@ A writer that changes both can therefore be seen half-done, by a follower and
 after a crash; [one publication over the ring and the log](design/one-publication.md)
 lists where, and proposes a single publication for both.
 
+### Transaction limit
+
+A transaction is everything appended since the last marker, and a writer
+open cuts an uncommitted tail with one `set_len` whose cost grows with the
+tail: the file system frees its extents one by one (about two seconds for
+4 GiB on ext4). Every `transaction_marker` format therefore bounds a
+transaction. Before a push, delete, merge op, metadata record or batch
+chunk appends to a transaction that already holds the limit, the writer
+commits it on its own: with `commit()`'s marker, or under `linked` with
+`commit_durable()`'s, since a linked writer open checks only
+`LINKED_COMMIT_BOUND` past the published end and only a durable commit moves
+that end. A crash then leaves at most about the limit to cut.
+
+- The limit is `max_transaction_bytes: N;` in the DSL
+  (`FormatSpec::with_transaction_limit(TransactionLimit::Bytes(N))`), at
+  least `TransactionLimit::MIN_BYTES` (4096). It is 4 MiB
+  (`TransactionLimit::DEFAULT`) when not declared.
+- A transaction larger than the limit is no longer atomic: its pieces are
+  committed one by one, and a crash keeps the pieces committed before it.
+  `commit`, `commit_durable`, `flush` and `sync` return
+  `CommitOutcome::Split { last, auto_commits }` for the transaction they
+  close when the writer committed pieces of it, `Committed(info)` when they
+  committed it whole, and `NotCommitted` when they wrote no marker.
+- `max_transaction_bytes: inf;` (`TransactionLimit::Unbounded`) keeps every
+  transaction whole, and with it the open cost that grows with the
+  uncommitted tail.
+- The auto-commit runs before the record. When it fails, the push fails
+  with nothing of its own written, so a retry appends the record once.
+
+The limit is a writer setting: it is not part of the schema hash or the
+manifest, and files written under one limit open under any other.
+
 ### Single-barrier commit
 
 `transaction_marker(on_flush, single_barrier)` /
@@ -666,7 +698,9 @@ the file's size nor any transaction's. The design note is
 - **The marker.** A linked marker (v3 payload `VCM3`) names where its link
   starts (the end of the previous marker) and how long it is, and carries
   the CRC-32 of every logical byte in the link, record headers included. A
-  link longer than `LINKED_COMMIT_BOUND` (4 MiB) carries no CRC.
+  link longer than `LINKED_COMMIT_BOUND` (4 MiB) carries no CRC; under the
+  default [transaction limit](#transaction-limit) a writer commits durably
+  before a transaction grows past it.
 - **`commit_durable`** (and `sync` under `on_flush`) writes the marker, takes
   one barrier, then publishes its end. When the commit leaves more than the
   bound between the previous durable end and its own, a second barrier makes

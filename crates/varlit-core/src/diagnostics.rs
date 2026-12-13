@@ -573,8 +573,8 @@ impl FormatSelfTest {
         }
 
         if !write_failed {
-            run_probe(&mut report, "flush", || writer.flush()).ok();
-            run_probe(&mut report, "sync", || writer.sync()).ok();
+            run_probe(&mut report, "flush", || writer.flush().map(|_| ())).ok();
+            run_probe(&mut report, "sync", || writer.sync().map(|_| ())).ok();
         }
         drop(writer);
 

@@ -461,6 +461,13 @@ impl VarlitFile {
             keep_room(record, room)?;
             encode_logical_payload_limited_after(self.spec, value, endian, record)?;
             self.check_write()?;
+            // A transaction that reached the format's limit, staged bytes
+            // included, is committed before this record is staged: the
+            // staged ones are written first, so the marker follows them.
+            if self.transaction_full(chunk.len as u64)? {
+                self.write_batch_chunk::<T>(buffer, chunk, written)?;
+                self.commit_if_transaction_full()?;
+            }
             let payload = prepare_user_record_payload_in_room(
                 self.spec,
                 T::ID,

@@ -122,7 +122,7 @@ fn put_round(writer: &mut formats::CompatWriter, round: u64) -> varlit::Result<(
     for id in 0..ACCOUNTS {
         writer.put_account(&account(id, round))?;
     }
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 fn accounts_of(path: &Path) -> varlit::Result<Vec<Option<Account>>> {

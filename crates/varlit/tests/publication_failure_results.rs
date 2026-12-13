@@ -245,7 +245,7 @@ mod enabled {
             Err(Error::CommittedButDurabilityUnproven { sequence, .. }) => sequence,
             other => panic!(
                 "expected CommittedButDurabilityUnproven, got {:?}",
-                other.map(|info| info.sequence)
+                other.map(|outcome| outcome.info().map(|info| info.sequence))
             ),
         };
         VarlitFile::inject_commit_durability_failures(0);
@@ -255,7 +255,10 @@ mod enabled {
         // no second marker is appended, because the transaction is already
         // committed.
         writer.sync()?;
-        let repeat = writer.commit_durable()?;
+        let repeat = writer
+            .commit_durable()?
+            .info()
+            .expect("a commit names its marker");
         assert_eq!(
             repeat.sequence, sequence,
             "the marker was already committed, so a repeat commit must return the same record \

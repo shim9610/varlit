@@ -705,6 +705,9 @@ pub struct VarlitFile {
     // the marker, which left every such record permanently uncommitted and
     // invisible to every reader.
     uncommitted_since_commit: bool,
+    /// Commits the writer made on its own since the caller last committed,
+    /// because a transaction reached the format's `TransactionLimit`.
+    auto_commits: u64,
     /// Scratch the logical payload is encoded into, reused across records.
     ///
     /// `StreamWriter` and `IndexedStreamWriter` have had this since their

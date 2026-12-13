@@ -1087,11 +1087,18 @@ Common `VarlitWriter` APIs:
 | `replace_fixed(index, &block)` | same-size copy-on-write replacement; already-open readers keep their snapshot; refused on `segment_on_flush` and on `open_digest_on_flush` |
 | `unsafe replace_fixed_in_place_exclusive(index, &block)` | expert-only in-place replacement; same two refusals; caller must exclude readers and writers **and must not change a keyed record's key** |
 | `replace_rewrite(index, &block)` | rewrite whole file through temp file |
-| `commit()` | write explicit transaction marker without an implied fsync |
-| `commit_durable()` | write an explicit transaction marker with ordered flush/sync barriers |
-| `flush()` | write buffered records/checkpoints/manifests/marker |
-| `sync()` | request durable persistence |
+| `commit()` | write explicit transaction marker without an implied fsync; returns a `CommitOutcome` |
+| `commit_durable()` | write an explicit transaction marker with ordered flush/sync barriers; returns a `CommitOutcome` |
+| `flush()` | write buffered records/checkpoints/manifests/marker; returns a `CommitOutcome` |
+| `sync()` | request durable persistence; returns a `CommitOutcome` |
 | `close()` | consume the writer: `sync`, mark the file cleanly closed, release the writer lock, and return the first of those steps that fails (also on `VarlitFile`, where a read-only handle does nothing) |
+
+A `CommitOutcome` says what the call committed: `Committed(info)` names the
+marker of a transaction committed whole, `Split { last, auto_commits }` one
+the writer committed in pieces on its own because it reached the format's
+`TransactionLimit` (see [transaction limit](durability-model.md#transaction-limit)),
+and `NotCommitted` a call that wrote no marker. `info()` and `auto_commits()`
+read it without a match; `?` alone ignores it.
 
 Dropping a writer also releases it, but promises no durability and cannot
 report an error; `close` is the way to learn that the last writes reached

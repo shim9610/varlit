@@ -359,7 +359,10 @@ fn durable_commit_marks_visible_records() -> varlit::Result<()> {
 
     let mut writer = ExplicitCommitFormat::create_writer(&path)?;
     writer.push_explicit_point(&ExplicitPoint { value: 42 })?;
-    let info = writer.commit_durable()?;
+    let info = writer
+        .commit_durable()?
+        .info()
+        .expect("a commit names its marker");
     assert!(info.committed);
     drop(writer);
 

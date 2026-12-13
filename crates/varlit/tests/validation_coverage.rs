@@ -1191,6 +1191,81 @@ fn linked_probe(spec: varlit::FormatSpec) -> Result<Vec<u64>, Box<dyn std::error
     Ok(values)
 }
 
+varlit::varlit_format! {
+    struct LimitProbe {
+        magic: b"VLIMITPB"; version: 1; endian: little; integrity: crc32;
+        recovery: truncate_tail; index: [scan_on_open, block_offset_chain];
+        commit: transaction_marker(explicit); max_transaction_bytes: 4096;
+        blocks: [Probe];
+    }
+}
+
+/// How a commit ends the transaction a limit probe pushed.
+type LimitEnd<W> = fn(&mut W) -> varlit::Result<varlit::CommitOutcome>;
+
+/// Pushes probes `0..records` as one transaction under `spec`, ends it
+/// with `end`, and returns what `end` reported with the values a writer
+/// reopen then keeps, oldest first.
+fn limit_probe(
+    spec: varlit::FormatSpec,
+    records: u64,
+    end: LimitEnd<varlit::VarlitFile>,
+) -> Result<(varlit::CommitOutcome, Vec<u64>), Box<dyn std::error::Error>> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("limit.varlit");
+    let mut file = spec.create(&path)?;
+    for value in 0..records {
+        file.push(&Probe { value })?;
+    }
+    let outcome = end(&mut file)?;
+    drop(file);
+    Ok((outcome, limit_kept(spec, &path)?))
+}
+
+/// [`limit_probe`] through the [`varlit::VarlitWriter`] wrapper.
+fn limit_writer_probe(
+    spec: varlit::FormatSpec,
+    records: u64,
+    end: LimitEnd<varlit::VarlitWriter>,
+) -> Result<(varlit::CommitOutcome, Vec<u64>), Box<dyn std::error::Error>> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("limit.varlit");
+    let mut writer = spec.create_writer(&path)?;
+    for value in 0..records {
+        writer.push(&Probe { value })?;
+    }
+    let outcome = end(&mut writer)?;
+    drop(writer);
+    Ok((outcome, limit_kept(spec, &path)?))
+}
+
+/// The probe values a writer reopen of `path` keeps, oldest first.
+fn limit_kept(
+    spec: varlit::FormatSpec,
+    path: &std::path::Path,
+) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+    let writer = spec.open(path)?;
+    let (mut scratch, mut out, mut values) = (
+        Vec::new(),
+        <Probe as varlit::VarlitEmpty>::empty(),
+        Vec::new(),
+    );
+    for entry in writer.block_chain(<Probe as varlit::VarlitBlock>::ID)? {
+        writer.decode_block_into(&entry?, &mut scratch, &mut out)?;
+        values.push(out.value);
+    }
+    values.reverse();
+    Ok(values)
+}
+
+/// Whether `spec` with `limit` is refused as an invalid spec.
+fn limit_refused(spec: varlit::FormatSpec, limit: varlit::TransactionLimit) -> bool {
+    matches!(
+        spec.with_transaction_limit(limit).validate(),
+        Err(varlit::Error::InvalidFormatSpec(_))
+    )
+}
+
 /// `spec` with tail hints, which walk history a linked file must not walk.
 fn linked_refused(spec: varlit::FormatSpec) -> bool {
     matches!(
@@ -1854,7 +1929,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[<Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR])?; assert!(r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let v = <Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[v, v])?; assert!(!r.passed()); assert!(!r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@225d9d480f803ab9", generated "check_file",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@e4aad91a8aae0e9b", generated "check_file",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("ok"); { let mut w = QualificationProbe::create(&path)?; w.push(&Probe { value: 1 })?; w.sync()?; } let r = QualificationProbe::check_file_with_resource_limits(&path, varlit::ReadLimits::STANDARD)?; assert!(r.passed(), "{r:#?}"); let r = QualificationProbe::check_file(&path)?; assert!(r.passed()); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let r = QualificationProbe::check_file(dir.path().join("missing"))?; assert!(!r.passed()); let r = QualificationProbe::check_file_with_resource_limits(dir.path().join("missing"), varlit::ReadLimits::STANDARD)?; assert!(!r.passed()); Ok(()) }
     ),
@@ -3300,7 +3375,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_directory, path) = slots_fixture()?; let writer = IntoSlots::spec().open_writer(&path)?; let mut out = <SlotMark as varlit::VarlitEmpty>::empty(); assert!(writer.read_header_block::<SlotMark>(&mut out)?); assert_eq!(out, SlotMark { at: 5 }); Ok(()) },
         invalid { let (_directory, path) = slots_fixture()?; let writer = IntoSlots::spec().open_writer(&path)?; let mut out = <SlotOther as varlit::VarlitEmpty>::empty(); assert!(matches!(writer.read_header_block::<SlotOther>(&mut out), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:typed_api_tokens@9cc71a23d6323731", generated "read_header_block",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:typed_api_tokens@1981c3916a74b1fd", generated "read_header_block",
         valid { let directory = private_tempdir::private_tempdir()?; let mut writer = IntoSlots::create_writer(directory.path().join("typed.varlit"))?; let mut out = <SlotMark as varlit::VarlitEmpty>::empty(); assert!(!writer.read_header_block::<SlotMark>(&mut out)?); writer.write_header_block(&SlotMark { at: 9 })?; assert!(writer.read_header_block::<SlotMark>(&mut out)?); assert_eq!(out, SlotMark { at: 9 }); writer.checkpoint()?; assert!(writer.read_header_block::<SlotMark>(&mut out)?, "a checkpoint of a file without a ring only syncs"); Ok(()) },
         invalid { let directory = private_tempdir::private_tempdir()?; let writer = IntoSlots::create_writer(directory.path().join("typed.varlit"))?; let mut out = <SlotOther as varlit::VarlitEmpty>::empty(); assert!(matches!(writer.read_header_block::<SlotOther>(&mut out), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
@@ -3962,6 +4037,106 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/lib.rs::::export:LINKED_COMMIT_BOUND@4a5566b7b2e0345c",
         valid { assert_eq!(varlit::LINKED_COMMIT_BOUND, varlit_core::LINKED_COMMIT_BOUND); assert_eq!(linked_probe(LinkedProbe::spec())?, [1, 2]); Ok(()) },
         invalid { assert!(varlit::LINKED_COMMIT_BOUND > 0); assert!(linked_refused(LinkedProbe::spec())); Ok(()) }
+    ),
+    contract!("core/format.rs::format::enum:TransactionLimit@cbf29ce484222325",
+        valid { assert_eq!(LimitProbe::spec().transaction_limit(), varlit::TransactionLimit::Bytes(4096)); let (outcome, kept) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Split { auto_commits, .. } if auto_commits > 0)); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { assert!(limit_refused(LimitProbe::spec(), varlit::TransactionLimit::Bytes(16))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::TransactionLimit::variant:Bytes@729c199e53fd1550",
+        valid { assert_eq!(varlit::TransactionLimit::Bytes(4096).bytes(), Some(4096)); let (outcome, kept) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Split { auto_commits, .. } if auto_commits > 0)); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { assert!(limit_refused(LimitProbe::spec(), varlit::TransactionLimit::Bytes(varlit::TransactionLimit::MIN_BYTES - 1))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::TransactionLimit::variant:Unbounded@2ec2f34386026d8b",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec().with_transaction_limit(varlit::TransactionLimit::Unbounded), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, kept) = limit_probe(LimitProbe::spec().with_transaction_limit(varlit::TransactionLimit::Unbounded), 1000, |f| f.sync())?; assert_eq!(outcome, varlit::CommitOutcome::NotCommitted); assert!(kept.is_empty()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::TransactionLimit::const:DEFAULT@9bf943fe12274d1a",
+        valid { assert_eq!(LinkedProbe::spec().transaction_limit(), varlit::TransactionLimit::DEFAULT); assert_eq!(varlit::TransactionLimit::DEFAULT.bytes(), Some(varlit::LINKED_COMMIT_BOUND)); let (outcome, _) = limit_probe(LimitProbe::spec().with_transaction_limit(varlit::TransactionLimit::DEFAULT), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); Ok(()) },
+        invalid { assert_ne!(varlit::TransactionLimit::DEFAULT, varlit::TransactionLimit::Unbounded); assert!(LinkedProbe::spec().with_transaction_limit(varlit::TransactionLimit::DEFAULT).validate().is_ok()); assert!(limit_refused(LinkedProbe::spec(), varlit::TransactionLimit::Bytes(0))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::TransactionLimit::const:MIN_BYTES@b211f07f5cb26cbf",
+        valid { assert_eq!(varlit::TransactionLimit::MIN_BYTES, 4096); assert!(!limit_refused(LimitProbe::spec(), varlit::TransactionLimit::Bytes(varlit::TransactionLimit::MIN_BYTES))); Ok(()) },
+        invalid { assert!(limit_refused(LimitProbe::spec(), varlit::TransactionLimit::Bytes(varlit::TransactionLimit::MIN_BYTES - 1))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::TransactionLimit::fn:bytes@247e7ff5bd40eadb",
+        valid { assert_eq!(varlit::TransactionLimit::Bytes(8192).bytes(), Some(8192)); assert_eq!(LimitProbe::spec().transaction_limit().bytes(), Some(4096)); Ok(()) },
+        invalid { assert_eq!(varlit::TransactionLimit::Unbounded.bytes(), None); Ok(()) }
+    ),
+    contract!("core/format.rs::format::enum:CommitOutcome@cbf29ce484222325",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 10, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(kept, (0..10).collect::<Vec<_>>()); let (outcome, kept) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Split { auto_commits, .. } if auto_commits > 0)); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 10, |f| f.sync())?; assert_eq!(outcome, varlit::CommitOutcome::NotCommitted); assert!(kept.is_empty()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::CommitOutcome::variant:Committed@73087188ede2aec7",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 10, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(kept, (0..10).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, _) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(!matches!(outcome, varlit::CommitOutcome::Committed(_))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::CommitOutcome::variant:Split@b02dd3c84bbe0b5f",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Split { auto_commits, .. } if auto_commits > 0)); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, _) = limit_probe(LimitProbe::spec(), 10, |f| f.commit_durable())?; assert!(!matches!(outcome, varlit::CommitOutcome::Split { .. })); Ok(()) }
+    ),
+    contract!("core/format.rs::format::CommitOutcome::variant:NotCommitted@a69b246b61cd9e40",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 10, |f| f.sync())?; assert_eq!(outcome, varlit::CommitOutcome::NotCommitted); assert!(kept.is_empty()); Ok(()) },
+        invalid { let (outcome, _) = limit_probe(LimitProbe::spec(), 10, |f| f.commit())?; assert_ne!(outcome, varlit::CommitOutcome::NotCommitted); Ok(()) }
+    ),
+    contract!("core/format.rs::format::CommitOutcome::fn:info@0b7b77aa4ac43a12",
+        valid { let (outcome, _) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; let info = outcome.info().ok_or("a commit names its marker")?; assert!(info.sequence >= 1000); Ok(()) },
+        invalid { let (outcome, _) = limit_probe(LimitProbe::spec(), 10, |f| f.sync())?; assert!(outcome.info().is_none()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::CommitOutcome::fn:auto_commits@05bf2507c3e21b95",
+        valid { let (outcome, _) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(outcome.auto_commits() > 0); Ok(()) },
+        invalid { let (outcome, _) = limit_probe(LimitProbe::spec(), 10, |f| f.commit_durable())?; assert_eq!(outcome.auto_commits(), 0); let (outcome, _) = limit_probe(LimitProbe::spec(), 10, |f| f.sync())?; assert_eq!(outcome.auto_commits(), 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:transaction_limit@2d8c35108e5a629e",
+        valid { assert_eq!(LimitProbe::spec().transaction_limit(), varlit::TransactionLimit::Bytes(4096)); assert_eq!(LinkedProbe::spec().transaction_limit(), varlit::TransactionLimit::DEFAULT); let (outcome, kept) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Split { auto_commits, .. } if auto_commits > 0)); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { assert_ne!(LimitProbe::spec().transaction_limit(), varlit::TransactionLimit::Unbounded); assert!(limit_refused(LimitProbe::spec(), varlit::TransactionLimit::Bytes(1))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:with_transaction_limit@ee7c3d7d265c101f",
+        valid { let spec = LinkedProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::Explicit)).with_transaction_limit(varlit::TransactionLimit::Bytes(4096)); assert_eq!(spec.transaction_limit(), varlit::TransactionLimit::Bytes(4096)); let (outcome, kept) = limit_probe(spec, 1000, |f| f.commit_durable())?; assert!(outcome.auto_commits() > 0); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { assert!(matches!(LinkedProbe::spec().with_transaction_limit(varlit::TransactionLimit::Bytes(4095)).validate(), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpecBuilder::fn:transaction_limit@a77b089147bd3fec",
+        valid { let spec = probe_builder().index_policy(LimitProbe::spec().index_policy()).recovery_policy(LimitProbe::spec().recovery_policy()).commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::Explicit)).transaction_limit(varlit::TransactionLimit::Bytes(4096)).build()?; assert_eq!(spec.transaction_limit(), varlit::TransactionLimit::Bytes(4096)); let (outcome, kept) = limit_probe(spec, 1000, |f| f.commit_durable())?; assert!(outcome.auto_commits() > 0); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { assert!(matches!(probe_builder().transaction_limit(varlit::TransactionLimit::Bytes(100)).build(), Err(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:TransactionLimit@6c930ab1f9fe9bef",
+        valid { let limit: varlit_core::TransactionLimit = varlit::TransactionLimit::Bytes(4096); assert_eq!(LimitProbe::spec().transaction_limit(), limit); let (outcome, kept) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Split { auto_commits, .. } if auto_commits > 0)); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { assert!(limit_refused(LimitProbe::spec(), varlit_core::TransactionLimit::Bytes(8))); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:CommitOutcome@6a66e529aa5fb0d7",
+        valid { let (outcome, _) = limit_probe(LimitProbe::spec(), 10, |f| f.commit_durable())?; let core: varlit_core::CommitOutcome = outcome; assert!(core.info().is_some()); Ok(()) },
+        invalid { let (outcome, _) = limit_probe(LimitProbe::spec(), 10, |f| f.sync())?; assert_eq!(outcome, varlit_core::CommitOutcome::NotCommitted); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:commit@87700993d29b4295",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit())?; assert!(outcome.auto_commits() > 0); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, kept) = limit_probe(LimitProbe::spec().with_transaction_limit(varlit::TransactionLimit::Unbounded), 1000, |f| f.commit())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(outcome.auto_commits(), 0); assert_eq!(kept.len(), 1000); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:commit_durable@69e0c8b0c5576fe9",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(outcome.auto_commits() > 0); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); let (outcome, _) = limit_probe(LimitProbe::spec(), 10, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); Ok(()) },
+        invalid { let (outcome, kept) = limit_probe(LimitProbe::spec().with_transaction_limit(varlit::TransactionLimit::Unbounded), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(outcome.auto_commits(), 0); assert_eq!(kept.len(), 1000); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:flush@5bcbbe135775cb04",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlush)), 1000, |f| f.flush())?; assert!(outcome.auto_commits() > 0); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 10, |f| f.flush())?; assert_eq!(outcome, varlit::CommitOutcome::NotCommitted); assert!(kept.is_empty()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:sync@e0773fbebcb7999f",
+        valid { let (outcome, kept) = limit_probe(LimitProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushLinked)), 10, |f| f.sync())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(kept, (0..10).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, kept) = limit_probe(LimitProbe::spec(), 10, |f| f.sync())?; assert_eq!(outcome, varlit::CommitOutcome::NotCommitted); assert!(kept.is_empty()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:commit@87700993d29b4295",
+        valid { let (outcome, kept) = limit_writer_probe(LimitProbe::spec(), 1000, |f| f.commit())?; assert!(outcome.auto_commits() > 0); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, kept) = limit_writer_probe(LimitProbe::spec().with_transaction_limit(varlit::TransactionLimit::Unbounded), 1000, |f| f.commit())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(outcome.auto_commits(), 0); assert_eq!(kept.len(), 1000); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:commit_durable@69e0c8b0c5576fe9",
+        valid { let (outcome, kept) = limit_writer_probe(LimitProbe::spec(), 1000, |f| f.commit_durable())?; assert!(outcome.auto_commits() > 0); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); let (outcome, _) = limit_writer_probe(LimitProbe::spec(), 10, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); Ok(()) },
+        invalid { let (outcome, kept) = limit_writer_probe(LimitProbe::spec().with_transaction_limit(varlit::TransactionLimit::Unbounded), 1000, |f| f.commit_durable())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(outcome.auto_commits(), 0); assert_eq!(kept.len(), 1000); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:flush@5bcbbe135775cb04",
+        valid { let (outcome, kept) = limit_writer_probe(LimitProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlush)), 1000, |f| f.flush())?; assert!(outcome.auto_commits() > 0); assert_eq!(kept, (0..1000).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, kept) = limit_writer_probe(LimitProbe::spec(), 10, |f| f.flush())?; assert_eq!(outcome, varlit::CommitOutcome::NotCommitted); assert!(kept.is_empty()); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:sync@e0773fbebcb7999f",
+        valid { let (outcome, kept) = limit_writer_probe(LimitProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushLinked)), 10, |f| f.sync())?; assert!(matches!(outcome, varlit::CommitOutcome::Committed(_))); assert_eq!(kept, (0..10).collect::<Vec<_>>()); Ok(()) },
+        invalid { let (outcome, kept) = limit_writer_probe(LimitProbe::spec(), 10, |f| f.sync())?; assert_eq!(outcome, varlit::CommitOutcome::NotCommitted); assert!(kept.is_empty()); Ok(()) }
     ),
     contract!("macros/modules/format_emit.rs::format_emit::generator:commit_tokens@9a2056f77060c49d", generated "spec",
         valid { let spec = BarrierProbe::spec(); assert_eq!(spec.commit_policy(), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitSingleBarrier)); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },

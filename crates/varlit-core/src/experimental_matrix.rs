@@ -881,7 +881,10 @@ impl MatrixWriter {
     /// not assume rollback or blindly replay non-idempotent application actions.
     pub fn sync(&mut self) -> Result<()> {
         match &mut self.inner {
-            WriterInner::Native(w) => Ok(w.sync()?),
+            WriterInner::Native(w) => {
+                w.sync()?;
+                Ok(())
+            }
             WriterInner::Reuse(w) => {
                 if w.poisoned {
                     return Err(MatrixReuseError::Poisoned);

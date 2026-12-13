@@ -12,6 +12,13 @@ impl FormatSpec {
         if self.magic.is_empty() {
             return Err(Error::InvalidFormatSpec("magic must not be empty"));
         }
+        if let TransactionLimit::Bytes(bytes) = self.transaction_limit
+            && bytes < TransactionLimit::MIN_BYTES
+        {
+            return Err(Error::InvalidFormatSpec(
+                "transaction limit must be at least TransactionLimit::MIN_BYTES",
+            ));
+        }
         if let Some(extension) = self.extension {
             if extension.is_empty() {
                 return Err(Error::InvalidFormatSpec("extension must not be empty"));

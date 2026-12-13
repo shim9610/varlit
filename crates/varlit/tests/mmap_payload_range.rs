@@ -67,7 +67,7 @@ fn write(file: &mut VarlitFile, from: u32, to: u32) -> varlit::Result<()> {
         file.push(&doc(i))?;
         file.push(&tick(u64::from(i)))?;
     }
-    file.flush()
+    file.flush().map(|_| ())
 }
 
 fn all_entries(file: &VarlitFile) -> varlit::Result<Vec<RecordIndexEntry>> {

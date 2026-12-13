@@ -351,7 +351,7 @@ fn filled_grid(path: &std::path::Path, rows: u64, cols: u64) -> varlit::Result<(
             put(&mut writer, MatrixKey::new(row, col), row * 1000 + col)?;
         }
     }
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 /// A region is read row-major into the caller's buffer, page by page: each
@@ -1193,7 +1193,7 @@ fn a_sync_larger_than_the_ring_publishes_whole_and_reuses_its_overflow() -> varl
                 writer.commit_matrix_cell::<Wide>(key)?;
             }
         }
-        writer.sync()
+        writer.sync().map(|_| ())
     };
     let check = |reader: &varlit::VarlitReader, value: u8| -> varlit::Result<()> {
         let mut out = Wide::empty();

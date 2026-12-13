@@ -16,6 +16,16 @@ This release has breaking API changes; see the
   `transaction_marker(..., linked)` format cover what they did; see the
   [upgrade notes](docs/api-changes.md#the-stream-handles-are-deprecated) (#101).
 
+- Changed: a `transaction_marker` writer bounds a transaction at the
+  format's `TransactionLimit` (4 MiB unless declared): before a record that
+  would append to a transaction already holding the limit, it commits the
+  transaction on its own, durably under `linked`, so a crash never leaves
+  more than about the limit for an open to cut. `commit`, `commit_durable`,
+  `flush` and `sync` return `CommitOutcome` (`Committed`, `Split` or
+  `NotCommitted`) instead of `()`. `max_transaction_bytes: N;` sets another
+  limit and `max_transaction_bytes: inf;` keeps transactions whole
+  ([upgrade notes](docs/api-changes.md#transactions-are-bounded-and-commits-return-commitoutcome)).
+
 - Added: linked commits, `transaction_marker(on_flush | explicit, linked)`
   (`TransactionMarkerMode::{OnFlushLinked, ExplicitLinked}`,
   `CommitPolicy::linked`, `LINKED_COMMIT_BOUND`), the stream format's

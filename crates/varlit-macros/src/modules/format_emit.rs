@@ -39,6 +39,23 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         ),
         None => (quote!(), quote!()),
     };
+    // A declared limit is checked when the crate compiles, as the ring is.
+    let (transaction_limit_check, transaction_limit_step) = match &input.transaction_limit {
+        Some(TransactionLimitDecl::Bytes(bytes)) => (
+            quote!(
+                const _: () = ::core::assert!(
+                    #bytes as u64 >= ::varlit::__core::TransactionLimit::MIN_BYTES,
+                    "max_transaction_bytes must be at least TransactionLimit::MIN_BYTES"
+                );
+            ),
+            quote!(.with_transaction_limit(::varlit::__core::TransactionLimit::Bytes(#bytes))),
+        ),
+        Some(TransactionLimitDecl::Unbounded(_)) => (
+            quote!(),
+            quote!(.with_transaction_limit(::varlit::__core::TransactionLimit::Unbounded)),
+        ),
+        None => (quote!(), quote!()),
+    };
     let ring_growth_step = input
         .ring_growth
         .as_ref()
@@ -515,6 +532,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         impl #name {
             pub fn spec() -> ::varlit::__core::FormatSpec {
                 #ring_check
+                #transaction_limit_check
                 #keyed_types_check
                 const BLOCKS: &[::varlit::__core::BlockDescriptor] = &[
                     #(#descriptors,)*
@@ -542,6 +560,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
                 #matrix_spec_step
                 #ring_step
                 #ring_growth_step
+                #transaction_limit_step
                 .with_block_identities(BLOCK_IDENTITIES)
                 .with_layout(#layout)
                 #keyed_storage_step

@@ -656,6 +656,78 @@ mod tests {
         assert!(!rendered.contains("matrix_ring_bytes"));
     }
 
+    /// `max_transaction_bytes` reaches `with_transaction_limit` as a byte
+    /// count with its compile-time floor, or as `Unbounded` for `inf`; a
+    /// format without transactions refuses it, and so does a bad word.
+    #[test]
+    fn the_transaction_limit_emits_its_setter_or_is_refused() {
+        let bytes = expand_format_source(quote! {
+            pub format Limited {
+                magic: b"LIMT";
+                version: 1;
+                commit: transaction_marker(explicit);
+                max_transaction_bytes: 1_048_576;
+                blocks { fixed Item(id = 1) { id: u64 } }
+            }
+        });
+        assert!(bytes.contains(
+            ". with_transaction_limit (:: varlit :: __core :: TransactionLimit :: Bytes (1_048_576))"
+        ));
+        assert!(bytes.contains("TransactionLimit :: MIN_BYTES"));
+        let unbounded = expand_format_source(quote! {
+            pub format Whole {
+                magic: b"WHOL";
+                version: 1;
+                commit: transaction_marker(on_flush, linked);
+                max_transaction_bytes: inf;
+                blocks { fixed Item(id = 1) { id: u64 } }
+            }
+        });
+        assert!(unbounded.contains(
+            ". with_transaction_limit (:: varlit :: __core :: TransactionLimit :: Unbounded)"
+        ));
+        let plain = expand_format_source(quote! {
+            pub format Plain {
+                magic: b"PLAN";
+                version: 1;
+                commit: transaction_marker(explicit);
+                blocks { fixed Item(id = 1) { id: u64 } }
+            }
+        });
+        assert!(!plain.contains("with_transaction_limit"));
+        let refused = |tokens: TokenStream2, message: &str| {
+            let error = match syn::parse2::<FormatInput>(tokens) {
+                Ok(_) => panic!("expected {message:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(message), "{error}");
+        };
+        refused(
+            quote! {
+                pub format Footer {
+                    magic: b"FOOT";
+                    version: 1;
+                    commit: record_footer;
+                    max_transaction_bytes: 65_536;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "max_transaction_bytes limits transactions",
+        );
+        refused(
+            quote! {
+                pub format Word {
+                    magic: b"WORD";
+                    version: 1;
+                    commit: transaction_marker(explicit);
+                    max_transaction_bytes: forever;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "expected a byte count or inf",
+        );
+    }
+
     /// Ring options without a ring, and options out of range, are refused
     /// when the format is parsed.
     #[test]

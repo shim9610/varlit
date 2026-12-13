@@ -55,7 +55,7 @@ fn push_events(
         }
     }
     writer.flush()?;
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 /// Reads every `Event` from `from` (the start when `None`) in pages of two,

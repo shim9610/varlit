@@ -202,7 +202,7 @@ fn a_checkpoint_of_keyed_storage_without_a_matrix() -> varlit::Result<()> {
                 data: data(cell, at),
             })?;
         }
-        writer.sync()
+        writer.sync().map(|_| ())
     };
     let shows = |file: &varlit::VarlitFile, at: u64| -> varlit::Result<bool> {
         let mut list = keyed_only::Particles {
