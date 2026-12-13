@@ -222,6 +222,28 @@ impl VarlitFile {
         self.attach_log_region()
     }
 
+    /// Writes zeros over the free space of each write-ahead ring this
+    /// writable handle opened a writer of, once its open has checked
+    /// everything else, so that an open it refuses leaves the file as it
+    /// was (issue #121). A ring whose writer opens later is cleared before
+    /// its first frame instead. Does nothing on a read-only handle.
+    pub(super) fn clear_ring_free_space(&mut self) -> Result<()> {
+        if self.mode != OpenMode::ReadWrite {
+            return Ok(());
+        }
+        if self.tiles.get().is_some_and(TiledMatrix::is_writer)
+            && let Some(mut tiles) = self.tiles.take()
+        {
+            let result = match tiles.ring_mut() {
+                Ok(ring) => ring.clear_free_space(&mut FileTiles::new(self)),
+                Err(error) => Err(error),
+            };
+            let _ = self.tiles.set(tiles);
+            result?;
+        }
+        self.clear_keyed_ring_free_space()
+    }
+
     /// Opens the matrix as its writer, replaying the ring, when this is a
     /// writable handle that has not yet.
     pub(super) fn ensure_tiles_writer(&mut self) -> Result<()> {

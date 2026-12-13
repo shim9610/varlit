@@ -481,6 +481,23 @@ impl VarlitFile {
         result
     }
 
+    /// Clears the free space of the ring keyed storage owns, when its
+    /// writer is open; see [`Self::clear_ring_free_space`].
+    pub(super) fn clear_keyed_ring_free_space(&mut self) -> Result<()> {
+        if !matches!(self.keyed.get(), Some(KeyedEngine::Writer(_))) {
+            return Ok(());
+        }
+        let Some(KeyedEngine::Writer(mut writer)) = self.keyed.take() else {
+            return Ok(());
+        };
+        let result = match writer.ring.as_mut() {
+            Some(ring) => ring.clear_free_space(&mut FileTiles::new(self)),
+            None => Ok(()),
+        };
+        let _ = self.keyed.set(KeyedEngine::Writer(writer));
+        result
+    }
+
     /// Opens keyed storage that shares the matrix's ring as this writable
     /// handle's keyed writer, when the format declares both and it is not
     /// open yet.

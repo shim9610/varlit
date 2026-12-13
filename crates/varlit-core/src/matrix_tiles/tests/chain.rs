@@ -64,6 +64,8 @@ fn shown(f: &RunFile, store: &MemStore, places: usize) -> (u64, u64, Vec<u8>) {
 /// adopt them, no writer published what they hold together.
 #[test]
 fn a_commit_frame_is_not_adopted_after_another_writers_first_frame() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     let mut f = run_file(1 << 17, 50);
     let published = f.w.engine.published();
     // Six ranges of 3000 bytes: five fill the first frame of the smallest
@@ -118,6 +120,8 @@ fn a_commit_frame_is_not_adopted_after_another_writers_first_frame() {
 /// frames. Neither is a publication.
 #[test]
 fn a_middle_frame_of_another_writer_is_not_adopted() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     for keep_first_of_second in [false, true] {
         let mut f = run_file(1 << 17, 51);
         let published = f.w.engine.published();
@@ -555,6 +559,8 @@ fn a_ring_of_an_earlier_version_is_written_and_recovered_by_its_rule() {
 /// created by this build is protected.
 #[test]
 fn a_ring_of_an_earlier_version_stays_exposed_to_frames_of_two_writers() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     let mut f = run_file(1 << 17, 55);
     as_created_by_an_earlier_build(&mut f);
     let published = f.w.engine.published();
@@ -732,6 +738,8 @@ fn a_generation_with_one_frame_of_another_sequence_is_never_adopted() {
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn a_wrap_marker_of_another_writer_does_not_lead_to_a_lost_publication() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     let is_marker =
         |bytes: &Vec<u8>| bytes.starts_with(wal::FRAME_MAGIC) && bytes[4] == FRAME_WRAP as u8;
     let mut tried = 0usize;
@@ -802,6 +810,8 @@ fn a_wrap_marker_of_another_writer_does_not_lead_to_a_lost_publication() {
 /// number.
 #[test]
 fn frames_of_ranges_that_check_themselves_are_told_apart_by_their_session() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     /// A range of `len` bytes of `value` that ends in its own CRC32.
     fn checked(value: u8, len: usize) -> Vec<u8> {
         let mut bytes = vec![value; len];
@@ -944,6 +954,8 @@ fn crash_subsets(store: &MemStore, ring: (u64, u64)) -> Vec<Vec<bool>> {
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn any_frames_two_crashed_writers_leave_are_one_publication_or_none() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     let mut outcomes = [0usize; 3];
     // Publications of writer 1 with a wrap marker among their frames.
     let mut markers = 0usize;
@@ -1429,6 +1441,8 @@ fn torn_over_an_older_frame(rule: FrameRule) -> (u64, u8, (u64, [u8; 2])) {
 /// build is protected.
 #[test]
 fn a_ring_of_version_3_stays_exposed_to_a_frame_mixed_from_pieces() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     let (published, seen) = mixed_from_two_writers(FrameRule::Chained);
     assert_eq!(seen, (published + 1, [0xA1, 0xB2]));
     let (published, last, seen) = torn_over_an_older_frame(FrameRule::Chained);
@@ -1760,6 +1774,8 @@ fn assert_any_cut_is_one_publication_or_none(self_checked: bool, over_older: boo
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn any_cut_of_a_frame_of_self_checked_ranges_is_one_publication_or_none() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     assert_any_cut_is_one_publication_or_none(true, false);
 }
 
@@ -1775,6 +1791,8 @@ fn any_cut_of_a_frame_of_plain_ranges_is_one_publication_or_none() {
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn any_cut_over_an_older_frame_of_self_checked_ranges_is_one_publication_or_none() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     assert_any_cut_is_one_publication_or_none(true, true);
 }
 
@@ -1784,4 +1802,49 @@ fn any_cut_over_an_older_frame_of_self_checked_ranges_is_one_publication_or_none
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn any_cut_over_an_older_frame_of_plain_ranges_is_one_publication_or_none() {
     assert_any_cut_is_one_publication_or_none(false, true);
+}
+
+/// Issue #121, what the digest leaves. The first writer's publication is
+/// torn: its frame reaches the file but for its header. The open after the
+/// crash shows the generation before, and the frame's body and check stay in
+/// the ring. The second writer stages ranges of the same lengths at the same
+/// places, so its frame header is byte for byte the one the first writer
+/// lost, and its crash keeps that header and nothing else. A frame of the
+/// first writer, whole, would then be in the ring, and the next open would
+/// show a publication no `sync` published. A writer's open clears the free
+/// ring space and pays a barrier before it stages anything, so the first
+/// writer's frame is gone before the second writer's header can complete it.
+#[test]
+fn a_torn_publication_is_not_completed_by_the_next_writers_frame_header() {
+    let f = run_file_with_ring(1 << 18, 62, 1 << 20);
+    let published = f.w.engine.published();
+    let mut one = f.reopened(&f.store);
+    stage_two_checked(&mut one, &f.store, f.region, 0xA1);
+    f.store.fail_sync_in(1);
+    assert!(one.publish(&mut f.store.clone()).is_err());
+    let [_, _, header] = pieces(&f.store, f.ring());
+    let first = f.store.crashed_keeping(&|index| index != header.0);
+
+    let mut two = f.reopened(&first);
+    stage_two_checked(&mut two, &first, f.region, 0xB2);
+    first.fail_sync_in(1);
+    assert!(two.publish(&mut first.clone()).is_err());
+    let again = pieces(&first, f.ring());
+    assert_eq!(
+        again[2].1, header.1,
+        "the second header lies where the first did"
+    );
+    let shared = first.0.borrow();
+    let lost = &f.store.0.borrow().since_sync[header.0].1;
+    assert_eq!(
+        &shared.since_sync[again[2].0].1, lost,
+        "the second writer's header is the one the first writer lost"
+    );
+    drop(shared);
+    let kept = first.crashed_keeping(&|index| index == again[2].0);
+    assert_eq!(
+        two_checked(&f, &kept),
+        (published, [0, 0]),
+        "a publication torn by a crash was completed by the next writer's frame header"
+    );
 }

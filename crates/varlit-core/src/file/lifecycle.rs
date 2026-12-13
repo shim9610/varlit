@@ -501,6 +501,7 @@ impl VarlitFile {
             opened.open_tiles_now()?;
         }
         opened.open_published_end()?;
+        opened.clear_ring_free_space()?;
         Ok(opened)
     }
 
@@ -1168,6 +1169,7 @@ impl VarlitFile {
         };
         opened.open_tiles_now()?;
         opened.open_published_end()?;
+        opened.clear_ring_free_space()?;
         Ok((opened, report))
     }
 }
