@@ -1,3 +1,5 @@
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use super::*;
 use std::fs;
 // The owning form exists for these tests and the in-crate probe; every

@@ -2,6 +2,31 @@
 
 ## 0.14.0 (unreleased)
 
+### The stream handles are deprecated
+
+`VarlitStreamWriter::create` and `open`, `VarlitStreamReader::open`, and the
+generated `create_stream_writer`, `open_stream_writer` and
+`open_stream_reader` carry `#[deprecated]` and are planned for removal in the
+release after 0.14. The handles they return work as before; only opening one
+warns.
+
+What replaces each part:
+
+| Stream | Native |
+| --- | --- |
+| sync marker per `sync` | `transaction_marker(on_flush \| explicit, single_barrier)` with `integrity: crc32_with_header`; `commit_durable` |
+| `follow`, `follow_events`, `follow_blocks` | `VarlitReader::follow`, then a paged read from `Page::resume` |
+| `snapshot_status`, `committed_len` | `VarlitReader::snapshot_status`, `committed_len` |
+| `verify_all_with_progress` | `VarlitReader::verify_all_with_progress` |
+| `push_iter` with `BatchOptions` | `VarlitWriter::push_iter` or `push_batch` |
+
+Existing stream files are converted once with
+`VarlitFile::convert_from_stream`, into a format that declares the same blocks
+with the new commit policy; see
+[converting a stream file](api-reference.md#converting-a-stream-file-into-a-native-file).
+To keep a stream file as it is for now, allow the lint where it is opened:
+`#[allow(deprecated)]`.
+
 ### Integrity checking is always compiled in
 
 The CRC code behind `integrity: crc32` and `integrity: crc32_with_header`,

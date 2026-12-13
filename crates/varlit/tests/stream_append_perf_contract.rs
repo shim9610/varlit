@@ -1,3 +1,5 @@
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 #[path = "support/pages.rs"]
 mod pages;
 

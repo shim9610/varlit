@@ -1,6 +1,8 @@
 //! Cross-product regression for format identity and stream publication.
 //! Runtime verification settings must not change the declared wire format.
 #![cfg(feature = "compression-zstd")]
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 #[path = "support/pages.rs"]
 mod pages;
 

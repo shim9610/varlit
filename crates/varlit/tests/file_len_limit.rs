@@ -6,6 +6,8 @@
 //! never leaves a file it could not open again, and a follow refuses to adopt
 //! a length past the limit.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use varlit::{
     AnchorPolicy, CommitPolicy, Error, FormatSpec, StreamOptions, VarlitBlock, VarlitFile,
     VarlitStreamReader, VarlitStreamWriter, varlit_format,

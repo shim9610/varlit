@@ -1,4 +1,7 @@
 //! Trust choices change detection and I/O, not resource or publication guards.
+
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 #[path = "support/pages.rs"]
 mod pages;
 

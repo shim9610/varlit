@@ -9,6 +9,8 @@
 //! round-trips a file so the generated code is exercised, not just
 //! type-checked.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use vv::{VarlitBlock, varlit_format};
 
 // Exercises the derive path, including the `IDENT: ::varlit::__core::…`

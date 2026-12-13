@@ -1,5 +1,8 @@
 //! Varlit (stream API)
 //! app-built: nothing beyond the block declarations (window t0 stored in each block)
+
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use super::*;
 use varlit::{BatchOptions, StreamOptions, StreamingBlocks, VarlitEmpty, varlit_format};
 

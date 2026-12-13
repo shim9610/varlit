@@ -5,6 +5,8 @@
 //! sync markers and creation nonce. A target that would read the bytes
 //! differently is refused before anything is written.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::path::Path;
 
 use varlit::{Error, StreamOptions, VarlitFile, VarlitStreamWriter, varlit_format};

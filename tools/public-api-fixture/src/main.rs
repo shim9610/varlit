@@ -38,6 +38,8 @@
 //! and — for the block kinds a format can store — a real file round-trip
 //! through a `varlit_format!` declaration.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::collections::{BTreeMap, HashMap};
 
 use varlit::{

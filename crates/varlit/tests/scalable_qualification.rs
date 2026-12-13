@@ -3,6 +3,8 @@
 //! live reader across each crash. No operation error is discarded.
 //! Reproduce a campaign with VARLIT_QUAL_SEED and VARLIT_QUAL_EPOCHS.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;

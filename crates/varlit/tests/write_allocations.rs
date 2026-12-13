@@ -4,6 +4,8 @@
 //! whose chunk table is written in front of the bytes it was encoded into
 //! instead of the payload being copied into a buffer of its own.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
