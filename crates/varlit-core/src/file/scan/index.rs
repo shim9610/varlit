@@ -398,7 +398,24 @@ pub(super) fn load_generation_index<B: ScanBuffer>(
     intent: ScanIntent,
     out: &mut B,
 ) -> Result<ScannedIndex> {
-    let end = file.len()?;
+    load_generation_index_until(spec, file, header_len, intent, out, None)
+}
+
+/// [`load_generation_index`] ending at `until` instead of the file's
+/// length when it is given: a linked-commit writer's committed end, which it
+/// finds before it loads anything (see `linked_commit::committed_end`).
+pub(super) fn load_generation_index_until<B: ScanBuffer>(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    header_len: u64,
+    intent: ScanIntent,
+    out: &mut B,
+    until: Option<u64>,
+) -> Result<ScannedIndex> {
+    let end = match until {
+        Some(end) => end,
+        None => file.len()?,
+    };
     let scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
     if !spec.commit_policy.single_barrier() {
         return Ok(scanned);

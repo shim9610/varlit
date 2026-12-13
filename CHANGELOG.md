@@ -12,14 +12,27 @@ This release has breaking API changes; see the
 - Deprecated: the stream handles' entry points (`VarlitStreamWriter::create`
   and `open`, `VarlitStreamReader::open`, and the generated
   `create_stream_writer`, `open_stream_writer`, `open_stream_reader`), to be
-  removed in the next release. Native handles with a `transaction_marker`
-  format cover what they did; see the
+  removed in the next release. Native handles with a
+  `transaction_marker(..., linked)` format cover what they did; see the
   [upgrade notes](docs/api-changes.md#the-stream-handles-are-deprecated) (#101).
+
+- Added: linked commits, `transaction_marker(on_flush | explicit, linked)`
+  (`TransactionMarkerMode::{OnFlushLinked, ExplicitLinked}`,
+  `CommitPolicy::linked`, `LINKED_COMMIT_BOUND`), the stream format's
+  commit for native files (#101). Each marker carries the CRC of every byte
+  since the previous marker, so records need no footer; `commit_durable`
+  takes one barrier; readers adopt the published end without checking it;
+  and a writer open checks at most 4 MiB past it. No open does work that
+  grows with the file or with a transaction, which the single-barrier mode
+  does (it re-reads the newest transaction). `commit` and `flush` publish
+  nothing under it. The mode requires anchors and refuses segments, open
+  digests, header tails, `mark_tail`, matrix blocks, keyed storage and
+  record replacement ([durability model](docs/durability-model.md#linked-commit)).
 
 - Added: `VarlitFile::convert_from_stream` copies the confirmed records of
   a stream file, deletes included, into a new native file of a format that
   declares the same blocks, typically with `transaction_marker(...,
-  single_barrier)`, and returns a `ConvertReport` (#101). This is the
+  linked)`, and returns a `ConvertReport` (#101). This is the
   upgrade path for files written by the stream handles
   ([API reference](docs/api-reference.md#converting-a-stream-file-into-a-native-file)).
 

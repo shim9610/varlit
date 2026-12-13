@@ -579,6 +579,14 @@ was emptied and created again at the same path is `Error::FileRecreated`.
   barrier instead of two; open then verifies the newest transaction before it
   is trusted. It requires `crc32_with_header`. See
   [single-barrier commit](durability-model.md#single-barrier-commit).
+- **Linked commit.** `transaction_marker(<mode>, linked)`
+  (`TransactionMarkerMode::{OnFlushLinked, ExplicitLinked}`,
+  `CommitPolicy::linked`, `LINKED_COMMIT_BOUND`) is the stream format's
+  commit for native files: one barrier per durable commit, no record footer,
+  and opens bounded by the anchor spacing and 4 MiB whatever the size of
+  the file or of a transaction. `commit` and `flush` publish nothing under
+  it; readers see durable commits. See
+  [linked commit](durability-model.md#linked-commit).
 - **Drive cache flush.** `DeviceFlush::Full` (the default) makes every durable
   sync flush the drive's write cache, `F_FULLFSYNC` on Apple platforms;
   `DeviceFlush::Os` stops at the plain `fsync(2)`. Declare `device_flush: os;`
@@ -1300,8 +1308,8 @@ wherever it ends (`header_tails_and_header_slots_combine_with_a_matrix`).
 > (`VarlitStreamWriter::create`/`open`, `VarlitStreamReader::open` and the
 > generated `create_stream_writer`, `open_stream_writer`,
 > `open_stream_reader`) warn and are planned for removal in the next release.
-> Write with the native handles and a `transaction_marker(...,
-> single_barrier)` format, follow with
+> Write with the native handles and a `transaction_marker(..., linked)`
+> format, follow with
 > [a native reader](#following-a-writer-with-a-native-reader), and convert
 > existing files with
 > [`convert_from_stream`](#converting-a-stream-file-into-a-native-file).
@@ -2544,9 +2552,9 @@ pub struct ConvertReport { pub records: u64, pub tombstones: u64, pub skipped: u
   kind, keyedness, codec fingerprint and resolved byte order; otherwise the
   call returns `Error::InvalidFormatSpec` before it creates anything. The
   target may change the commit policy, integrity, compression and limits.
-- Declare the target with `transaction_marker(..., single_barrier)` and
-  `integrity: crc32_with_header` to keep what the stream's sync markers gave
-  readers: a native reader then sees whole commits only.
+- Declare the target with `transaction_marker(..., linked)` to keep what
+  the stream's sync markers gave readers: a native reader then sees durable
+  commits only, and opens stay bounded as a stream open was.
 - Each record's logical bytes go through `payload` and the target's write
   path, so compression and chunking follow the target. Deletes are copied as
   deletes. Sync markers and the creation nonce are left out (`skipped`).

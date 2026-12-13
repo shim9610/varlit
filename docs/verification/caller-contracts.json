@@ -99,6 +99,11 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "committed_end(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:f7f0166bf5a5b195]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:07d46cd1ed8120f1]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
@@ -224,7 +229,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::<impl at crates/varlit-core/src/file/scan.rs>::next_entry(_1: &mut NativeStreamScanner) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:229fa5130e4a1b1e]",
+            "caller": "scan::<impl at crates/varlit-core/src/file/scan.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:241177ee5d08fe80]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -307,6 +312,11 @@
           },
           {
             "caller": "check_file(_1: format::FormatSpec, _2: P, _3: &[RecordValidator]) -> std::result::Result<FileCheckReport, error::Error> [body:62aefe97a107c253]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "committed_end(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:f7f0166bf5a5b195]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -451,7 +461,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::<impl at crates/varlit-core/src/file/scan.rs>::next_entry(_1: &mut NativeStreamScanner) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:229fa5130e4a1b1e]",
+            "caller": "scan::<impl at crates/varlit-core/src/file/scan.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:241177ee5d08fe80]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },

@@ -1154,6 +1154,53 @@ fn single_barrier_probe(
 }
 
 varlit::varlit_format! {
+    struct LinkedProbe {
+        magic: b"VLINKPRB"; version: 1; endian: little; integrity: crc32;
+        recovery: truncate_tail; index: [scan_on_open, block_offset_chain];
+        commit: transaction_marker(explicit, linked); blocks: [Probe];
+    }
+}
+
+/// Commits `Probe { value: 1 }` and `Probe { value: 2 }` in two durable
+/// transactions under `spec`, then reopens as a writer and returns the
+/// values it kept, oldest first.
+fn linked_probe(spec: varlit::FormatSpec) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("linked.varlit");
+    let mut file = spec.create(&path)?;
+    file.push(&Probe { value: 1 })?;
+    file.commit_durable()?;
+    file.push(&Probe { value: 2 })?;
+    if spec.commit_policy().marker_on_flush() {
+        file.sync()?;
+    } else {
+        file.commit_durable()?;
+    }
+    drop(file);
+    let writer = spec.open(&path)?;
+    let (mut scratch, mut out, mut values) = (
+        Vec::new(),
+        <Probe as varlit::VarlitEmpty>::empty(),
+        Vec::new(),
+    );
+    for entry in writer.block_chain(<Probe as varlit::VarlitBlock>::ID)? {
+        writer.decode_block_into(&entry?, &mut scratch, &mut out)?;
+        values.push(out.value);
+    }
+    values.reverse();
+    Ok(values)
+}
+
+/// `spec` with tail hints, which walk history a linked file must not walk.
+fn linked_refused(spec: varlit::FormatSpec) -> bool {
+    matches!(
+        spec.with_index_policy(spec.index_policy().with_header_tails(true))
+            .validate(),
+        Err(varlit::Error::InvalidFormatSpec(_))
+    )
+}
+
+varlit::varlit_format! {
     struct TailProbe {
         magic: b"VTAILPRB"; version: 1; endian: little; schema_hash: computed;
         integrity: crc32; index: header_tails; commit: transaction_marker(on_flush);
@@ -3895,11 +3942,32 @@ const CONTRACTS: &[Contract] = &[
         valid { let policy = varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitSingleBarrier); assert!(policy.single_barrier()); assert!(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushSingleBarrier).single_barrier()); assert_eq!(single_barrier_probe(BarrierProbe::spec().with_commit_policy(policy), false)?, [1, 2]); Ok(()) },
         invalid { for policy in [varlit::CommitPolicy::None, varlit::CommitPolicy::RecordFooter, varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlush), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::Explicit)] { assert!(!policy.single_barrier()); } let weak = BarrierProbe::spec().with_integrity_policy(varlit::IntegrityPolicy::Crc32); assert!(weak.commit_policy().single_barrier()); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:commit_tokens@424e8c3c9ce4b699", generated "spec",
+    // Linked commits.
+    contract!("core/format.rs::format::TransactionMarkerMode::variant:OnFlushLinked@da74b25067e8afcf",
+        valid { let spec = LinkedProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushLinked)); assert!(spec.commit_policy().marker_on_flush() && spec.commit_policy().linked()); assert_eq!(linked_probe(spec)?, [1, 2]); Ok(()) },
+        invalid { let spec = LinkedProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushLinked)); assert!(linked_refused(spec)); Ok(()) }
+    ),
+    contract!("core/format.rs::format::TransactionMarkerMode::variant:ExplicitLinked@ab2f5a5813b135e4",
+        valid { let spec = LinkedProbe::spec(); assert_eq!(spec.commit_policy(), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitLinked)); assert!(!spec.commit_policy().marker_on_flush()); assert_eq!(linked_probe(spec)?, [1, 2]); Ok(()) },
+        invalid { let spec = LinkedProbe::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitLinked)); assert!(linked_refused(spec)); Ok(()) }
+    ),
+    contract!("core/format.rs::format::CommitPolicy::fn:linked@78a3c11cc69c92af",
+        valid { assert!(LinkedProbe::spec().commit_policy().linked()); assert!(!LinkedProbe::spec().commit_policy().requires_record_footer()); Ok(()) },
+        invalid { for policy in [varlit::CommitPolicy::None, varlit::CommitPolicy::RecordFooter, varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlush), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitSingleBarrier)] { assert!(!policy.linked()); } Ok(()) }
+    ),
+    contract!("core/format.rs::format::const:LINKED_COMMIT_BOUND@ba16d9f27cd1f304",
+        valid { assert_eq!(varlit::LINKED_COMMIT_BOUND, 4 << 20); assert_eq!(linked_probe(LinkedProbe::spec())?, [1, 2]); Ok(()) },
+        invalid { assert!(varlit::AnchorPolicy::DEFAULT.spacing().is_some_and(|(spacing, _)| varlit::LINKED_COMMIT_BOUND <= spacing)); assert!(linked_refused(LinkedProbe::spec())); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:LINKED_COMMIT_BOUND@4a5566b7b2e0345c",
+        valid { assert_eq!(varlit::LINKED_COMMIT_BOUND, varlit_core::LINKED_COMMIT_BOUND); assert_eq!(linked_probe(LinkedProbe::spec())?, [1, 2]); Ok(()) },
+        invalid { assert!(varlit::LINKED_COMMIT_BOUND > 0); assert!(linked_refused(LinkedProbe::spec())); Ok(()) }
+    ),
+    contract!("macros/modules/format_emit.rs::format_emit::generator:commit_tokens@9a2056f77060c49d", generated "spec",
         valid { let spec = BarrierProbe::spec(); assert_eq!(spec.commit_policy(), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::ExplicitSingleBarrier)); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
         invalid { let weak = WeakBarrierProbe::spec(); assert_eq!(weak.commit_policy(), varlit::CommitPolicy::TransactionMarker(varlit::TransactionMarkerMode::OnFlushSingleBarrier)); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),
-    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_commit_choice@915b2eb3e81984ba", generated "spec",
+    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_commit_choice@5bf085874b762b23", generated "spec",
         valid { let spec = BarrierProbe::spec(); assert!(spec.commit_policy().single_barrier()); assert!(!spec.commit_policy().marker_on_flush()); assert_eq!(single_barrier_probe(spec, false)?, [1, 2]); Ok(()) },
         invalid { let weak = WeakBarrierProbe::spec(); assert!(weak.commit_policy().single_barrier()); assert!(weak.commit_policy().marker_on_flush()); assert!(matches!(single_barrier_probe(weak, false).unwrap_err().downcast::<varlit::Error>().map(|e| *e), Ok(varlit::Error::InvalidFormatSpec(_)))); Ok(()) }
     ),

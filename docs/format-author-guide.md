@@ -769,6 +769,16 @@ the newest transaction's records before trusting it. It requires
 `integrity: crc32_with_header` and refuses `recovery: mark_tail`. See
 [single-barrier commit](durability-model.md#single-barrier-commit).
 
+Adding `linked` instead — `transaction_marker(on_flush, linked)` or
+`transaction_marker(explicit, linked)` — gives the stream format's commit:
+each marker carries the CRC of every byte since the previous one, so records
+need no footer, `commit_durable()` takes one barrier, and no open does work
+that grows with the file or a transaction. `commit()` and `flush()` publish
+nothing under it; readers see durable commits. It requires anchors (the
+default) and refuses `segment_on_flush`, `open_digest_on_flush`,
+`header_tails`, `recovery: mark_tail`, matrix blocks and keyed storage. See
+[linked commit](durability-model.md#linked-commit).
+
 `device_flush: os;` makes every durable sync stop at the operating system's
 plain sync instead of also flushing the drive's write cache; it changes
 anything only on Apple platforms and is not part of the schema. See

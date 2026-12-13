@@ -147,6 +147,15 @@ and compile-time schema validation.
   order-sensitive splitmix64 finaliser
   (`x = chain ^ rotl(offset, 17) ^ rotl(sequence, 41) ^ checksum`, then the
   splitmix64 output mix). See the [durability model](durability-model.md#single-barrier-commit).
+- Under `linked` the payload is 32 bytes, little-endian:
+  `"VCM3" | flags u32 | start u64 | len u64 | crc u32 | check u32`. `flags`
+  bit 0 (`DURABLE`) marks a commit about to take a barrier, bit 1 (`CHECKED`)
+  says `crc` is valid; other bits are zero. `start` is the end of the
+  previous marker (or the end the writer published when it opened), `len` is
+  this marker's offset minus `start`, `crc` is the CRC-32 of those `len`
+  logical bytes (only for `len <= 4 MiB`), and `check` is the CRC-32 of the
+  first 28 bytes. Records carry no footer for the commit policy. See the
+  [durability model](durability-model.md#linked-commit).
 
 ### Hash chain
 
@@ -1353,7 +1362,7 @@ publication by a recovery, or handed out twice.
   indexes remain physical stream indexes.
 - `schema_hash: computed;` asks the macro to call `with_computed_schema_hash()` after policies are attached.
 - `index` accepts either a single legacy identifier or a list such as `[scan_on_open, checkpoint_on_flush, block_offset_chain, keyed_offset_chain]`. `segment_on_flush` is deliberately **not** one of them: a block is the unit a declaration names, a segment is varlit's internal lookup unit, and its granularity is varlit's decision. Enable it on the `FormatSpec` with `IndexPolicy::with_segment_on_flush`.
-- `commit` accepts `none`, `record_footer`, or `transaction_marker(on_flush|explicit)`, optionally `transaction_marker(<mode>, single_barrier)` (one storage barrier per `commit_durable`; requires `crc32_with_header`, refuses `mark_tail`; manifest commit-policy codes 5/6; commit markers carry the 28-byte `VCM2` payload: anchor offset or `u64::MAX`, record count and checksum chain).
+- `commit` accepts `none`, `record_footer`, or `transaction_marker(on_flush|explicit)`, optionally `transaction_marker(<mode>, single_barrier)` (one storage barrier per `commit_durable`; requires `crc32_with_header`, refuses `mark_tail`; manifest commit-policy codes 5/6; commit markers carry the 28-byte `VCM2` payload: anchor offset or `u64::MAX`, record count and checksum chain), or `transaction_marker(<mode>, linked)` (manifest commit-policy codes 7/8; commit markers carry the 32-byte `VCM3` payload; no record footer; requires anchors and refuses `segment_on_flush`, `open_digest_on_flush`, `header_tails`, `mark_tail`, matrix blocks and keyed storage).
 - Generated typed writers expose both `commit()` and `commit_durable()`.
   `commit()` is a logical visibility marker and does not imply fsync.
   `commit_durable()` writes commit-covered metadata/checkpoints, flushes and

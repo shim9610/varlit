@@ -339,6 +339,7 @@ Varlit supports these append-log commit modes:
 | `record_footer` | each visible record must have a valid footer |
 | `transaction_marker(on_flush)` | `flush()` appends a marker; readers see marker-covered records |
 | `transaction_marker(explicit)` | only `commit()` or `commit_durable()` appends a marker |
+| `transaction_marker(<mode>, linked)` | `commit_durable()` uses one barrier and records carry no footer; each marker holds the CRC of the bytes since the previous one; `commit()` publishes nothing; opens check at most 4 MiB past the published end ([linked commit](durability-model.md#linked-commit)) |
 | `transaction_marker(<mode>, single_barrier)` | as above, but `commit_durable()` uses one storage barrier instead of two; open verifies the newest transaction before trusting it ([single-barrier commit](durability-model.md#single-barrier-commit)) |
 
 Offset chains use `VARVE3` footers to link previous records with the same block

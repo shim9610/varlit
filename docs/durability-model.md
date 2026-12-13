@@ -650,6 +650,47 @@ earlier handle left unsynced is durable before it becomes the anchor. Strict
 `open_*_lazy` routes return an error for an unverified newest transaction;
 `*_lazy_or_scan` falls back to the scan.
 
+Opening a single-barrier file re-reads every record of the newest
+transaction, so its cost grows with that transaction; a writer open also
+walks back over an uncommitted tail that has no marker after the newest
+anchor. Linked commits, below, have neither cost.
+
+### Linked commit
+
+`transaction_marker(on_flush, linked)` / `transaction_marker(explicit,
+linked)` give native files the stream format's commit: one storage barrier per
+durable commit, no per-record footer, and opens whose cost depends on neither
+the file's size nor any transaction's. The design note is
+[linked commits](design/linked-commits.md).
+
+- **The marker.** A linked marker (v3 payload `VCM3`) names where its link
+  starts (the end of the previous marker) and how long it is, and carries
+  the CRC-32 of every logical byte in the link, record headers included. A
+  link longer than `LINKED_COMMIT_BOUND` (4 MiB) carries no CRC.
+- **`commit_durable`** (and `sync` under `on_flush`) writes the marker, takes
+  one barrier, then publishes its end. When the commit leaves more than the
+  bound between the previous durable end and its own, a second barrier makes
+  the published end durable before the call returns.
+- **`commit` and `flush`** write a marker and publish nothing: readers see
+  those commits after the next durable one, as stream readers saw only synced
+  data.
+- **Readers** adopt the published end without checking anything: every
+  published end was written after a barrier. They frame from the newest
+  anchor to it, at most one anchor spacing.
+- **A writer open** frames forward from the published end through at most
+  the bound, keeps everything up to the last marker whose link verifies, and
+  cuts the rest. An acknowledged durable commit always ends within that
+  window. When a durable marker's link fails and a later marker follows, the
+  failed bytes were behind a completed barrier: the open returns
+  `ChecksumMismatch` instead of cutting them.
+
+The mode requires anchors and refuses the options that would walk history
+or rewrite bytes a marker has hashed: `segment_on_flush`,
+`open_digest_on_flush`, `header_tails`, `recovery: mark_tail`, matrix blocks,
+keyed storage, and record replacement or defragmentation. It needs no
+particular integrity policy. `crates/varlit/tests/linked_commits.rs` writes
+each crash state the protocol allows.
+
 Matrix `commit_*` calls stage commit bits without a sync. A reader sees them
 only after a publication (see "What a publication is" above).
 

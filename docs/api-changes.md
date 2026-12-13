@@ -14,7 +14,7 @@ What replaces each part:
 
 | Stream | Native |
 | --- | --- |
-| sync marker per `sync` | `transaction_marker(on_flush \| explicit, single_barrier)` with `integrity: crc32_with_header`; `commit_durable` |
+| sync marker per `sync` | `transaction_marker(on_flush \| explicit, linked)`; `commit_durable`, or `sync` under `on_flush` |
 | `follow`, `follow_events`, `follow_blocks` | `VarlitReader::follow`, then a paged read from `Page::resume` |
 | `snapshot_status`, `committed_len` | `VarlitReader::snapshot_status`, `committed_len` |
 | `verify_all_with_progress` | `VarlitReader::verify_all_with_progress` |
@@ -399,6 +399,7 @@ unspecified contents.
 
 | Change | Effect |
 | --- | --- |
+| `transaction_marker(<mode>, linked)` (`TransactionMarkerMode::{OnFlushLinked, ExplicitLinked}`, `CommitPolicy::linked`, `LINKED_COMMIT_BOUND`) | Stream-style commits for native files: one barrier per `commit_durable`, no record footer, and opens whose cost does not grow with the file or any transaction. Requires anchors; refuses segments, open digests, header tails, `mark_tail`, matrix blocks, keyed storage and record replacement. See [durability model](durability-model.md#linked-commit) |
 | `transaction_marker(<mode>, single_barrier)` (`TransactionMarkerMode::{OnFlushSingleBarrier, ExplicitSingleBarrier}`, `CommitPolicy::single_barrier`) | `commit_durable` with one storage barrier instead of two; open verifies the newest transaction before committing it. Opt-in; requires `crc32_with_header`. See [durability model](durability-model.md#single-barrier-commit) |
 | Stream `sync()` | One storage barrier per sync: a sync marker closes the records since the last sync, `sync_all` makes them durable, and the end is then written into the file's `VPUB` block (one 24-byte write, made durable by the next barrier). Readers open at that end and verify the markers after it; a writer open recovers automatically. See [stream state sidecar removal](#stream-state-sidecar-removal) |
 | `MmapPayloads::decode_block_into(&entry, &mut scratch, &mut out)` | Decode straight from a read-only mapping, with the same id/version, checksum, length and materialization checks as the copying read |

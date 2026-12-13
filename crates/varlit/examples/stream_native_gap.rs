@@ -2,8 +2,8 @@
 //! log format both accept. Written for `docs/design/stream-into-native.md`.
 //!
 //! ```text
-//! stream_native_gap open   <stream|native|marked> <dir> <target_bytes> <payload_bytes>
-//! stream_native_gap append <stream|native|marked> <single|batch> <dir> <total_bytes> <payload_bytes> <sync_every_records> [native_batch_buffer_bytes]
+//! stream_native_gap open   <stream|native|marked|linked> <dir> <target_bytes> <payload_bytes>
+//! stream_native_gap append <stream|native|marked|linked> <single|batch> <dir> <total_bytes> <payload_bytes> <sync_every_records> [native_batch_buffer_bytes]
 //! ```
 //!
 //! `open` builds one file with the named handle's writer, then measures, on
@@ -17,7 +17,8 @@
 //! `marked` is the native handle on the same log declared with
 //! `transaction_marker(on_flush, single_barrier)` and `crc32_with_header`, the
 //! replacement the stream handles' deprecation notes name; its `sync` is
-//! `commit_durable`.
+//! `commit_durable`. `linked` is the same with
+//! `transaction_marker(on_flush, linked)` and plain `crc32`.
 //!
 //! Both handles get the same format, the same checksum setting, the same
 //! records and the same `sync` cadence. The native handle is used through its
@@ -58,6 +59,36 @@ mod marked {
             schema_hash: computed;
             integrity: crc32_with_header;
             commit: transaction_marker(on_flush, single_barrier);
+            blocks {
+                variable Rec(id = 1) {
+                    n: u64,
+                    payload: Vec<u8>,
+                }
+            }
+        }
+    }
+
+    impl Rec {
+        pub fn like(record: &super::Rec) -> Self {
+            Self {
+                n: record.n,
+                payload: record.payload.clone(),
+            }
+        }
+    }
+}
+
+/// The same log with linked commits: a marker per durable commit carrying
+/// the CRC of the bytes it commits, no record footer, one barrier.
+mod linked {
+    varlit::varlit_format! {
+        pub format GapLog {
+            magic: b"GAPLOGL1";
+            version: 1;
+            endian: little;
+            schema_hash: computed;
+            integrity: crc32;
+            commit: transaction_marker(on_flush, linked);
             blocks {
                 variable Rec(id = 1) {
                     n: u64,
@@ -243,6 +274,7 @@ enum Handle {
     Stream,
     Native,
     Marked,
+    Linked,
 }
 
 impl Handle {
@@ -251,7 +283,8 @@ impl Handle {
             "stream" => Ok(Self::Stream),
             "native" => Ok(Self::Native),
             "marked" => Ok(Self::Marked),
-            _ => Err("handle: stream, native or marked".into()),
+            "linked" => Ok(Self::Linked),
+            _ => Err("handle: stream, native, marked or linked".into()),
         }
     }
     fn name(self) -> &'static str {
@@ -259,6 +292,7 @@ impl Handle {
             Self::Stream => "stream",
             Self::Native => "native",
             Self::Marked => "marked",
+            Self::Linked => "linked",
         }
     }
 }
@@ -270,6 +304,7 @@ enum Writer {
     Native(GapLogWriter),
     /// The record is converted once, when the writer is made.
     Marked(marked::GapLogWriter, marked::Rec),
+    Linked(linked::GapLogWriter, linked::Rec),
 }
 
 impl Writer {
@@ -284,6 +319,10 @@ impl Writer {
                 marked::GapLog::create_writer(path)?,
                 marked::Rec::like(record),
             ),
+            Handle::Linked => Self::Linked(
+                linked::GapLog::create_writer(path)?,
+                linked::Rec::like(record),
+            ),
         })
     }
     fn open(handle: Handle, path: &Path, record: &Rec) -> AnyResult<Self> {
@@ -296,6 +335,10 @@ impl Writer {
                 marked::GapLog::open_writer(path)?,
                 marked::Rec::like(record),
             ),
+            Handle::Linked => Self::Linked(
+                linked::GapLog::open_writer(path)?,
+                linked::Rec::like(record),
+            ),
         })
     }
     fn push(&mut self, record: &Rec) -> AnyResult<()> {
@@ -303,6 +346,7 @@ impl Writer {
             Self::Stream(writer) => drop(writer.push_rec(record)?),
             Self::Native(writer) => drop(writer.push_rec(record)?),
             Self::Marked(writer, record) => drop(writer.push_rec(record)?),
+            Self::Linked(writer, record) => drop(writer.push_rec(record)?),
         }
         Ok(())
     }
@@ -326,6 +370,11 @@ impl Writer {
                     .push_recs_in(std::iter::repeat_n(&*record, count), buffer)
                     .map_err(|error| error.source)?;
             }
+            Self::Linked(writer, record) => {
+                writer
+                    .push_recs_in(std::iter::repeat_n(&*record, count), buffer)
+                    .map_err(|error| error.source)?;
+            }
         }
         Ok(())
     }
@@ -335,6 +384,7 @@ impl Writer {
             Self::Native(writer) => writer.sync()?,
             // The replacement for a stream `sync`: one durable commit.
             Self::Marked(writer, _) => drop(writer.commit_durable()?),
+            Self::Linked(writer, _) => drop(writer.commit_durable()?),
         }
         Ok(())
     }
@@ -345,6 +395,7 @@ enum Reader {
     Stream(GapLogStreamReader),
     Native(GapLogReader),
     Marked(marked::GapLogReader),
+    Linked(linked::GapLogReader),
 }
 
 impl Reader {
@@ -355,6 +406,7 @@ impl Reader {
             }
             Handle::Native => Self::Native(GapLog::open_reader(path)?),
             Handle::Marked => Self::Marked(marked::GapLog::open_reader(path)?),
+            Handle::Linked => Self::Linked(linked::GapLog::open_reader(path)?),
         })
     }
     fn follow(&mut self) -> AnyResult<u64> {
@@ -362,6 +414,7 @@ impl Reader {
             Self::Stream(reader) => reader.follow()?,
             Self::Native(reader) => reader.follow()?,
             Self::Marked(reader) => reader.follow()?,
+            Self::Linked(reader) => reader.follow()?,
         })
     }
     /// Decodes every `Rec` in file order and returns how many there were.
@@ -388,6 +441,16 @@ impl Reader {
             Self::Marked(reader) => {
                 let mut payload = Vec::new();
                 let mut page: Vec<marked::Rec> = (0..256).map(|_| marked::Rec::empty()).collect();
+                let mut at = reader.recs_page(&mut payload, &mut page)?;
+                loop {
+                    records += at.filled as u64;
+                    let Some(next) = at.next else { break };
+                    at = reader.recs_page_from(next, &mut payload, &mut page)?;
+                }
+            }
+            Self::Linked(reader) => {
+                let mut payload = Vec::new();
+                let mut page: Vec<linked::Rec> = (0..256).map(|_| linked::Rec::empty()).collect();
                 let mut at = reader.recs_page(&mut payload, &mut page)?;
                 loop {
                     records += at.filled as u64;

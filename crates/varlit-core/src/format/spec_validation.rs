@@ -235,6 +235,7 @@ impl FormatSpec {
                 "a single-barrier commit cannot use mark_tail recovery",
             ));
         }
+        self.validate_linked_commits()?;
         if self.index_policy.header_tails && !self.commit_policy.is_transaction_marker() {
             return Err(Error::InvalidFormatSpec(
                 "header_tails requires a transaction_marker commit policy",
@@ -607,6 +608,37 @@ impl FormatSpec {
     /// published by the file's write-ahead ring and found through the region's tail
     /// entry, so every setting that describes or publishes the append log
     /// another way is refused by name rather than ignored.
+    /// Linked commits bound every open by the anchor spacing and
+    /// [`crate::LINKED_COMMIT_BOUND`]. Each option refused here would either
+    /// walk history at open or rewrite bytes a marker has already hashed.
+    fn validate_linked_commits(self) -> Result<()> {
+        if !self.commit_policy.linked() {
+            return Ok(());
+        }
+        let refusal = if !self.effective_anchors().is_anchored() {
+            Some("linked commits require anchors: without them an open reads the whole file")
+        } else if self.index_policy.segment_on_flush
+            || self.index_policy.open_digest_on_flush
+            || self.index_policy.header_tails
+        {
+            Some(
+                "linked commits open from anchors: segment_on_flush, open_digest_on_flush and header_tails are not supported",
+            )
+        } else if matches!(self.recovery_policy, RecoveryPolicy::MarkTail) {
+            Some("linked commits cannot use mark_tail recovery")
+        } else if self.has_matrix_blocks() || self.keyed_storage.is_some() {
+            Some(
+                "linked commits do not support matrix blocks or keyed storage, whose records are rewritten in place",
+            )
+        } else {
+            None
+        };
+        match refusal {
+            Some(message) => Err(Error::InvalidFormatSpec(message)),
+            None => Ok(()),
+        }
+    }
+
     fn validate_log_storage(self) -> Result<()> {
         match self.log_storage {
             LogStorage::Linear => Ok(()),
