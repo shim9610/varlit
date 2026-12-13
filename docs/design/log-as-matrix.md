@@ -597,6 +597,28 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
 
 1. **Pin and measure.** One-publication's step 1, and the measurements above
    on the unchanged code.
+   *Status (2026-12-13): the ring-and-log scenario is measured, after steps 2
+   to 6 rather than before them. `sim` followers now count the log records
+   of every snapshot against the step its ring generation shows
+   (`log_ahead`, `log_behind`). `FB_SMALL=1`, 1000 steps, 64 log records of
+   256 bytes a step, two followers, three runs each, interleaved, median
+   [min-max], on a 4-CPU container whose `fsync` takes about 0.1 ms:*
+
+   | Candidate | Steps/s | Publish p99 ms | Barriers a step | Snapshots with the log ahead of the ring |
+   | --- | --- | --- | --- | --- |
+   | `ring16m` (no log) | 46.5 [45.8-47.8] | 21.0 [20.3-21.9] | 1.506 | - |
+   | `log` | 46.1 [46.0-46.3] | 23.5 [22.0-26.3] | 1.506 | 64 % (10,700 to 11,007 of 16,473 to 16,867) |
+   | `log-region` | 45.0 [44.3-46.4] | 23.2 [21.4-26.7] | 1.514 | 0 of 18,286 to 19,099 |
+   | `batch` (no log) | 52.9 [51.8-53.6] | 25.1 [24.5-26.3] | 1.504 | - |
+   | `log-batch` | 52.3 [51.8-53.3] | 26.6 [25.2-27.1] | 1.504 | 93 % (13,302 to 14,312 of 14,320 to 15,437) |
+   | `log-region-batch` | 53.6 [52.1-54.8] | 25.9 [24.7-25.9] | 1.512 | 0 of 14,537 to 15,472 |
+
+   *No snapshot showed the log behind the ring, and none was torn or
+   corrupt. 500 checkpoints in every run; file growth during the steps 42.6
+   MB with a log of either form, 21.1 MB without. The linear log is ahead
+   because its records are visible as soon as they are framed, before the
+   `sync` that publishes the step (row 4 of one-publication's table). Not
+   measured: a device with slow barriers, and 1 GB and 10 GB grids.*
 2. **Format, read side.** Metadata layout with log region entries and tail
    entries, the region record kind, decoding, fixtures that 0.13 files still
    open. The refusal mechanism, decided with #85 and #99.

@@ -335,6 +335,14 @@ a refresh (a snapshot the writer's checkpoints moved past) is counted as a
 observation it saw (`first_torn`), to tell which cell and which part was
 wrong.
 
+Where a candidate also appends log records (varlit `log...`: 64 a step,
+`FB_SIM_LOG_EVENTS`), a follower counts them in every snapshot it takes,
+including one at a step it has already seen, and compares the count with
+the step cell 0 shows. A snapshot with more records than the step has
+written is **log ahead** (`log_ahead`), one with fewer **log behind**
+(`log_behind`), out of `log_checked` snapshots; the first such snapshot is
+printed. Both must be 0 where the log and the ring are one publication.
+
 With `FB_OBJECTS=seq` or `scatter`, objects also appear and disappear while
 the grid changes, as particles or agents do: a quarter as many as cells
 exist after the load; each step creates 512, updates 256 live ones and
