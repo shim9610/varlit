@@ -234,7 +234,7 @@ impl HashChain {
         function: CHAIN_FUNCTION_SHA256,
     };
     /// HMAC-SHA-256: the writer and every verifier lend an
-    /// [`HmacSha256Chain`] under the key (feature `hash-chain`).
+    /// `HmacSha256Chain` under the key (feature `hash-chain`).
     pub const HMAC_SHA256: Self = Self {
         function: CHAIN_FUNCTION_HMAC_SHA256,
     };

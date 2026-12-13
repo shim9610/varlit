@@ -146,6 +146,7 @@ pub(crate) const fn silent_scan_options() -> ScanOptions<'static> {
 }
 
 /// The public error a cancelled scan returns.
+#[cfg(not(varlit_loom))]
 pub(crate) const fn cancelled_error(cancelled: ScanCancelled) -> crate::Error {
     crate::Error::ScanCancelled {
         progress: cancelled.progress,
