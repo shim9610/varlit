@@ -139,6 +139,31 @@ impl FormatSpec {
         self.log_storage
     }
 
+    /// The declared hash chain, if any.
+    pub const fn hash_chain(&self) -> Option<crate::HashChain> {
+        self.hash_chain
+    }
+
+    /// Whether the hash chain covers records of `block_id`: a declared log
+    /// block whose identity did not opt out, a tombstone, an op or a
+    /// metadata entry. `false` when no chain is declared.
+    pub fn block_in_hash_chain(&self, block_id: u32) -> bool {
+        if self.hash_chain.is_none() {
+            return false;
+        }
+        match block_id {
+            crate::file::TOMBSTONE_BLOCK_ID
+            | crate::file::OP_BLOCK_ID
+            | crate::file::METADATA_BLOCK_ID => true,
+            id if id >= 0xFFFF_FF00 => false,
+            id => self
+                .block_identities
+                .iter()
+                .find(|identity| identity.id() == id)
+                .is_none_or(|identity| identity.in_hash_chain()),
+        }
+    }
+
     /// Whether keyed block `id` is stored in keyed storage: the format
     /// declares it ([`Self::keyed_storage`]) and the block's identity does
     /// not place the block in the append log ([`KeyedPlacement::Log`]).

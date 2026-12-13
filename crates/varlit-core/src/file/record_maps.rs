@@ -329,6 +329,20 @@ impl<'a> RecordMap<'a> {
     }
 
     pub(crate) fn frame(&mut self) -> Result<Option<RecordIndexEntry>> {
+        self.frame_where(true)
+    }
+
+    /// Frames the next record, resident or not: what a hash chain walks.
+    pub(crate) fn frame_any(&mut self) -> Result<Option<RecordIndexEntry>> {
+        self.frame_where(false)
+    }
+
+    /// Where the next frame starts.
+    pub(crate) const fn position(&self) -> u64 {
+        self.next
+    }
+
+    fn frame_where(&mut self, resident_only: bool) -> Result<Option<RecordIndexEntry>> {
         loop {
             if self.next >= self.end {
                 return Ok(None);
@@ -360,7 +374,7 @@ impl<'a> RecordMap<'a> {
             self.next = record_end;
             // Framed and skipped, exactly as the open scan skips it: a
             // non-resident block's records are on disk and not in the index.
-            if !record_is_resident(self.spec, entry.block_id) {
+            if resident_only && !record_is_resident(self.spec, entry.block_id) {
                 continue;
             }
             return Ok(Some(entry));

@@ -50,6 +50,14 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         .log_region
         .as_ref()
         .map(|_| quote!(.with_log_storage(::varlit::__core::LogStorage::Region)));
+    let hash_chain_step = input.hash_chain.as_ref().map(|(decl, _)| {
+        let chain = match decl {
+            HashChainDecl::Sha256 => quote!(::varlit::__core::HashChain::SHA256),
+            HashChainDecl::HmacSha256 => quote!(::varlit::__core::HashChain::HMAC_SHA256),
+            HashChainDecl::Custom(id) => quote!(::varlit::__core::HashChain::custom(#id)),
+        };
+        quote!(.with_hash_chain(#chain))
+    });
     let device_flush_step = if input.device_flush_os {
         quote!(.with_device_flush(::varlit::__core::DeviceFlush::Os))
     } else {
@@ -538,6 +546,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
                 .with_layout(#layout)
                 #keyed_storage_step
                 #log_storage_step
+                #hash_chain_step
                 #device_flush_step
                 #schema_hash_step
             }

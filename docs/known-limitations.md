@@ -175,6 +175,35 @@ An entry changed to point at other well-formed tiles is not detected.
 - **No tool under `tools/` reads a region file.** None of them opens a file
   it did not write; there is no dump or convert tool.
 
+## Hash chain (experimental)
+
+- **`hash_chain` is experimental.** Its link record and construction may
+  still change, and a file written before such a change would not verify
+  after it ([design](design/log-hash-chain.md#implementation)).
+- **The file alone proves consistency, not authenticity.** Without a head
+  kept outside the file, an unkeyed chain (`sha256`, or an unkeyed custom
+  function) catches damage and dropped, duplicated or reordered records,
+  but not a rewrite that recomputed every head. Keep a head outside the
+  file, or use `hmac_sha256` with a key the writer of the rewrite does not
+  have.
+- **A mismatch is located to a commit point, not to a record.**
+- **Two files with the same records have the same heads.** The genesis binds
+  the format (magic, version, schema hash, function) but no per-file random
+  value.
+- **Only `transaction_marker` and log-region formats can declare one.**
+  `none`, `record_footer`, stream handles and header tails are refused, as
+  are the calls that rewrite history: `defragment`, `replace_block`, the
+  rewrite helpers, in-place replacement (also of blocks the chain does not
+  cover), `mark_record_dead`, keyed merge and compaction.
+- **A build that pins a schema hash by hand can skip the check.** An older
+  build refuses a chained file because its computed schema hash differs; a
+  format pinned to the chained file's hash without declaring the chain opens
+  it and writes records no link covers, which `verify_chain` then reports as
+  `Unlinked`.
+- **Not yet covered by proofs, fuzzing or crash tests**: the Kani harnesses,
+  the damage fuzz target and the crash tests the design lists are still to
+  come.
+
 ## Keyed storage
 
 - **Opt-in for now.** Formats keep appending keyed blocks to the log unless

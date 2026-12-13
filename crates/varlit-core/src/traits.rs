@@ -31,6 +31,10 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
     /// It reaches a format through [`Self::IDENTITY`], and the format's
     /// identity for the block is what a file handle follows.
     const KEYED_PLACEMENT: KeyedPlacement = KeyedPlacement::Format;
+    /// Whether a format's hash chain covers this block type's records:
+    /// `hash_chain = off` on the block clears it. It reaches a format through
+    /// [`Self::IDENTITY`]; a format without a hash chain ignores it.
+    const HASH_CHAIN: bool = true;
     /// How a derived variable block decodes itself field by field from
     /// storage. Set by the derive; a manual implementation leaves it unset
     /// and is decoded from its whole payload.
@@ -56,7 +60,8 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
         Self::IS_KEYED,
         Self::SCHEMA_FINGERPRINT,
     )
-    .with_keyed_placement(Self::KEYED_PLACEMENT);
+    .with_keyed_placement(Self::KEYED_PLACEMENT)
+    .with_hash_chain_member(Self::HASH_CHAIN);
     const FIELDS: &'static [FieldDescriptor] = &[];
 
     /// Typed dispatch used only by the explicit file-check utility.

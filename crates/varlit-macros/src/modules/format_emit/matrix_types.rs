@@ -295,6 +295,10 @@ pub(super) fn inline_block_tokens(
         let placement = placement.name();
         quote!(#[varlit(keyed_storage = #placement)])
     });
+    let hash_chain_attr = block.hash_chain.map(|member| {
+        let value = if member { "on" } else { "off" };
+        quote!(#[varlit(hash_chain = #value)])
+    });
     let key_attr = if block.key_fields.is_empty() {
         quote!()
     } else {
@@ -354,6 +358,7 @@ pub(super) fn inline_block_tokens(
         #crate_attr
         #key_attr
         #keyed_placement_attr
+        #hash_chain_attr
         #endian_attr
         #durability_attr
         #immediate_if_attr

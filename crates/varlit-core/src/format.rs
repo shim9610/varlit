@@ -1029,6 +1029,9 @@ pub struct FormatSpec {
     pub(crate) keyed_storage: Option<KeyedStorage>,
     /// Where log records go: see [`LogStorage`].
     pub(crate) log_storage: LogStorage,
+    /// The hash chain over log records, when declared: see
+    /// [`crate::HashChain`].
+    pub(crate) hash_chain: Option<crate::HashChain>,
     pub(crate) block_identities: &'static [BlockIdentity],
     pub(crate) layout: LayoutSpec,
     pub(crate) read_limits: ReadLimits,

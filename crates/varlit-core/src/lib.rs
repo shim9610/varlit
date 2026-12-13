@@ -15,6 +15,7 @@ mod test_pages;
 
 mod adapter;
 mod anchor;
+mod chain;
 mod chunks;
 mod codec;
 mod collections;
@@ -127,6 +128,12 @@ pub use diagnostics::{
 };
 
 pub use anchor::{Anchor, AnchorLayout, AnchorPolicy};
+pub use chain::{
+    CHAIN_DIGEST_LEN, CHAIN_FUNCTION_CUSTOM_FIRST, CHAIN_FUNCTION_HMAC_SHA256,
+    CHAIN_FUNCTION_SHA256, ChainHash, ChainHead, ChainMismatchKind, ChainReport, HashChain,
+};
+#[cfg(feature = "hash-chain")]
+pub use chain::{HmacSha256Chain, Sha256Chain};
 pub use durability::DeviceFlush;
 pub use error::{AllocationFailureContext, Error, Result};
 pub use fallible::TryClone;

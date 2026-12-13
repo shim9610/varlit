@@ -70,6 +70,7 @@ pub struct BlockIdentity {
     keyed: bool,
     fingerprint: u64,
     keyed_placement: KeyedPlacement,
+    hash_chain: bool,
 }
 
 impl BlockIdentity {
@@ -83,7 +84,27 @@ impl BlockIdentity {
             keyed,
             fingerprint,
             keyed_placement: KeyedPlacement::Format,
+            hash_chain: true,
         }
+    }
+
+    /// Leaves this block's records out of the format's hash chain (see
+    /// [`FormatSpec::with_hash_chain`]). Without a chain it does nothing.
+    pub const fn without_hash_chain(self) -> Self {
+        self.with_hash_chain_member(false)
+    }
+
+    /// Sets whether a declared hash chain covers this block's records;
+    /// `true` unless set. [`crate::VarlitBlock::HASH_CHAIN`] reaches a
+    /// format through this.
+    pub const fn with_hash_chain_member(mut self, member: bool) -> Self {
+        self.hash_chain = member;
+        self
+    }
+
+    /// Whether a declared hash chain covers this block's records.
+    pub const fn in_hash_chain(&self) -> bool {
+        self.hash_chain
     }
 
     /// Places this keyed block type's records (see [`KeyedPlacement`]);

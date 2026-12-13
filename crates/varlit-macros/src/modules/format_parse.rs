@@ -25,6 +25,9 @@ pub(super) struct FormatInput {
     /// through the ring (experimental). `None` for the append log, declared
     /// as `linear` or not at all.
     pub(super) log_region: Option<Ident>,
+    /// `hash_chain: sha256 | hmac_sha256 | custom(N)`: the format's
+    /// tamper-evidence chain, with the key's span.
+    pub(super) hash_chain: Option<(HashChainDecl, Ident)>,
     /// `device_flush: full|os`: `true` for `os`.
     pub(super) device_flush_os: bool,
     pub(super) recovery: RecoveryChoice,
@@ -307,6 +310,9 @@ pub(super) struct InlineBlock {
     /// `keyed_storage = in_place|log`: where this keyed block's records
     /// live, over the format's `keyed_storage`.
     pub(super) keyed_placement: Option<(KeyedPlacementDecl, Ident)>,
+    /// `hash_chain = on|off`: whether a format's hash chain covers this
+    /// block's records; `None` leaves it covered.
+    pub(super) hash_chain: Option<bool>,
     pub(super) fields: Vec<InlineField>,
 }
 
@@ -348,3 +354,38 @@ include!("format_parse/format_input.rs");
 include!("format_parse/settings.rs");
 include!("format_parse/blocks.rs");
 include!("format_parse/validation.rs");
+
+/// The hash function a format's `hash_chain:` names.
+pub(super) enum HashChainDecl {
+    Sha256,
+    HmacSha256,
+    Custom(LitInt),
+}
+
+/// `sha256`, `hmac_sha256` or `custom(N)` with `N` from 128 to 255.
+pub(super) fn parse_hash_chain_decl(input: ParseStream<'_>) -> Result<HashChainDecl> {
+    let name: Ident = input.parse()?;
+    match name.to_string().as_str() {
+        "sha256" => Ok(HashChainDecl::Sha256),
+        "hmac_sha256" => Ok(HashChainDecl::HmacSha256),
+        "custom" => {
+            let inner;
+            syn::parenthesized!(inner in input);
+            let id: LitInt = inner.parse()?;
+            let value = id
+                .base10_parse::<u8>()
+                .map_err(|_| syn::Error::new_spanned(&id, "custom hash ids run from 128 to 255"))?;
+            if value < 128 {
+                return Err(syn::Error::new_spanned(
+                    &id,
+                    "custom hash ids run from 128 to 255; lower ids are reserved for built-in functions",
+                ));
+            }
+            Ok(HashChainDecl::Custom(id))
+        }
+        _ => Err(syn::Error::new_spanned(
+            name,
+            "expected sha256, hmac_sha256, or custom(N)",
+        )),
+    }
+}

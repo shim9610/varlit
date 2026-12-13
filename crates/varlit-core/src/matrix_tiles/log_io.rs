@@ -25,7 +25,7 @@
 use super::RecordKind;
 use super::log_region::{
     LOG_CHUNKS, LOG_NEXT_SEQUENCE_AT, LOG_TAIL_AT, LogGeom, LogLayout, LogPlace, LogRegion,
-    TAIL_ENTRY_LEN, TailEntry,
+    TAIL_ENTRY_LEN, TAIL_HEAD_LEN, TailEntry,
 };
 use super::ring_store::RingStore;
 #[cfg(test)]
@@ -128,15 +128,18 @@ pub(crate) fn append_chunk(
 /// and writes the area's fixed part and chunk 0's offset at `area`, in
 /// place. For a file being created, before its first sync: nothing is
 /// published yet, so nothing goes through the ring. The next sequence and
-/// the tail entry stay zero, which is an empty region.
-pub(crate) fn lay_out(engine: &mut RingStore, store: &mut dyn TileStore, area: u64) -> Result<()> {
+/// the tail entry stay zero, which is an empty region. A `chained` area's
+/// tail entry carries a hash chain head (see `crate::chain`).
+pub(crate) fn lay_out(
+    engine: &mut RingStore,
+    store: &mut dyn TileStore,
+    area: u64,
+    chained: bool,
+) -> Result<()> {
     let mut geom = new_geom(store.record_limit())?;
     let (base, stride) = append_chunk(engine, store, &geom, 0)?;
     geom.stride = stride;
-    let layout = LogLayout {
-        geom,
-        chained: false,
-    };
+    let layout = LogLayout { geom, chained };
     if !geom.admitted() {
         return Err(Error::InvalidMatrixLayout);
     }
@@ -185,11 +188,6 @@ impl LogWriter {
     /// the ring (the matrix, or keyed storage in a file without one), the
     /// writer needs no more of it than that read.
     pub(crate) fn resume(area: u64, region: LogRegion) -> Result<Self> {
-        if region.layout.chained {
-            return Err(Error::InvalidFormatSpec(
-                "the file's log region carries a hash chain, which this build does not write",
-            ));
-        }
         Ok(Self {
             area,
             region,
@@ -338,6 +336,31 @@ impl LogWriter {
         Ok(())
     }
 
+    /// Whether the region's tail entry carries a hash chain head.
+    #[cfg(test)]
+    pub(crate) const fn chained(&self) -> bool {
+        self.region.layout.chained
+    }
+
+    /// The hash chain head the tail entry carries: the published one, or
+    /// the one set since.
+    #[cfg(test)]
+    pub(crate) const fn head(&self) -> Option<[u8; 32]> {
+        self.tail.head
+    }
+
+    /// Sets the head the next staged tail entry carries: the chain over
+    /// every record below the tail's end. Refused on a region without one.
+    pub(crate) fn set_head(&mut self, head: [u8; 32]) -> Result<()> {
+        if !self.region.layout.chained {
+            return Err(Error::InvalidFormatSpec(
+                "the file's log region carries no hash chain head",
+            ));
+        }
+        self.tail.head = Some(head);
+        Ok(())
+    }
+
     /// Stages the tail entry and the file's next sequence for the next
     /// publication, when records were written since the last one staged.
     /// Both are always the same range at the same place.
@@ -351,14 +374,16 @@ impl LogWriter {
             return Ok(());
         }
         self.tail.check(next_sequence)?;
-        let mut entry = [0u8; crate::width::small(TAIL_ENTRY_LEN)];
-        self.tail.encode(&mut entry);
+        // 32 bytes, or 64 with the chain head; the area reserves both.
+        let mut entry = [0u8; crate::width::small(TAIL_ENTRY_LEN + TAIL_HEAD_LEN)];
+        let entry = &mut entry[..crate::width::small(self.tail.len())];
+        self.tail.encode(entry);
         engine.stage(
             store,
             self.area + LOG_NEXT_SEQUENCE_AT,
             &next_sequence.to_le_bytes(),
         )?;
-        engine.stage(store, self.area + LOG_TAIL_AT, &entry)?;
+        engine.stage(store, self.area + LOG_TAIL_AT, entry)?;
         self.region.tail = self.tail;
         self.region.next_sequence = next_sequence;
         self.unstaged = false;

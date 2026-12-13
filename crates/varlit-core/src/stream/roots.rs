@@ -7,7 +7,9 @@
 /// keyed storage. A stream writer would otherwise append keyed blocks as
 /// ordinary records and leave a file whose keyed storage cannot be opened.
 fn refuse_matrix_stream(spec: FormatSpec) -> Result<()> {
-    if spec.has_matrix_blocks() || spec.keyed_storage.is_some() {
+    // A stream writer writes no chain; a chained format is written with the
+    // native handles.
+    if spec.has_matrix_blocks() || spec.keyed_storage.is_some() || spec.hash_chain().is_some() {
         return Err(Error::StreamingUnsupported);
     }
     Ok(())

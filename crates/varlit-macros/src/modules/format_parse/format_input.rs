@@ -36,6 +36,7 @@ impl Parse for FormatInput {
         let mut ring_bytes: Option<LitInt> = None;
         let mut ring_growth: Option<LitInt> = None;
         let mut log_region: Option<Ident> = None;
+        let mut hash_chain: Option<(HashChainDecl, Ident)> = None;
         let mut device_flush_os: Option<bool> = None;
         let mut recovery = RecoveryChoice::Strict;
         let mut manifest = ManifestChoice::None;
@@ -190,6 +191,8 @@ impl Parse for FormatInput {
                         "expected linear (the append log) or region (experimental: a shared log region)",
                     ));
                 }
+            } else if key == "hash_chain" {
+                hash_chain = Some((parse_hash_chain_decl(&content)?, key.clone()));
             } else if key == "extension" {
                 extension = Some(content.parse()?);
             } else if key == "index" {
@@ -392,6 +395,15 @@ impl Parse for FormatInput {
             }
         }
 
+        if let Some((_, at)) = &hash_chain
+            && !matches!(schema_hash, SchemaHashChoice::Computed)
+        {
+            return Err(syn::Error::new_spanned(
+                at,
+                "hash_chain requires schema_hash: computed so the chain is bound to the format and a build that cannot check it refuses the file",
+            ));
+        }
+
         Ok(Self {
             vis,
             name,
@@ -409,6 +421,7 @@ impl Parse for FormatInput {
             ring_bytes,
             ring_growth,
             log_region,
+            hash_chain,
             device_flush_os: device_flush_os.unwrap_or(false),
             recovery,
             manifest,

@@ -254,6 +254,28 @@ pub enum Error {
     #[error("compression requested, but the compression-zstd feature is not enabled")]
     CompressionFeatureDisabled,
 
+    /// The format declares a hash chain over SHA-256 or HMAC-SHA-256, and
+    /// this build was made without the `hash-chain` feature.
+    #[error("a hash chain over SHA-256 requires the hash-chain feature")]
+    HashChainFeatureDisabled,
+
+    /// A writer of a format with a hash chain over a keyed or application
+    /// function was asked to append, or to verify, before a hasher was lent
+    /// ([`crate::VarlitFile::set_chain_hash`]), or was lent one with another
+    /// function id.
+    #[error("the format's hash chain needs a hasher with function id {function}")]
+    ChainHashRequired { function: u8 },
+
+    /// The hash chain over the log records does not hold. `link_index` and
+    /// `offset` name the link (or, for [`crate::ChainMismatchKind::Unlinked`],
+    /// the record) where verification stopped.
+    #[error("hash chain mismatch ({kind:?}) at link {link_index}, offset {offset}")]
+    ChainMismatch {
+        kind: crate::ChainMismatchKind,
+        link_index: u64,
+        offset: u64,
+    },
+
     #[error("unsupported compression algorithm {0}")]
     UnsupportedCompressionAlgorithm(u8),
 

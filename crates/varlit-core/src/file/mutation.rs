@@ -13,6 +13,9 @@ impl VarlitFile {
         block: &T,
     ) -> Result<ReplacementInfo> {
         let _permit = self.ensure_write()?;
+        self.refuse_with_hash_chain(
+            "replace_block is not supported with a hash chain: it changes a record the chain covers",
+        )?;
         if !self.spec.layout.is_varlit_native_default() {
             return Err(Error::InvalidFormatSpec(
                 "replacement is not supported for custom physical layouts",
@@ -284,6 +287,9 @@ impl VarlitFile {
     }
 
     fn ensure_in_place_replacement_allowed(&self) -> Result<()> {
+        self.refuse_with_hash_chain(
+            "in-place replacement is not supported with a hash chain: it changes records the chain covers",
+        )?;
         if self.spec.index_policy.segment_on_flush {
             return Err(Error::InvalidFormatSpec(
                 "in-place replacement is not supported for segment_on_flush formats",
@@ -370,6 +376,9 @@ impl VarlitFile {
 
     fn set_record_mutable_flags(&mut self, record_offset: u64, set: u32) -> Result<()> {
         let _permit = self.ensure_write()?;
+        self.refuse_with_hash_chain(
+            "marking records dead is not supported with a hash chain: defragment would drop records the chain covers",
+        )?;
         if self.spec.liveness_policy != LivenessPolicy::FooterFlags {
             return Err(Error::InvalidFormatSpec(
                 "marking a record requires liveness: footer_flags",

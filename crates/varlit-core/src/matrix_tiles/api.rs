@@ -470,7 +470,12 @@ impl TiledMatrix {
         // is handed out. A create that stops before this leaves a metadata
         // record without the area's fixed part, which every open refuses.
         if let Some(at) = names.log {
-            super::log_io::lay_out(&mut writer.engine, store, meta + at)?;
+            super::log_io::lay_out(
+                &mut writer.engine,
+                store,
+                meta + at,
+                spec.hash_chain().is_some(),
+            )?;
             store.sync()?;
         }
         let scratch = MatrixScratch::for_geometry(&geom)?;

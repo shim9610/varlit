@@ -1,7 +1,11 @@
 # A hash chain over log records
 
-Status: proposal for review (issue #99). Nothing here is implemented. Written
-2026-12-10 against `design/log-hash-chain` at `4ef697a`.
+Status: stage 1 and stage 2 implemented, experimental, behind the
+off-by-default `hash-chain` cargo feature (issue #99). The decisions taken and
+what remains are in [Implementation](#implementation) at the end. The rest of
+this note is the proposal as reviewed, written 2026-12-10 against
+`design/log-hash-chain` at `4ef697a`; where the implementation differs, the
+last section says so.
 
 How to read the evidence in this note:
 
@@ -529,3 +533,86 @@ needs the maintainer's approval (`AGENTS.md`).
     (proposed), or withheld until a durable publication?
 12. Is stage 1 wanted in 0.14 for formats without ring storage, or does all
     implementation wait for #85?
+
+## Implementation
+
+The maintainer's answers (issue #99) and the choices made while building it.
+
+### Decisions
+
+| Question | Answer |
+| --- | --- |
+| 1, 10. Keyed or unkeyed | Both. `hash_chain: sha256` is unkeyed; `hash_chain: hmac_sha256` takes a 32-byte key the application lends to the handle. No key evolution. |
+| 2. Function and dependency | A `ChainHash` trait (`reset`, `update`, `finish -> [u8; 32]`, `function_id`, `keyed`). SHA-256 (id 1) and HMAC-SHA-256 (id 2, RFC 2104 over `sha2`) ship behind `hash-chain`, which adds `sha2` and its five dependencies. Ids 128 to 255 name an application's own function, lent with `set_chain_hash`; those need no feature. |
+| 3. Coverage | Every log block, unless the block says `hash_chain = off`; tombstones, ops and metadata entries are covered. Other internal records and in-place records are not. |
+| 4. Refusal by older builds | Through the schema hash: a chain needs a pinned schema hash, and the declaration, its function and the opted-out block ids are folded into the computed one. A build that does not declare the chain computes another hash and refuses the file. There is no new container marker. |
+| 5. Policies | An append-log file needs a `transaction_marker` policy; a file with `log_storage: region` keeps the head in its region. `none`, `record_footer` and stream handles are refused. |
+| 6. Location | To a link (a commit point), not to a record. |
+| 7. Leaf hash | A separate leaf per record, as proposed. |
+| 8. Per-file random value | Not added: the genesis binds the magic, version, schema hash, function and keyedness. Two files with the same records have the same heads. |
+| 9. Refusals | As proposed: defragment, `replace_block`, the rewrite helpers, in-place replacement (also of uncovered blocks), `mark_record_dead`, keyed merge and compaction, stream handles, and header tails. |
+| 11. Non-durable commits | An append-log writer links before every commit marker, so `chain_head` after a `commit()` names a head as durable as that commit. A region file stores its head only at `sync`. |
+| 12. Release | Built in 0.14, after #85, including region files. |
+
+### Construction
+
+```text
+genesis = H(0x02 | "varlit-chain-v1" | magic_len u64 | magic | version u16
+            | schema_hash u64 | function u8 | keyed u8)
+leaf    = H(0x00 | block_id u32 | block_version u16 | flags u16 | sequence u64
+            | payload_len u64 | uncompressed_len_hint u32 | stored payload)
+running = H(0x01 | running | leaf)
+```
+
+`H` is the declared function (keyed under its key for HMAC). The stored head
+is the running value itself. Known-answer vectors for the three steps are in
+`chain/tests.rs`, computed independently.
+
+### Where the head lives
+
+- **Append log.** A link record, internal id `0xFFFF_FFF2`, version 1, an
+  88-byte payload `"VHCL" | version u16 | function u8 | flags u8 (bit 0
+  keyed) | link_index u64 | previous_link u64 (MAX = none) | covered_start
+  u64 | covered_end u64 | records u64 | head[32] | reserved u64`, appended
+  just before each commit marker that follows new covered records. The
+  writer folds lazily: at the commit point it reads back what it appended,
+  so nothing on the append path hashes.
+- **Log region.** No link records. The tail entry of the region carries the
+  head in its 32 reserved bytes (area flag `LOG_FLAG_CHAINED`, decision 4 of
+  [log-as-matrix](log-as-matrix.md)), staged with the publication at `sync`,
+  so the published end and the head covering it never disagree.
+
+### API
+
+`FormatSpec::with_hash_chain(HashChain)`, `BlockIdentity::without_hash_chain`
+and `VarlitBlock::HASH_CHAIN`; in `varlit_format!`, `hash_chain: sha256 |
+hmac_sha256 | custom(N)` and the block setting `hash_chain = off`.
+`VarlitFile::set_chain_hash`, `chain_head`, `verify_chain` and
+`verify_chain_with`. `ChainHead` encodes to 48 bytes for keeping outside the
+file. Errors: `HashChainFeatureDisabled`, `ChainHashRequired`, and
+`ChainMismatch { kind, .. }` with `Head`, `Expected`, `Truncated`,
+`Unlinked`, `Structure` or `Function`.
+
+### Checked so far
+
+- Unit: link and head round trips, link checks, genesis binding, SHA-256
+  and HMAC RFC 4231 vectors, pinned construction vectors.
+- Integration (`crates/varlit/tests/hash_chain.rs`): an application hash
+  over commits and reopen, verification from a held head, a changed payload
+  byte, a foreign head, an older copy of the file (truncation), a missing
+  hasher, a wrong function, the refusals, declaration validation and the
+  schema hash, SHA-256 without a lent hasher, a wrong HMAC key and a rewrite
+  under another key, a region file over syncs and reopen, and a build
+  without the feature.
+- `hash_chain_allocations.rs`: settled commits, syncs and verification
+  allocate nothing.
+
+### Not done yet
+
+- Kani harnesses for the link codec and the fold transition, and the
+  contract re-recordings they need.
+- The `hash_chain_damage` fuzz target and chained formats in the existing
+  targets.
+- Crash tests at every write of a chained publication.
+- `diagnose_file` and `self_test` steps; verification while following.
+- A per-file random value in the genesis (question 8).

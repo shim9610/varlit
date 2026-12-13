@@ -41,6 +41,14 @@ impl FormatSpec {
         if matches!(self.log_storage, LogStorage::Region) {
             output.push_str("log_storage: Region\n");
         }
+        if let Some(chain) = self.hash_chain {
+            output.push_str(&format!("hash_chain: {}\n", chain.function_id()));
+            for identity in self.block_identities {
+                if !identity.in_hash_chain() {
+                    output.push_str(&format!("hash_chain_off {}\n", identity.id()));
+                }
+            }
+        }
         for override_policy in self.block_compression {
             output.push_str(&format!(
                 "block_compression {} {:?}\n",
@@ -191,6 +199,18 @@ impl FormatSpec {
         // written so far keeps its hash.
         if matches!(self.log_storage, LogStorage::Region) {
             hash.write_bytes(b"log-region-v1");
+        }
+        // Folded only when declared: a build that ignored the chain would
+        // append records no link covers. The blocks left out are part of
+        // what the chain claims, so they are folded too.
+        if let Some(chain) = self.hash_chain {
+            hash.write_bytes(b"hash-chain-v1");
+            hash.write_bytes(&[chain.function_id()]);
+            for identity in self.block_identities {
+                if !identity.in_hash_chain() {
+                    hash.write_bytes(&identity.id().to_le_bytes());
+                }
+            }
         }
         // Folded only when declared, like the growing dimension above: the
         // region is bytes in the header, so it moves `append_log_start` and
