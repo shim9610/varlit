@@ -919,7 +919,7 @@ fn declarations_a_log_region_does_not_support_are_refused() {
 #[test]
 fn operations_a_log_region_does_not_support_are_refused() -> varlit::Result<()> {
     use ledger::{Audit, Balance, Ledger, Tick};
-    const USER_ONLY: &str = "a file with a log region holds user records only: tombstones, ops, metadata entries, manifests and markers are not supported";
+    const USER_ONLY: &str = "a file with a log region holds user records and tombstones only: ops, metadata entries, manifests and markers are not supported";
     #[cfg(feature = "mmap")]
     const NO_MMAP: &str = "mmap record views are not supported on a file with a log region: a record of the region is not one run of the file's bytes";
     let dir = tempfile::tempdir()?;
@@ -940,8 +940,8 @@ fn operations_a_log_region_does_not_support_are_refused() -> varlit::Result<()> 
     })?;
     writer.sync()?;
 
-    // No tombstone, metadata entry or marker goes into the region.
-    assert_eq!(refusal(writer.delete::<Audit>(&1)), USER_ONLY);
+    // No metadata entry or marker goes into the region (a tombstone does;
+    // see `a_delete_in_a_log_region_is_kept_as_history`).
     assert_eq!(refusal(writer.write_metadata("key", b"value")), USER_ONLY);
     assert_eq!(
         refusal(writer.commit()),
@@ -1196,5 +1196,147 @@ fn the_fixture_keeps_the_ring_version_it_was_written_with() -> varlit::Result<()
             assert_eq!(field.rho, -(cell as f64));
         }
     }
+    Ok(())
+}
+
+/// A `delete` in a region file appends a tombstone to the region, as it
+/// appends one to the log of a file without a region: the key reads as
+/// deleted, and every record before it, the tombstone included, stays in
+/// the file as its history. It is published with the `sync` that publishes
+/// the matrix and keyed changes made with it.
+#[test]
+fn a_delete_in_a_log_region_is_kept_as_history() -> varlit::Result<()> {
+    use ledger::{Audit, Ledger, Tick};
+    const TOMBSTONE: u32 = 0xFFFF_FFFE;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history");
+    let mut writer = Ledger::spec().create_writer_with_dims(&path, dims())?;
+    for (account, change) in [(1u64, "opened"), (2, "opened"), (1, "credited")] {
+        writer.push_keyed(&Audit {
+            account,
+            change: change.into(),
+        })?;
+    }
+    writer.sync()?;
+    let reader = Ledger::spec().open_reader(&path)?;
+    writer.delete::<Audit>(&1)?;
+    writer.push(&Tick { step: 1, at: 2 })?;
+    // Not published yet: a reader still sees account 1.
+    let accounts = |file: &varlit::VarlitFile| -> varlit::Result<Vec<u64>> {
+        let mut out: Vec<u64> = file.keyed_blocks::<Audit>()?.keys().copied().collect();
+        out.sort_unstable();
+        Ok(out)
+    };
+    assert_eq!(accounts(reader.file())?, [1, 2]);
+    // The writer sees its own delete.
+    assert_eq!(accounts(writer.file())?, [2]);
+    writer.sync()?;
+    let mut reader = reader;
+    reader.follow()?;
+    let history = |file: &varlit::VarlitFile| -> varlit::Result<Vec<(u32, u64)>> {
+        let mut page = vec![varlit::RecordIndexEntry::EMPTY; 16];
+        let walked = file.index_entries(&mut page)?;
+        Ok(page[..walked.filled]
+            .iter()
+            .map(|entry| (entry.block_id(), entry.sequence()))
+            .collect())
+    };
+    for (what, file) in [("the writer", writer.file()), ("a follower", reader.file())] {
+        assert_eq!(accounts(file)?, [2], "{what}");
+        let seen = history(file)?;
+        // Three audits, the tombstone, the tick: nothing was removed.
+        assert_eq!(seen.len(), 5, "{what}: {seen:?}");
+        assert_eq!(seen[3].0, TOMBSTONE, "{what}: {seen:?}");
+        assert_eq!(file.record_count()?, 5, "{what}");
+    }
+    drop(reader);
+    drop(writer);
+    // Reopened, the history is the same, and the key can come back.
+    let mut writer = Ledger::spec().open_writer(&path)?;
+    assert_eq!(accounts(writer.file())?, [2]);
+    writer.push_keyed(&Audit {
+        account: 1,
+        change: "reopened".into(),
+    })?;
+    writer.sync()?;
+    drop(writer);
+    let reader = Ledger::spec().open_reader(&path)?;
+    assert_eq!(accounts(reader.file())?, [1, 2]);
+    let seen = history(reader.file())?;
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    assert_eq!(seen[3].0, TOMBSTONE);
+    reader.file().verify_all()?;
+    Ok(())
+}
+
+/// A publication that deletes a key, changes a cell and appends a record,
+/// cut short by a failed write at each of its writes in turn, shows all of
+/// it or none of it: the key is deleted exactly when the cell changed.
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn a_delete_is_published_with_the_rest_of_its_publication_or_not_at_all() -> varlit::Result<()> {
+    use ledger::{Audit, Field, Ledger, Tick};
+    use varlit::VarlitFile;
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().join("base");
+    {
+        let mut writer = Ledger::spec().create_writer_with_dims(&base, dims())?;
+        writer.push_keyed(&Audit {
+            account: 1,
+            change: "opened".into(),
+        })?;
+        writer.put_matrix_cell(MatrixKey::new(0, 0), &Field { rho: 0.0 })?;
+        writer.sync()?;
+    }
+    let bytes = std::fs::read(&base)?;
+    let state = |file: &VarlitFile, context: &str| -> varlit::Result<bool> {
+        let mut field = Field::empty();
+        file.read_matrix_cell(MatrixKey::new(0, 0), &mut field)?;
+        let deleted = file.keyed_blocks::<Audit>()?.is_empty();
+        let ticks = file.record_count()?;
+        let changed = field.rho == 1.0;
+        assert_eq!(deleted, changed, "{context}: the delete without the cell");
+        // The audit, then the tombstone and the tick of the publication.
+        assert_eq!(ticks, if changed { 3 } else { 1 }, "{context}");
+        file.verify_all()?;
+        Ok(changed)
+    };
+    let (mut failed, mut absent) = (0u32, 0u32);
+    for after in 0u64.. {
+        let path = dir.path().join(format!("fail-{after}"));
+        std::fs::write(&path, &bytes)?;
+        let stored = {
+            let mut writer = Ledger::spec().open_writer(&path)?;
+            VarlitFile::inject_in_place_write_failure(Some(after));
+            let result = (|| {
+                writer.delete::<Audit>(&1)?;
+                writer.put_matrix_cell(MatrixKey::new(0, 0), &Field { rho: 1.0 })?;
+                writer.push(&Tick { step: 1, at: 2 })?;
+                writer.sync()
+            })();
+            VarlitFile::inject_in_place_write_failure(None);
+            result.is_ok()
+        };
+        let context = format!("write {after} failed");
+        let reader = Ledger::spec().open_reader(&path)?;
+        let shown = state(reader.file(), &context)?;
+        drop(reader);
+        let writer = Ledger::spec().open_writer(&path)?;
+        let recovered = state(writer.file(), &context)?;
+        assert!(
+            recovered || !shown,
+            "{context}: the writer lost a publication"
+        );
+        drop(writer);
+        std::fs::remove_file(&path)?;
+        if stored {
+            assert!(shown, "{context}: an acknowledged publication is missing");
+            break;
+        }
+        failed += 1;
+        absent += u32::from(!shown);
+        assert!(after < 10_000, "the publication never completed");
+    }
+    assert!(failed > 0 && absent > 0, "{failed} failed, {absent} absent");
     Ok(())
 }

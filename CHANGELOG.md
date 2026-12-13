@@ -9,6 +9,14 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Changed (experimental): in a file with a shared log region
+  (`log_storage: region;`), `delete` of a keyed block placed in the log is
+  accepted instead of refused. Its tombstone is appended to the region and
+  published with the rest of its `sync`, all or nothing; the deleted value
+  and the delete both stay in the file as history, and the delete allocates
+  nothing once the writer has settled. `push_op` and `write_metadata` are
+  still refused (#85).
+
 - Added: `VarlitFile::checkpoint`, `VarlitWriter::checkpoint` and
   `checkpoint` on the writers `varlit_format!` generates. The call syncs, then
   puts everything published in place and empties the write-ahead ring now,
