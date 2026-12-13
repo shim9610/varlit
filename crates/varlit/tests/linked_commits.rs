@@ -268,7 +268,10 @@ fn damage_to_a_durable_link_followed_by_a_later_commit_is_reported() -> varlit::
 fn a_commit_larger_than_the_bound_opens_without_reading_it() -> varlit::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("large.vl");
-    let mut file = VarlitFile::create(Linked::spec(), &path)?;
+    // Transactions past the bound exist only without a transaction limit:
+    // under one, the writer commits durably before a transaction gets there.
+    let spec = Linked::spec().with_transaction_limit(varlit::TransactionLimit::Unbounded);
+    let mut file = VarlitFile::create(spec, &path)?;
     let records = varlit::LINKED_COMMIT_BOUND / 3000 + 200;
     for tag in 0..records {
         file.push(&sample(tag))?;
@@ -280,7 +283,7 @@ fn a_commit_larger_than_the_bound_opens_without_reading_it() -> varlit::Result<(
         file.push(&sample(records + tag))?;
     }
     drop(file);
-    let file = VarlitFile::open(Linked::spec(), &path)?;
+    let file = VarlitFile::open(spec, &path)?;
     assert_eq!(tags(&file)?.len() as u64, records);
     drop(file);
     assert_eq!(reader_tags(&path)?.len() as u64, records);
