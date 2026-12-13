@@ -2,8 +2,8 @@
 //! log format both accept. Written for `docs/design/stream-into-native.md`.
 //!
 //! ```text
-//! stream_native_gap open   <stream|native> <dir> <target_bytes> <payload_bytes>
-//! stream_native_gap append <stream|native> <single|batch> <dir> <total_bytes> <payload_bytes> <sync_every_records> [native_batch_buffer_bytes]
+//! stream_native_gap open   <stream|native|marked> <dir> <target_bytes> <payload_bytes>
+//! stream_native_gap append <stream|native|marked> <single|batch> <dir> <total_bytes> <payload_bytes> <sync_every_records> [native_batch_buffer_bytes]
 //! ```
 //!
 //! `open` builds one file with the named handle's writer, then measures, on
@@ -13,6 +13,11 @@
 //! the throughput; a native batch stages in a caller-owned buffer of
 //! `native_batch_buffer_bytes` (4 MiB when not given). Each prints one JSON object on a line. Linux only for the
 //! I/O and memory counters; they read zero elsewhere.
+//!
+//! `marked` is the native handle on the same log declared with
+//! `transaction_marker(on_flush, single_barrier)` and `crc32_with_header`, the
+//! replacement the stream handles' deprecation notes name; its `sync` is
+//! `commit_durable`.
 //!
 //! Both handles get the same format, the same checksum setting, the same
 //! records and the same `sync` cadence. The native handle is used through its
@@ -37,6 +42,36 @@ varlit_format! {
             variable Rec(id = 1) {
                 n: u64,
                 payload: Vec<u8>,
+            }
+        }
+    }
+}
+
+/// The same log under the commit policy the stream handles' notes point to:
+/// a commit marker per durable commit, one barrier, checksummed headers.
+mod marked {
+    varlit::varlit_format! {
+        pub format GapLog {
+            magic: b"GAPLOGM1";
+            version: 1;
+            endian: little;
+            schema_hash: computed;
+            integrity: crc32_with_header;
+            commit: transaction_marker(on_flush, single_barrier);
+            blocks {
+                variable Rec(id = 1) {
+                    n: u64,
+                    payload: Vec<u8>,
+                }
+            }
+        }
+    }
+
+    impl Rec {
+        pub fn like(record: &super::Rec) -> Self {
+            Self {
+                n: record.n,
+                payload: record.payload.clone(),
             }
         }
     }
@@ -207,6 +242,7 @@ fn summary(name: &str, samples: &[Sample]) -> String {
 enum Handle {
     Stream,
     Native,
+    Marked,
 }
 
 impl Handle {
@@ -214,13 +250,15 @@ impl Handle {
         match text {
             "stream" => Ok(Self::Stream),
             "native" => Ok(Self::Native),
-            _ => Err("handle: stream or native".into()),
+            "marked" => Ok(Self::Marked),
+            _ => Err("handle: stream, native or marked".into()),
         }
     }
     fn name(self) -> &'static str {
         match self {
             Self::Stream => "stream",
             Self::Native => "native",
+            Self::Marked => "marked",
         }
     }
 }
@@ -230,30 +268,41 @@ impl Handle {
 enum Writer {
     Stream(GapLogStreamWriter),
     Native(GapLogWriter),
+    /// The record is converted once, when the writer is made.
+    Marked(marked::GapLogWriter, marked::Rec),
 }
 
 impl Writer {
-    fn create(handle: Handle, path: &Path) -> AnyResult<Self> {
+    fn create(handle: Handle, path: &Path, record: &Rec) -> AnyResult<Self> {
         Ok(match handle {
             Handle::Stream => Self::Stream(GapLog::create_stream_writer(
                 path,
                 StreamOptions::default(),
             )?),
             Handle::Native => Self::Native(GapLog::create_writer(path)?),
+            Handle::Marked => Self::Marked(
+                marked::GapLog::create_writer(path)?,
+                marked::Rec::like(record),
+            ),
         })
     }
-    fn open(handle: Handle, path: &Path) -> AnyResult<Self> {
+    fn open(handle: Handle, path: &Path, record: &Rec) -> AnyResult<Self> {
         Ok(match handle {
             Handle::Stream => {
                 Self::Stream(GapLog::open_stream_writer(path, StreamOptions::default())?)
             }
             Handle::Native => Self::Native(GapLog::open_writer(path)?),
+            Handle::Marked => Self::Marked(
+                marked::GapLog::open_writer(path)?,
+                marked::Rec::like(record),
+            ),
         })
     }
     fn push(&mut self, record: &Rec) -> AnyResult<()> {
         match self {
             Self::Stream(writer) => drop(writer.push_rec(record)?),
             Self::Native(writer) => drop(writer.push_rec(record)?),
+            Self::Marked(writer, record) => drop(writer.push_rec(record)?),
         }
         Ok(())
     }
@@ -272,6 +321,11 @@ impl Writer {
                     .push_recs_in(std::iter::repeat_n(record, count), buffer)
                     .map_err(|error| error.source)?;
             }
+            Self::Marked(writer, record) => {
+                writer
+                    .push_recs_in(std::iter::repeat_n(&*record, count), buffer)
+                    .map_err(|error| error.source)?;
+            }
         }
         Ok(())
     }
@@ -279,6 +333,8 @@ impl Writer {
         match self {
             Self::Stream(writer) => writer.sync()?,
             Self::Native(writer) => writer.sync()?,
+            // The replacement for a stream `sync`: one durable commit.
+            Self::Marked(writer, _) => drop(writer.commit_durable()?),
         }
         Ok(())
     }
@@ -288,6 +344,7 @@ impl Writer {
 enum Reader {
     Stream(GapLogStreamReader),
     Native(GapLogReader),
+    Marked(marked::GapLogReader),
 }
 
 impl Reader {
@@ -297,12 +354,14 @@ impl Reader {
                 Self::Stream(GapLog::open_stream_reader(path, StreamOptions::default())?)
             }
             Handle::Native => Self::Native(GapLog::open_reader(path)?),
+            Handle::Marked => Self::Marked(marked::GapLog::open_reader(path)?),
         })
     }
     fn follow(&mut self) -> AnyResult<u64> {
         Ok(match self {
             Self::Stream(reader) => reader.follow()?,
             Self::Native(reader) => reader.follow()?,
+            Self::Marked(reader) => reader.follow()?,
         })
     }
     /// Decodes every `Rec` in file order and returns how many there were.
@@ -326,6 +385,16 @@ impl Reader {
                     at = reader.recs_page_from(next, &mut payload, &mut page)?;
                 }
             }
+            Self::Marked(reader) => {
+                let mut payload = Vec::new();
+                let mut page: Vec<marked::Rec> = (0..256).map(|_| marked::Rec::empty()).collect();
+                let mut at = reader.recs_page(&mut payload, &mut page)?;
+                loop {
+                    records += at.filled as u64;
+                    let Some(next) = at.next else { break };
+                    at = reader.recs_page_from(next, &mut payload, &mut page)?;
+                }
+            }
         }
         Ok(records)
     }
@@ -338,7 +407,7 @@ fn build_sync_every(payload: usize) -> usize {
 
 fn build(handle: Handle, path: &Path, target: u64, record: &Rec) -> AnyResult<u64> {
     let every = build_sync_every(record.payload.len());
-    let mut writer = Writer::create(handle, path)?;
+    let mut writer = Writer::create(handle, path, record)?;
     let mut buffer = vec![0u8; 4 << 20];
     let mut records = 0u64;
     while std::fs::metadata(path)?.len() < target {
@@ -429,7 +498,7 @@ fn open_command(args: &[String]) -> AnyResult<()> {
             if cold {
                 evict(&path);
             }
-            let (sample, writer) = measure(|| Writer::open(handle, &path))?;
+            let (sample, writer) = measure(|| Writer::open(handle, &path, &record))?;
             drop(writer);
             samples.push(sample);
         }
@@ -448,7 +517,7 @@ fn open_command(args: &[String]) -> AnyResult<()> {
     let mut reader = Reader::open(handle, &path)?;
     let reader_heap = LIVE.load(Relaxed) as i64 - live_before as i64;
     let live_before = LIVE.load(Relaxed);
-    let mut writer = Writer::open(handle, &path)?;
+    let mut writer = Writer::open(handle, &path, &record)?;
     let writer_heap = LIVE.load(Relaxed) as i64 - live_before as i64;
     let rss_open = status_kib("VmRSS:");
     out.push(format!(
@@ -504,7 +573,7 @@ fn open_command(args: &[String]) -> AnyResult<()> {
     // file: a native writer takes a stream file over, then a stream reader
     // opens what it left.
     if handle == Handle::Stream {
-        let (sample, writer) = measure(|| Writer::open(Handle::Native, &path))?;
+        let (sample, writer) = measure(|| Writer::open(Handle::Native, &path, &record))?;
         drop(writer);
         out.push(summary("native_writer_on_stream_file_open", &[sample]));
         let (sample, reader) = measure(|| Reader::open(Handle::Stream, &path))?;
@@ -544,12 +613,12 @@ fn append_command(args: &[String]) -> AnyResult<()> {
     // 80 bytes of header, footer and field framing go with each payload.
     let records = (total / (payload as u64 + 80)) as usize;
     let step = if sync_every == 0 { records } else { sync_every };
-    let mut writer = Writer::create(handle, &path)?;
+    let mut writer = Writer::create(handle, &path, &record)?;
     // The native batch push stages in a buffer its caller owns. It is
     // allocated before the counters are read, as the stream writer's is.
     let mut buffer = vec![
         0u8;
-        if batch && handle == Handle::Native {
+        if batch && handle != Handle::Stream {
             batch_buffer
         } else {
             0
