@@ -446,6 +446,16 @@ encoded record/key can add workspace beyond a nominal cache payload allowance.
 Header slots have fixed reserved capacity; overflow needs a different file layout
 or a generation rewrite, not an automatic header extension.
 
+After open, appends, syncs and follows reuse buffers the handle made when it
+opened, with one exception: the list of record positions a native handle
+keeps in memory starts small and doubles as records are added, up to a 2 MiB
+working set (less when `max_index_bytes` is lower), after which further rows
+go to a temporary file. A handle therefore makes up to about eighteen
+allocations over its life as its file grows past sizes it has not held
+before; once the list spills, appends and follows allocate nothing more for
+it. The list is not reserved at open so that a handle on a small file does not
+hold 2 MiB.
+
 A native handle holds fixed read buffers from open (about 144 KiB for a format
 with variable blocks and no compression). `MmapMatrix` copies a cell whose slot an anchor splits on
 its first read and keeps the copy for the mapping's lifetime: at most one slot

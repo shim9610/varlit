@@ -24,6 +24,16 @@ This release has breaking API changes; see the
   for #73 were measured and not adopted
   ([design note](docs/design/one-publication.md#outcome)).
 
+- Changed: a native follow, a writer's first append of each block, a stream
+  writer's sync and a stream reader's follow no longer allocate (#102). A
+  follower keeps its scan window, per-block tail table and staging rows
+  between calls instead of building them each time; a writer reserves its
+  record buffer and block-tail table at open; a stream sync frames its marker
+  in the writer's staging buffer; stream framing reuses the header length
+  read at open instead of reading the header again. The in-memory list of
+  record positions still grows by doubling until it spills to a temporary
+  file ([known limitations](docs/known-limitations.md#resource-and-allocation-limits)).
+
 - Added (experimental): `log_storage: region;` in `varlit_format!`,
   `LogStorage`, `FormatSpec::with_log_storage` and `FormatSpec::log_storage`
   declare that a format's log goes into a shared region published through
