@@ -143,6 +143,19 @@ This release has breaking API changes; see the
   ([limitations](docs/known-limitations.md#concurrency-and-publication),
   [ring format](docs/spec.md#write-ahead-ring)). The ring bytes of two
   runs that write the same data now differ by the session number.
+- Fixed: a publication a crash tore could be adopted by a later open
+  (#121). An open that showed the publication before it left the torn
+  frames in the ring; when the next writer crashed in turn after writing a
+  frame header, or a body, byte for byte the same as one the first crash
+  lost, the open after it found the first writer's frames complete and
+  adopted them. A writer's open now overwrites the ring's free space with
+  zeros and syncs before it writes anything, so no frame of a torn or
+  rejected publication survives it. An open pays one more barrier and
+  writes up to the ring's size once (2 MiB of keyed storage, 16 MiB of a
+  matrix by default; 3 ms and 8 ms on the benchmarks' cloud disk);
+  publishing, readers and the file format are unchanged
+  ([limitations](docs/known-limitations.md#concurrency-and-publication),
+  [ring format](docs/spec.md#write-ahead-ring)).
 - Fixed: a ring frame written in pieces could be adopted over a piece of
   another frame (#121). A frame larger than the 64 KiB buffer is written in
   pieces, its header last, and its CRC32 did not depend on what its ranges

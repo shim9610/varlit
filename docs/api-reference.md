@@ -1712,7 +1712,7 @@ All are zero for a format with neither matrix nor keyed storage.
 
 | Field | Counts |
 | --- | --- |
-| `barriers` | ordering barriers (`sync_data`-class calls) the write-ahead ring paid |
+| `barriers` | ordering barriers (`sync_data`-class calls) the write-ahead ring paid, one of them for the ring space a writer's open clears |
 | `checkpoints` | ring checkpoints: ring contents copied to their places |
 | `frames` | ring frames written |
 | `in_place_writes` | positional writes checkpoints made |

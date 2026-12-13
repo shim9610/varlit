@@ -688,6 +688,8 @@ fn a_new_chunk_and_a_rewrite_pay_the_barrier() {
 /// way.
 #[test]
 fn a_crash_inside_a_one_barrier_publication_of_several_runs_recovers_all_or_nothing() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     let mut f = Fixture::held(1000);
     let before = f.seen(&f.store);
     let old = f.stream.clone();
@@ -759,6 +761,8 @@ fn a_crash_inside_a_one_barrier_publication_of_several_runs_recovers_all_or_noth
 /// the next writer sees all three or none of them.
 #[test]
 fn a_crash_inside_a_publication_of_log_staged_and_page_writes_recovers_all_or_nothing() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     use crate::matrix_tiles::ring_store::PAGE_ALIGN;
     let mut f = Fixture::new(1000);
     // Eight spare bytes of the metadata record, and a page.

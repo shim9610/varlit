@@ -505,6 +505,10 @@ pub(crate) struct RingStore {
     /// generation it writes holds in a ring of chained frames, so that
     /// frames another writer left never follow on from this writer's.
     session: u32,
+    /// Whether the ring's free space may still hold frames from before this
+    /// writer opened: set by an open, cleared by
+    /// [`Self::clear_free_space`] (issue #121).
+    unclean: bool,
     /// A fixed most of segments instead (tests).
     #[cfg(test)]
     fixed_max: Option<usize>,
@@ -540,6 +544,30 @@ enum Settle {
     Durable,
     /// That header is written, no barrier since.
     Written,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Whether a writer's open clears the ring's free space, as every open
+    /// of this build does. Tests of the defences behind it (the chain, the
+    /// digest, retiring a rejected publication) turn it off on their thread
+    /// to open a writer as a build before issue #121 was fixed did: such a
+    /// writer leaves the free space as it finds it, and those defences still
+    /// guard the files it writes.
+    static CLEARS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Until the guard is dropped, writers opened on this thread leave the
+/// ring's free space as they find it; see [`CLEARS`].
+#[cfg(test)]
+pub(crate) fn opens_without_clearing() -> impl Drop {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CLEARS.with(|clears| clears.set(self.0));
+        }
+    }
+    Restore(CLEARS.with(|clears| clears.replace(false)))
 }
 
 impl RingStore {
@@ -581,7 +609,13 @@ impl RingStore {
     /// record. One that does not is rejected for good: its frames are made
     /// unreadable and a barrier is paid before this returns, so nothing the
     /// writer does afterwards can make a later recovery adopt it. An open
-    /// that rejects nothing writes no frame and pays no barrier.
+    /// that rejects nothing writes no frame.
+    ///
+    /// The ring's free space may still hold frames a crashed publication
+    /// left. The owner clears it with [`Self::clear_free_space`] once its
+    /// own open has checked everything else, so that an open it refuses
+    /// leaves the file as it was; the first frame this writer places clears
+    /// it otherwise (issue #121).
     pub(crate) fn open(store: &mut dyn TileStore, ring: (u64, u64), head_at: u64) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, store)?;
         let header = ring.read_header(store)?;
@@ -593,6 +627,11 @@ impl RingStore {
         }
         let mut engine = Self::with_parts(store, head_at, ring, header)?;
         engine.recover(store)?;
+        #[cfg(test)]
+        let clears = CLEARS.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let clears = true;
+        engine.unclean = clears;
         engine.adopt_overflow(store)?;
         Ok(engine)
     }
@@ -637,6 +676,7 @@ impl RingStore {
             run_bytes: 0,
             link: None,
             session: Self::new_session(),
+            unclean: false,
             #[cfg(test)]
             fixed_max: None,
             #[cfg(test)]
@@ -758,6 +798,8 @@ impl RingStore {
     /// Finds ring room for a frame of `len` bytes at the cursor, writing a
     /// wrap marker or checkpointing as needed. Returns its ring offset.
     fn place(&mut self, store: &mut dyn TileStore, len: u64) -> Result<u64> {
+        // No frame of this writer lands before the free space is cleared.
+        self.clear_free_space(store)?;
         for _ in 0..5 {
             let plan = self.ring.plan_frame(self.kept_tail(), self.cursor, len);
             // Room at the cursor and at the start is counted from the tail a

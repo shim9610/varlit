@@ -567,11 +567,13 @@ once and to readers once it is published:
   and pays one barrier before it writes anything else, so the dropped
   publication stays dropped: a later recovery cannot adopt it when the same
   bytes are written again, nor when a later writer writes frames of the same
-  shape over it and a crash keeps only their headers. In a ring of header
-  version 1 or 2, whose frames are not chained, the frames after one a later
-  writer replaced can still be adopted with it (the case of two writers
-  above). No other open pays a barrier, and
-  a reader, which shows only what the ring header names, writes nothing. A
+  shape over it and a crash keeps only their headers. Every writer's open
+  then writes zeros over the ring's free space and pays one barrier, so no
+  frame a torn or rejected publication left survives to be completed by
+  bytes a later writer writes at the same place, in a ring of any version
+  (issue #121; an open of a build before this one does not, see the
+  [known limitations](known-limitations.md#concurrency-and-publication)).
+  A reader, which shows only what the ring header names, writes nothing. A
   publication that appended a record (a new
   block of pages), wrote more than 256 such ranges, or staged a range over
   one of them in the same generation still makes them durable before its

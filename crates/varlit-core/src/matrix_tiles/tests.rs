@@ -2521,15 +2521,19 @@ fn reader_sees(f: &RunFile, store: &MemStore) -> (u64, u8) {
     (reader.snapshot(), byte[0])
 }
 
-/// A writer that rejects a publication pays one barrier for it when it
-/// opens. An open that finds nothing to reject pays none: not after a clean
-/// close, and not after a crash whose publication it adopts.
+/// A writer pays one barrier when it opens, for the free space it clears
+/// (issue #121): after a clean close and after a crash whose publication it
+/// adopts alike. An open that rejects a publication pays one more for it.
+/// Clearing twice pays nothing the second time.
 #[test]
-fn only_an_open_that_rejects_a_publication_pays_a_barrier() {
+fn an_open_pays_one_barrier_and_one_more_when_it_rejects_a_publication() {
     let data = run_bytes(3000);
     let opened = |f: &RunFile, store: &MemStore| {
-        let engine = f.reopened(store);
-        assert_eq!(engine.stats.barriers, store.0.borrow().syncs);
+        let before = store.0.borrow().syncs;
+        // As a file's writer open does, once it has checked the rest.
+        let mut engine = f.reopened(store);
+        engine.clear_free_space(&mut store.clone()).unwrap();
+        assert_eq!(engine.stats.barriers, store.0.borrow().syncs - before);
         (engine.published(), engine.stats.barriers)
     };
     // A clean file: every publication passed its barrier.
@@ -2540,9 +2544,9 @@ fn only_an_open_that_rejects_a_publication_pays_a_barrier() {
     assert_eq!(f.publish(), 1);
     let published = f.w.engine.published();
     let clean = f.store.crashed_keeping(&|_| true);
-    assert_eq!(opened(&f, &clean), (published, 0), "a clean open");
+    assert_eq!(opened(&f, &clean), (published, 1), "a clean open");
     let durable = f.store.crashed_keeping(&|_| false);
-    assert_eq!(opened(&f, &durable), (published, 0), "the header lost");
+    assert_eq!(opened(&f, &durable), (published, 1), "the header lost");
     // A crash at the barrier that kept every write: adopted.
     let mut f = run_file(1 << 16, 42);
     let published = f.w.engine.published();
@@ -2551,28 +2555,31 @@ fn only_an_open_that_rejects_a_publication_pays_a_barrier() {
     f.set_end(3000);
     f.publish_into_a_crash();
     let whole = f.store.crashed_keeping(&|_| true);
-    assert_eq!(opened(&f, &whole), (published + 1, 0), "adopted");
-    assert_eq!(opened(&f, &whole), (published + 1, 0), "opened again");
+    assert_eq!(opened(&f, &whole), (published + 1, 1), "adopted");
+    assert_eq!(opened(&f, &whole), (published + 1, 1), "opened again");
     // A crash that kept nothing of it, and one that tore its commit frame:
     // nothing to reject.
     let none = f.store.crashed_keeping(&|_| false);
-    assert_eq!(opened(&f, &none), (published, 0), "nothing arrived");
+    assert_eq!(opened(&f, &none), (published, 1), "nothing arrived");
     let last = f.store.writes_since_sync() - 1;
     let torn = f.store.crashed(last, 7);
-    assert_eq!(opened(&f, &torn), (published, 0), "a torn commit frame");
-    // A crash that lost a piece of the run: rejected, one barrier, once.
+    assert_eq!(opened(&f, &torn), (published, 1), "a torn commit frame");
+    // A crash that lost a piece of the run: rejected, one more barrier, once.
     let mut f = run_file(1 << 16, 42);
     let published = f.w.engine.published();
     let crashed = rejected_publication(&mut f, &data).unwrap();
-    assert_eq!(opened(&f, &crashed), (published, 1), "rejected");
+    assert_eq!(opened(&f, &crashed), (published, 2), "rejected");
     assert_eq!(crashed.writes_since_sync(), 0, "and durably so");
-    let engine = f.reopened(&crashed);
+    let mut engine = f.reopened(&crashed);
+    engine.clear_free_space(&mut crashed.clone()).unwrap();
     assert_eq!(
         (engine.published(), engine.stats.barriers),
-        (published, 0),
+        (published, 1),
         "the open after finds nothing to reject"
     );
-    assert_eq!(crashed.0.borrow().syncs, 1);
+    engine.clear_free_space(&mut crashed.clone()).unwrap();
+    assert_eq!(engine.stats.barriers, 1, "cleared once");
+    assert_eq!(crashed.0.borrow().syncs, 3);
 }
 
 /// The open that rejects a publication crashes at its barrier, and the
@@ -2585,6 +2592,8 @@ fn only_an_open_that_rejects_a_publication_pays_a_barrier() {
 /// it.
 #[test]
 fn a_crash_while_a_rejection_is_made_durable_leaves_it_rejected() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     let data = run_bytes(3000);
     let mut f = run_file(1 << 16, 43);
     let published = f.w.engine.published();
@@ -2653,6 +2662,8 @@ fn a_crash_while_a_rejection_is_made_durable_leaves_it_rejected() {
 /// before its end. By every frame rule.
 #[test]
 fn a_rejected_publication_is_not_revived_by_frames_cut_short_over_it() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     use super::wal::{FRAME_HEADER, FRAME_MAGIC, FrameRule};
     let data = run_bytes(3000);
     let writer_sees = |f: &RunFile, store: &MemStore| {
@@ -2754,6 +2765,8 @@ fn a_rejected_publication_is_not_revived_by_frames_cut_short_over_it() {
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
     let data = run_bytes(3000);
     for segments in [1usize, 4] {
         let mut wrapped = 0usize;

@@ -229,7 +229,8 @@ fn a_cell_a_rejected_publication_staged_does_not_appear_when_its_records_are_rep
 }
 
 /// The same through `open_recover_writer`, and the rejection is paid for
-/// once: the open that rejects pays one barrier, the open after it none.
+/// once: every writer's open pays one barrier for clearing the ring's free
+/// space (issue #121), and the open that rejects pays one more.
 #[test]
 fn a_recovering_writer_rejects_once_and_pays_one_barrier() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -245,7 +246,7 @@ fn a_recovering_writer_rejects_once_and_pays_one_barrier() -> varlit::Result<()>
         let mut writer = spec().open_recover_writer(&first)?;
         assert_eq!(steps(writer.file())?, [1, 2]);
         writer.push(&event(3))?;
-        assert_eq!(writer.file().storage_stats()?.barriers, 1, "rejected");
+        assert_eq!(writer.file().storage_stats()?.barriers, 2, "rejected");
         std::fs::copy(&first, &second)?;
     }
     let mut writer = spec().open_recover_writer(&second)?;
@@ -254,14 +255,14 @@ fn a_recovering_writer_rejects_once_and_pays_one_barrier() -> varlit::Result<()>
     writer.push(&event(3))?;
     assert_eq!(
         writer.file().storage_stats()?.barriers,
-        0,
+        1,
         "nothing to reject"
     );
     drop(writer);
-    // A file closed cleanly: its writer's open pays nothing.
+    // A file closed cleanly: its writer's open pays only the clearing.
     let mut writer = spec().open_writer(&scratch)?;
     assert_eq!(steps(writer.file())?, [1, 2, 3]);
     writer.push(&event(4))?;
-    assert_eq!(writer.file().storage_stats()?.barriers, 0, "a clean open");
+    assert_eq!(writer.file().storage_stats()?.barriers, 1, "a clean open");
     Ok(())
 }

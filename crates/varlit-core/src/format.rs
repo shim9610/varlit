@@ -1214,7 +1214,8 @@ pub struct StorageStats {
     /// Write-ahead ring of the writer: ordering barriers (`sync_data`
     /// class calls) paid, checkpoints run, frames written, positional
     /// writes that copied ring contents to their place, and segments the
-    /// ring grew by.
+    /// ring grew by. A writer's open counts a barrier of its own, for the
+    /// ring space it clears.
     pub barriers: u64,
     pub checkpoints: u64,
     pub frames: u64,

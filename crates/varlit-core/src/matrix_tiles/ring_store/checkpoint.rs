@@ -434,6 +434,73 @@ impl RingStore {
         self.barrier(store)
     }
 
+    /// Writes zeros over the ring's free space, from where the newest
+    /// publication ends to the oldest frame kept, and pays one barrier, once
+    /// per open: later calls do nothing. The owner calls it at the end of a
+    /// writer's open; the first frame placed calls it otherwise, so it is
+    /// done before this writer writes anything into the ring (issue #121).
+    ///
+    /// Why: a publication a crash cut short leaves frames, or pieces of
+    /// them, past the newest publication. The recovery shows the
+    /// publication before and leaves them there. Without this, a later
+    /// writer that stages ranges of the same lengths at the same places
+    /// writes a frame header byte for byte the one the crash lost (or a
+    /// body piece the same as the lost one, when it writes the same bytes
+    /// again), and if its own crash keeps that piece and loses the rest,
+    /// the earlier frame is whole again: the next recovery adopts a
+    /// publication no `sync` published. A frame's check binds its pieces to
+    /// each other, not to who wrote them, so no check can tell these apart;
+    /// only bytes that are no longer there can.
+    ///
+    /// Safe: nothing past the newest publication and before the tail is
+    /// read again. The frames there are of generations the header records
+    /// as reclaimed, which a writer writes over anyway, or of the torn or
+    /// rejected publication, which never happened.
+    ///
+    /// Crash safety: until the barrier, a crash keeps any of these writes,
+    /// whole or in part. This writer has published nothing and written no
+    /// frame yet, so the next open recovers the same publication (anything
+    /// this writer wrote in place belongs to none) and clears again. After the
+    /// barrier the space holds zeros and nothing a later writer writes
+    /// completes a frame from before this open.
+    ///
+    /// Cost: one write of the free space (at most the ring) and one
+    /// barrier per writer open; nothing per publication, and readers do
+    /// not do it.
+    pub(crate) fn clear_free_space(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        if !self.unclean {
+            return Ok(());
+        }
+        let ring = self.ring;
+        let mut left = ring.area() - ring.used(self.header.tail, self.cursor);
+        let mut at = self.cursor;
+        // Each pass ends at the end of a segment or of the free space, so
+        // the walk passes each segment at most twice.
+        let mut steps = 2 * wal::MAX_SEGMENTS + 2;
+        while left > 0 {
+            steps -= 1;
+            if steps == 0 {
+                return Err(Error::InvalidMatrixLayout);
+            }
+            let in_segment = (ring.seg_end(at) - at).min(left);
+            let mut done = 0;
+            while done < in_segment {
+                let n = crate::width::bounded(in_segment - done, ZEROS.len());
+                store.write_at(ring.at(at + done), &ZEROS[..n])?;
+                done += n as u64;
+            }
+            left -= in_segment;
+            at = if at + in_segment == ring.seg_end(at) {
+                ring.next_start(at)
+            } else {
+                at + in_segment
+            };
+        }
+        self.barrier(store)?;
+        self.unclean = false;
+        Ok(())
+    }
+
     /// Scans the ring from the header's tail into this writer's overlay,
     /// up to generation `max_gen`.
     fn adopt_published(&mut self, store: &mut dyn TileStore, max_gen: u64) -> Result<wal::ScanEnd> {

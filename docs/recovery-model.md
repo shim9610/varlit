@@ -213,3 +213,8 @@ the matrix.
   `any_cut_of_a_frame_of_self_checked_ranges_is_one_publication_or_none`
   and the three tests beside it cut every piece of such a frame, of one
   writer and then of a second one, whole, lost or halved.
+  `a_torn_publication_is_not_completed_by_the_next_writers_frame_header`
+  (same file): a next writer that writes a frame header byte for byte the
+  same as one a crash tore off an earlier publication, then crashes keeping
+  only that header, does not revive the earlier publication, because the
+  next writer's open zeroed the ring's free space first (issue #121).

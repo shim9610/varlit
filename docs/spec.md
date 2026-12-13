@@ -654,9 +654,14 @@ the first record. Frames are written circularly through the segments.
   (`a_rejected_publication_is_not_revived_by_frames_cut_short_over_it`,
   `a_rejected_publication_of_log_records_is_not_adopted_when_they_are_replayed`,
   `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`). This is
-  the only write a recovery makes to a frame, and the only sync an open
-  pays; an open that rejects nothing pays none
-  (`only_an_open_that_rejects_a_publication_pays_a_barrier`). A reader
+  the only write a recovery makes to a frame. A writer's open then
+  overwrites the ring's free space, everything from where the next frame
+  goes to the oldest frame still needed, with zeros and syncs the file, so
+  that no frame left by a torn or rejected publication can be completed by
+  bytes a later writer writes at the same place (issue #121). An open thus
+  pays one sync, and one more when it rejects a publication
+  (`an_open_pays_one_barrier_and_one_more_when_it_rejects_a_publication`,
+  `a_torn_publication_is_not_completed_by_the_next_writers_frame_header`). A reader
   writes nothing: it reads no generation past the one the ring header names.
   Entries of a generation count only once its commit frame is read; frames of
   a generation that never committed are ignored

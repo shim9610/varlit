@@ -307,7 +307,10 @@ tail. Save required pending work before closing or recovering that writer.
   generation and length in that place and crashes before its own commit
   frame is durable. The next open then shows a publication holding ranges
   of both, which no `sync` published. Nothing a `sync` acknowledged is lost
-  by it. Files this build creates have ring version 4, where the frames of
+  by it. A writer of this build clears the ring's free space when it opens,
+  so the second writer's frames never meet the first one's when the second
+  writer is this build or later; a second writer of an earlier build stays
+  exposed. Files this build creates have ring version 4, where the frames of
   a publication are chained and that sequence is not adopted; 0.13.2 and
   earlier refuse those files with `InvalidMatrixLayout`. No call upgrades
   the ring of an existing file; copy its contents into a new file.
@@ -318,8 +321,10 @@ tail. Save required pending work before closing or recovering that writer.
   whatever the ranges hold, so a crash that keeps the header and the last
   piece and loses a piece between them leaves a frame that checks out over
   whatever lay under the lost piece, if that was a piece of a frame of the
-  same layout: of another writer that crashed in the same generation, or of
-  an earlier generation of the same writer that the ring came round to. The
+  same layout: of another writer that crashed in the same generation (when
+  the writer after it is of a build that does not clear the ring's free
+  space when it opens), or of an earlier generation of the same writer that
+  the ring came round to. The
   next open shows ranges no `sync` published; nothing acknowledged is lost.
   Rings of version 3 were created only by builds of the 0.14 line before this
   was fixed, and keep their rule. Rings this build creates (version 4) check
@@ -332,18 +337,15 @@ tail. Save required pending work before closing or recovering that writer.
   pair) and whose frames have the same CRC32s (same lengths and places,
   ranges that carry their own CRC32) are not told apart. The checks guard
   against crashes, not against someone who writes the file on purpose.
-- **An open that shows the publication before a torn one does not discard
-  the torn one's frames.** They stay in the ring until the next publication
-  writes over them whole. If the next writer crashes in turn, after writing
-  bytes identical to the ones the first crash lost (a frame header of the
-  same generation, length and entry count at the same place), a later open
-  finds the first writer's frames complete and adopts that publication. It
-  is one writer's whole publication, byte for byte, which that writer's own
-  crash could have kept; nothing is mixed and nothing acknowledged is lost.
-  A publication a recovery rejected (its direct writes did not all arrive)
-  is different: its frames are made unreadable for good, by every rule; in a
-  ring of version 1 or 2, frames of it after one a later writer replaced can
-  still pass for part of a mixed publication, as above.
+- **A writer's open writes zeros over the ring's free space.** Every open
+  for writing overwrites the part of the write-ahead ring no frame it needs
+  occupies, then syncs the file, so that frames a torn or rejected
+  publication left cannot be completed by bytes a later writer writes at
+  the same place (issue #121). It writes up to the ring's size once per
+  open: 2 MiB of keyed storage and 16 MiB of a matrix by default, more once
+  the ring has grown. On the cloud disk the benchmarks use, zeroing and
+  syncing 2 MiB took 3 ms, 16 MiB 8 ms and 64 MiB 32 ms. Readers write
+  nothing.
 - **Ring bytes differ between runs.** The session number makes the frames
   of two runs that write the same data differ in the first frame of each
   publication and in the check of every later frame. Published contents
