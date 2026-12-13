@@ -1045,8 +1045,8 @@ fn merge_ops_and_replacement_are_refused_on_a_region_file() -> varlit::Result<()
     Ok(())
 }
 
-/// A file whose area declares a hash chain is refused by both opens: no
-/// build writes one, so the file is made by setting the flag, sealing the
+/// A file whose area declares a hash chain is refused by both opens of a
+/// format without one. The file is made by setting the flag, sealing the
 /// fixed part again and moving chunk 0's offset to where a chained area
 /// keeps it.
 #[test]
@@ -1074,11 +1074,11 @@ fn a_file_flagged_as_chained_is_refused_at_open() -> varlit::Result<()> {
         std::fs::write(&path, &bytes)?;
         assert_eq!(
             refusal(spec.open_reader(&path)),
-            "the file's log region carries a hash chain, which this build does not read"
+            "the file's log region and the format disagree on a hash chain"
         );
         assert_eq!(
             refusal(spec.open_writer(&path)),
-            "the file's log region carries a hash chain, which this build does not write"
+            "the file's log region and the format disagree on a hash chain"
         );
         assert_eq!(
             std::fs::read(&path)?,
@@ -1090,7 +1090,7 @@ fn a_file_flagged_as_chained_is_refused_at_open() -> varlit::Result<()> {
             errors(&report),
             [
                 "file.open_readonly.failed",
-                "file.log_region.chained_unsupported"
+                "file.log_region.chain_disagrees"
             ],
             "{report:#?}"
         );

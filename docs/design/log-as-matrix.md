@@ -1164,7 +1164,7 @@ file. They are not errors of the file's data:
 | --- | --- |
 | `file.log_region.undeclared` | the format does not declare a region and the file has one: the file carries layout version 4, or the schema hash this format computes once it declares a region |
 | `file.log_region.absent` | the format declares a region and the file has none: layout version 3, or the hash of the format without the declaration |
-| `file.log_region.chained_unsupported` | the area declares a hash chain, which this build refuses |
+| `file.log_region.chain_disagrees` | the area declares a hash chain and the supplied format does not, or the other way round |
 
 The part a refusal names comes from `log_region::damage_of`, which maps
 each refusal of the decoder to a part; the decoder's tests hold the two

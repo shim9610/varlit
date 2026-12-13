@@ -2633,7 +2633,7 @@ record by its position in the region.
 | `file.log_region.record_invalid` | `FileData` | the region's stream does not frame as a record below the published end |
 | `file.log_region.undeclared` | `FormatDefinition` | the file has a region and the supplied format does not declare one (the matrix metadata carries layout version 4, the keyed storage metadata of a file without a matrix version 8 or 10, or the schema hash is the one the format computes with a region); the file is not damaged by this |
 | `file.log_region.absent` | `FormatDefinition` | the supplied format declares a region and the file keeps its records in the append log (layout version 3, keyed storage metadata version 7 or 9, or the hash of the format without the declaration) |
-| `file.log_region.chained_unsupported` | `FeatureGate` | the area declares a hash chain, which this build does not read |
+| `file.log_region.chain_disagrees` | `FormatDefinition` | the area declares a hash chain and the supplied format does not, or the other way round |
 
 The first four and the last three follow `file.open_readonly.failed`, which
 carries the error itself. `check_file` runs its structure, integrity and

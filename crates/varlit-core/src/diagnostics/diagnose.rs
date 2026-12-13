@@ -463,16 +463,18 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
         if matches!(
             error,
             Error::InvalidFormatSpec(
-                "the file's log region carries a hash chain, which this build does not read"
+                "the file's log region and the format disagree on a hash chain"
             )
         ) {
             report.push(
                 Diagnostic::error(
-                    DiagnosticDomain::FeatureGate,
-                    "file.log_region.chained_unsupported",
-                    "the file's log region area declares a hash chain",
+                    DiagnosticDomain::FormatDefinition,
+                    "file.log_region.chain_disagrees",
+                    "the file's log region area and the supplied format disagree on a hash chain",
                 )
-                .with_hint("this build reads log regions without a hash chain only"),
+                .with_hint(
+                    "open the file with the format that wrote it: with its hash_chain declaration, or without one",
+                ),
             );
             return;
         }
