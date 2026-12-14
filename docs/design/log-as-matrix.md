@@ -53,6 +53,20 @@ first half), 7 and 13 below; the text of the study is left as written.
    ([Keyed storage without a matrix](#keyed-storage-without-a-matrix)).
    This settles open question 11 for such a file.
 
+6. **The region is the rule (2026-12-14).** After the measurement of step 1
+   (the append log ahead of the ring in 64 % to 93 % of reader snapshots,
+   the region in none, at the same steps a second), a new file of a format
+   that can hold a region gets one without declaring it:
+   `LogStorage::Auto`, the default, resolves to a region at create when
+   the format has a ring and log blocks, pins the computed schema hash, and
+   declares no policy a region refuses; otherwise to the append log. At
+   open it resolves to the form the schema hash in the file's header names,
+   so files written before keep opening and stay files of the append log.
+   `log_storage: linear` keeps the append log for every new file. This
+   settles open question 2. The declaration is no longer experimental, and
+   the points the format section marks *provisional* are fixed as written:
+   a file of this layout is read by later releases.
+
 What is implemented of them is listed under the
 [staged plan](#staged-plan); the bytes are in
 [The format of a shared log region](#the-format-of-a-shared-log-region).
@@ -641,7 +655,8 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
 4. **A shared log region for formats with a ring**, behind an opt-in
    declaration and marked experimental. Two barriers per publication at
    first. Everything listed under Compatibility refused.
-   *Status: implemented, experimental; see
+   *Status: implemented, and since 2026-12-14 the default for a format
+   that can hold a region (decision 6); see
    [What step 4 writes and reads](#what-step-4-writes-and-reads) for
    formats with matrix blocks and
    [Keyed storage without a matrix](#keyed-storage-without-a-matrix) for
@@ -675,16 +690,17 @@ Step 4 is the first point at which #85's criteria can be measured.
 
 Defined by step 2 and decoded by `matrix_tiles/log_region.rs`; written and
 read since step 4 (`matrix_tiles/log_io.rs`, `file/log_region_io.rs`) for
-formats with matrix blocks, as an experimental declaration. All integers are
-little-endian. Whatever this section marks *provisional* may still change
-while the declaration is experimental; a file written before such a change
-would not be read after it.
+formats with matrix blocks, and for formats with keyed storage alone since.
+All integers are little-endian. What this section marks *provisional* was a
+choice of the step that made it; decision 6 fixes it as written.
 
 ### Declaration
 
 ```text
-log_storage: region;      // experimental
-log_storage: linear;      // the default: the append log
+                          // undeclared: LogStorage::Auto, a region where the
+                          // format can hold one (decision 6)
+log_storage: region;      // a region always
+log_storage: linear;      // the append log always
 ```
 
 A format-level key of `varlit_format!`, `FormatSpec::with_log_storage` and
@@ -878,8 +894,8 @@ constant, is not decided.
 ### What step 4 writes and reads
 
 For a format with matrix blocks that declares `log_storage: region`.
-Experimental: the points marked *provisional* are choices of this step, not
-decisions.
+The points marked *provisional* were choices of this step; decision 6
+fixes them as written.
 
 **Layout.** Create lays the area out and appends chunk 0 before the first
 sync. Chunk 0 holds 64 KiB of stream (*provisional*; the size is in the
@@ -1284,7 +1300,7 @@ a bound, and an event a read returns must be one that was written.
 ### Keyed storage without a matrix
 
 For a format that declares `keyed_storage` and `log_storage: region` and
-has no matrix block. Experimental, like the rest. The region's bytes, its
+has no matrix block. The region's bytes, its
 area, its rules and its decoder are the ones above; what differs is where
 the area is and whose ring publishes it.
 
@@ -1419,6 +1435,8 @@ damages files with a matrix only.
    default with own regions on request (C, recommended, built as B first)?
 2. Is the region log the rule for new files whose format has ring storage
    and log blocks, or an opt-in declaration? (One-publication's question 2.)
+   *Settled (2026-12-14):* the rule, through `LogStorage::Auto`; see
+   decision 6.
 3. Do tombstones, ops and application metadata entries move into a region,
    so that nothing committed is in the linear log? *Settled for tombstones
    (2026-12-13):* `delete` of a log-placed keyed block appends its tombstone

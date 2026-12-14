@@ -162,20 +162,31 @@ format's). They are the
 same in `pub format` and `pub struct` declarations, except that matrix
 settings, finite keys and the generated typed API need inline blocks.
 
-`log_storage: region;` is experimental: the log records of a format with
-a write-ahead ring (matrix blocks, or `keyed_storage` without a matrix) go
-into a shared region published through that ring, so one `sync` publishes
-log records, matrix cells and keyed values together, and a record is
-visible to readers from that `sync` on
-([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). It needs
-`schema_hash: computed` and changes the hash; releases before this
-declaration refuse such a file. A format with neither matrix blocks nor
+A shared log region keeps the log records of a format with a write-ahead
+ring (matrix blocks, or `keyed_storage` without a matrix) in a region
+published through that ring, so one `sync` publishes log records, matrix
+cells and keyed values together, and a record is visible to readers from
+that `sync` on, never before
+([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). With the
+append log a reader can see a step's log records before the matrix and
+keyed changes of the same step.
+
+A format that declares no `log_storage` gets a region in every new file
+where it can hold one: it has a ring and log blocks, declares
+`schema_hash: computed`, and declares none of the policies a region refuses
+(`FormatSpec::log_region_by_default()` says whether it does). An existing
+file opens in the form it was written in, told by the schema hash in its
+header, so a file written before this default, or with the append log, keeps
+opening and stays a file of the append log. `log_storage: region;` asks for
+a region always; it needs `schema_hash: computed` and changes the hash, and
+releases before 0.14 refuse a region file. A format with neither matrix blocks nor
 keyed storage that declares it is refused, as are the policies and calls a
 region does not hold (commit markers, segments, digests, offset chains,
 mmap record views, among others; the design note lists them). A `delete` of
 a keyed block placed in the log is kept: its tombstone goes into the region
-as history, and so do the records of `push_op` and `write_metadata`. `log_storage: linear;`, the
-default, is the append log.
+as history, and so do the records of `push_op` and `write_metadata`. `log_storage: linear;` keeps the
+append log in every new file, for a format whose files must be read by a
+release before 0.14 or that uses one of those calls.
 
 ### A hash chain over the log: `hash_chain`
 

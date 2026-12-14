@@ -24,9 +24,11 @@ pub(super) struct FormatInput {
     /// `max_transaction_bytes: N | inf`: when a writer commits on its own.
     pub(super) transaction_limit: Option<TransactionLimitDecl>,
     /// `log_storage: region`: the log goes into a shared region published
-    /// through the ring (experimental). `None` for the append log, declared
-    /// as `linear` or not at all.
+    /// through the ring.
     pub(super) log_region: Option<Ident>,
+    /// `log_storage: linear`: every new file keeps the append log. With
+    /// neither declaration the spec keeps its default, `LogStorage::Auto`.
+    pub(super) log_linear: Option<Ident>,
     /// `hash_chain: sha256 | hmac_sha256 | custom(N)`: the format's
     /// tamper-evidence chain, with the key's span.
     pub(super) hash_chain: Option<(HashChainDecl, Ident)>,

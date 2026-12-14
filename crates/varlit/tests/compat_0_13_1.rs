@@ -55,8 +55,15 @@ fn a_keyed_storage_file_is_read_and_continued() -> varlit::Result<()> {
     std::fs::copy(fixture(), &path).expect("copy the fixture");
     let live = (0..ACCOUNTS).filter(|id| !removed(*id)).count() as u64;
 
+    // The declaration names no log storage, so a new file of it would keep
+    // its log in a region; the 0.13.1 file opens with the append log it has.
+    assert!(Compat::spec().log_region_by_default());
     {
         let reader = Compat::open_reader(&path)?;
+        assert_eq!(
+            reader.inner().spec().log_storage(),
+            varlit::LogStorage::Linear
+        );
         let mut out = Account::empty();
         for id in 0..ACCOUNTS {
             let found = reader.get_account(&id, &mut out)?;
@@ -95,6 +102,11 @@ fn a_keyed_storage_file_is_read_and_continued() -> varlit::Result<()> {
         writer.sync()?;
     }
     let reader = Compat::open_reader(&path)?;
+    // Continued, it is still a file of the append log.
+    assert_eq!(
+        reader.inner().spec().log_storage(),
+        varlit::LogStorage::Linear
+    );
     let mut out = Account::empty();
     assert!(reader.get_account(&0, &mut out)?);
     assert_eq!(out, account(0, 2));

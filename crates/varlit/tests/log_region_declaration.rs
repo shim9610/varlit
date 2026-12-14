@@ -1,10 +1,13 @@
-//! `log_storage: region` is an experimental declaration: it reaches the
-//! spec and its schema hash, and a format that declares none behaves and
-//! hashes exactly as before the declaration existed. A format with a
-//! write-ahead ring that declares one keeps its log blocks in a shared log
-//! region: with matrix blocks (`log_region.rs` tests that) and with keyed
-//! storage alone (`log_region_keyed.rs`). A format with neither is refused
-//! when a file is created or opened.
+//! `log_storage: region` reaches the spec and its schema hash; a format
+//! that declares nothing, or `linear`, hashes exactly as before the
+//! declaration existed. A format with a write-ahead ring that declares a
+//! region keeps its log blocks in a shared log region: with matrix blocks
+//! (`log_region.rs` tests that) and with keyed storage alone
+//! (`log_region_keyed.rs`). A format with neither is refused when a file is
+//! created or opened. An undeclared format (`LogStorage::Auto`) creates a
+//! region file where it can hold one and opens a file of either form
+//! (`log_region_default.rs`); `linear` stands for a reader that knows only
+//! the append log.
 // The test formats declare `integrity: crc32`.
 
 use varlit::*;
@@ -141,9 +144,9 @@ fn a_format_that_declares_no_log_region_hashes_as_it_did() {
             GRID_GROWING_HASH,
         ),
     ] {
-        assert_eq!(spec.log_storage(), LogStorage::Linear, "{name}");
+        assert_eq!(spec.log_storage(), LogStorage::Auto, "{name}");
         assert_eq!(spec.computed_schema_hash(), hash, "{name}");
-        // Restating the default changes nothing.
+        // Declaring the append log changes no hash.
         let restated = spec.with_log_storage(LogStorage::Linear);
         assert_eq!(restated.computed_schema_hash(), hash, "{name}");
         assert!(!spec.schema_debug_dump().contains("log_storage"), "{name}");
@@ -151,7 +154,7 @@ fn a_format_that_declares_no_log_region_hashes_as_it_did() {
     assert_eq!(PlainLog::spec().schema_hash(), PLAIN_LOG_HASH);
     assert_eq!(KeyedOnly::spec().schema_hash(), KEYED_ONLY_HASH);
     assert_eq!(Grid::spec().schema_hash(), GRID_HASH);
-    // `log_storage: linear` is the same declaration as none.
+    // `log_storage: linear` hashes as no declaration does.
     assert_eq!(linear::KeyedOnly::spec().schema_hash(), KEYED_ONLY_HASH);
     assert_eq!(linear::KeyedOnly::spec().log_storage(), LogStorage::Linear);
 }
@@ -246,18 +249,18 @@ fn a_declared_log_region_needs_no_matrix_blocks_but_a_ring() -> varlit::Result<(
     assert_eq!(std::fs::read(&path).expect("read the file"), before);
     assert_eq!(PlainLog::spec().open_reader(&path)?.record_count()?, 1);
 
-    // A file of the undeclared keyed format is not opened as a region file
-    // either: the declared format computes another hash, and is left as it
-    // was (`log_region_keyed.rs` has the refusals by the metadata record's
-    // version, which do not depend on a pinned hash).
+    // A file of the keyed format's append log is not opened as a region
+    // file either: the declared format computes another hash, and the file
+    // is left as it was (`log_region_keyed.rs` has the refusals by the
+    // metadata record's version, which do not depend on a pinned hash).
     let path = dir.path().join("keyed-linear.varlit");
     {
-        let mut writer = KeyedOnly::create_writer(&path)?;
-        writer.put_balance(&Balance {
+        let mut writer = linear::KeyedOnly::create_writer(&path)?;
+        writer.put_balance(&linear::Balance {
             account: 1,
             note: "one".into(),
         })?;
-        writer.push_visit(&Visit { at: 7 })?;
+        writer.push_visit(&linear::Visit { at: 7 })?;
         writer.sync()?;
     }
     let before = std::fs::read(&path).expect("read the file");
@@ -272,8 +275,15 @@ fn a_declared_log_region_needs_no_matrix_blocks_but_a_ring() -> varlit::Result<(
         );
     }
     assert_eq!(std::fs::read(&path).expect("read the file"), before);
+    // The undeclared format opens it in the form it has, as the format
+    // of the append log does.
     let reader = KeyedOnly::open_reader(&path)?;
+    assert_eq!(reader.inner().spec().log_storage(), LogStorage::Linear);
     let mut out = Balance::empty();
+    assert!(reader.get_balance(&1, &mut out)?);
+    assert_eq!(out.note, "one");
+    let reader = linear::KeyedOnly::open_reader(&path)?;
+    let mut out = linear::Balance::empty();
     assert!(reader.get_balance(&1, &mut out)?);
     assert_eq!(out.note, "one");
     Ok(())
@@ -324,11 +334,12 @@ fn a_reader_of_the_append_log_refuses_the_declared_hash() -> varlit::Result<()> 
     let path = dir.path().join("declared-hash.varlit");
     let declared = region::KeyedOnly::spec().schema_hash();
     {
-        let mut file = VarlitFile::create(KeyedOnly::spec().with_schema_hash(declared), &path)?;
-        file.push(&Visit { at: 1 })?;
+        let mut file =
+            VarlitFile::create(linear::KeyedOnly::spec().with_schema_hash(declared), &path)?;
+        file.push(&linear::Visit { at: 1 })?;
         file.sync()?;
     }
-    let opened = KeyedOnly::open_reader(&path);
+    let opened = linear::KeyedOnly::open_reader(&path);
     assert!(
         matches!(
             opened,
@@ -338,14 +349,14 @@ fn a_reader_of_the_append_log_refuses_the_declared_hash() -> varlit::Result<()> 
         "the undeclared format must refuse the declared hash"
     );
     assert!(matches!(
-        KeyedOnly::open_writer(&path),
+        linear::KeyedOnly::open_writer(&path),
         Err(Error::SchemaHashMismatch { .. })
     ));
 
     // The limit of this mechanism: the comparison is opt-in. A reader whose
     // format does not pin its schema hash compares nothing, so the hash
     // does not stop it.
-    let unpinned = KeyedOnly::spec().with_schema_hash(0);
+    let unpinned = linear::KeyedOnly::spec().with_schema_hash(0);
     VarlitFile::open(unpinned, &path)?;
 
     // A region file of the same format stops that reader too: its keyed
@@ -358,9 +369,14 @@ fn a_reader_of_the_append_log_refuses_the_declared_hash() -> varlit::Result<()> 
         writer.sync()?;
     }
     assert!(matches!(
-        KeyedOnly::open_reader(&path),
+        linear::KeyedOnly::open_reader(&path),
         Err(Error::SchemaHashMismatch { .. })
     ));
+    // The undeclared format opens it in the form it has.
+    assert_eq!(
+        KeyedOnly::open_reader(&path)?.inner().spec().log_storage(),
+        LogStorage::Region
+    );
     for opened in [
         unpinned.open_reader(&path).err(),
         unpinned.open_writer(&path).err(),

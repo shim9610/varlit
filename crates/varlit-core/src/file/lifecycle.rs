@@ -49,7 +49,7 @@ impl VarlitFile {
     }
 
     fn create_impl(spec: FormatSpec, path: &Path, exclusive: bool) -> Result<Self> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec.resolve_entrypoint().resolve_log_storage_for_create();
         spec.validate()?;
         ensure_native_write_limits(spec)?;
         if spec.has_matrix_blocks() {
@@ -100,7 +100,7 @@ impl VarlitFile {
         path: &Path,
         file: PrimaryFile,
     ) -> Result<Self> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec.resolve_entrypoint().resolve_log_storage_for_create();
         spec.validate()?;
         ensure_native_write_limits(spec)?;
         if spec.has_matrix_blocks() {
@@ -212,7 +212,7 @@ impl VarlitFile {
         dims: MatrixDimensions,
         exclusive: bool,
     ) -> Result<Self> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec.resolve_entrypoint().resolve_log_storage_for_create();
         spec.validate()?;
         ensure_native_write_limits(spec)?;
         if !spec.has_matrix_blocks() {
@@ -384,7 +384,9 @@ impl VarlitFile {
         path: P,
         scratch: &mut Vec<RecordIndexEntry>,
     ) -> Result<Self> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
         ensure_native_open_limits(spec)?;
         let path = path.as_ref().to_path_buf();
@@ -523,7 +525,9 @@ impl VarlitFile {
         path: P,
         policy: WriterLockBreakPolicy,
     ) -> Result<Self> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
         ensure_native_open_limits(spec)?;
         let path = path.as_ref().to_path_buf();
@@ -583,7 +587,9 @@ impl VarlitFile {
         scratch: &mut B,
         retention: DirectoryRetention,
     ) -> Result<Self> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
         ensure_native_open_limits(spec)?;
         let path = path.as_ref().to_path_buf();
@@ -723,7 +729,9 @@ impl VarlitFile {
         spec: FormatSpec,
         path: P,
     ) -> Result<(Self, LazyOpenSource)> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
         ensure_native_open_limits(spec)?;
         ensure_lazy_verification_policy(spec)?;
@@ -750,7 +758,9 @@ impl VarlitFile {
         spec: FormatSpec,
         path: P,
     ) -> Result<(Self, LazyOpenSource)> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
         ensure_native_open_limits(spec)?;
         let path = path.as_ref().to_path_buf();
@@ -806,7 +816,9 @@ impl VarlitFile {
         spec: FormatSpec,
         path: P,
     ) -> Result<(Self, LazyOpenSource)> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
         ensure_native_open_limits(spec)?;
         ensure_lazy_verification_policy(spec)?;
@@ -839,7 +851,9 @@ impl VarlitFile {
         spec: FormatSpec,
         path: P,
     ) -> Result<(Self, LazyOpenSource)> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
         ensure_native_open_limits(spec)?;
         if spec.index_policy.checkpoint_on_flush {
@@ -1087,7 +1101,9 @@ impl VarlitFile {
         spec: FormatSpec,
         path: P,
     ) -> Result<(Self, RecoveryReport)> {
-        let spec = spec.resolve_entrypoint();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
         ensure_native_open_limits(spec)?;
         let path = path.as_ref().to_path_buf();

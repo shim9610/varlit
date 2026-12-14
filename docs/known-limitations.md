@@ -101,14 +101,19 @@ An entry changed to point at other well-formed tiles is not detected.
 <a id="3-streamindexed-api-status"></a>
 <a id="3-stream-api-status"></a>
 
-## Shared log region (experimental)
+## Shared log region
 
-- **`log_storage: region` is experimental and for formats with a
-  write-ahead ring**: matrix blocks, or keyed storage without a matrix. Its
-  file layout may still change, and a file written before such a change
-  would not be read after it. A format with neither is refused: nothing
-  would publish the region's end
+- **A shared log region is for formats with a write-ahead ring**: matrix
+  blocks, or keyed storage without a matrix. A format with neither that
+  declares `log_storage: region` is refused: nothing would publish the
+  region's end
   ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)).
+- **It is the default for a new file of a format that can hold one**
+  (`LogStorage::Auto`). Such a file is not read by a release before 0.14,
+  and the calls a region refuses (`seek_sequence`, mmap record views,
+  manifests and markers) fail on it. A format that needs either declares
+  `log_storage: linear`. An existing file of the append log opens and is
+  continued as one.
 - **With keyed storage and no matrix, a region file publishes keyed changes
   at `sync` only.** Without a region, keyed storage also publishes by
   itself when a round of changes fills the change budget or the ring; in a

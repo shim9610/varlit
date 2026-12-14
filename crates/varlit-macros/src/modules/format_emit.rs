@@ -60,13 +60,13 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         .ring_growth
         .as_ref()
         .map(|percent| quote!(.with_ring_growth_percent(#percent)));
-    // Experimental: the declaration reaches the spec and its schema hash,
-    // and creating or opening a file of the format is refused until log
-    // regions are written and read.
-    let log_storage_step = input
-        .log_region
-        .as_ref()
-        .map(|_| quote!(.with_log_storage(::varlit::__core::LogStorage::Region)));
+    // The declaration reaches the spec, and its schema hash, before the
+    // computed hash is taken. Undeclared, the spec keeps `LogStorage::Auto`.
+    let log_storage_step = match (&input.log_region, &input.log_linear) {
+        (Some(_), _) => Some(quote!(.with_log_storage(::varlit::__core::LogStorage::Region))),
+        (None, Some(_)) => Some(quote!(.with_log_storage(::varlit::__core::LogStorage::Linear))),
+        (None, None) => None,
+    };
     let hash_chain_step = input.hash_chain.as_ref().map(|(decl, _)| {
         let chain = match decl {
             HashChainDecl::Sha256 => quote!(::varlit::__core::HashChain::SHA256),

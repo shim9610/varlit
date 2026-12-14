@@ -37,6 +37,7 @@ impl Parse for FormatInput {
         let mut transaction_limit: Option<TransactionLimitDecl> = None;
         let mut ring_growth: Option<LitInt> = None;
         let mut log_region: Option<Ident> = None;
+        let mut log_linear: Option<Ident> = None;
         let mut hash_chain: Option<(HashChainDecl, Ident)> = None;
         let mut device_flush_os: Option<bool> = None;
         let mut recovery = RecoveryChoice::Strict;
@@ -201,10 +202,12 @@ impl Parse for FormatInput {
                 let value: Ident = content.parse()?;
                 if value == "region" {
                     log_region = Some(value);
-                } else if value != "linear" {
+                } else if value == "linear" {
+                    log_linear = Some(value);
+                } else {
                     return Err(syn::Error::new_spanned(
                         value,
-                        "expected linear (the append log) or region (experimental: a shared log region)",
+                        "expected linear (the append log) or region (a shared log region)",
                     ));
                 }
             } else if key == "hash_chain" {
@@ -455,6 +458,7 @@ impl Parse for FormatInput {
             ring_growth,
             transaction_limit,
             log_region,
+            log_linear,
             hash_chain,
             device_flush_os: device_flush_os.unwrap_or(false),
             recovery,

@@ -288,7 +288,7 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 - The matrix tile layout version is **3** (`LAYOUT_VERSION` in
   `matrix_tiles/geometry.rs`). It is stored in the metadata record and in
   every tile header. The metadata record of a file with a shared log region
-  (`log_storage: region`, experimental) stores 4 instead
+  (`log_storage: region`, or the default for a format that can hold one) stores 4 instead
   (`LOG_LAYOUT_VERSION`), with the log region area last in its extra area;
   its tile headers store 3, and nothing else in the record differs. A build
   that knows only version 3 refuses such a file with

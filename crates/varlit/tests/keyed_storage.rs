@@ -1134,9 +1134,14 @@ fn the_generated_reader_lends_its_inner_handle() -> varlit::Result<()> {
     let reader = Profiles::open_reader(&path)?;
     let inner: &VarlitReader = reader.inner();
     assert_eq!(inner.path(), reader.path());
+    // The format declares no log storage, so a new file of it keeps its
+    // log in a region, and the handle's spec says so.
+    assert_eq!(inner.spec().log_storage(), varlit::LogStorage::Region);
     assert_eq!(
         inner.spec().computed_schema_hash(),
-        Profiles::spec().computed_schema_hash()
+        Profiles::spec()
+            .with_log_storage(varlit::LogStorage::Region)
+            .computed_schema_hash()
     );
     Ok(())
 }

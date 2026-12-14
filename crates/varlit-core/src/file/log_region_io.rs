@@ -1,5 +1,6 @@
 //! A shared log region on a native file: where the log records of a format
-//! that declares `log_storage: region` go (experimental; see
+//! that declares `log_storage: region` go, and those of a new file of a
+//! format that can hold one and declares nothing (see
 //! `docs/design/log-as-matrix.md`).
 //!
 //! In such a file every log record is written into the region, a byte

@@ -1164,18 +1164,27 @@ pub struct FormatSpec {
 
 /// Where a format's log records go.
 ///
-/// **Experimental.** [`LogStorage::Region`] is part of the schema hash. A
-/// format with a write-ahead ring that declares it keeps its log records in
-/// a shared log region published through that ring: the matrix's, or keyed
+/// [`LogStorage::Region`] is part of the schema hash. A file whose log is a
+/// region keeps its log records in one region shared by every log block,
+/// published through the format's write-ahead ring: the matrix's, or keyed
 /// storage's in a format without matrix blocks.
-/// [`FormatSpec::validate`] refuses the declaration without a ring and with
-/// the policies a region does not hold (`docs/design/log-as-matrix.md`).
+/// [`FormatSpec::validate`] refuses an explicit `Region` without a ring and
+/// with the policies a region does not hold (`docs/design/log-as-matrix.md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LogStorage {
-    /// Records are appended to the log at the end of the file. The default,
-    /// and what every file written so far holds.
+    /// The default. A new file gets a log region where the format can hold
+    /// one ([`FormatSpec::log_region_by_default`]): a write-ahead ring,
+    /// log blocks, a computed schema hash and no policy a region refuses.
+    /// Otherwise, and for a file written with the append log, records go to
+    /// the append log. An existing file opens in the form it was written in,
+    /// told by the schema hash it carries, so files written before this
+    /// default keep opening. A handle's own spec ([`crate::VarlitFile::spec`])
+    /// names the form it resolved to, never `Auto`.
     #[default]
+    Auto,
+    /// Records are appended to the log at the end of the file, in every
+    /// new file of the format.
     Linear,
     /// Records go into one region of the file shared by every log block,
     /// in file order, and become visible when the write-ahead ring
@@ -1399,6 +1408,7 @@ include!("format/spec_getters.rs");
 include!("format/spec_entrypoints.rs");
 include!("format/spec_schema.rs");
 include!("format/spec_validation.rs");
+include!("format/spec_log_storage.rs");
 
 include!("format/builder.rs");
 

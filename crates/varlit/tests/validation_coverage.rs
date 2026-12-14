@@ -789,7 +789,13 @@ fn placed_writer()
 -> Result<(tempfile::TempDir, std::path::PathBuf, PlacedStoreWriter), Box<dyn std::error::Error>> {
     let directory = private_tempdir::private_tempdir()?;
     let path = directory.path().join("placed.varlit");
-    let writer = PlacedStore::create_writer(&path)?;
+    // A file of the append log, as these contracts were written for: the
+    // format declares no log storage, and would create a region file.
+    let writer = PlacedStoreWriter::from_inner(
+        PlacedStore::spec()
+            .with_log_storage(varlit::LogStorage::Linear)
+            .create_writer(&path)?,
+    )?;
     Ok((directory, path, writer))
 }
 
@@ -1929,7 +1935,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[<Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR])?; assert!(r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let v = <Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[v, v])?; assert!(!r.passed()); assert!(!r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@e4aad91a8aae0e9b", generated "check_file",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@42a1a2b3e40f3748", generated "check_file",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("ok"); { let mut w = QualificationProbe::create(&path)?; w.push(&Probe { value: 1 })?; w.sync()?; } let r = QualificationProbe::check_file_with_resource_limits(&path, varlit::ReadLimits::STANDARD)?; assert!(r.passed(), "{r:#?}"); let r = QualificationProbe::check_file(&path)?; assert!(r.passed()); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let r = QualificationProbe::check_file(dir.path().join("missing"))?; assert!(!r.passed()); let r = QualificationProbe::check_file_with_resource_limits(dir.path().join("missing"), varlit::ReadLimits::STANDARD)?; assert!(!r.passed()); Ok(()) }
     ),
@@ -2197,7 +2203,7 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/stream.rs::stream::VarlitStreamWriter::fn:spec@d5f4e484d197927a",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("s"); let writer = varlit::VarlitStreamWriter::create(IntoStream::spec(), &path, varlit::StreamOptions::default())?; assert_eq!(writer.spec().magic(), IntoStream::spec().magic()); assert_eq!(writer.spec().computed_schema_hash(), IntoStream::spec().computed_schema_hash()); writer.close()?; Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("s"); let renamed = IntoStream::spec().with_version(2); let writer = varlit::VarlitStreamWriter::create(renamed, &path, varlit::StreamOptions::default())?; assert_ne!(writer.spec().computed_schema_hash(), IntoStream::spec().computed_schema_hash()); writer.close()?; Ok(()) }),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:from_inner_spec_check@83fc5d4091f40171", generated "from_inner",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:from_inner_spec_check@3cc5a158a4137bf0", generated "from_inner",
         valid { let (_d, layout) = layout_fixture()?; let reader = OwnershipHeaderLayoutReader::from_inner(OwnershipHeader::spec().open_layout_reader(&layout)?)?; assert_eq!(reader.segment_count(), 1); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("s"); IntoStream::create_stream_writer(&path, varlit::StreamOptions::default())?.into_inner().close()?; IntoStreamStreamReader::from_inner(varlit::VarlitStreamReader::open(IntoStream::spec(), &path, varlit::StreamOptions::default())?)?; IntoStreamStreamWriter::from_inner(varlit::VarlitStreamWriter::open(IntoStream::spec(), &path, varlit::StreamOptions::default())?)?.into_inner().close()?; Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("s"); let renamed = IntoStream::spec().with_version(2); varlit::VarlitStreamWriter::create(renamed, &path, varlit::StreamOptions::default())?.close()?; assert!(matches!(IntoStreamStreamReader::from_inner(varlit::VarlitStreamReader::open(renamed, &path, varlit::StreamOptions::default())?), Err(varlit::Error::SchemaHashMismatch { .. }))); assert!(matches!(IntoStreamStreamWriter::from_inner(varlit::VarlitStreamWriter::open(renamed, &path, varlit::StreamOptions::default())?), Err(varlit::Error::SchemaHashMismatch { .. }))); let layout = dir.path().join("renamed.owhd"); let renamed_layout = OwnershipHeader::spec().with_version(2); renamed_layout.create_layout_writer_with_header(&layout, &[varlit::LayoutFieldValue::new("kind", varlit::LayoutValue::U16(1))])?.flush()?; assert!(matches!(OwnershipHeaderLayoutReader::from_inner(renamed_layout.open_layout_reader(&layout)?), Err(varlit::Error::SchemaHashMismatch { .. }))); assert!(matches!(OwnershipHeaderLayoutWriter::from_inner(renamed_layout.open_layout_writer(&layout)?), Err(varlit::Error::SchemaHashMismatch { .. }))); Ok(()) }),
     contract!("macros/modules/format_emit.rs::format_emit::generator:generated_writer_construction_doc@073e51f7785b9d62", generated "from_inner",
@@ -2346,11 +2352,11 @@ const CONTRACTS: &[Contract] = &[
     // (`log_region_keyed.rs`); without a ring it is refused at create and
     // open.
     contract!("core/format.rs::format::enum:LogStorage@cbf29ce484222325",
-        valid { assert_eq!(varlit::LogStorage::default(), varlit::LogStorage::Linear); assert_eq!(PlacedStore::spec().log_storage(), varlit::LogStorage::Linear); PlacedStore::spec().validate()?; Ok(()) },
+        valid { assert_eq!(varlit::LogStorage::default(), varlit::LogStorage::Auto); assert_eq!(PlacedStore::spec().log_storage(), varlit::LogStorage::Auto); PlacedStore::spec().validate()?; Ok(()) },
         invalid { let spec = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("a log region needs a write-ahead ring"))); Ok(()) }
     ),
     contract!("core/lib.rs::::export:LogStorage@7704dafac773c443",
-        valid { use varlit::LogStorage; assert_ne!(LogStorage::Linear, LogStorage::Region); assert_eq!(ProbeFormat::spec().log_storage(), LogStorage::Linear); Ok(()) },
+        valid { use varlit::LogStorage; assert_ne!(LogStorage::Linear, LogStorage::Region); assert_eq!(ProbeFormat::spec().log_storage(), LogStorage::Auto); assert!(!ProbeFormat::spec().log_region_by_default()); Ok(()) },
         invalid { use varlit::LogStorage; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let spec = ProbeFormat::spec().with_log_storage(LogStorage::Region).with_computed_schema_hash(); assert!(varlit::VarlitFile::create(spec, &path).is_err()); assert!(!path.exists(), "a refused create leaves no file"); Ok(()) }
     ),
     contract!("core/format.rs::format::LogStorage::variant:Linear@e7a532063ef7b740",
@@ -2361,8 +2367,20 @@ const CONTRACTS: &[Contract] = &[
         valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert_eq!(spec.log_storage(), varlit::LogStorage::Region); assert_eq!(spec.schema_hash(), spec.computed_schema_hash()); assert!(spec.schema_debug_dump().contains("log_storage: Region")); GridMatrix::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash().validate()?; spec.validate()?; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let mut file = varlit::VarlitFile::create(spec, &path)?; file.push(&logged_value(1, 7))?; file.sync()?; assert_eq!(varlit::VarlitFile::open_readonly(spec, &path)?.record_count()?, 1); Ok(()) },
         invalid { let no_ring = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert!(matches!(no_ring.validate(), Err(varlit::Error::InvalidFormatSpec("a log region needs a write-ahead ring: matrix blocks or keyed storage")))); let unpinned = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert!(matches!(unpinned.validate(), Err(varlit::Error::InvalidFormatSpec("a log region requires a pinned schema hash")))); Ok(()) }
     ),
+    contract!("core/format.rs::format::LogStorage::variant:Auto@db73788b3c975f16",
+        valid { let spec = PlacedStore::spec(); assert_eq!(spec.log_storage(), varlit::LogStorage::Auto); assert_eq!(spec.computed_schema_hash(), spec.with_log_storage(varlit::LogStorage::Linear).computed_schema_hash()); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("auto"); let file = varlit::VarlitFile::create(spec, &path)?; assert_eq!(file.spec().log_storage(), varlit::LogStorage::Region); drop(file); let linear = spec.with_log_storage(varlit::LogStorage::Linear); let old = dir.path().join("linear"); varlit::VarlitFile::create(linear, &old)?.sync()?; assert_eq!(varlit::VarlitFile::open_readonly(spec, &old)?.spec().log_storage(), varlit::LogStorage::Linear); Ok(()) },
+        invalid { let unpinned = PlacedStore::spec().with_schema_hash(0); assert_eq!(unpinned.log_storage(), varlit::LogStorage::Auto); let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(unpinned, dir.path().join("unpinned"))?; assert_eq!(file.spec().log_storage(), varlit::LogStorage::Linear); let file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("no-ring"))?; assert_eq!(file.spec().log_storage(), varlit::LogStorage::Linear); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:log_region_by_default@537bebe49386d61c",
+        valid { assert!(PlacedStore::spec().log_region_by_default()); let dir = private_tempdir::private_tempdir()?; let file = varlit::VarlitFile::create(PlacedStore::spec(), dir.path().join("default"))?; assert_eq!(file.spec().log_storage(), varlit::LogStorage::Region); Ok(()) },
+        invalid { assert!(!ProbeFormat::spec().log_region_by_default(), "no ring"); assert!(!PlacedStore::spec().with_log_storage(varlit::LogStorage::Linear).log_region_by_default(), "declared linear"); assert!(!PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash().log_region_by_default(), "declared region"); assert!(!PlacedStore::spec().with_schema_hash(0).log_region_by_default(), "unpinned"); assert!(!PlacedStore::spec().with_schema_hash(7).log_region_by_default(), "literal"); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:__resolved_like@af04c1b4f7e2dad8",
+        valid { let spec = PlacedStore::spec(); let dir = private_tempdir::private_tempdir()?; let region = varlit::VarlitFile::create(spec, dir.path().join("region"))?; assert_eq!(spec.__resolved_like(&region.spec()).schema_hash(), region.spec().schema_hash()); assert_eq!(spec.__resolved_like(&region.spec()).log_storage(), varlit::LogStorage::Region); let linear = varlit::VarlitFile::create(spec.with_log_storage(varlit::LogStorage::Linear), dir.path().join("linear"))?; assert_eq!(spec.__resolved_like(&linear.spec()).log_storage(), varlit::LogStorage::Linear); assert_eq!(spec.__resolved_like(&linear.spec()).schema_hash(), linear.spec().schema_hash()); Ok(()) },
+        invalid { let declared = PlacedStore::spec().with_log_storage(varlit::LogStorage::Linear); let dir = private_tempdir::private_tempdir()?; let region = varlit::VarlitFile::create(PlacedStore::spec(), dir.path().join("region"))?; let resolved = declared.__resolved_like(&region.spec()); assert_eq!(resolved.log_storage(), varlit::LogStorage::Linear); assert_ne!(resolved.computed_schema_hash(), region.spec().schema_hash()); Ok(()) }
+    ),
     contract!("core/format.rs::format::FormatSpec::fn:log_storage@8679109341be7b95",
-        valid { assert_eq!(PlacedStore::spec().log_storage(), varlit::LogStorage::Linear); assert_eq!(GridMatrix::spec().log_storage(), varlit::LogStorage::Linear); Ok(()) },
+        valid { assert_eq!(PlacedStore::spec().log_storage(), varlit::LogStorage::Auto); assert_eq!(GridMatrix::spec().log_storage(), varlit::LogStorage::Auto); assert_eq!(PlacedStore::spec().with_log_storage(varlit::LogStorage::Linear).log_storage(), varlit::LogStorage::Linear); Ok(()) },
         invalid { let declared = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert_eq!(declared.log_storage(), varlit::LogStorage::Region); assert!(declared.validate().is_err(), "a region needs a pinned schema hash"); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_log_storage@5317f2432f6857ed",

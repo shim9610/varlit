@@ -560,8 +560,10 @@ pub(super) fn matrix_writer_aux_methods(
 /// before it wraps the handle; limits may differ.
 pub(super) fn from_inner_spec_check(format_name: &Ident) -> TokenStream2 {
     quote! {
-        let expected = #format_name::spec();
         let actual = inner.spec();
+        // A declared `LogStorage::Auto` is compared in the form the handle
+        // resolved it to.
+        let expected = #format_name::spec().__resolved_like(&actual);
         if actual.magic() != expected.magic() {
             return ::core::result::Result::Err(::varlit::__core::Error::InvalidMagic);
         }
