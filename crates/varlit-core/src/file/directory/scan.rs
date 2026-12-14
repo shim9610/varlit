@@ -265,7 +265,7 @@ impl VarlitFile {
         let spec = self.spec.with_strict_read_validation();
         spec.read_limits
             .check(ReadLimitKey::RecordPayloadLen, entry.payload_len)?;
-        entry.validate_payload_extent(self.snapshot.len())?;
+        entry.validate_payload_extent(self.snapshot.end_for(entry.record_offset))?;
         // A record of at most a page is read whole onto the stack and checked
         // there, as the read path does, without copying its payload anywhere.
         const WHOLE: usize = 4096;

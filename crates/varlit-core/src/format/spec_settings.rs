@@ -257,6 +257,11 @@ impl FormatSpec {
     /// what the file holds.
     pub const DEFAULT_RING_GROWTH_PERCENT: u8 = 12;
 
+    /// The most blocks of one format that may have a log region of their
+    /// own ([`crate::BlockIdentity::with_own_log_region`]): a record offset
+    /// names its region in three bits.
+    pub const MAX_OWN_LOG_REGIONS: usize = 7;
+
     /// Lets the write-ahead ring grow to `percent` of what the file holds
     /// (0 to 100; 0 keeps it at its first record). A larger share puts
     /// publications in place in fewer, larger batches, at the cost of the

@@ -15,13 +15,21 @@ use crate::{
 pub(crate) struct SnapshotFile {
     file: Arc<PrimaryFile>,
     bounds: SnapshotBounds,
-    /// For a view of a shared log region: the map its offsets are read
-    /// through. Such a snapshot's offsets are stream positions of the
-    /// region and its length is the region's end; every read is split at
-    /// region record and chunk boundaries. `None` for a snapshot of the
-    /// file itself.
-    stream: Option<Arc<crate::matrix_tiles::log_io::StreamMap>>,
+    /// For a view of a file's log regions: the maps its offsets are read
+    /// through. Such a snapshot's offsets are record offsets of the
+    /// regions (a stream position, with the number of an own region in the
+    /// bits above it) and its length is the shared region's end; every read
+    /// is split at region record and chunk boundaries. `None` for a
+    /// snapshot of the file itself.
+    stream: Option<Arc<crate::matrix_tiles::log_io::LogMaps>>,
+    /// The end of each own region this view shows, as a stream position:
+    /// own region `i` at `own_ends[i - 1]`. Zero for a region the file does
+    /// not have, and in a snapshot of the file itself.
+    own_ends: OwnEnds,
 }
+
+/// The ends of a view's own log regions, as stream positions.
+pub(crate) type OwnEnds = [u64; crate::matrix_tiles::log_region::MAX_REGIONS - 1];
 
 /// Proof that the backing file physically reaches an offset.
 ///
@@ -74,22 +82,100 @@ impl SnapshotFile {
             file: crate::fallible::try_arc(file)?,
             bounds,
             stream: None,
+            own_ends: [0; crate::matrix_tiles::log_region::MAX_REGIONS - 1],
         })
     }
 
-    /// A view of the log region `map` reads, `len` stream bytes long: its
-    /// offsets are stream positions. The map was allocated when the handle
-    /// opened; making the view allocates nothing.
+    /// A view of the log regions `maps` reads, the shared one `len` stream
+    /// bytes long and own region `i` `own_ends[i - 1]`: its offsets are
+    /// record offsets of the regions. The maps were allocated when the
+    /// handle opened; making the view allocates nothing.
     pub(crate) fn stream_view(
         &self,
-        map: &Arc<crate::matrix_tiles::log_io::StreamMap>,
+        maps: &Arc<crate::matrix_tiles::log_io::LogMaps>,
         len: u64,
+        own_ends: OwnEnds,
     ) -> Self {
         Self {
             file: Arc::clone(&self.file),
             bounds: SnapshotBounds::new(ByteLength::new(len)),
-            stream: Some(Arc::clone(map)),
+            stream: Some(Arc::clone(maps)),
+            own_ends,
         }
+    }
+
+    /// The end of log region `region` this view shows, as a stream
+    /// position: the snapshot's length for the shared region (0).
+    pub(crate) fn region_end(&self, region: u8) -> u64 {
+        match region {
+            0 => self.len(),
+            own => self
+                .own_ends
+                .get(usize::from(own) - 1)
+                .copied()
+                .unwrap_or(0),
+        }
+    }
+
+    /// Whether this is a view of a file's log regions with own regions.
+    pub(crate) fn has_own_regions(&self) -> bool {
+        self.stream.as_ref().is_some_and(|maps| maps.len() > 1)
+    }
+
+    /// How many log regions this view reads: 0 for a snapshot of the file
+    /// itself.
+    pub(crate) fn regions(&self) -> u8 {
+        self.stream
+            .as_ref()
+            .map_or(0, |maps| u8::try_from(maps.len()).unwrap_or(u8::MAX))
+    }
+
+    /// The end of the region record offset `offset` names, as a record
+    /// offset: what no read at `offset` may pass.
+    pub(crate) fn end_for(&self, offset: u64) -> u64 {
+        use crate::matrix_tiles::log_region::{region_of, region_offset};
+        match region_of(offset) {
+            0 => self.len(),
+            own if self.stream.is_some() => region_offset(own, self.region_end(own)),
+            _ => self.len(),
+        }
+    }
+
+    /// The bounds a read at `offset` is checked against: those of the
+    /// region it names.
+    fn bounds_for(&self, offset: u64) -> SnapshotBounds {
+        if crate::matrix_tiles::log_region::region_of(offset) == 0 {
+            return self.bounds;
+        }
+        SnapshotBounds::new(ByteLength::new(self.end_for(offset)))
+    }
+
+    /// Rebinds own region `region` of a view to the end of a write that has
+    /// already completed: growth only, as [`Self::with_written_len`].
+    pub(crate) fn with_own_written(&self, region: u8, written: WrittenThrough) -> Result<Self> {
+        let end = written.end_offset();
+        let mut own_ends = self.own_ends;
+        let slot = usize::from(region)
+            .checked_sub(1)
+            .and_then(|at| own_ends.get_mut(at))
+            .filter(|_| self.stream.is_some())
+            .ok_or(Error::InvalidCanonicalEncoding(
+                "record offset names no log region of the file",
+            ))?;
+        if end < *slot {
+            return Err(Error::SnapshotRangeOutOfBounds {
+                offset: 0,
+                len: end,
+                snapshot_len: *slot,
+            });
+        }
+        *slot = end;
+        Ok(Self {
+            file: Arc::clone(&self.file),
+            bounds: self.bounds,
+            stream: self.stream.clone(),
+            own_ends,
+        })
     }
 
     pub(crate) fn same_file_object(&self, other: &Self) -> bool {
@@ -121,6 +207,7 @@ impl SnapshotFile {
             file: Arc::clone(&self.file),
             bounds,
             stream: self.stream.clone(),
+            own_ends: self.own_ends,
         })
     }
 
@@ -163,6 +250,7 @@ impl SnapshotFile {
             file: Arc::clone(&self.file),
             bounds: SnapshotBounds::new(ByteLength::new(len)),
             stream: self.stream.clone(),
+            own_ends: self.own_ends,
         })
     }
 
@@ -171,7 +259,8 @@ impl SnapshotFile {
         pointer: UntrustedRecordPointer,
         has_footer: bool,
     ) -> Result<ValidatedRecordPointer> {
-        self.bounds.validate_native_record(pointer, has_footer)
+        self.bounds_for(pointer.record_offset())
+            .validate_native_record(pointer, has_footer)
     }
 
     pub(crate) fn cursor_at(&self, offset: u64) -> Result<SnapshotCursor> {
@@ -229,8 +318,8 @@ impl SnapshotFile {
         });
 
         // A log region's stream: each piece is one run of bytes in the file.
-        if let Some(map) = &self.stream {
-            return map.read(
+        if let Some(maps) = &self.stream {
+            return maps.read(
                 &mut |at, piece| read_file_exact(&self.file, at, piece),
                 offset,
                 buffer,
@@ -377,7 +466,7 @@ impl SnapshotFile {
     }
 
     fn check_range(&self, offset: u64, len: u64) -> Result<()> {
-        self.bounds
+        self.bounds_for(offset)
             .validate_range(FileOffset::new(offset), ByteLength::new(len))?;
         Ok(())
     }

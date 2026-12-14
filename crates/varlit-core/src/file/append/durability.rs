@@ -85,9 +85,7 @@ impl VarlitFile {
         let mut walk = RecordMap::new_page(
             self,
             &mut unused,
-            Some(PageCursor {
-                offset: covered_start,
-            }),
+            Some(PageCursor::at(covered_start)),
             crate::file::ReadAhead::new()?,
         )?;
         let payload = encode_segment_payload(

@@ -253,9 +253,18 @@ impl VarlitFile {
             meta + crate::keyed_heap::META_LOG_AREA_AT,
             (
                 meta.saturating_sub(RECORD_HEADER_LEN),
-                meta.saturating_add(crate::keyed_heap::LOG_META_LEN),
+                meta.saturating_add(self.keyed_log_meta_len()),
             ),
         ))
+    }
+
+    /// The length of a keyed storage metadata record that ends in the
+    /// file's log region areas: one per region.
+    fn keyed_log_meta_len(&self) -> u64 {
+        crate::keyed_heap::LOG_META_LEN.saturating_add(
+            (self.spec.own_log_regions() as u64)
+                .saturating_mul(crate::matrix_tiles::log_region::LOG_AREA_MAX_LEN),
+        )
     }
 
     /// What this handle's open keyed storage knows the place of, as
@@ -369,7 +378,7 @@ impl VarlitFile {
                 // is derived from it by addition.
                 crate::keyed_heap::check_offset(
                     at,
-                    crate::width::small(crate::keyed_heap::LOG_META_LEN),
+                    crate::width::index(self.keyed_log_meta_len())?,
                 )?;
                 Ok(at)
             }
@@ -523,6 +532,7 @@ impl VarlitFile {
                 .map_or(0, |keyed| keyed.batch_order() as usize),
             log_region: self.log_region_in_keyed_meta(),
             log_chained: self.spec.hash_chain().is_some(),
+            log_own: u8::try_from(self.spec.own_log_regions()).unwrap_or(u8::MAX),
             ..Tuning::DEFAULT
         }
     }

@@ -215,6 +215,10 @@ pub struct RecordMap<'a> {
     end: u64,
     accounting: ScanAccounting,
     window: ReadAhead,
+    /// In a file where some blocks have a log region of their own: the
+    /// walk over every region, merged by sequence. `next` and `end` are
+    /// then the shared region's.
+    merge: Option<Box<RegionMerge>>,
 }
 
 impl<'a> RecordMap<'a> {
@@ -248,6 +252,7 @@ impl<'a> RecordMap<'a> {
             end: file.snapshot.len(),
             accounting,
             window,
+            merge: RegionMerge::new(&file.snapshot)?,
         })
     }
 
@@ -265,6 +270,12 @@ impl<'a> RecordMap<'a> {
         if offset < map.start || offset > map.end {
             return Err(Error::InvalidFollowCursor(
                 "record_map_from offset is outside this handle's append log",
+            ));
+        }
+        // One offset cannot say where each of several regions stands.
+        if map.merge.is_some() && offset != map.start {
+            return Err(Error::InvalidFollowCursor(
+                "record_map_from resumes one stream: a file whose blocks have log regions of their own resumes from a page cursor",
             ));
         }
         // The bytes before `offset` are not framed by this walk, but they are
@@ -292,6 +303,9 @@ impl<'a> RecordMap<'a> {
                     "page cursor is outside this handle's append log",
                 ));
             }
+            if let Some(merge) = map.merge.as_mut() {
+                merge.resume_from(cursor)?;
+            }
             map.next = cursor.offset;
         }
         map.accounting = ScanAccounting::default();
@@ -301,15 +315,19 @@ impl<'a> RecordMap<'a> {
     /// The cursor a page that stopped here hands back: `None` once the walk
     /// has reached the end of the file.
     pub(crate) fn page_cursor(&self) -> Option<PageCursor> {
-        (!self.is_complete()).then_some(PageCursor { offset: self.next })
+        if let Some(merge) = &self.merge {
+            return (!merge.is_complete()).then(|| merge.cursor());
+        }
+        (!self.is_complete()).then_some(PageCursor::at(self.next))
     }
 
     /// Where the walk stopped, whether or not it reached the end: the cursor
     /// a later page resumes from once the handle has followed.
     pub(crate) fn resume_cursor(&self) -> PageCursor {
-        PageCursor {
-            offset: self.next.min(self.end),
+        if let Some(merge) = &self.merge {
+            return merge.cursor();
         }
+        PageCursor::at(self.next.min(self.end))
     }
 
     /// Frames the next record, appends it, and returns it; `None` at the end of
@@ -332,6 +350,9 @@ impl<'a> RecordMap<'a> {
     /// walk's window still holds it from framing, so a reader of a small
     /// record needs no read of its own.
     pub(crate) fn buffered_record(&self, entry: &RecordIndexEntry) -> Option<&[u8]> {
+        if let Some(merge) = &self.merge {
+            return merge.buffered(&self.window, entry);
+        }
         self.window
             .buffered(entry.record_offset, entry.whole_record_len()?)
     }
@@ -351,6 +372,18 @@ impl<'a> RecordMap<'a> {
     }
 
     fn frame_where(&mut self, resident_only: bool) -> Result<Option<RecordIndexEntry>> {
+        if let Some(merge) = self.merge.as_mut() {
+            let (spec, accounting) = (self.spec, &mut self.accounting);
+            let entry = merge.take(
+                &self.snapshot,
+                spec,
+                &mut self.window,
+                resident_only,
+                &mut |bytes| accounting.advance(spec, bytes),
+            )?;
+            self.next = merge.shared_next();
+            return Ok(entry);
+        }
         loop {
             if self.next >= self.end {
                 return Ok(None);
@@ -447,10 +480,16 @@ impl<'a> RecordMap<'a> {
     /// A complete map is the whole index; an incomplete one is a prefix, and
     /// every read answered against it is answered against that prefix.
     pub fn is_complete(&self) -> bool {
-        self.next >= self.end
+        match &self.merge {
+            Some(merge) => merge.is_complete(),
+            None => self.next >= self.end,
+        }
     }
 
-    /// The file offset the next [`Self::advance`] will frame.
+    /// The file offset the next [`Self::advance`] will frame. In a file
+    /// whose blocks have log regions of their own, the next record of the
+    /// shared region: a page cursor ([`VarlitFile::record_page`]) says
+    /// where every region stands.
     pub fn resume_offset(&self) -> u64 {
         self.next
     }
@@ -463,6 +502,9 @@ impl<'a> RecordMap<'a> {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.next = self.start;
+        if let Some(merge) = self.merge.as_mut() {
+            merge.rewind();
+        }
     }
 
     /// Empties the buffer but keeps the walk where it is.
@@ -527,7 +569,7 @@ impl ReadAhead {
         }
         if offset < self.start || end > self.start + self.len as u64 {
             let len =
-                crate::width::index(snapshot.len().saturating_sub(offset).min(READ_AHEAD as u64))?;
+                crate::width::index(snapshot.end_for(offset).saturating_sub(offset).min(READ_AHEAD as u64))?;
             if len < into.len() {
                 return Err(Error::UnexpectedEof);
             }
@@ -548,7 +590,7 @@ impl ReadAhead {
         offset: u64,
     ) -> Result<RecordIndexEntry> {
         fault_record_entry_with::<{ crate::width::small(RECORD_HEADER_LEN) }>(
-            snapshot.len(),
+            snapshot.end_for(offset),
             spec,
             offset,
             true,
@@ -578,6 +620,9 @@ pub(crate) struct WalkedRecords {
     /// The position the next frame produces, and the offset it frames at.
     cursor: std::cell::Cell<(usize, u64)>,
     window: std::cell::RefCell<ReadAhead>,
+    /// In a file whose blocks have log regions of their own: the walk over
+    /// every region, merged by sequence, standing where `cursor` says.
+    merge: std::cell::RefCell<Option<Box<RegionMerge>>>,
 }
 
 impl WalkedRecords {
@@ -594,6 +639,7 @@ impl WalkedRecords {
                 count,
                 cursor: std::cell::Cell::new((0, start)),
                 window: std::cell::RefCell::new(ReadAhead::new()?),
+                merge: std::cell::RefCell::new(RegionMerge::new(&file.snapshot)?),
             });
         }
         let mut walk = Self {
@@ -604,6 +650,7 @@ impl WalkedRecords {
             count: 0,
             cursor: std::cell::Cell::new((0, start)),
             window: std::cell::RefCell::new(ReadAhead::new()?),
+            merge: std::cell::RefCell::new(RegionMerge::new(&file.snapshot)?),
         };
         let mut count = 0usize;
         let mut next = start;
@@ -611,6 +658,7 @@ impl WalkedRecords {
             count += 1;
         }
         walk.count = count;
+        walk.rewind_merge();
         Ok(walk)
     }
 
@@ -618,6 +666,17 @@ impl WalkedRecords {
     /// it; `None` at the end of the log. The same rule `RecordMap::frame`
     /// applies, so a walk lists exactly what an open scan indexes.
     fn frame_from(&self, next: &mut u64) -> Result<Option<RecordIndexEntry>> {
+        if let Some(merge) = self.merge.borrow_mut().as_mut() {
+            let entry = merge.take(
+                &self.snapshot,
+                self.spec,
+                &mut self.window.borrow_mut(),
+                true,
+                &mut |_| Ok(()),
+            )?;
+            *next = merge.shared_next();
+            return Ok(entry);
+        }
         loop {
             if *next >= self.end {
                 return Ok(None);
@@ -648,7 +707,21 @@ impl WalkedRecords {
         self.count
     }
 
+    /// Puts a merged walk back at the start of every region.
+    fn rewind_merge(&self) {
+        if let Some(merge) = self.merge.borrow_mut().as_mut() {
+            merge.rewind();
+        }
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = Result<RecordIndexEntry>> + '_ {
+        // One walk at a time: the iterator takes the walk from its start, as
+        // a positional read that goes back does.
+        if self.merge.borrow().is_some() {
+            self.rewind_merge();
+            // A positional read after this starts again from the beginning.
+            self.cursor.set((usize::MAX, self.start));
+        }
         let mut next = self.start;
         let mut left = self.count;
         std::iter::from_fn(move || {
@@ -677,6 +750,7 @@ impl RecordDirectory for WalkedRecords {
         let (mut at, mut next) = self.cursor.get();
         if position < at {
             (at, next) = (0, self.start);
+            self.rewind_merge();
         }
         loop {
             let entry = self.frame_from(&mut next)?.ok_or(Error::UnexpectedEof)?;
@@ -755,9 +829,34 @@ impl std::fmt::Debug for RecordMap<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PageCursor {
     offset: u64,
+    /// In a file whose blocks have log regions of their own: the stream
+    /// position each own region's walk stands at, own region `i` at
+    /// `own[i - 1]`. Zero in every other file.
+    own: crate::snapshot::OwnEnds,
 }
 
 impl PageCursor {
+    /// A cursor at `offset` of a file read as one stream.
+    pub(crate) const fn at(offset: u64) -> Self {
+        Self {
+            offset,
+            own: [0; crate::matrix_tiles::log_region::MAX_REGIONS - 1],
+        }
+    }
+
+    /// Sets where region `index` stands (0 for the shared region, whose
+    /// position is the cursor's offset).
+    pub(crate) fn set_region(&mut self, index: usize, position: u64) {
+        match index {
+            0 => self.offset = position,
+            own => {
+                if let Some(slot) = self.own.get_mut(own - 1) {
+                    *slot = position;
+                }
+            }
+        }
+    }
+
     /// The append-log offset the next page starts at, which is also what
     /// [`VarlitFile::record_map_from`] takes.
     pub const fn offset(self) -> u64 {

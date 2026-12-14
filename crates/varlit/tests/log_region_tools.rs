@@ -424,7 +424,7 @@ fn diagnose_file_names_the_damaged_part_of_the_area() -> varlit::Result<()> {
         ),
         (
             "another area version, sealed",
-            resealed(4, 2),
+            resealed(4, 3),
             "file.log_region.version_unsupported",
             "log region layout version mismatch",
         ),

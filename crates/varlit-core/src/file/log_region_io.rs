@@ -30,11 +30,14 @@
 
 use super::matrix_tiles_io::{FileTiles, FileTilesRead};
 use super::*;
-use crate::matrix_tiles::log_io::{LogWriter, StreamMap};
-use crate::matrix_tiles::log_region::{LogBounds, LogRegion, read_log_region};
+use crate::matrix_tiles::log_io::{LogMaps, LogWriter, region_area};
+use crate::matrix_tiles::log_region::{
+    LogBounds, LogRegion, MAX_REGIONS, read_log_region, region_offset,
+};
 use crate::matrix_tiles::ring_store::RingStore;
 use crate::matrix_tiles::store::TileSource;
 use crate::matrix_tiles::wal::{MAX_SEGMENTS, SEGMENT_STAMP};
+use crate::snapshot::OwnEnds;
 use crate::snapshot::WrittenThrough;
 
 /// Matrix blocks whose tiles a region's chunks are held clear of: the
@@ -44,16 +47,51 @@ const TAKEN_TILE_REGIONS: usize = 8;
 /// record, two of keyed storage, the tile regions and the ring's records.
 const TAKEN: usize = 3 + TAKEN_TILE_REGIONS + MAX_SEGMENTS;
 
-/// A handle's state of its file's shared log region.
+/// A handle's state of its file's log regions: the shared one, and one per
+/// block that has a region of its own.
 #[derive(Debug)]
 pub(super) struct LogHandle {
-    /// The single writer's state; `None` on a read-only handle.
-    writer: Option<LogWriter>,
+    /// The single writer's state of each region, the shared one first;
+    /// `None` on a read-only handle. Allocated once, here.
+    writers: Option<Box<[LogWriter]>>,
     /// The file itself, as far as this handle's storage records reach: what
     /// an append of a storage record extends.
     pub(super) linear: SnapshotFile,
-    /// What the region's stream is read through. Allocated once, here.
-    map: crate::fallible::Arc<StreamMap>,
+    /// What the regions' streams are read through. Allocated once, here.
+    maps: crate::fallible::Arc<LogMaps>,
+}
+
+/// Every log region of a file as one generation shows it, the shared one
+/// first: `count` of the slots hold one. On the stack.
+pub(super) struct Regions {
+    pub(super) slots: [LogRegion; MAX_REGIONS],
+    pub(super) count: usize,
+}
+
+impl Regions {
+    /// The regions read.
+    pub(super) fn all(&self) -> &[LogRegion] {
+        &self.slots[..self.count]
+    }
+
+    /// The records every region holds together.
+    pub(super) fn records(&self) -> Result<u64> {
+        self.all().iter().try_fold(0u64, |sum, region| {
+            sum.checked_add(region.tail.records)
+                .ok_or(Error::ResourceArithmeticOverflow {
+                    resource: "record count",
+                })
+        })
+    }
+
+    /// The ends of the own regions, as stream positions.
+    pub(super) fn own_ends(&self) -> OwnEnds {
+        let mut ends = [0u64; MAX_REGIONS - 1];
+        for (slot, region) in ends.iter_mut().zip(self.all().iter().skip(1)) {
+            *slot = region.tail.end;
+        }
+        ends
+    }
 }
 
 /// What a region file answers a call it does not support with.
@@ -176,68 +214,120 @@ impl VarlitFile {
         result
     }
 
-    /// The file's log region as this handle's generation shows it, read
-    /// from the region area: what an open attaches, a follow adopts and
-    /// `diagnose_file` reports. Two reads into buffers on the stack.
+    /// The file's shared log region as this handle's generation shows it,
+    /// read from the region area: what `diagnose_file` reports. Two reads
+    /// into buffers on the stack.
     fn read_log_region_now(&self) -> Result<LogRegion> {
+        let regions = self.read_log_regions_now()?;
+        Ok(regions.slots[0])
+    }
+
+    /// Every log region of the file as this handle's generation shows it,
+    /// read from their areas: what an open attaches and a follow adopts.
+    /// Each area must name the region the format puts there. Two reads
+    /// per region, into buffers on the stack.
+    pub(super) fn read_log_regions_now(&self) -> Result<Regions> {
         let (area, extent) = self.log_region_place()?;
         let taken = self.log_region_taken(extent)?;
         let bounds = LogBounds {
             file_len: FileTilesRead(&self.file).len()?,
             taken: &taken,
         };
-        read_log_region(
-            area,
-            &mut |at, buf| self.read_log_generation(at, buf),
-            &bounds,
-        )
+        let own = crate::matrix_tiles::api::own_regions(self.spec)?;
+        let mut regions = Regions {
+            slots: [LogRegion::empty(
+                crate::matrix_tiles::log_region::LogLayout {
+                    geom: crate::matrix_tiles::log_region::LogGeom {
+                        chunk0: 0,
+                        per_record: 0,
+                        stride: 0,
+                    },
+                    chained: false,
+                    own: 0,
+                    index: 0,
+                },
+                0,
+            ); MAX_REGIONS],
+            count: 0,
+        };
+        for index in 0..=own {
+            let region = read_log_region(
+                region_area(area, index),
+                &mut |at, buf| self.read_log_generation(at, buf),
+                &bounds,
+            )?;
+            if region.layout.own != own || region.layout.index != index {
+                return Err(Error::InvalidCanonicalEncoding(
+                    "log region area is not the one the file names there",
+                ));
+            }
+            regions.slots[usize::from(index)] = region;
+            regions.count = usize::from(index) + 1;
+        }
+        Ok(regions)
     }
 
-    /// Attaches the file's log region once the engine whose ring publishes
-    /// it is open (the matrix, or keyed storage in a file without one):
-    /// reads the region area as this handle's generation shows it and turns
-    /// the record snapshot into a view of the region's stream. A writer
-    /// continues at the published end; a reader sees up to it.
+    /// Attaches the file's log regions once the engine whose ring publishes
+    /// them is open (the matrix, or keyed storage in a file without one):
+    /// reads the region areas as this handle's generation shows them and
+    /// turns the record snapshot into a view of the regions' streams. A
+    /// writer continues at the published ends; a reader sees up to them.
     pub(super) fn attach_log_region(&mut self) -> Result<()> {
         if !matches!(self.spec.log_storage(), crate::LogStorage::Region) || self.log.is_some() {
             return Ok(());
         }
         let (area, _) = self.log_region_place()?;
-        let region = self.read_log_region_now()?;
+        let regions = self.read_log_regions_now()?;
+        let shared = regions.slots[0];
         // The schema hash already tells a chained format from one without;
         // the area's own flag must say the same.
-        if region.layout.chained != self.spec.hash_chain().is_some() {
+        if shared.layout.chained != self.spec.hash_chain().is_some() {
             return Err(log_region_refusal(
                 "the file's log region and the format disagree on a hash chain",
             ));
         }
-        let writer = if self.mode == OpenMode::ReadWrite {
-            Some(LogWriter::resume(area, region)?)
+        let writers = if self.mode == OpenMode::ReadWrite {
+            let mut writers = Vec::new();
+            writers
+                .try_reserve_exact(regions.count)
+                .map_err(|_| Error::AllocationFailed {
+                    resource: "log region writers",
+                    requested: (regions.count * std::mem::size_of::<LogWriter>()) as u64,
+                })?;
+            for (index, region) in (0u8..).zip(regions.all()) {
+                writers.push(LogWriter::resume(region_area(area, index), *region)?);
+            }
+            Some(writers.into_boxed_slice())
         } else {
             None
         };
-        let map = crate::fallible::try_arc(StreamMap::new(&region))?;
+        let maps = crate::fallible::try_arc(LogMaps::new(regions.all())?)?;
         let linear = self.snapshot.clone();
-        let view = linear.stream_view(&map, region.tail.end);
-        let records = crate::width::index(region.tail.records)?;
-        self.spec
-            .read_limits
-            .check(ReadLimitKey::Records, region.tail.records)?;
+        let view = linear.stream_view(&maps, shared.tail.end, regions.own_ends());
+        let total = regions.records()?;
+        let records = crate::width::index(total)?;
+        self.spec.read_limits.check(ReadLimitKey::Records, total)?;
         self.index = ResidentIndex::none_retained_counting(view.clone(), self.spec, records);
         self.snapshot = view;
         // The file's next sequence is the larger of what its storage
-        // records reached and what the region published: a chunk appended
+        // records reached and what the regions published: a chunk appended
         // by a publication that never committed took a sequence too.
-        if writer.is_some()
+        if writers.is_some()
             && let SequenceState::Available(linear_next) = self.sequence_state
         {
-            self.sequence_state = SequenceState::Available(linear_next.max(region.next_sequence));
+            let published = regions
+                .all()
+                .iter()
+                .map(|region| region.next_sequence)
+                .max()
+                .unwrap_or(0);
+            self.sequence_state = SequenceState::Available(linear_next.max(published));
         }
         self.block_tails_for_log_region();
         self.log = Some(LogHandle {
-            writer,
+            writers,
             linear,
-            map,
+            maps,
         });
         Ok(())
     }
@@ -248,60 +338,84 @@ impl VarlitFile {
         self.last_resident_block_id = None;
     }
 
-    /// Runs `op` on the region's writer with the ring that publishes it and
-    /// this file as its store. The writer is held inline and copied out for the
-    /// call, so the handle still knows its file has a region while a chunk
-    /// is appended.
+    /// Runs `op` on region `region`'s writer with the ring that publishes it
+    /// and this file as its store. The writer is held in place and copied
+    /// out for the call, so the handle still knows its file has a region
+    /// while a chunk is appended.
     fn with_log_writer<R>(
         &mut self,
+        region: u8,
         op: impl FnOnce(&mut LogWriter, &mut RingStore, &mut FileTiles<'_>) -> Result<R>,
     ) -> Result<R> {
+        let read_only = || {
+            // Built only when refused: an I/O error with a message
+            // allocates.
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "file was opened read-only",
+            ))
+        };
         let mut writer = self
             .log
             .as_ref()
-            .and_then(|log| log.writer)
-            .ok_or_else(|| {
-                // Built only when refused: an I/O error with a message
-                // allocates.
-                Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "file was opened read-only",
-                ))
-            })?;
+            .and_then(|log| log.writers.as_ref())
+            .ok_or_else(read_only)?
+            .get(usize::from(region))
+            .copied()
+            .ok_or(Error::InvalidCanonicalEncoding(
+                "record offset names no log region of the file",
+            ))?;
         let result = self.with_log_ring(|ring, store| op(&mut writer, ring, store));
         if let Some(log) = self.log.as_mut() {
             // A chunk the call appended is one the handle's reads may reach.
-            log.map.adopt(writer.region());
-            log.writer = Some(writer);
+            log.maps.adopt(region, writer.region());
+            if let Some(slot) = log
+                .writers
+                .as_mut()
+                .and_then(|writers| writers.get_mut(usize::from(region)))
+            {
+                *slot = writer;
+            }
         }
         result
     }
 
-    /// Stages the region's tail entry and the file's next sequence into the
-    /// ring's open generation, when records were written since the last
-    /// one staged: the publication that follows publishes them with every
+    /// Stages the tail entry of every region written since the last one
+    /// staged, and the file's next sequence with each, into the ring's open
+    /// generation: the publication that follows publishes them with every
     /// matrix and keyed change, or none of it.
     pub(super) fn stage_log_region_tail(&mut self) -> Result<()> {
-        let unstaged = self
-            .log
-            .as_ref()
-            .and_then(|log| log.writer.as_ref())
-            .is_some_and(LogWriter::has_unstaged);
-        if !unstaged {
+        let Some(writers) = self.log.as_ref().and_then(|log| log.writers.as_ref()) else {
             return Ok(());
-        }
-        let next_sequence = match self.sequence_state {
-            SequenceState::Available(next) => next,
-            SequenceState::Exhausted => return Err(Error::SequenceExhausted),
         };
-        self.with_log_writer(|writer, ring, store| writer.stage_tail(ring, store, next_sequence))
+        let regions = u8::try_from(writers.len()).unwrap_or(u8::MAX);
+        for region in 0..regions {
+            let unstaged = self
+                .log
+                .as_ref()
+                .and_then(|log| log.writers.as_ref())
+                .and_then(|writers| writers.get(usize::from(region)))
+                .is_some_and(LogWriter::has_unstaged);
+            if !unstaged {
+                continue;
+            }
+            let next_sequence = match self.sequence_state {
+                SequenceState::Available(next) => next,
+                SequenceState::Exhausted => return Err(Error::SequenceExhausted),
+            };
+            self.with_log_writer(region, |writer, ring, store| {
+                writer.stage_tail(ring, store, next_sequence)
+            })?;
+        }
+        Ok(())
     }
 
     /// Sets the hash chain head the region's next tail entry carries.
     pub(super) fn set_log_region_head(&mut self, head: [u8; 32]) -> Result<()> {
         self.log
             .as_mut()
-            .and_then(|log| log.writer.as_mut())
+            .and_then(|log| log.writers.as_mut())
+            .and_then(|writers| writers.first_mut())
             .ok_or(Error::InvalidFormatSpec(
                 "the file has no log region writer",
             ))?
@@ -314,55 +428,116 @@ impl VarlitFile {
     pub(crate) fn log_region_state(&self) -> Result<Option<LogRegion>> {
         match self.log.as_ref() {
             None => Ok(None),
-            Some(log) => match log.writer.as_ref() {
+            Some(log) => match log.writers.as_ref().and_then(|writers| writers.first()) {
                 Some(writer) => Ok(Some(*writer.region())),
                 None => self.read_log_region_now().map(Some),
             },
         }
     }
 
-    /// Moves a reader's view of the region to the generation of the ring
-    /// that publishes it, after that followed a publication. Returns the stream bytes the view grew
-    /// by.
-    /// The records and bytes the newest published log region holds past
-    /// this handle's end: what [`Self::follow_log_region`] would adopt.
+    /// Where the hash chain's newest stored head stands: the shared
+    /// region's published end and the head its tail entry carries, `None`
+    /// while no region holds a published record. A writer reads what it
+    /// last staged; a reader its generation.
+    pub(super) fn log_region_chain_tail(&self) -> Result<Option<(u64, [u8; 32])>> {
+        let Some(log) = self.log.as_ref() else {
+            return Ok(None);
+        };
+        let (shared, records) = match log.writers.as_ref() {
+            Some(writers) => {
+                let records = writers.iter().try_fold(0u64, |sum, writer| {
+                    sum.checked_add(writer.region().tail.records).ok_or(
+                        Error::ResourceArithmeticOverflow {
+                            resource: "record count",
+                        },
+                    )
+                })?;
+                (writers.first().map(|writer| *writer.region()), records)
+            }
+            None => {
+                let regions = self.read_log_regions_now()?;
+                (Some(regions.slots[0]), regions.records()?)
+            }
+        };
+        Ok(shared
+            .filter(|_| records != 0)
+            .map(|region| (region.tail.end, region.tail.head.unwrap_or([0; 32]))))
+    }
+
+    /// Where every region's published records end, as a page cursor: what
+    /// a writer's chain has folded when it is opened.
+    pub(super) fn log_region_published(&self) -> Result<PageCursor> {
+        let Some(log) = self.log.as_ref() else {
+            return Ok(PageCursor::at(0));
+        };
+        let mut cursor = PageCursor::at(0);
+        match log.writers.as_ref() {
+            Some(writers) => {
+                for (index, writer) in writers.iter().enumerate() {
+                    cursor.set_region(index, writer.region().tail.end);
+                }
+            }
+            None => {
+                let regions = self.read_log_regions_now()?;
+                for (index, region) in regions.all().iter().enumerate() {
+                    cursor.set_region(index, region.tail.end);
+                }
+            }
+        }
+        Ok(cursor)
+    }
+
+    /// The records and bytes the newest published log regions hold past
+    /// this handle's ends: what [`Self::follow_log_region`] would adopt.
     pub(super) fn log_region_behind(&self) -> Result<(u64, u64)> {
         if self.log.is_none() {
             return Ok((0, 0));
         }
-        let region = self.read_log_region_now()?;
-        let from = self.snapshot.len();
-        if region.tail.end < from {
-            return Err(Error::InvalidCanonicalEncoding("log region end moved back"));
+        let regions = self.read_log_regions_now()?;
+        let mut bytes = 0u64;
+        for (index, region) in (0u8..).zip(regions.all()) {
+            let from = self.snapshot.region_end(index);
+            if region.tail.end < from {
+                return Err(Error::InvalidCanonicalEncoding("log region end moved back"));
+            }
+            bytes = bytes.saturating_add(region.tail.end - from);
         }
         let held = u64::try_from(self.index.len()).unwrap_or(u64::MAX);
-        Ok((
-            region.tail.records.saturating_sub(held),
-            region.tail.end - from,
-        ))
+        Ok((regions.records()?.saturating_sub(held), bytes))
     }
 
+    /// Moves a reader's view of the regions to the generation of the ring
+    /// that publishes them, after that followed a publication. Returns the
+    /// stream bytes the view grew by, every region together.
     pub(super) fn follow_log_region(&mut self) -> Result<u64> {
+        if self.log.is_none() {
+            return Ok(0);
+        }
+        let regions = self.read_log_regions_now()?;
         let Some(log) = self.log.as_ref() else {
             return Ok(0);
         };
-        let region = self.read_log_region_now()?;
-        let from = self.snapshot.len();
-        if region.tail.end < from {
-            return Err(Error::InvalidCanonicalEncoding("log region end moved back"));
+        let mut grown = 0u64;
+        for (index, region) in (0u8..).zip(regions.all()) {
+            let from = self.snapshot.region_end(index);
+            if region.tail.end < from {
+                return Err(Error::InvalidCanonicalEncoding("log region end moved back"));
+            }
+            log.maps.adopt(index, region);
+            grown = grown.saturating_add(region.tail.end - from);
         }
-        log.map.adopt(&region);
-        if region.tail.end == from {
+        if grown == 0 {
             return Ok(0);
         }
-        self.spec
-            .read_limits
-            .check(ReadLimitKey::Records, region.tail.records)?;
-        let view = log.linear.stream_view(&log.map, region.tail.end);
-        let records = crate::width::index(region.tail.records)?;
+        let total = regions.records()?;
+        self.spec.read_limits.check(ReadLimitKey::Records, total)?;
+        let view = log
+            .linear
+            .stream_view(&log.maps, regions.slots[0].tail.end, regions.own_ends());
+        let records = crate::width::index(total)?;
         self.index = ResidentIndex::none_retained_counting(view.clone(), self.spec, records);
         self.snapshot = view;
-        Ok(region.tail.end - from)
+        Ok(grown)
     }
 }
 
@@ -399,7 +574,11 @@ impl FileMutationPermit<'_> {
             .read_limits
             .check(ReadLimitKey::Records, record_count as u64)?;
         let index_slot = self.index.reserve(|| index_bytes_for_count(record_count))?;
-        let record_offset = self.snapshot.len();
+        // The region the block's records go into, and its end: the record's
+        // stream position, with the region's number above it.
+        let region = self.spec.log_region_of(block_id);
+        let position = self.snapshot.region_end(region);
+        let record_offset = region_offset(region, position);
         let payload_offset = record_offset
             .checked_add(RECORD_HEADER_LEN)
             .ok_or(overflow)?;
@@ -414,7 +593,7 @@ impl FileMutationPermit<'_> {
         let end = payload_end.checked_add(footer_len).ok_or(overflow)?;
         // The chunks the record reaches, before its sequence is taken: a
         // chunk is a record of the file and takes a sequence of its own.
-        self.reserve_log_region(record_offset, end - record_offset)?;
+        self.reserve_log_region(region, position, end - record_offset)?;
         let sequence = self.sequence_state.available()?;
         // The region keeps no per-block or per-key chain: a format that
         // asks for one is refused when it is validated.
@@ -445,11 +624,12 @@ impl FileMutationPermit<'_> {
             footer_len,
         )?;
         let writer: &mut VarlitFile = &mut *self;
-        writer.with_log_writer(|log, ring, store| {
-            log.write(ring, store, record_offset, &header_bytes)?;
-            log.write(ring, store, payload_offset, payload)?;
-            log.write(ring, store, payload_end, footer_bytes)?;
-            log.note_appended(end, 1, record_offset, sequence)
+        let at = |offset: u64| offset - record_offset + position;
+        writer.with_log_writer(region, |log, ring, store| {
+            log.write(ring, store, position, &header_bytes)?;
+            log.write(ring, store, at(payload_offset), payload)?;
+            log.write(ring, store, at(payload_end), footer_bytes)?;
+            log.note_appended(at(end), 1, position, sequence)
         })?;
         let entry = RecordIndexEntry {
             block_id,
@@ -468,25 +648,31 @@ impl FileMutationPermit<'_> {
             committed: true,
         };
         let info = AppendInfo::from(&entry);
-        self.note_log_region_appended(end)?;
+        self.note_log_region_appended(region, at(end))?;
         self.index.install(index_slot, &entry);
         self.immediate_state.note_unsynced();
         self.publish_sequence(sequence);
         Ok(info)
     }
 
-    /// Appends the chunks the `len` stream bytes at `position` reach.
-    pub(super) fn reserve_log_region(&mut self, position: u64, len: u64) -> Result<()> {
+    /// Appends the chunks the `len` stream bytes at `position` of region
+    /// `region` reach.
+    pub(super) fn reserve_log_region(&mut self, region: u8, position: u64, len: u64) -> Result<()> {
         let writer: &mut VarlitFile = &mut *self;
-        writer.with_log_writer(|log, ring, store| log.reserve(ring, store, position, len))
+        writer.with_log_writer(region, |log, ring, store| {
+            log.reserve(ring, store, position, len)
+        })
     }
 
-    /// Extends this writer's own view of the region to `end`, the stream
-    /// position its newest record ends at.
-    fn note_log_region_appended(&mut self, end: u64) -> Result<()> {
-        let view = self
-            .snapshot
-            .with_written_len(WrittenThrough::after_write(end))?;
+    /// Extends this writer's own view of region `region` to `end`, the
+    /// stream position its newest record ends at.
+    fn note_log_region_appended(&mut self, region: u8, end: u64) -> Result<()> {
+        let written = WrittenThrough::after_write(end);
+        let view = if region == 0 {
+            self.snapshot.with_written_len(written)?
+        } else {
+            self.snapshot.with_own_written(region, written)?
+        };
         self.snapshot = view;
         let snapshot = self.snapshot.clone();
         self.index.rebind(snapshot);
@@ -494,11 +680,12 @@ impl FileMutationPermit<'_> {
     }
 
     /// Appends a staged chunk of `records` framed records (`bytes`, laid
-    /// out for stream position `start`) to the log region with one pass
-    /// over the caller's buffer. The newest record starts at
+    /// out for stream position `start`) to log region `region` with one
+    /// pass over the caller's buffer. The newest record starts at
     /// `newest_start` and carries `newest_sequence`.
     pub(super) fn write_log_region_chunk(
         &mut self,
+        region: u8,
         start: u64,
         bytes: &[u8],
         records: u64,
@@ -512,10 +699,10 @@ impl FileMutationPermit<'_> {
                     resource: "log region length",
                 })?;
         let writer: &mut VarlitFile = &mut *self;
-        writer.with_log_writer(|log, ring, store| {
+        writer.with_log_writer(region, |log, ring, store| {
             log.write(ring, store, start, bytes)?;
             log.note_appended(end, records, newest_start, newest_sequence)
         })?;
-        self.note_log_region_appended(end)
+        self.note_log_region_appended(region, end)
     }
 }

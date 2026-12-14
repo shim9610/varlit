@@ -301,11 +301,24 @@ pub(crate) fn plan(
     // entry that carries a hash chain head.
     if geom.log {
         names.log = Some(at);
-        at = after_pages(at, super::log_region::LOG_AREA_MAX_LEN, EXTRA_PAGE)
+        // One area per region: the shared one, then each own one.
+        let areas = super::log_region::LOG_AREA_MAX_LEN
+            .checked_mul(1 + u64::from(own_regions(spec)?))
             .ok_or(Error::InvalidMatrixLayout)?;
+        at = after_pages(at, areas, EXTRA_PAGE).ok_or(Error::InvalidMatrixLayout)?;
     }
     geom.extra_len = at - geom.extra_at();
     Ok((geom, names))
+}
+
+/// How many own log regions a spec's files have, as their areas count them.
+pub(crate) fn own_regions(spec: FormatSpec) -> Result<u8> {
+    u8::try_from(spec.own_log_regions())
+        .ok()
+        .filter(|own| usize::from(*own) < super::log_region::MAX_REGIONS)
+        .ok_or(Error::InvalidFormatSpec(
+            "at most 7 blocks may have a log region of their own",
+        ))
 }
 
 /// The extents a spec's dimensions take, in declaration order, from create.
@@ -475,6 +488,7 @@ impl TiledMatrix {
                 store,
                 meta + at,
                 spec.hash_chain().is_some(),
+                own_regions(spec)?,
             )?;
             store.sync()?;
         }

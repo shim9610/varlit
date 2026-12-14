@@ -170,6 +170,23 @@ pub(super) fn parse_hash_chain_member_decl(input: ParseStream<'_>) -> Result<boo
     }
 }
 
+/// `own` / `shared`, bare or as a string: whether the block's records go into
+/// a log region of their own. `true` for `own`.
+pub(super) fn parse_log_region_decl(input: ParseStream<'_>) -> Result<bool> {
+    let (name, span) = if input.peek(LitStr) {
+        let value: LitStr = input.parse()?;
+        (value.value(), value.span())
+    } else {
+        let value: Ident = input.parse()?;
+        (value.to_string(), value.span())
+    };
+    match name.as_str() {
+        "own" => Ok(true),
+        "shared" => Ok(false),
+        _ => Err(syn::Error::new(span, "expected own or shared")),
+    }
+}
+
 /// The message for a `keyed_storage` placement on a block without a key.
 pub(super) const KEYED_PLACEMENT_NEEDS_KEY: &str =
     "keyed_storage places a keyed block; this block declares no key";

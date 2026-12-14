@@ -19,6 +19,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     let mut key_fields: Vec<Ident> = Vec::new();
     let mut keyed_placement: Option<(KeyedPlacementDecl, syn::Path)> = None;
     let mut hash_chain: Option<bool> = None;
+    let mut own_log_region: Option<bool> = None;
     let mut facade: Option<syn::Path> = None;
     let mut seen = Vec::new();
 
@@ -73,6 +74,11 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                     parse_hash_chain_member_decl(meta.value()?)
                         .map_err(|error| meta.error(error))?,
                 );
+                Ok(())
+            } else if meta.path.is_ident("log_region") {
+                note_block_setting(&mut seen, "log_region", &meta.path)?;
+                own_log_region =
+                    Some(parse_log_region_decl(meta.value()?).map_err(|error| meta.error(error))?);
                 Ok(())
             } else if meta.path.is_ident("crate") {
                 if facade.is_some() {
@@ -144,6 +150,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         }
     });
     let hash_chain = hash_chain.map(|member| quote!(const HASH_CHAIN: bool = #member;));
+    let own_log_region = own_log_region.map(|own| quote!(const OWN_LOG_REGION: bool = #own;));
     let fields = match input.data {
         Data::Struct(data) => match data.fields {
             Fields::Named(fields) => fields.named,
@@ -771,6 +778,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             const IS_KEYED: bool = #is_keyed;
             #keyed_placement
             #hash_chain
+            #own_log_region
             const IMMEDIATE: bool = #immediate;
             #immediate_method
             const SCHEMA_FINGERPRINT: u64 = #schema_fingerprint;

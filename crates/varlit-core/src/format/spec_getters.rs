@@ -165,6 +165,35 @@ impl FormatSpec {
         }
     }
 
+    /// The log region `block_id`'s records go into in a file whose log is a
+    /// region: 0 for the region every log block shares, `i` for the `i`-th
+    /// block (in declaration order) that has one of its own
+    /// ([`BlockIdentity::has_own_log_region`]). Tombstones, ops, metadata
+    /// entries and every undeclared block id go to the shared region.
+    pub fn log_region_of(&self, block_id: u32) -> u8 {
+        if block_id >= crate::file::RESERVED_BLOCK_ID_START {
+            return 0;
+        }
+        let mut index = 0u8;
+        for identity in self.block_identities {
+            if identity.has_own_log_region() {
+                index = index.saturating_add(1);
+                if identity.id() == block_id {
+                    return index;
+                }
+            }
+        }
+        0
+    }
+
+    /// How many blocks declare a log region of their own.
+    pub fn own_log_regions(&self) -> usize {
+        self.block_identities
+            .iter()
+            .filter(|identity| identity.has_own_log_region())
+            .count()
+    }
+
     /// Whether keyed block `id` is stored in keyed storage: the format
     /// declares it ([`Self::keyed_storage`]) and the block's identity does
     /// not place the block in the append log ([`KeyedPlacement::Log`]).
