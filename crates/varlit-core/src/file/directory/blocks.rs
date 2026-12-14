@@ -43,7 +43,7 @@ impl VarlitFile {
         // A non-resident block is not framed by the walk, and an empty page
         // would say "nothing was written" rather than "not through this door".
         crate::collections::ensure_resident_block::<T>(self.spec)?;
-        self.fill_page(from, out.len(), |filled, entry, whole| {
+        self.fill_page(from, Some(T::ID), out.len(), |filled, entry, whole| {
             if entry.block_id != T::ID {
                 return Ok(false);
             }
@@ -142,7 +142,7 @@ impl VarlitFile {
         &self,
         out: &mut Vec<RecordIndexEntry>,
     ) -> Result<()> {
-        self.block_entries_into_in::<T, _>(&self.resident_directory("block_entries_into")?, out)
+        self.block_entries_into_in::<T, _>(&self.block_directory(T::ID, "block_entries_into")?, out)
     }
 
     fn block_entries_into_in<T: VarlitBlock, D: RecordDirectory + ?Sized>(
@@ -197,7 +197,7 @@ impl VarlitFile {
     /// The per-record charge is unchanged from `BlockVec::get`: the
     /// materialization ceiling bounds one payload, not the sum over the walk.
     pub fn decode_blocks_into<T: VarlitBlock>(&self, out: &mut Vec<T>) -> Result<()> {
-        self.decode_blocks_into_in::<T, _>(&self.resident_directory("decode_blocks_into")?, out)
+        self.decode_blocks_into_in::<T, _>(&self.block_directory(T::ID, "decode_blocks_into")?, out)
     }
 
     fn decode_blocks_into_in<T: VarlitBlock, D: RecordDirectory + ?Sized>(
@@ -286,7 +286,7 @@ impl VarlitFile {
         M: VarlitMigration<From, To>,
     {
         self.blocks_migrated_into_in::<From, To, M, _>(
-            &self.resident_directory("blocks_migrated")?,
+            &self.block_directory(From::ID, "blocks_migrated")?,
             out,
         )
     }

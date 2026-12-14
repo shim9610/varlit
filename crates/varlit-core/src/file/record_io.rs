@@ -596,7 +596,7 @@ fn fault_record_entry_prefixed<const PREFIX: usize>(
         assert!(PREFIX >= crate::width::small(RECORD_HEADER_LEN));
     }
     fault_record_entry_with::<PREFIX>(
-        snapshot.len(),
+        snapshot.end_for(record_offset),
         spec,
         record_offset,
         committed,

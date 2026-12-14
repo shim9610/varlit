@@ -92,6 +92,9 @@ pub(crate) struct Tuning {
     pub log_region: bool,
     /// Whether that log region carries a hash chain head in its tail entry.
     pub log_chained: bool,
+    /// How many own log regions the file has: their areas follow the
+    /// shared one at the end of the record.
+    pub log_own: u8,
 }
 
 impl Tuning {
@@ -101,6 +104,7 @@ impl Tuning {
         batch_order: crate::KeyedStorage::DEFAULT_BATCH_ORDER as usize,
         log_region: false,
         log_chained: false,
+        log_own: 0,
         #[cfg(test)]
         without_identity: false,
     };
@@ -172,7 +176,8 @@ impl KeyedHeap {
         let meta = store.append_zeroed(
             RecordKind::KeyedMeta,
             &fixed.encode(),
-            Fixed::len_for(fixed.log),
+            Fixed::len_for(fixed.log)
+                + u64::from(tuning.log_own) * crate::matrix_tiles::log_region::LOG_AREA_MAX_LEN,
         )?;
         let mut ring = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
         let heap = Self::lay_out(store, &mut ring, meta, fixed, tuning)?;
@@ -182,6 +187,7 @@ impl KeyedHeap {
                 store,
                 meta + META_LOG_AREA_AT,
                 tuning.log_chained,
+                tuning.log_own,
             )?;
             store.sync()?;
         }

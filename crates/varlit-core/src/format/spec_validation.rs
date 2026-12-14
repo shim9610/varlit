@@ -280,6 +280,7 @@ impl FormatSpec {
             }
         }
         self.validate_log_storage()?;
+        self.validate_own_log_regions()?;
         self.validate_hash_chain()?;
         // The write-ahead ring is one record: a declared ring the record
         // payload limit cannot hold could never be created. (One past the
@@ -644,6 +645,51 @@ impl FormatSpec {
             Some(message) => Err(Error::InvalidFormatSpec(message)),
             None => Ok(()),
         }
+    }
+
+    /// Blocks with a log region of their own: plain log blocks of a format
+    /// whose log is a region (declared, or the default where one can
+    /// hold), at most [`Self::MAX_OWN_LOG_REGIONS`] of them.
+    fn validate_own_log_regions(self) -> Result<()> {
+        let own = self.own_log_regions();
+        if own == 0 {
+            return Ok(());
+        }
+        if own > Self::MAX_OWN_LOG_REGIONS {
+            return Err(Error::InvalidFormatSpec(
+                "at most 7 blocks may have a log region of their own",
+            ));
+        }
+        for identity in self.block_identities {
+            if !identity.has_own_log_region() {
+                continue;
+            }
+            if identity.is_keyed() {
+                return Err(Error::InvalidFormatSpec(
+                    "a keyed block cannot have a log region of its own: its history stays in the shared region",
+                ));
+            }
+            if self
+                .matrix_blocks
+                .iter()
+                .any(|block| block.block_id == identity.id())
+            {
+                return Err(Error::InvalidFormatSpec(
+                    "a matrix block has no log records to give a log region of their own",
+                ));
+            }
+        }
+        let region = match self.log_storage {
+            LogStorage::Region => true,
+            LogStorage::Auto => self.log_region_by_default(),
+            LogStorage::Linear => false,
+        };
+        if !region {
+            return Err(Error::InvalidFormatSpec(
+                "log_region = own needs a file whose log is a region: a write-ahead ring, schema_hash: computed and no policy a region refuses",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_log_storage(self) -> Result<()> {

@@ -31,6 +31,7 @@ mod finite_key;
 /// | `durability = "immediate" \| "deferred"` | append/delete durability boundary; defaults to deferred |
 /// | `immediate_if = "path::predicate"` | pure `fn(&Self) -> bool` condition on appended values |
 /// | `hash_chain = "on" \| "off"` | whether the format's hash chain covers this block's records; defaults to `on`, and a format without `hash_chain` ignores it |
+/// | `log_region = "own" \| "shared"` | whether the block's records go into a log region of their own; defaults to `shared`. `FormatSpec::validate` refuses `own` on a keyed or matrix block, on more than seven blocks, and in a format whose log is not a region |
 /// | `crate = <path>` | path to the `varlit` facade; defaults to `::varlit` (see below) |
 ///
 /// Each key may be given once. The values also have the bare spellings an
@@ -445,6 +446,34 @@ mod tests {
         )
         .expect("bare values on a derive");
 
+        // `log_region` in both spellings, on an inline block and a derive.
+        for tokens in [
+            quote! { variable B(id = 1, log_region = own) { a: u64 } },
+            quote! { variable B(id = 1, log_region = "shared") { a: u64 } },
+        ] {
+            parse_inline_test_block(tokens.clone()).expect("log_region parses");
+        }
+        for (tokens, own) in [
+            (
+                quote! { #[varlit(id = 1, log_region = own)] struct B { a: u64 } },
+                true,
+            ),
+            (
+                quote! { #[varlit(id = 1, log_region = "own")] struct B { a: u64 } },
+                true,
+            ),
+            (
+                quote! { #[varlit(id = 1, log_region = shared)] struct B { a: u64 } },
+                false,
+            ),
+        ] {
+            let source = expand_block_derive_source(tokens);
+            assert!(
+                source.contains(&format!("const OWN_LOG_REGION : bool = {own}")),
+                "{source}"
+            );
+        }
+
         for tokens in [
             quote! { fixed B(id = 1, id = 2) { value: u64 } },
             quote! { fixed B(id = 1, version = 0) { value: u64 } },
@@ -458,6 +487,8 @@ mod tests {
             quote! { variable B(id = 1) { #[serde(skip)] a: u64 } },
             quote! { fixed B(id = 1) { #[varlit(default)] a: u64 } },
             quote! { #[varlit(endian = "big")] fixed B(id = 1) { a: u64 } },
+            quote! { variable B(id = 1, log_region = private) { a: u64 } },
+            quote! { variable B(id = 1, log_region = own, log_region = own) { a: u64 } },
             quote! { #[derive(Hash)] fixed B(id = 1) { a: u64 } },
         ] {
             assert!(parse_inline_test_block(tokens.clone()).is_err(), "{tokens}");
@@ -473,6 +504,8 @@ mod tests {
             quote! { #[varlit(id = 1, key = "value")] #[varlit(key = "value")] struct B { value: u64 } },
             quote! { #[varlit(id = 1, kind = variable)] struct B { #[varlit(field_id = 1, field_id = 2)] value: u64 } },
             quote! { #[varlit(id = 1, kind = variable)] struct B { #[varlit(default, default)] value: u64 } },
+            quote! { #[varlit(id = 1, log_region = "private")] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, log_region = own, log_region = shared)] struct B { value: u64 } },
         ] {
             assert!(
                 expand_varlit_block(syn::parse2(tokens.clone()).unwrap()).is_err(),

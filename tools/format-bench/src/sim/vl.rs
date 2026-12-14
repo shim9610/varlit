@@ -16,7 +16,8 @@
 //! `FB_SIM_LOG_BYTES` (256) to the append log before its `sync` (every
 //! candidate but `log-region...` declares the append log);
 //! `log-region...`: the same records in a shared log region
-//! (`log_storage: region`), published by the same `sync` as the step.
+//! (`log_storage: region`), published by the same `sync` as the step;
+//! `log-region-own...`: in a log region of `Event`'s own instead.
 //! Followers count the `Event` records each snapshot shows.
 //! app-built: nothing
 use super::*;
@@ -39,6 +40,8 @@ pub const CANDIDATES: &[&str] = &[
     "log-batch",
     "log-region",
     "log-region-batch",
+    "log-region-own",
+    "log-region-own-batch",
 ];
 
 varlit_format! {
@@ -133,6 +136,14 @@ fn rows_spec(cand: &str) -> varlit::FormatSpec {
 
 const LOAD_PUBLISH: u32 = 1 << 16;
 
+/// `SimGrid`'s blocks with `Event` in a log region of its own.
+const OWN_EVENT: &[varlit::BlockIdentity] = &[
+    <Field as varlit::VarlitBlock>::IDENTITY,
+    <Particles as varlit::VarlitBlock>::IDENTITY,
+    <Obj as varlit::VarlitBlock>::IDENTITY,
+    <Event as varlit::VarlitBlock>::IDENTITY.with_own_log_region(true),
+];
+
 fn spec(cand: &str) -> varlit::FormatSpec {
     let ring = match cand {
         "ring64m" | "batch-ring64m" => 64 << 20,
@@ -140,6 +151,12 @@ fn spec(cand: &str) -> varlit::FormatSpec {
         _ => 16 << 20,
     };
     let spec = SimGrid::spec().with_ring_bytes(ring);
+    // `log-region-own...` gives `Event` a log region of its own.
+    let spec = if cand.starts_with("log-region-own") {
+        spec.with_block_identities(OWN_EVENT)
+    } else {
+        spec
+    };
     // Each candidate names its log: `SimGrid` declares none, which would
     // give every file a region by default.
     let log = if cand.starts_with("log-region") {

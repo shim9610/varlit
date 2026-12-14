@@ -179,7 +179,7 @@ impl Fixture {
         let area = head_at + 16;
         let mut engine = RingStore::create(&mut store, MIN_RING, head_at).unwrap();
         let ring = (engine.ring.base, engine.ring.len);
-        lay_out(&mut engine, &mut store, area, false).unwrap();
+        lay_out(&mut engine, &mut store, area, false, 0).unwrap();
         store.sync().unwrap();
         let writer = LogWriter::open(&engine, &store, area, &[]).unwrap();
         assert_eq!(writer.tail().end, 0);

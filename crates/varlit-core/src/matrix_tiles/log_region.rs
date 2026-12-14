@@ -27,8 +27,45 @@ use crate::file::RECORD_HEADER_LEN;
 use crate::{Error, Result};
 
 pub(crate) const LOG_REGION_MAGIC: &[u8; 4] = b"VLGR";
-/// The version of the log region area this build reads.
+/// The version of the log region area of a file whose log blocks all share
+/// one region.
 pub(crate) const LOG_REGION_VERSION: u16 = 1;
+/// The version of every log region area of a file where some blocks have a
+/// region of their own: the fixed part then names how many own regions the
+/// file has and which one the area describes, so a build that reads only
+/// [`LOG_REGION_VERSION`] refuses the file instead of missing records.
+pub(crate) const LOG_REGION_OWN_VERSION: u16 = 2;
+/// How far into a record offset the number of its log region starts: a
+/// record of own region `i` (1 to 7) has offset `i << 56 | position`, one
+/// of the shared region (0) its position alone. Region ends stay below
+/// `2^56` in a file with own regions.
+pub(crate) const REGION_SHIFT: u32 = 56;
+/// The stream position bits of a record offset.
+pub(crate) const POSITION_MASK: u64 = (1u64 << REGION_SHIFT) - 1;
+/// The most log regions a file has: the shared one and seven own ones.
+pub(crate) const MAX_REGIONS: usize = 8;
+
+/// The most log regions of their own a file's blocks can have.
+const MAX_OWN_REGIONS: u8 = 7;
+const _: () = assert!(MAX_OWN_REGIONS as usize + 1 == MAX_REGIONS);
+
+/// The record offset of stream position `position` of region `region`.
+/// `position` must be below `2^56`; [`TailEntry::check_own`] holds every
+/// published end of a file with own regions there.
+pub(crate) const fn region_offset(region: u8, position: u64) -> u64 {
+    ((region as u64) << REGION_SHIFT) | (position & POSITION_MASK)
+}
+
+/// The log region a record offset names: 0 for the shared region.
+pub(crate) const fn region_of(offset: u64) -> u8 {
+    // At most eight bits remain after the shift.
+    (offset >> REGION_SHIFT) as u8
+}
+
+/// The stream position a record offset names in its region.
+pub(crate) const fn position_of(offset: u64) -> u64 {
+    offset & POSITION_MASK
+}
 /// Chunk offsets of a log region: as many as a growing matrix dimension has.
 pub(crate) const LOG_CHUNKS: u64 = GROWING_CHUNKS;
 const CHUNKS: usize = crate::width::small(LOG_CHUNKS);
@@ -347,15 +384,28 @@ impl TailEntry {
 /// | 16 | 8 | stream bytes per region record |
 /// | 24 | 8 | stride |
 /// | 32 | 4 | CRC32 of bytes 0 to 32 |
-/// | 36 | 4 | zero |
+/// | 36 | 1 | own regions of the file; 0 in version 1 |
+/// | 37 | 1 | the own region this area describes, 0 for the shared one; 0 in version 1 |
+/// | 38 | 2 | zero |
 /// | 40 | 8 | the file's next sequence |
 /// | 48 | 32 or 64 | tail entry |
 /// | 80 or 112 | 512 | 64 chunk offsets, 0 where a chunk is not in the file |
+///
+/// A file with own regions keeps their areas right after the shared one,
+/// own region `i` at `i * LOG_AREA_MAX_LEN` bytes past it, every area in
+/// version [`LOG_REGION_OWN_VERSION`], whose CRC also covers bytes 36 to
+/// 40 (a version 1 area's covers bytes 0 to 32 alone, as it always did).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LogLayout {
     pub geom: LogGeom,
-    /// Whether the tail entry carries a hash chain head.
+    /// Whether the tail entry carries a hash chain head. Only the shared
+    /// region's does: the file has one chain, over every region's records
+    /// in sequence order.
     pub chained: bool,
+    /// How many own regions the file has.
+    pub own: u8,
+    /// The own region this area describes; 0 for the shared one.
+    pub index: u8,
 }
 
 impl LogLayout {
@@ -380,17 +430,29 @@ impl LogLayout {
         self.len() - LOG_FIXED_LEN
     }
 
+    /// The version of the area: [`LOG_REGION_OWN_VERSION`] in a file with
+    /// own regions.
+    pub(crate) const fn version(&self) -> u16 {
+        if self.own > 0 {
+            LOG_REGION_OWN_VERSION
+        } else {
+            LOG_REGION_VERSION
+        }
+    }
+
     /// The fixed part of the area.
     pub(crate) fn encode(&self) -> [u8; crate::width::small(LOG_FIXED_LEN)] {
         let mut out = [0u8; crate::width::small(LOG_FIXED_LEN)];
         out[0..4].copy_from_slice(LOG_REGION_MAGIC);
-        out[4..6].copy_from_slice(&LOG_REGION_VERSION.to_le_bytes());
+        out[4..6].copy_from_slice(&self.version().to_le_bytes());
         let flags = if self.chained { LOG_FLAG_CHAINED } else { 0 };
         out[6..8].copy_from_slice(&flags.to_le_bytes());
         out[8..16].copy_from_slice(&self.geom.chunk0.to_le_bytes());
         out[16..24].copy_from_slice(&self.geom.per_record.to_le_bytes());
         out[24..32].copy_from_slice(&self.geom.stride.to_le_bytes());
-        let crc = crc32fast::hash(&out[..32]);
+        out[36] = self.own;
+        out[37] = self.index;
+        let crc = fixed_crc(&out);
         out[32..36].copy_from_slice(&crc.to_le_bytes());
         out
     }
@@ -400,20 +462,27 @@ impl LogLayout {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < crate::width::small(LOG_FIXED_LEN)
             || &bytes[0..4] != LOG_REGION_MAGIC
-            || crc32fast::hash(&bytes[..32])
-                != u32::from_le_bytes(bytes[32..36].try_into().expect("four"))
-            || bytes[36..40] != [0; 4]
+            || fixed_crc(bytes) != u32::from_le_bytes(bytes[32..36].try_into().expect("four"))
+            || bytes[38..40] != [0; 2]
         {
             return Err(damaged("log region area is damaged"));
         }
         // An intact area of another version is not damage.
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != LOG_REGION_VERSION {
-            return Err(Error::StorageVersionMismatch {
-                storage: "log region",
-                expected: LOG_REGION_VERSION,
-                actual: version,
-            });
+        let (own, index) = (bytes[36], bytes[37]);
+        match version {
+            LOG_REGION_VERSION if own == 0 && index == 0 => {}
+            LOG_REGION_OWN_VERSION if (1..=MAX_OWN_REGIONS).contains(&own) && index <= own => {}
+            LOG_REGION_VERSION | LOG_REGION_OWN_VERSION => {
+                return Err(damaged("log region area names no region of the file"));
+            }
+            _ => {
+                return Err(Error::StorageVersionMismatch {
+                    storage: "log region",
+                    expected: LOG_REGION_VERSION,
+                    actual: version,
+                });
+            }
         }
         let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
         if flags & !LOG_FLAG_CHAINED != 0 {
@@ -427,11 +496,31 @@ impl LogLayout {
         if !geom.admitted() {
             return Err(damaged("log region shape is not one a file may declare"));
         }
+        let chained = flags & LOG_FLAG_CHAINED != 0;
+        // The file's one chain head is in the shared region's tail entry.
+        if chained && index != 0 {
+            return Err(damaged("an own log region carries a hash chain head"));
+        }
         Ok(Self {
             geom,
-            chained: flags & LOG_FLAG_CHAINED != 0,
+            chained,
+            own,
+            index,
         })
     }
+}
+
+/// The CRC32 of a fixed part: of bytes 0 to 32, and in an area of a file
+/// with own regions (a nonzero byte 36) of bytes 36 to 40 after them, so a
+/// version 1 area's checksum is what it always was.
+fn fixed_crc(bytes: &[u8]) -> u32 {
+    if bytes[36] == 0 && bytes[37] == 0 {
+        return crc32fast::hash(&bytes[..32]);
+    }
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&bytes[..32]);
+    hasher.update(&bytes[36..40]);
+    hasher.finalize()
 }
 
 /// What a file's chunks must stay inside and clear of.
@@ -509,6 +598,11 @@ impl LogRegion {
         let mut chunks = [0u64; CHUNKS];
         for (k, base) in chunks.iter_mut().enumerate() {
             *base = word(staged, 8 + tail_len + 8 * k);
+        }
+        // A record offset of a file with own regions has 56 bits for the
+        // position.
+        if layout.own > 0 && tail.end > POSITION_MASK {
+            return Err(damaged("log region end is past every position of a region"));
         }
         let region = Self {
             layout,
@@ -637,16 +731,18 @@ pub(crate) fn damage_of(error: &Error) -> Option<LogDamage> {
             | "log region area has unknown flags"
             | "log region shape is not one a file may declare"
             | "log region area has the wrong length"
-            | "log region area is not inside the file" => Some(LogDamage::Area),
+            | "log region area is not inside the file"
+            | "log region area names no region of the file"
+            | "an own log region carries a hash chain head"
+            | "log region area is not the one the file names there" => Some(LogDamage::Area),
             "log region tail entry has the wrong length"
             | "log region end is past every file offset"
             | "an empty log region names a record"
             | "log region newest record does not end at the region's end"
             | "log region record count does not fit below its newest record"
             | "log region record count is past its newest sequence"
-            | "log region newest sequence is not below the file's next sequence" => {
-                Some(LogDamage::Tail)
-            }
+            | "log region newest sequence is not below the file's next sequence"
+            | "log region end is past every position of a region" => Some(LogDamage::Tail),
             "log region has a chunk after a missing one"
             | "log region chunk is not inside the file"
             | "log region chunk does not start after the one before it"

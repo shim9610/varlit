@@ -71,6 +71,7 @@ pub struct BlockIdentity {
     fingerprint: u64,
     keyed_placement: KeyedPlacement,
     hash_chain: bool,
+    own_log_region: bool,
 }
 
 impl BlockIdentity {
@@ -85,6 +86,7 @@ impl BlockIdentity {
             fingerprint,
             keyed_placement: KeyedPlacement::Format,
             hash_chain: true,
+            own_log_region: false,
         }
     }
 
@@ -105,6 +107,22 @@ impl BlockIdentity {
     /// Whether a declared hash chain covers this block's records.
     pub const fn in_hash_chain(&self) -> bool {
         self.hash_chain
+    }
+
+    /// Sets whether this block's records go into a log region of its own
+    /// instead of the region every other log block shares; `false` unless
+    /// set. [`crate::VarlitBlock::OWN_LOG_REGION`] reaches a format through
+    /// this. `FormatSpec` validation refuses it on a keyed block, in a
+    /// format whose log is not a region, and on more than
+    /// [`FormatSpec::MAX_OWN_LOG_REGIONS`] blocks.
+    pub const fn with_own_log_region(mut self, own: bool) -> Self {
+        self.own_log_region = own;
+        self
+    }
+
+    /// Whether this block's records go into a log region of its own.
+    pub const fn has_own_log_region(&self) -> bool {
+        self.own_log_region
     }
 
     /// Places this keyed block type's records (see [`KeyedPlacement`]);

@@ -165,6 +165,14 @@ An entry changed to point at other well-formed tiles is not detected.
   `diagnose_file` walks the records and reports the difference
   (`file.log_region.tail_mismatch`, `file.log_region.record_invalid`)
   ([design](design/log-as-matrix.md#what-step-6-adds-the-checks-around-the-library)).
+- **A log region of a block's own** (`log_region = own`) is for plain log
+  blocks, at most 7 per format; keyed and matrix blocks, tombstones, ops
+  and metadata entries stay in the shared region. Its record offsets are
+  `region << 56 | position`, so a region of such a file holds at most
+  2^56 bytes. `record_map_from` resumes only from the start of the log and
+  `verify_chain` verifies only from genesis in such a file: one offset or
+  one stored head cannot say where each region stood
+  ([design](design/log-as-matrix.md#what-step-7-adds-a-log-region-of-a-blocks-own)).
 - **A typed read can end early on a damaged record header.** `blocks` and
   the paged `index_entries` over a region whose published record has a
   damaged header may return the records before it and no error.

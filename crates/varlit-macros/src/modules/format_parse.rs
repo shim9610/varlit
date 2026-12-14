@@ -325,6 +325,9 @@ pub(super) struct InlineBlock {
     /// `hash_chain = on|off`: whether a format's hash chain covers this
     /// block's records; `None` leaves it covered.
     pub(super) hash_chain: Option<bool>,
+    /// `log_region = own|shared`: whether this block's records go into a
+    /// log region of their own; `None` shares the format's.
+    pub(super) own_log_region: Option<bool>,
     pub(super) fields: Vec<InlineField>,
 }
 

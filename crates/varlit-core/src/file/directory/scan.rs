@@ -112,9 +112,8 @@ impl VarlitFile {
     where
         F: FnMut(crate::ScanProgress),
     {
-        let start = append_log_start_for_file(self)?.min(self.snapshot.len());
-        let mut progress =
-            crate::scan_control::ScanProgressDriver::new(scan, start, self.snapshot.len());
+        let (start, end) = self.verify_span()?;
+        let mut progress = crate::scan_control::ScanProgressDriver::new(scan, start, end);
         progress
             .start(&mut observer)
             .map_err(crate::scan_control::cancelled_error)?;
@@ -152,7 +151,7 @@ impl VarlitFile {
             let spec = self.spec.with_strict_read_validation();
             let mut from = None;
             loop {
-                let page = self.fill_page(from, 4096, |_, entry, whole| {
+                let page = self.fill_page(from, None, 4096, |_, entry, whole| {
                     let checked = match whole {
                         Some(whole) => entry
                             .payload_from_whole(spec, &self.snapshot, whole)?
@@ -163,7 +162,7 @@ impl VarlitFile {
                         self.verify_one(entry, &mut payload)?;
                     }
                     progress
-                        .record_completed(entry.checked_physical_end()?, observer)
+                        .record_completed(self.verify_reached(progress, entry)?, observer)
                         .map_err(crate::scan_control::cancelled_error)?;
                     Ok(true)
                 })?;
@@ -182,11 +181,11 @@ impl VarlitFile {
         if self.spec.integrity_policy == IntegrityPolicy::None {
             return Ok(0);
         }
-        let start = append_log_start_for_file(self)?.min(self.snapshot.len());
+        let (start, end) = self.verify_span()?;
         let mut progress = crate::scan_control::ScanProgressDriver::new(
             crate::scan_control::silent_scan_options(),
             start,
-            self.snapshot.len(),
+            end,
         );
         self.verify_all_in(dir, &mut progress, &mut |_| {})
     }
@@ -209,11 +208,44 @@ impl VarlitFile {
             self.verify_one(&entry, &mut payload)?;
             verified += 1;
             progress
-                .record_completed(entry.checked_physical_end()?, observer)
+                .record_completed(self.verify_reached(progress, &entry)?, observer)
                 .map_err(crate::scan_control::cancelled_error)?;
         }
         drop(payload);
         Ok(verified + self.verify_non_resident(progress, observer)?)
+    }
+
+    /// Where a verify pass's progress starts and ends, as offsets: the
+    /// append log or shared region, or in a file whose blocks have log
+    /// regions of their own, the bytes of every region together from 0.
+    fn verify_span(&self) -> Result<(u64, u64)> {
+        if self.snapshot.has_own_regions() {
+            let total = (0..self.snapshot.regions())
+                .map(|region| self.snapshot.region_end(region))
+                .fold(0u64, u64::saturating_add);
+            return Ok((0, total));
+        }
+        Ok((
+            append_log_start_for_file(self)?.min(self.snapshot.len()),
+            self.snapshot.len(),
+        ))
+    }
+
+    /// The progress a verify pass has made once `entry` is checked: where
+    /// it ends, or in a file whose blocks have log regions of their own, the
+    /// bytes checked so far and its own.
+    fn verify_reached(
+        &self,
+        progress: &crate::scan_control::ScanProgressDriver<'_>,
+        entry: &RecordIndexEntry,
+    ) -> Result<u64> {
+        let end = entry.checked_physical_end()?;
+        if self.snapshot.has_own_regions() {
+            return Ok(progress
+                .current_offset()
+                .saturating_add(end - entry.record_offset));
+        }
+        Ok(end)
     }
 
     /// The non-resident blocks' records, which no walk of the resident
@@ -265,7 +297,7 @@ impl VarlitFile {
         let spec = self.spec.with_strict_read_validation();
         spec.read_limits
             .check(ReadLimitKey::RecordPayloadLen, entry.payload_len)?;
-        entry.validate_payload_extent(self.snapshot.len())?;
+        entry.validate_payload_extent(self.snapshot.end_for(entry.record_offset))?;
         // A record of at most a page is read whole onto the stack and checked
         // there, as the read path does, without copying its payload anywhere.
         const WHOLE: usize = 4096;
@@ -340,7 +372,7 @@ impl VarlitFile {
         from: Option<PageCursor>,
         out: &mut [RecordIndexEntry],
     ) -> Result<Page> {
-        self.fill_page(from, out.len(), |filled, entry, _| {
+        self.fill_page(from, None, out.len(), |filled, entry, _| {
             out[filled] = entry.clone();
             Ok(true)
         })
@@ -349,9 +381,12 @@ impl VarlitFile {
     /// Walks from `from` and offers each resident record to `store` until it
     /// has accepted `capacity` of them or the file ends. `store` returns
     /// whether it kept the record in slot `filled`.
+    /// `block`, when a page lists one block's records alone: a block with
+    /// a log region of its own is then walked in that region alone.
     fn fill_page(
         &self,
         from: Option<PageCursor>,
+        block: Option<u32>,
         capacity: usize,
         mut store: impl FnMut(usize, &RecordIndexEntry, Option<&[u8]>) -> Result<bool>,
     ) -> Result<Page> {
@@ -366,6 +401,9 @@ impl VarlitFile {
         let mut unused = Vec::new();
         let window = lend_window(&self.record_cache)?;
         let mut walk = RecordMap::new_page(self, &mut unused, from, window)?;
+        if let Some(block) = block {
+            walk.only_block(block);
+        }
         let mut filled = 0;
         let mut complete = false;
         let mut stored = Ok(());

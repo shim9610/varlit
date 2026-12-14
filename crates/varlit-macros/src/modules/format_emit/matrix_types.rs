@@ -299,6 +299,10 @@ pub(super) fn inline_block_tokens(
         let value = if member { "on" } else { "off" };
         quote!(#[varlit(hash_chain = #value)])
     });
+    let log_region_attr = block.own_log_region.map(|own| {
+        let value = if own { "own" } else { "shared" };
+        quote!(#[varlit(log_region = #value)])
+    });
     let key_attr = if block.key_fields.is_empty() {
         quote!()
     } else {
@@ -359,6 +363,7 @@ pub(super) fn inline_block_tokens(
         #key_attr
         #keyed_placement_attr
         #hash_chain_attr
+        #log_region_attr
         #endian_attr
         #durability_attr
         #immediate_if_attr

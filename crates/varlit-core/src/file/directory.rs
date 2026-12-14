@@ -533,6 +533,23 @@ impl VarlitFile {
         }
     }
 
+    /// The directory a read of `block_id`'s records alone goes through:
+    /// the own log region of the block when the file keeps one for it (a
+    /// walk of that region, which reads no other block's records), and
+    /// [`Self::resident_directory`] otherwise.
+    pub(super) fn block_directory(
+        &self,
+        block_id: u32,
+        operation: &'static str,
+    ) -> Result<RecordList<'_>> {
+        if self.index.kept().is_none()
+            && let Some(walk) = WalkedRecords::of_own_block(self, block_id)?
+        {
+            return Ok(RecordList::Walked(walk));
+        }
+        self.resident_directory(operation)
+    }
+
     /// Reads that resolve positions through a directory **the caller supplies**.
     ///
     /// Every method on the returned view is the same read the handle offers,

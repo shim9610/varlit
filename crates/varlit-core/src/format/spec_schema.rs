@@ -40,6 +40,11 @@ impl FormatSpec {
         // Only when declared: the dump of every other spec stays as it was.
         if matches!(self.log_storage, LogStorage::Region) {
             output.push_str("log_storage: Region\n");
+            for identity in self.block_identities {
+                if identity.has_own_log_region() {
+                    output.push_str(&format!("own_log_region {}\n", identity.id()));
+                }
+            }
         }
         if let Some(chain) = self.hash_chain {
             output.push_str(&format!("hash_chain: {}\n", chain.function_id()));
@@ -199,6 +204,17 @@ impl FormatSpec {
         // written so far keeps its hash.
         if matches!(self.log_storage, LogStorage::Region) {
             hash.write_bytes(b"log-region-v1");
+            // Blocks with a region of their own, in the order that numbers
+            // their regions: a record offset names its region by that
+            // number. A spec without one hashes as before.
+            if self.own_log_regions() > 0 {
+                hash.write_bytes(b"own-log-regions-v1");
+                for identity in self.block_identities {
+                    if identity.has_own_log_region() {
+                        hash.write_bytes(&identity.id().to_le_bytes());
+                    }
+                }
+            }
         }
         // Folded only when declared: a build that ignored the chain would
         // append records no link covers. The blocks left out are part of

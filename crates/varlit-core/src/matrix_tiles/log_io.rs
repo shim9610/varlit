@@ -24,8 +24,8 @@
 
 use super::RecordKind;
 use super::log_region::{
-    LOG_CHUNKS, LOG_NEXT_SEQUENCE_AT, LOG_TAIL_AT, LogGeom, LogLayout, LogPlace, LogRegion,
-    TAIL_ENTRY_LEN, TAIL_HEAD_LEN, TailEntry,
+    LOG_AREA_MAX_LEN, LOG_CHUNKS, LOG_NEXT_SEQUENCE_AT, LOG_TAIL_AT, LogGeom, LogLayout, LogPlace,
+    LogRegion, TAIL_ENTRY_LEN, TAIL_HEAD_LEN, TailEntry,
 };
 use super::ring_store::RingStore;
 #[cfg(test)]
@@ -124,27 +124,48 @@ pub(crate) fn append_chunk(
     Ok((base, stride.ok_or(Error::InvalidMatrixLayout)?))
 }
 
-/// Lays a new, empty log region out in a metadata record: appends chunk 0
-/// and writes the area's fixed part and chunk 0's offset at `area`, in
-/// place. For a file being created, before its first sync: nothing is
-/// published yet, so nothing goes through the ring. The next sequence and
-/// the tail entry stay zero, which is an empty region. A `chained` area's
+/// The file offset of the area of log region `index` (0 for the shared
+/// one) of a file whose shared area is at `area`: own areas follow it, one
+/// [`LOG_AREA_MAX_LEN`] apart.
+pub(crate) const fn region_area(area: u64, index: u8) -> u64 {
+    area + index as u64 * LOG_AREA_MAX_LEN
+}
+
+/// Lays the new, empty log regions of a file out in a metadata record: the
+/// shared one at `area` and `own` regions of their own after it. Each gets
+/// chunk 0, its area's fixed part and chunk 0's offset, written in place.
+/// For a file being created, before its first sync: nothing is published
+/// yet, so nothing goes through the ring. The next sequence and the tail
+/// entry stay zero, which is an empty region. A `chained` file's shared
 /// tail entry carries a hash chain head (see `crate::chain`).
 pub(crate) fn lay_out(
     engine: &mut RingStore,
     store: &mut dyn TileStore,
     area: u64,
     chained: bool,
+    own: u8,
 ) -> Result<()> {
-    let mut geom = new_geom(store.record_limit())?;
-    let (base, stride) = append_chunk(engine, store, &geom, 0)?;
-    geom.stride = stride;
-    let layout = LogLayout { geom, chained };
-    if !geom.admitted() {
+    if usize::from(own) >= super::log_region::MAX_REGIONS {
         return Err(Error::InvalidMatrixLayout);
     }
-    store.write_at(area, &layout.encode())?;
-    store.write_at(area + layout.chunk_at(0), &base.to_le_bytes())
+    for index in 0..=own {
+        let mut geom = new_geom(store.record_limit())?;
+        let (base, stride) = append_chunk(engine, store, &geom, 0)?;
+        geom.stride = stride;
+        let layout = LogLayout {
+            geom,
+            chained: chained && index == 0,
+            own,
+            index,
+        };
+        if !geom.admitted() {
+            return Err(Error::InvalidMatrixLayout);
+        }
+        let at = region_area(area, index);
+        store.write_at(at, &layout.encode())?;
+        store.write_at(at + layout.chunk_at(0), &base.to_le_bytes())?;
+    }
+    Ok(())
 }
 
 /// The writer's state of a shared log region: one region, held inline.
@@ -235,6 +256,21 @@ impl LogWriter {
         }
     }
 
+    /// Refuses `len` stream bytes at `position` that would end past the
+    /// 56 bits a record offset gives a position in a file with own regions.
+    fn check_room(&self, position: u64, len: u64) -> Result<()> {
+        if self.region.layout.own > 0
+            && position
+                .checked_add(len)
+                .is_none_or(|end| end > super::log_region::POSITION_MASK)
+        {
+            return Err(Error::ResourceArithmeticOverflow {
+                resource: "log region length",
+            });
+        }
+        Ok(())
+    }
+
     /// Appends every chunk the `len` stream bytes at `position` reach and
     /// the region does not have yet. A chunk is a record of the file and
     /// takes one of its sequences, so a caller that frames a record with a
@@ -250,6 +286,7 @@ impl LogWriter {
         let Some(last) = len.checked_sub(1) else {
             return Ok(());
         };
+        self.check_room(position, len)?;
         let chunk_of = |at: u64| {
             geom.locate(at)
                 .map(|place| place.chunk)
@@ -293,6 +330,7 @@ impl LogWriter {
         if position < self.region.tail.end {
             return Err(damaged("log region write below the published end"));
         }
+        self.check_room(position, bytes.len() as u64)?;
         let geom = self.region.layout.geom;
         pieces(
             &geom,
@@ -356,6 +394,11 @@ impl LogWriter {
             return Err(Error::InvalidFormatSpec(
                 "the file's log region carries no hash chain head",
             ));
+        }
+        // A head that changed is staged even when this region took no
+        // record: the file's one chain also covers its own regions'.
+        if self.tail.head != Some(head) {
+            self.unstaged = true;
         }
         self.tail.head = Some(head);
         Ok(())
@@ -451,6 +494,63 @@ impl StreamMap {
                 read_at(at, &mut buf[from..to])
             },
         )
+    }
+}
+
+/// The stream maps of every log region of a file: the shared one first,
+/// then one per own region. Allocated once when the handle opens, sized by
+/// the format's declared own regions.
+#[derive(Debug)]
+pub(crate) struct LogMaps {
+    maps: Box<[StreamMap]>,
+}
+
+impl LogMaps {
+    /// The maps of `regions`, the shared region first.
+    pub(crate) fn new(regions: &[LogRegion]) -> Result<Self> {
+        let mut maps = Vec::new();
+        maps.try_reserve_exact(regions.len())
+            .map_err(|_| Error::AllocationFailed {
+                resource: "log region maps",
+                requested: (regions.len() * std::mem::size_of::<StreamMap>()) as u64,
+            })?;
+        maps.extend(regions.iter().map(StreamMap::new));
+        Ok(Self {
+            maps: maps.into_boxed_slice(),
+        })
+    }
+
+    /// How many regions the file has.
+    pub(crate) fn len(&self) -> usize {
+        self.maps.len()
+    }
+
+    /// The map of region `index`.
+    pub(crate) fn map(&self, index: u8) -> Result<&StreamMap> {
+        self.maps
+            .get(usize::from(index))
+            .ok_or(damaged("record offset names no log region of the file"))
+    }
+
+    /// Takes every chunk offset `region` (region `index`) has.
+    pub(crate) fn adopt(&self, index: u8, region: &LogRegion) {
+        if let Some(map) = self.maps.get(usize::from(index)) {
+            map.adopt(region);
+        }
+    }
+
+    /// Fills `buf` with the bytes at record offset `offset`: the region it
+    /// names, at the position it names. The caller bounds the range by the
+    /// end its snapshot shows for that region.
+    pub(crate) fn read(
+        &self,
+        read_at: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<()> {
+        use super::log_region::{position_of, region_of};
+        self.map(region_of(offset))?
+            .read(read_at, position_of(offset), buf)
     }
 }
 

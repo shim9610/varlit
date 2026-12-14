@@ -258,6 +258,11 @@ impl UntrustedRecordPointer {
             physical_len,
         }
     }
+
+    /// The offset the pointer claims a record starts at.
+    pub(crate) const fn record_offset(self) -> u64 {
+        self.record_offset
+    }
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

@@ -226,6 +226,20 @@ What to change:
   the file has. Code that matched on the enum needs an arm for `Auto`
   (the enum is `#[non_exhaustive]`).
 
+### A log block can have a region of its own
+
+New, nothing to change in existing code: `log_region = own` on a plain log
+block of a format whose log is a region puts the block's records in a
+region of their own (#153). The items: `BlockIdentity::with_own_log_region`
+and `has_own_log_region`, `VarlitBlock::OWN_LOG_REGION` (default `false`),
+`FormatSpec::own_log_regions`, `FormatSpec::log_region_of` and
+`FormatSpec::MAX_OWN_LOG_REGIONS`. A format that uses it computes another
+schema hash, so a build without it refuses the file; a format that does not
+hashes as before. In such a file a record offset of an own region is
+`region << 56 | position`, `record_map_from` resumes only from the start
+and `verify_chain` only from genesis
+([API reference](api-reference.md#a-log-region-of-a-blocks-own)).
+
 ## 0.13.2
 
 Update the Cargo dependency requirement to `0.13.2`. No public item changed

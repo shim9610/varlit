@@ -1044,7 +1044,7 @@ fn diagnose_file_names_the_damaged_part_of_a_region() -> varlit::Result<()> {
         (
             "another area version, sealed",
             Box::new(move |bytes: &mut Vec<u8>| {
-                bytes[area + 4] = 2;
+                bytes[area + 4] = 3;
                 let crc = crc32(&bytes[area..area + AREA_CRC]);
                 bytes[area + AREA_CRC..area + AREA_CRC + 4].copy_from_slice(&crc.to_le_bytes());
             }),

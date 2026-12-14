@@ -581,7 +581,24 @@ impl VarlitFile {
     }
 }
 
+/// The log region a record offset names and its stream position there.
+fn split_offset(offset: u64) -> (u8, u64) {
+    use crate::matrix_tiles::log_region::{position_of, region_of};
+    (region_of(offset), position_of(offset))
+}
+
 impl FileMutationPermit<'_> {
+    /// Where a batch of `block_id` records starts: the end of the file, or
+    /// in a file whose log is a region, the end of the block's region as a
+    /// record offset.
+    fn batch_start(&self, block_id: u32) -> u64 {
+        if !self.has_log_region() {
+            return self.snapshot.len();
+        }
+        let region = self.spec.log_region_of(block_id);
+        crate::matrix_tiles::log_region::region_offset(region, self.snapshot.region_end(region))
+    }
+
     /// Frames one user record at the end of the staged chunk in `buffer`:
     /// every check and every fallible step [`Self::write_record_payload`]
     /// makes before its write, against the file as it will be once the
@@ -636,13 +653,14 @@ impl FileMutationPermit<'_> {
             })?,
         )?;
         let (start, at, first_sequence) = if chunk.records() == 0 {
-            let start = self.snapshot.len();
+            let start = self.batch_start(block_id);
             if self.has_log_region() {
-                // Room in the log region for as much as the buffer can
-                // stage, before the chunk's first sequence is taken: a
+                // Room in the block's log region for as much as the buffer
+                // can stage, before the chunk's first sequence is taken: a
                 // chunk of the region is a record of the file and takes a
                 // sequence of its own.
-                self.reserve_log_region(start, buffer.len() as u64)?;
+                let (region, position) = split_offset(start);
+                self.reserve_log_region(region, position, buffer.len() as u64)?;
             }
             (start, 0, self.sequence_state.available()?)
         } else {
@@ -764,7 +782,7 @@ impl FileMutationPermit<'_> {
             mut reserved,
             ..
         } = chunk;
-        if start != self.snapshot.len() {
+        if start != self.batch_start(block_id) {
             return Err(Error::InvalidCanonicalEncoding(
                 "staged batch does not begin at the end of the file",
             ));
@@ -783,7 +801,15 @@ impl FileMutationPermit<'_> {
                 records += 1;
                 at += len;
             }
-            self.write_log_region_chunk(start, bytes, records, newest.0, newest.1)?;
+            let (region, position) = split_offset(start);
+            self.write_log_region_chunk(
+                region,
+                position,
+                bytes,
+                records,
+                split_offset(newest.0).1,
+                newest.1,
+            )?;
         }
         let snapshot = AppendSnapshot {
             eof: start,

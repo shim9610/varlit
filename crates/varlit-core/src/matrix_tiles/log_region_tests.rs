@@ -26,6 +26,8 @@ fn layout(chained: bool) -> LogLayout {
     LogLayout {
         geom: GEOM,
         chained,
+        own: 0,
+        index: 0,
     }
 }
 
@@ -460,7 +462,7 @@ fn a_damaged_fixed_part_is_refused() {
     }
 
     // An intact area of another version is not damage.
-    for version in [0u16, 2, u16::MAX] {
+    for version in [0u16, 3, u16::MAX] {
         let bytes = resealed(false, |fixed| {
             fixed[4..6].copy_from_slice(&version.to_le_bytes())
         });
@@ -473,6 +475,16 @@ fn a_damaged_fixed_part_is_refused() {
             }) if actual == version
         ));
     }
+
+    // Version 2 is the version of a file with own regions: one that names
+    // none is damage, not another version.
+    let bytes = resealed(false, |fixed| {
+        fixed[4..6].copy_from_slice(&2u16.to_le_bytes())
+    });
+    assert_eq!(
+        refusal(LogLayout::decode(&bytes)),
+        "log region area names no region of the file"
+    );
 
     // Fields behind a right checksum.
     type Change = fn(&mut [u8]);
@@ -999,4 +1011,121 @@ fn arbitrary_staged_bytes_are_refused_or_sound() {
         }
     }
     assert!(accepted > 0, "some changed areas stay valid");
+}
+
+/// The fixed part of an own region's area, and of the shared area of a file
+/// with own regions: version 2, both bytes inside the checksum.
+#[test]
+fn an_area_of_a_file_with_own_regions_names_its_region() {
+    for (own, index) in [(1u8, 0u8), (1, 1), (7, 0), (7, 7), (3, 2)] {
+        let layout = LogLayout {
+            geom: GEOM,
+            chained: index == 0,
+            own,
+            index,
+        };
+        let fixed = layout.encode();
+        assert_eq!(fixed[4..6], LOG_REGION_OWN_VERSION.to_le_bytes());
+        assert_eq!(LogLayout::decode(&fixed).unwrap(), layout);
+        // Bytes 36 to 40 are checked: any change is damage.
+        for at in 36..40 {
+            let mut bytes = fixed;
+            bytes[at] ^= 0x01;
+            assert!(LogLayout::decode(&bytes).is_err(), "byte {at}");
+        }
+    }
+    // A version 1 area keeps the checksum it always had.
+    let one = layout(false).encode();
+    assert_eq!(one[32..36], crc32fast::hash(&one[..32]).to_le_bytes(),);
+    assert_eq!(one[36..40], [0; 4]);
+    // An own region carries no chain head, and names a region the file has.
+    let refused = |own: u8, index: u8, chained: bool| {
+        let mut fixed = LogLayout {
+            geom: GEOM,
+            chained,
+            own,
+            index,
+        }
+        .encode();
+        // Reseal what `encode` sealed, so only the decoder's own checks
+        // refuse.
+        fixed[36] = own;
+        fixed[37] = index;
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(&fixed[..32]);
+        hasher.update(&fixed[36..40]);
+        fixed[32..36].copy_from_slice(&hasher.finalize().to_le_bytes());
+        refusal(LogLayout::decode(&fixed))
+    };
+    assert_eq!(
+        refused(2, 1, true),
+        "an own log region carries a hash chain head"
+    );
+    assert_eq!(
+        refused(2, 3, false),
+        "log region area names no region of the file"
+    );
+    assert_eq!(
+        refused(8, 0, false),
+        "log region area names no region of the file"
+    );
+    for (own, index, chained) in [(2, 1, true), (2, 3, false), (8, 0, false)] {
+        let what = refused(own, index, chained);
+        assert_eq!(
+            damage_of(&Error::InvalidCanonicalEncoding(what)),
+            Some(LogDamage::Area)
+        );
+    }
+}
+
+/// A record offset names its region in the bits above the position, and
+/// gives both back.
+#[test]
+fn a_record_offset_names_its_region() {
+    for region in 0..MAX_REGIONS as u8 {
+        for position in [0, 1, 4096, POSITION_MASK - 1, POSITION_MASK] {
+            let offset = region_offset(region, position);
+            assert_eq!(region_of(offset), region);
+            assert_eq!(position_of(offset), position);
+        }
+    }
+    assert_eq!(region_offset(0, 77), 77);
+    assert_eq!(region_offset(3, 0), 3 << 56);
+    // Offsets of one region keep their order, and every offset of a later
+    // region is above every one of an earlier region.
+    assert!(region_offset(1, 5) < region_offset(1, 6));
+    assert!(region_offset(1, POSITION_MASK) < region_offset(2, 0));
+    // Every offset is a file offset `i64` holds.
+    assert!(region_offset(7, POSITION_MASK) <= i64::MAX as u64);
+}
+
+/// A file with own regions holds every region's end below `2^56`.
+#[test]
+fn an_own_regions_end_stays_below_its_position_bits() {
+    let mut staged = vec![0u8; crate::width::small(layout(false).staged_len())];
+    let own = LogLayout {
+        geom: GEOM,
+        chained: false,
+        own: 1,
+        index: 1,
+    };
+    let mut region = LogRegion::empty(own, 10);
+    region.tail = TailEntry {
+        end: POSITION_MASK + 1,
+        records: 2,
+        newest_start: POSITION_MASK + 1 - 64,
+        newest_sequence: 9,
+        head: None,
+    };
+    region.encode_staged(&mut staged);
+    assert_eq!(
+        refusal(LogRegion::decode(own, &staged, &BOUNDS)),
+        "log region end is past every position of a region"
+    );
+    assert_eq!(
+        damage_of(&Error::InvalidCanonicalEncoding(
+            "log region end is past every position of a region"
+        )),
+        Some(LogDamage::Tail)
+    );
 }

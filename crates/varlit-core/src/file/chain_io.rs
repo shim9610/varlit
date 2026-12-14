@@ -39,13 +39,23 @@ impl Hasher {
 }
 
 /// How far a writer has folded its log into the chain.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Progress {
     /// The chain as of `walked_to`; `None` until the writer's first commit
     /// point loads it.
     state: Option<ChainState>,
-    /// Where the next fold starts: every record below has been folded.
-    walked_to: u64,
+    /// Where the next fold starts: every record below has been folded (in
+    /// each region, in a file whose blocks have log regions of their own).
+    walked_to: PageCursor,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            state: None,
+            walked_to: PageCursor::at(0),
+        }
+    }
 }
 
 /// A handle's chain: its hasher and, on a writer, its progress.
@@ -169,16 +179,11 @@ impl VarlitFile {
     pub fn chain_head(&self) -> Result<Option<ChainHead>> {
         let declared = self.declared_chain()?;
         if self.has_log_region() {
-            let Some(region) = self.log_region_state()? else {
-                return Ok(None);
-            };
-            return Ok(region
-                .tail
-                .head
-                .filter(|_| region.tail.records != 0)
-                .map(|digest| ChainHead {
+            return Ok(self
+                .log_region_chain_tail()?
+                .map(|(position, digest)| ChainHead {
                     function: declared.function_id(),
-                    position: region.tail.end,
+                    position,
                     digest,
                 }));
         }
@@ -238,9 +243,7 @@ impl VarlitFile {
         }
         let log_start = self.record_log_start()?;
         let region = if self.has_log_region() {
-            self.log_region_state()?
-                .filter(|region| region.tail.records != 0)
-                .map(|region| (region.tail.end, region.tail.head.unwrap_or([0; 32])))
+            self.log_region_chain_tail()?
         } else {
             None
         };
@@ -255,6 +258,13 @@ impl VarlitFile {
                     return Err(mismatch(ChainMismatchKind::Truncated, 0, head.position));
                 }
                 if self.has_log_region() {
+                    // One position cannot say where each of several
+                    // regions stood when the head was stored.
+                    if self.snapshot.has_own_regions() {
+                        return Err(Error::InvalidFormatSpec(
+                            "a file whose blocks have log regions of their own verifies its chain from the start",
+                        ));
+                    }
                     let mut state = ChainState::at_genesis(head.digest, head.position);
                     state.records = 0;
                     (state, head.position)
@@ -282,7 +292,9 @@ impl VarlitFile {
             region,
             ..Checks::default()
         };
-        let reached = self.walk_chain(hash, &mut state, start, &mut checks)?;
+        let reached = self
+            .walk_chain(hash, &mut state, PageCursor::at(start), &mut checks)?
+            .offset();
         if let Some(expect) = expect
             && !checks.reached_expect
         {
@@ -381,30 +393,35 @@ impl VarlitFile {
     /// Folds every record from `from` to the end of this handle's view into
     /// `state`, checking each link it meets and what `checks` asks at each
     /// record boundary. Returns where it stopped: the end of the view.
+    ///
+    /// In a file whose blocks have log regions of their own the records
+    /// are folded in sequence order across the regions, and the only
+    /// boundary checked is the end: a position of the shared region does
+    /// not say where the others stand.
     fn walk_chain(
         &self,
         hash: &mut dyn ChainHash,
         state: &mut ChainState,
-        from: u64,
+        from: PageCursor,
         checks: &mut Checks,
-    ) -> Result<u64> {
+    ) -> Result<PageCursor> {
         let function = hash.function_id();
         let mut unused = Vec::new();
         let window = lend_window(&self.record_cache)?;
-        let mut walk =
-            RecordMap::new_page(self, &mut unused, Some(PageCursor { offset: from }), window)?;
-        let result = (|| -> Result<u64> {
+        let mut walk = RecordMap::new_page(self, &mut unused, Some(from), window)?;
+        let merged = self.snapshot.has_own_regions();
+        let result = (|| -> Result<PageCursor> {
             loop {
                 let at = walk.position();
                 let Some(entry) = walk.frame_any()? else {
                     checks.boundary(function, state, at)?;
-                    return Ok(at);
+                    return Ok(walk.resume_cursor());
                 };
                 let record_end = entry.checked_physical_end()?;
                 // A link is checked before the boundary it starts, so a
                 // changed record reads as the stored head it breaks rather
                 // than as a head held outside the file.
-                if entry.block_id != CHAIN_LINK_BLOCK_ID {
+                if entry.block_id != CHAIN_LINK_BLOCK_ID && !merged {
                     checks.boundary(function, state, at)?;
                 }
                 if entry.block_id == CHAIN_LINK_BLOCK_ID {
@@ -480,7 +497,7 @@ impl VarlitFile {
         match self.block_tails.tail(CHAIN_LINK_BLOCK_ID) {
             None => Ok(Progress {
                 state: Some(self.chain_genesis(hash, log_start)),
-                walked_to: log_start,
+                walked_to: PageCursor::at(log_start),
             }),
             Some(offset) => {
                 let (link, end) = self.read_link(offset)?;
@@ -493,7 +510,7 @@ impl VarlitFile {
                 }
                 Ok(Progress {
                     state: Some(ChainState::after_link(&link, offset, end)),
-                    walked_to: end,
+                    walked_to: PageCursor::at(end),
                 })
             }
         }
@@ -503,17 +520,15 @@ impl VarlitFile {
     /// head of the published tail entry at its end, or the genesis for an
     /// empty region.
     fn load_region_chain(&self, hash: &mut dyn ChainHash) -> Result<Progress> {
-        let region = self
-            .log_region_state()?
-            .ok_or(Error::InvalidFormatSpec("the file has no log region"))?;
         let mut state = self.chain_genesis(hash, 0);
-        if region.tail.records != 0 {
-            state.running = region.tail.head.unwrap_or([0; 32]);
+        if let Some((_, head)) = self.log_region_chain_tail()? {
+            state.running = head;
         }
-        state.range_start = region.tail.end;
+        let published = self.log_region_published()?;
+        state.range_start = published.offset();
         Ok(Progress {
             state: Some(state),
-            walked_to: region.tail.end,
+            walked_to: published,
         })
     }
 
@@ -555,7 +570,7 @@ impl VarlitFile {
         }
         self.with_chain_progress(|file, hash, progress| {
             let state = file.fold_appended(hash, progress)?;
-            if progress.walked_to <= state.range_start {
+            if progress.walked_to.offset() <= state.range_start {
                 return Ok(());
             }
             let offset = file.linear_len();
@@ -575,7 +590,7 @@ impl VarlitFile {
             }
             let end = file.linear_len();
             progress.state = Some(ChainState::after_link(&link, offset, end));
-            progress.walked_to = end;
+            progress.walked_to = PageCursor::at(end);
             Ok(())
         })
     }
@@ -592,11 +607,12 @@ impl VarlitFile {
         }
         self.with_chain_progress(|file, hash, progress| {
             let mut state = file.fold_appended(hash, progress)?;
-            if progress.walked_to <= state.range_start {
+            // Nothing the chain covers was folded since the last head.
+            if state.pending == 0 {
                 return Ok(());
             }
             file.set_log_region_head(state.running)?;
-            state.range_start = progress.walked_to;
+            state.range_start = progress.walked_to.offset();
             state.pending = 0;
             progress.state = Some(state);
             Ok(())

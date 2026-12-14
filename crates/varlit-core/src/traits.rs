@@ -35,6 +35,11 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
     /// `hash_chain = off` on the block clears it. It reaches a format through
     /// [`Self::IDENTITY`]; a format without a hash chain ignores it.
     const HASH_CHAIN: bool = true;
+    /// Whether this block type's records go into a log region of its own
+    /// in a file whose log is a region: `log_region = own` on the block sets
+    /// it. It reaches a format through [`Self::IDENTITY`]; see
+    /// [`BlockIdentity::with_own_log_region`].
+    const OWN_LOG_REGION: bool = false;
     /// How a derived variable block decodes itself field by field from
     /// storage. Set by the derive; a manual implementation leaves it unset
     /// and is decoded from its whole payload.
@@ -61,7 +66,8 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
         Self::SCHEMA_FINGERPRINT,
     )
     .with_keyed_placement(Self::KEYED_PLACEMENT)
-    .with_hash_chain_member(Self::HASH_CHAIN);
+    .with_hash_chain_member(Self::HASH_CHAIN)
+    .with_own_log_region(Self::OWN_LOG_REGION);
     const FIELDS: &'static [FieldDescriptor] = &[];
 
     /// Typed dispatch used only by the explicit file-check utility.

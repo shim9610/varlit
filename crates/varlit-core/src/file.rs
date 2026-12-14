@@ -48,7 +48,7 @@ pub const CREATION_NONCE_BLOCK_ID: u32 = 0xFFFF_FFF8;
 /// A segment is varlit's own lookup unit and has no declaration surface. See
 /// [`IndexPolicy::segment_on_flush()`].
 pub const SEGMENT_BLOCK_ID: u32 = 0xFFFF_FFF7;
-const RESERVED_BLOCK_ID_START: u32 = 0xFFFF_FF00;
+pub(crate) const RESERVED_BLOCK_ID_START: u32 = 0xFFFF_FF00;
 
 /// Internal record IDs. Header-tail capacity is derived from this list; compile-time
 /// assertions require reserved-range membership and unique IDs. Source gates also
@@ -591,6 +591,7 @@ use native_rewrite::{IndexPayload, OffsetRemap, RewriteDirectory};
 mod external_merge;
 
 include!("file/record_maps.rs");
+include!("file/region_walk.rs");
 
 #[cfg(kani)]
 #[path = "verification/record_extent.rs"]
@@ -996,7 +997,7 @@ pub(crate) fn read_record_entry_positional(
         entry.prev_same_key_offset = decoded.prev_same_key_offset;
         entry.mutable_flags = decoded.mutable_flags;
     }
-    entry.validate_payload_extent(snapshot.len())?;
+    entry.validate_payload_extent(snapshot.end_for(entry.record_offset))?;
     Ok(entry)
 }
 

@@ -142,6 +142,7 @@ and a string spelling, and both forms take either one.
 | durability | `durability = immediate` or `"immediate"` | the same | both; not on a matrix block |
 | Immediate predicate | `immediate_if = path` or `"path"` | the same | both; not on a matrix block |
 | keyed placement | `keyed_storage = log` or `"log"`; `in_place` or `"in_place"` | the same | both; keyed blocks only. An inline `in_place` block needs the format's `keyed_storage`, checked when the crate compiles; for a derived one `FormatSpec::validate` checks it |
+| log region | `log_region = own` or `"own"`; `shared` or `"shared"` | the same | both; plain log blocks only, at most 7 per format, in a file whose log is a region. `FormatSpec::validate` refuses a keyed or matrix block, an eighth one, and a format whose log is not a region |
 | facade path | `crate: vv;` on the format | `#[varlit(crate = vv)]` | both; an inline block takes the format's |
 | field id | `#[varlit(field_id = 3)]` on the field | the same | both; non-zero, unique, the position when not given |
 | defaulted field | `#[varlit(default)]` or `name: T = default` | `#[varlit(default)]` | both; variable blocks only. `= default` is not Rust field syntax, so a struct cannot take it |

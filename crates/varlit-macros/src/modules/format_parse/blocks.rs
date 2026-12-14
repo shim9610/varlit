@@ -69,6 +69,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
     let mut endian = None;
     let mut keyed_placement = None;
     let mut hash_chain = None;
+    let mut own_log_region = None;
     let mut seen = Vec::new();
     while !meta.is_empty() {
         let key: Ident = meta.parse()?;
@@ -120,6 +121,10 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
                 note_block_setting(&mut seen, "hash_chain", &key)?;
                 hash_chain = Some(parse_hash_chain_member_decl(&meta)?);
             }
+            "log_region" => {
+                note_block_setting(&mut seen, "log_region", &key)?;
+                own_log_region = Some(parse_log_region_decl(&meta)?);
+            }
             "key_index" => {
                 return Err(syn::Error::new_spanned(
                     key,
@@ -169,7 +174,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
             _ => {
                 return Err(syn::Error::new_spanned(
                     key,
-                    "expected id, version, key, key_values, key_domain, keyed_storage, hash_chain, endian, durability, immediate_if, dims, category, or tile",
+                    "expected id, version, key, key_values, key_domain, keyed_storage, hash_chain, log_region, endian, durability, immediate_if, dims, category, or tile",
                 ));
             }
         }
@@ -329,6 +334,7 @@ pub(super) fn parse_inline_block(input: ParseStream<'_>) -> Result<InlineBlock> 
         immediate_if,
         keyed_placement,
         hash_chain,
+        own_log_region,
         fields,
     })
 }
