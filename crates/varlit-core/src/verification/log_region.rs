@@ -148,3 +148,25 @@ fn a_place_maps_into_the_file<const PER: u64>(record: u64) {
         None => assert!(base == 0 || exact + u128::from(run) > i64::MAX as u128),
     }
 }
+
+/// A record offset names one region and one position in it: a region of
+/// the eight and a position below `2^56` encode to an offset that decodes
+/// to them, every offset decodes to the region and position that encode it
+/// back, and an offset of the shared region is its position alone, so a
+/// file without regions of its own keeps the offsets it had.
+#[kani::proof]
+fn a_record_offset_names_one_region_and_one_position() {
+    use super::{MAX_REGIONS, POSITION_MASK, position_of, region_of, region_offset};
+    let region: u8 = kani::any();
+    let position: u64 = kani::any();
+    kani::assume(usize::from(region) < MAX_REGIONS);
+    kani::assume(position <= POSITION_MASK);
+    let offset = region_offset(region, position);
+    assert_eq!(region_of(offset), region);
+    assert_eq!(position_of(offset), position);
+    if region == 0 {
+        assert_eq!(offset, position);
+    }
+    let any: u64 = kani::any();
+    assert_eq!(region_offset(region_of(any), position_of(any)), any);
+}

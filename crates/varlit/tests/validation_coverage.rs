@@ -768,6 +768,70 @@ varlit::varlit_format! {
     }
 }
 
+// Issue #153: log blocks with a log region of their own beside one that
+// shares the region every other log block uses.
+varlit::varlit_format! {
+    pub format OwnStore {
+        magic: b"VCOWNLOG"; version: 1; schema_hash: computed; integrity: crc32;
+        keyed_storage: in_place; log_storage: region;
+        blocks {
+            variable OwnShared(id = 201) { step: u64, }
+            variable OwnBalance(id = 204, key = [account]) { account: u64, }
+            variable OwnFirst(id = 202, log_region = own) { step: u64, bytes: Vec<u8>, }
+            variable OwnSecond(id = 203, log_region = "own") { step: u64, }
+        }
+    }
+}
+
+/// `OwnStore`'s blocks with the shared one given a region of its own too.
+const OWN_ALL: &[varlit::BlockIdentity] = &[
+    <OwnShared as varlit::VarlitBlock>::IDENTITY.with_own_log_region(true),
+    <OwnFirst as varlit::VarlitBlock>::IDENTITY,
+    <OwnSecond as varlit::VarlitBlock>::IDENTITY,
+    <OwnBalance as varlit::VarlitBlock>::IDENTITY,
+];
+
+/// Eight blocks with a log region of their own: one more than a file holds.
+const OWN_TOO_MANY: &[varlit::BlockIdentity] = &[
+    varlit::BlockIdentity::new(301, None, false, 1).with_own_log_region(true),
+    varlit::BlockIdentity::new(302, None, false, 1).with_own_log_region(true),
+    varlit::BlockIdentity::new(303, None, false, 1).with_own_log_region(true),
+    varlit::BlockIdentity::new(304, None, false, 1).with_own_log_region(true),
+    varlit::BlockIdentity::new(305, None, false, 1).with_own_log_region(true),
+    varlit::BlockIdentity::new(306, None, false, 1).with_own_log_region(true),
+    varlit::BlockIdentity::new(307, None, false, 1).with_own_log_region(true),
+    varlit::BlockIdentity::new(308, None, false, 1).with_own_log_region(true),
+];
+
+/// `PlacedStore`'s keyed block given a log region of its own.
+const OWN_KEYED: &[varlit::BlockIdentity] = &[
+    <PlacedValue as varlit::VarlitBlock>::IDENTITY.with_own_log_region(true),
+    <LoggedValue as varlit::VarlitBlock>::IDENTITY,
+    <RestatedValue as varlit::VarlitBlock>::IDENTITY,
+];
+
+/// A new `OwnStore` file and its writer.
+fn own_writer()
+-> Result<(tempfile::TempDir, std::path::PathBuf, OwnStoreWriter), Box<dyn std::error::Error>> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("own.varlit");
+    let writer = OwnStore::create_writer(&path)?;
+    Ok((directory, path, writer))
+}
+
+/// Every record of `path` as a whole-file walk returns it: block id,
+/// sequence and record offset.
+fn own_walk(path: &std::path::Path) -> Result<Vec<(u32, u64, u64)>, Box<dyn std::error::Error>> {
+    let reader = OwnStore::open_reader(path)?;
+    let mut entries = Vec::new();
+    reader.inner().index_entries_into(&mut entries)?;
+    assert_eq!(reader.inner().verify_all()?, entries.len());
+    Ok(entries
+        .iter()
+        .map(|entry| (entry.block_id(), entry.sequence(), entry.record_offset()))
+        .collect())
+}
+
 /// `PlacedStore`'s blocks with every identity following the format.
 const PLACED_FOLLOWING: &[varlit::BlockIdentity] = &[
     <PlacedValue as varlit::VarlitBlock>::IDENTITY,
@@ -1983,7 +2047,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let bytes=varlit::encode_to_vec(&vec![true,false,true],varlit::Endian::Little)?; let mut out=vec![false;9]; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,[true,false,true]); Ok(()) },
         invalid { let mut bytes=varlit::encode_to_vec(&vec![true,false],varlit::Endian::Little)?; *bytes.last_mut().unwrap()=2; let mut out=Vec::<bool>::new(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@49e0b70b0a5f65ae", generated "decode_value_into",
+    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@03c7e118f31c994a", generated "decode_value_into",
         valid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,Probe{value:7}); Ok(()) },
         invalid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
     ),
@@ -2427,6 +2491,34 @@ const CONTRACTS: &[Contract] = &[
     contract!("macros/modules/block_decl.rs::block_decl::generator:parse_keyed_placement_decl@a3a6700dffd19123", generated "push_logged_value",
         valid { let (_d, path, mut writer) = placed_writer()?; writer.put_placed_value(&PlacedValue { id: 1, bytes: vec![7; 5] })?; writer.push_logged_value(&logged_value(1, 1))?; writer.push_logged_value(&logged_value(1, 2))?; writer.sync()?; drop(writer); let reader = PlacedStore::open_reader(&path)?; let newest = reader.logged_values_by_key()?; let mut out = <LoggedValue as varlit::VarlitEmpty>::empty(); assert!(newest.get(&1, &mut out)?); assert_eq!(out, logged_value(1, 2)); assert_eq!(reader.keyed_storage_stats()?.keys, 1); Ok(()) },
         invalid { let (_d, _path, mut writer) = placed_writer()?; writer.push_logged_value(&logged_value(1, 1))?; writer.sync()?; let mut file = writer.into_inner(); let mut out = <LoggedValue as varlit::VarlitEmpty>::empty(); assert!(refused_as_logged(file.get_keyed::<LoggedValue>(&1, &mut out))); assert!(matches!(file.push_info(&PlacedValue { id: 1, bytes: Vec::new() }), Err(varlit::Error::KeyedStorageRequiresPut { block_id: 101 }))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::BlockIdentity::fn:with_own_log_region@5821cf0417a5c4d1",
+        valid { let spec = OwnStore::spec().with_block_identities(OWN_ALL); spec.validate()?; assert_eq!(spec.own_log_regions(), 3); assert_eq!(spec.log_region_of(201), 1); assert_ne!(spec.computed_schema_hash(), OwnStore::spec().computed_schema_hash()); let back = <OwnFirst as varlit::VarlitBlock>::IDENTITY.with_own_log_region(false); assert!(!back.has_own_log_region()); assert_eq!(back.id(), 202); Ok(()) },
+        invalid { let keyed = <PlacedValue as varlit::VarlitBlock>::IDENTITY.with_own_log_region(true); assert!(keyed.is_keyed() && keyed.has_own_log_region()); assert!(matches!(PlacedStore::spec().with_block_identities(OWN_KEYED).validate(), Err(varlit::Error::InvalidFormatSpec("a keyed block cannot have a log region of its own: its history stays in the shared region")))); assert!(matches!(OwnStore::spec().with_log_storage(varlit::LogStorage::Linear).validate(), Err(varlit::Error::InvalidFormatSpec("log_region = own needs a file whose log is a region: a write-ahead ring, schema_hash: computed and no policy a region refuses")))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::BlockIdentity::fn:has_own_log_region@8a71a7a4d08d190f",
+        valid { assert!(<OwnFirst as varlit::VarlitBlock>::IDENTITY.has_own_log_region()); assert!(OWN_ALL[0].has_own_log_region()); Ok(()) },
+        invalid { assert!(!<OwnShared as varlit::VarlitBlock>::IDENTITY.has_own_log_region()); assert!(!varlit::BlockIdentity::new(7, None, false, 9).has_own_log_region()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::const:MAX_OWN_LOG_REGIONS@f8a504d5cf7bff8e",
+        valid { assert_eq!(varlit::FormatSpec::MAX_OWN_LOG_REGIONS, 7); assert!(OwnStore::spec().own_log_regions() <= varlit::FormatSpec::MAX_OWN_LOG_REGIONS); Ok(()) },
+        invalid { assert_eq!(OWN_TOO_MANY.len(), varlit::FormatSpec::MAX_OWN_LOG_REGIONS + 1); assert!(matches!(OwnStore::spec().with_block_identities(OWN_TOO_MANY).validate(), Err(varlit::Error::InvalidFormatSpec("at most 7 blocks may have a log region of their own")))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:log_region_of@c364cfa5944e2f2a",
+        valid { let spec = OwnStore::spec(); assert_eq!(spec.log_region_of(201), 0); assert_eq!(spec.log_region_of(202), 1); assert_eq!(spec.log_region_of(203), 2); Ok(()) },
+        invalid { assert_eq!(OwnStore::spec().log_region_of(999), 0); assert_eq!(PlacedStore::spec().log_region_of(101), 0); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:own_log_regions@2dc6f012b7c6aabe",
+        valid { assert_eq!(OwnStore::spec().own_log_regions(), 2); assert_eq!(OwnStore::spec().with_block_identities(OWN_ALL).own_log_regions(), 3); Ok(()) },
+        invalid { assert_eq!(PlacedStore::spec().own_log_regions(), 0); assert_eq!(ProbeFormat::spec().own_log_regions(), 0); Ok(()) }
+    ),
+    contract!("core/traits.rs::traits::VarlitBlock::const:OWN_LOG_REGION@d97d598861277b35",
+        valid { assert!(<OwnFirst as varlit::VarlitBlock>::OWN_LOG_REGION); assert!(<OwnSecond as varlit::VarlitBlock>::OWN_LOG_REGION); assert_eq!(<OwnFirst as varlit::VarlitBlock>::IDENTITY.has_own_log_region(), <OwnFirst as varlit::VarlitBlock>::OWN_LOG_REGION); Ok(()) },
+        invalid { assert!(!<OwnShared as varlit::VarlitBlock>::OWN_LOG_REGION); assert!(!<Probe as varlit::VarlitBlock>::OWN_LOG_REGION); Ok(()) }
+    ),
+    contract!("macros/modules/block_decl.rs::block_decl::generator:parse_log_region_decl@ad39b45527d44254", generated "push_own_first",
+        valid { let (_d, path, mut writer) = own_writer()?; for step in 0..3u64 { writer.push_own_first(&OwnFirst { step, bytes: vec![step as u8; 9] })?; writer.push_own_shared(&OwnShared { step })?; writer.push_own_second(&OwnSecond { step })?; writer.sync()?; } drop(writer); let walked = own_walk(&path)?; let order: Vec<u32> = walked.iter().map(|(id, _, _)| *id).collect(); assert_eq!(order, [202, 201, 203, 202, 201, 203, 202, 201, 203]); assert!(walked.windows(2).all(|pair| pair[0].1 < pair[1].1)); Ok(()) },
+        invalid { let (_d, path, mut writer) = own_writer()?; writer.push_own_first(&OwnFirst { step: 0, bytes: Vec::new() })?; writer.push_own_shared(&OwnShared { step: 1 })?; writer.sync()?; drop(writer); let walked = own_walk(&path)?; assert_eq!(walked.len(), 2); assert!(walked[0].2 >= 1 << 56, "the own block's record is in region 1"); assert!(walked[1].2 < 1 << 56, "the shared block's record stays in the shared region"); assert!(!<OwnShared as varlit::VarlitBlock>::IDENTITY.has_own_log_region()); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:keyed_storage@ee222235656334c8",
         valid { assert_eq!(KeyedStore::spec().keyed_storage(), Some(varlit::KeyedStorage::IN_PLACE.with_free_space_percent(2))); Ok(()) },
@@ -3578,7 +3670,7 @@ const CONTRACTS: &[Contract] = &[
         valid { assert_eq!(<GridCell as varlit::VarlitMatrixBlock>::TILE, varlit::__private::matrix_default_tile(8)); Ok(()) },
         invalid { assert_ne!(<GridCell as varlit::VarlitMatrixBlock>::TILE, [0, 0]); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@67fbe34b18ff85aa", generated "write_grid_cell",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:inline_block_tokens@189781c1da695851", generated "write_grid_cell",
         valid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; writer.write_grid_cell(GridCellKey { row: 1, col: 1 }, &GridCell { value: 5 })?; writer.commit_grid_cell(GridCellKey { row: 1, col: 1 })?; assert_eq!(writer.grid_cell_status(GridCellKey { row: 1, col: 1 })?, varlit::MatrixCellStatus::Committed); Ok(()) },
         invalid { let directory = private_tempdir::private_tempdir()?; let mut writer = GridMatrix::create_writer_with_dims(directory.path().join("g"), GridMatrixDims { row: 2, col: 2 })?; assert!(matches!(writer.write_grid_cell(GridCellKey { row: 2, col: 0 }, &GridCell { value: 5 }), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
     ),
@@ -3594,7 +3686,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks()[0].effective_tile(), <GridCell as varlit::VarlitMatrixBlock>::TILE); spec.validate()?; Ok(()) },
         invalid { let spec = GridMatrix::spec(); assert_eq!(spec.matrix_blocks().len(), 1); assert!(spec.with_growing_matrix_dimension("no-such-dimension", 4).validate().is_err()); Ok(()) }
     ),
-    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_inline_block@01afc5f98013afa7", generated "spec",
+    contract!("macros/modules/format_parse.rs::format_parse::generator:parse_inline_block@aa9dcfb4701e29a4", generated "spec",
         valid { assert_eq!(GridMatrix::spec().matrix_blocks()[0].category, "data"); Ok(()) },
         invalid { assert_ne!(GridMatrix::spec().matrix_blocks()[0].tile, [0, 0]); Ok(()) }
     ),
@@ -4691,7 +4783,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let spec = ProbeFormat::spec(); let rebuilt = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).endian(spec.endian()).integrity_policy(spec.integrity_policy()).blocks(spec.blocks()).block_identities(spec.block_identities()).build()?; assert_eq!(rebuilt.block_identities(), spec.block_identities()); assert_eq!(rebuilt.block_identity(1), Some(<Probe as varlit::VarlitBlock>::IDENTITY)); Ok(()) },
         invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; let spec = ProbeFormat::spec(); let built = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).blocks(spec.blocks()).block_identities(STRAY).build(); assert!(built.is_err()); Ok(()) }
     ),
-    contract!("core/traits.rs::traits::VarlitBlock::const:IDENTITY@7b7aef18d8160d01",
+    contract!("core/traits.rs::traits::VarlitBlock::const:IDENTITY@725188e942cd98a5",
         valid { let identity = <Probe as varlit::VarlitBlock>::IDENTITY; assert_eq!((identity.id(), identity.is_keyed(), identity.fingerprint()), (1, false, <Probe as varlit::VarlitBlock>::SCHEMA_FINGERPRINT)); Ok(()) },
         invalid { assert_ne!(<Probe as varlit::VarlitBlock>::IDENTITY, <OwnedEntry as varlit::VarlitBlock>::IDENTITY); assert!(<OwnedEntry as varlit::VarlitBlock>::IDENTITY.is_keyed()); Ok(()) }
     ),
