@@ -63,14 +63,14 @@ pub(super) struct LogHandle {
 
 /// Every log region of a file as one generation shows it, the shared one
 /// first: `count` of the slots hold one. On the stack.
-pub(super) struct Regions {
+pub(crate) struct Regions {
     pub(super) slots: [LogRegion; MAX_REGIONS],
     pub(super) count: usize,
 }
 
 impl Regions {
     /// The regions read.
-    pub(super) fn all(&self) -> &[LogRegion] {
+    pub(crate) fn all(&self) -> &[LogRegion] {
         &self.slots[..self.count]
     }
 
@@ -212,14 +212,6 @@ impl VarlitFile {
         };
         let _ = self.tiles.set(tiles);
         result
-    }
-
-    /// The file's shared log region as this handle's generation shows it,
-    /// read from the region area: what `diagnose_file` reports. Two reads
-    /// into buffers on the stack.
-    fn read_log_region_now(&self) -> Result<LogRegion> {
-        let regions = self.read_log_regions_now()?;
-        Ok(regions.slots[0])
     }
 
     /// Every log region of the file as this handle's generation shows it,
@@ -422,16 +414,26 @@ impl VarlitFile {
             .set_head(head)
     }
 
-    /// The log region of this handle's file, `None` when the file has none:
-    /// the region as last published for a reader, and with the chunks staged
-    /// since for the writer. For reports; nothing is kept.
-    pub(crate) fn log_region_state(&self) -> Result<Option<LogRegion>> {
-        match self.log.as_ref() {
-            None => Ok(None),
-            Some(log) => match log.writers.as_ref().and_then(|writers| writers.first()) {
-                Some(writer) => Ok(Some(*writer.region())),
-                None => self.read_log_region_now().map(Some),
-            },
+    /// Every log region of this handle's file, the shared one first, `None`
+    /// when the file has none: as last published for a reader, and with
+    /// the chunks staged since for the writer. For reports; nothing is
+    /// kept.
+    pub(crate) fn log_region_states(&self) -> Result<Option<Regions>> {
+        let Some(log) = self.log.as_ref() else {
+            return Ok(None);
+        };
+        match log.writers.as_ref() {
+            Some(writers) => {
+                let mut regions = Regions {
+                    slots: [*writers[0].region(); MAX_REGIONS],
+                    count: writers.len().min(MAX_REGIONS),
+                };
+                for (slot, writer) in regions.slots.iter_mut().zip(writers.iter()) {
+                    *slot = *writer.region();
+                }
+                Ok(Some(regions))
+            }
+            None => self.read_log_regions_now().map(Some),
         }
     }
 

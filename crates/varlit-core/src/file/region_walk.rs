@@ -25,6 +25,9 @@ pub(crate) struct RegionMerge {
     head: [Option<(RecordIndexEntry, u64)>; MAX_REGIONS],
     /// The sequence of the record given last: the next must be above it.
     last_sequence: Option<u64>,
+    /// The one region the walk reads, when it reads one block's own region
+    /// alone: every other region stands at its end.
+    only: Option<usize>,
     /// Read-ahead windows of the own regions: region `i` reads through
     /// `windows[i - 1]`.
     windows: Box<[ReadAhead]>,
@@ -55,6 +58,7 @@ impl RegionMerge {
             end: [0; MAX_REGIONS],
             head: std::array::from_fn(|_| None),
             last_sequence: None,
+            only: None,
             windows: windows.into_boxed_slice(),
         };
         for (region, end) in (0u8..).zip(merge.end.iter_mut()).take(regions) {
@@ -71,6 +75,24 @@ impl RegionMerge {
         }
         self.head = std::array::from_fn(|_| None);
         self.last_sequence = None;
+        self.skip_others();
+    }
+
+    /// Reads region `region` alone from here on: the records of the block
+    /// that owns it, in its own order, and no other region's.
+    pub(crate) fn only(&mut self, region: u8) {
+        self.only = Some(usize::from(region));
+        self.skip_others();
+    }
+
+    /// Puts every region but the one the walk reads alone at its end.
+    fn skip_others(&mut self) {
+        if let Some(only) = self.only {
+            for region in (0..self.regions).filter(|region| *region != only) {
+                self.next[region] = self.end[region];
+                self.head[region] = None;
+            }
+        }
     }
 
     /// Continues from `cursor`, a cursor a walk of the same file handed
@@ -92,6 +114,7 @@ impl RegionMerge {
             }
             self.next[region] = at;
         }
+        self.skip_others();
         Ok(())
     }
 

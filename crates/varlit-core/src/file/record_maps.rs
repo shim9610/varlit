@@ -312,6 +312,19 @@ impl<'a> RecordMap<'a> {
         Ok(map)
     }
 
+    /// Reads the own log region of `block_id` alone, when the file has
+    /// one for it: the walk then gives that block's records, in order, and
+    /// reads nothing of any other region. Nothing changes otherwise.
+    pub(crate) fn only_block(&mut self, block_id: u32) {
+        let region = self.spec.log_region_of(block_id);
+        if region != 0
+            && let Some(merge) = self.merge.as_mut()
+        {
+            merge.only(region);
+            self.next = merge.shared_next();
+        }
+    }
+
     /// The cursor a page that stopped here hands back: `None` once the walk
     /// has reached the end of the file.
     pub(crate) fn page_cursor(&self) -> Option<PageCursor> {
@@ -705,6 +718,37 @@ impl WalkedRecords {
 
     pub(crate) fn len(&self) -> usize {
         self.count
+    }
+
+    /// The records of `block_id`, when the file keeps them in a log region
+    /// of the block's own: a walk of that region alone, counted by one pass
+    /// over it. `None` for any other block or file, which
+    /// [`Self::new`] walks whole.
+    pub(crate) fn of_own_block(file: &VarlitFile, block_id: u32) -> Result<Option<Self>> {
+        let region = file.spec.log_region_of(block_id);
+        let Some(mut merge) = RegionMerge::new(&file.snapshot)?.filter(|_| region != 0) else {
+            return Ok(None);
+        };
+        merge.only(region);
+        let start = file.record_log_start()?;
+        let mut walk = Self {
+            spec: file.spec,
+            snapshot: file.snapshot.clone(),
+            start,
+            end: file.snapshot.len(),
+            count: 0,
+            cursor: std::cell::Cell::new((0, start)),
+            window: std::cell::RefCell::new(ReadAhead::new()?),
+            merge: std::cell::RefCell::new(Some(merge)),
+        };
+        let mut count = 0usize;
+        let mut next = start;
+        while walk.frame_from(&mut next)?.is_some() {
+            count += 1;
+        }
+        walk.count = count;
+        walk.rewind_merge();
+        Ok(Some(walk))
     }
 
     /// Puts a merged walk back at the start of every region.

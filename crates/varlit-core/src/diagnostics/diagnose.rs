@@ -148,8 +148,8 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
     // the walk below is a walk of the region's stream up to its published
     // end, and the area is reported first so a reader of the report knows
     // which log it describes.
-    let region = match file.log_region_state() {
-        Ok(region) => region,
+    let regions = match file.log_region_states() {
+        Ok(regions) => regions,
         Err(error) => {
             // The open read the same area; it can only differ if the file
             // changed under the inspection.
@@ -157,8 +157,10 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
             return report;
         }
     };
-    if let Some(region) = &region {
-        report.push(log_region_report(region));
+    let regions = regions.as_ref().map(|regions| regions.all()).unwrap_or(&[]);
+    let region = regions.first();
+    for (index, each) in regions.iter().enumerate() {
+        report.push(log_region_report(each, index, spec));
     }
 
     let records = match file.record_entries() {
@@ -173,10 +175,10 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
         }
     };
     let mut scanned = 0usize;
-    // Where the newest record walked starts, its sequence and where it ends,
-    // to hold the region's tail entry to the records it names.
-    let mut newest = None;
-    let mut walked_to = 0u64;
+    // Per log region: the records walked, where the newest starts, its
+    // sequence and where it ends, to hold each region's tail entry to the
+    // records it names.
+    let mut walked = [(0u64, None, 0u64); crate::matrix_tiles::log_region::MAX_REGIONS];
     for entry in records.iter() {
         let entry = match entry {
             Ok(entry) => entry,
@@ -187,16 +189,27 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
                         .with_hint(hint),
                 );
                 // An unreadable directory entry is a failed scan, never EOF.
-                if let Some(region) = &region {
-                    report.push(log_region_walk_failure(region, scanned, walked_to));
+                if let Some(region) = region {
+                    let (scanned, _, walked_to) = walked[0];
+                    report.push(log_region_walk_failure(
+                        region,
+                        crate::width::bounded(scanned, usize::MAX),
+                        walked_to,
+                    ));
                 }
                 return report;
             }
         };
         scanned += 1;
-        newest = Some((entry.record_offset, entry.sequence));
         // An end past every offset is no end the tail entry can name.
-        walked_to = entry.checked_physical_end().unwrap_or(u64::MAX);
+        let walked_to = entry.checked_physical_end().unwrap_or(u64::MAX);
+        if region.is_some() {
+            use crate::matrix_tiles::log_region::{position_of, region_of};
+            let slot = &mut walked[usize::from(region_of(entry.record_offset))];
+            slot.0 += 1;
+            slot.1 = Some((position_of(entry.record_offset), entry.sequence));
+            slot.2 = position_of(walked_to);
+        }
         let validation = (|| {
             // The payload dies at the end of this iteration. Bound the live
             // allocation, not the bytes validated over the file's lifetime.
@@ -230,22 +243,29 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
             );
         }
     }
-    match &region {
+    match region {
         None => report.push(Diagnostic::info(
             DiagnosticDomain::FileData,
             "file.records.scanned",
             format!("{scanned} append-log records validated"),
         )),
-        Some(region) => {
+        Some(_) => {
             report.push(Diagnostic::info(
                 DiagnosticDomain::FileData,
                 "file.records.scanned",
                 format!("{scanned} log region records validated"),
             ));
-            let tail = &region.tail;
-            let named = (tail.records != 0).then_some((tail.newest_start, tail.newest_sequence));
-            if scanned as u64 != tail.records || newest != named || walked_to != tail.end {
-                report.push(log_region_tail_mismatch(region, scanned, walked_to));
+            for (region, (scanned, newest, walked_to)) in regions.iter().zip(walked) {
+                let tail = &region.tail;
+                let named =
+                    (tail.records != 0).then_some((tail.newest_start, tail.newest_sequence));
+                if scanned != tail.records || newest != named || walked_to != tail.end {
+                    report.push(log_region_tail_mismatch(
+                        region,
+                        crate::width::bounded(scanned, usize::MAX),
+                        walked_to,
+                    ));
+                }
             }
         }
     }
@@ -338,9 +358,14 @@ pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnos
     report
 }
 
-/// What `diagnose_file` reports of a shared log region it opened.
-fn log_region_report(region: &crate::matrix_tiles::log_region::LogRegion) -> Diagnostic {
-    use crate::matrix_tiles::log_region::{LOG_CHUNKS, LOG_REGION_VERSION};
+/// What `diagnose_file` reports of a log region it opened: the shared one
+/// (`index` 0), or the own region `index` of a block.
+fn log_region_report(
+    region: &crate::matrix_tiles::log_region::LogRegion,
+    index: usize,
+    spec: FormatSpec,
+) -> Diagnostic {
+    use crate::matrix_tiles::log_region::LOG_CHUNKS;
     // The chunks in the file are the first ones of the region; the open
     // refused anything else. At most 64.
     let chunks = (0..LOG_CHUNKS)
@@ -356,7 +381,19 @@ fn log_region_report(region: &crate::matrix_tiles::log_region::LogRegion) -> Dia
         DiagnosticDomain::FileData,
         "file.log_region.area",
         format!(
-            "shared log region: area version {LOG_REGION_VERSION}, chunk 0 holds {} stream bytes, {chunks} chunks present, published end {}, {} records, newest sequence {newest}, hash chain {}",
+            "{}: area version {}, chunk 0 holds {} stream bytes, {chunks} chunks present, published end {}, {} records, newest sequence {newest}, hash chain {}",
+            match index {
+                0 => "shared log region".to_string(),
+                own => format!(
+                    "own log region {own} of block {}",
+                    spec.block_identities()
+                        .iter()
+                        .filter(|identity| identity.has_own_log_region())
+                        .nth(own - 1)
+                        .map_or(0, |identity| identity.id())
+                ),
+            },
+            region.layout.version(),
             region.layout.geom.chunk0,
             tail.end,
             tail.records,

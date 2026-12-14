@@ -45,6 +45,10 @@ pub(crate) const POSITION_MASK: u64 = (1u64 << REGION_SHIFT) - 1;
 /// The most log regions a file has: the shared one and seven own ones.
 pub(crate) const MAX_REGIONS: usize = 8;
 
+/// The most log regions of their own a file's blocks can have.
+const MAX_OWN_REGIONS: u8 = 7;
+const _: () = assert!(MAX_OWN_REGIONS as usize + 1 == MAX_REGIONS);
+
 /// The record offset of stream position `position` of region `region`.
 /// `position` must be below `2^56`; [`TailEntry::check_own`] holds every
 /// published end of a file with own regions there.
@@ -468,8 +472,7 @@ impl LogLayout {
         let (own, index) = (bytes[36], bytes[37]);
         match version {
             LOG_REGION_VERSION if own == 0 && index == 0 => {}
-            LOG_REGION_OWN_VERSION
-                if (1..=MAX_REGIONS as u8 - 1).contains(&own) && index <= own => {}
+            LOG_REGION_OWN_VERSION if (1..=MAX_OWN_REGIONS).contains(&own) && index <= own => {}
             LOG_REGION_VERSION | LOG_REGION_OWN_VERSION => {
                 return Err(damaged("log region area names no region of the file"));
             }
