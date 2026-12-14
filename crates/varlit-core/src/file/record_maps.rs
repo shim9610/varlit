@@ -501,7 +501,7 @@ impl<'a> RecordMap<'a> {
 
     /// The file offset the next [`Self::advance`] will frame. In a file
     /// whose blocks have log regions of their own, the next record of the
-    /// shared region: a page cursor ([`VarlitFile::record_page`]) says
+    /// shared region: a paged read ([`VarlitFile::index_entries`]) says
     /// where every region stands.
     pub fn resume_offset(&self) -> u64 {
         self.next

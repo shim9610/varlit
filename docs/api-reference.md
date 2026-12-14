@@ -235,6 +235,7 @@ does:
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
 | `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)). A block's identity may keep it in the log: `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)` |
 | `with_log_storage(LogStorage)`, `log_storage()` | `LogStorage::Auto`, the default, gives a new file a shared log region where the format can hold one (`log_region_by_default()`: a ring, log blocks, a computed schema hash, no policy a region refuses) and the append log otherwise; an existing file opens in the form its schema hash names, and a handle's `spec().log_storage()` says which (`Linear` or `Region`, never `Auto`). `LogStorage::Region` declares that the log goes into a shared region published through the ring (`log_storage: region;`). It changes the computed schema hash. With a write-ahead ring (matrix blocks, or keyed storage without a matrix), the format's log records are written to and read from the region, published by `sync` together with matrix and keyed changes, and their offsets are positions in the region; without a ring, and with the policies a region does not hold, `validate()` refuses it. In a format with keyed storage and no matrix, keyed changes are then published by `sync` alone, never by a round that filled the change budget or the ring ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). `LogStorage::Linear` (`log_storage: linear;`) keeps the append log in every new file |
+| `own_log_regions()`, `log_region_of(block_id)`, `MAX_OWN_LOG_REGIONS` | how many blocks have a [log region of their own](#a-log-region-of-a-blocks-own) (at most `MAX_OWN_LOG_REGIONS`, 7), and the region a block's records go into: 0 for the shared one, otherwise the block's place among those blocks in declaration order, from 1 |
 | `with_ring_bytes(bytes)`, `ring_bytes()` | the one write-ahead ring size of new files: the matrix's, keyed storage's, or the ring they share (`ring_bytes: N;`). Unset: with matrix blocks, two rewrites of the declared cells within 256 KiB to 16 MiB (at least 2 MiB when keyed storage shares it); keyed storage alone, 2 MiB. Past `MAX_RING_BYTES` the create fails; under `MIN_RING_BYTES` it is rounded up. Not part of the schema hash |
 | `with_ring_growth_percent(percent)`, `ring_growth_percent()` | the share of the file (0 to 100, default 12) the ring may grow to (`ring_growth: P;`); `validate()` refuses a value above 100 |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |
@@ -297,6 +298,70 @@ keyed-storage format to the log (`keyed_storage = log`). Omitting `schema_hash` 
 and disables the open-time comparison; use `schema_hash: computed` (or pin a
 literal derived from `computed_schema_hash()`) whenever schema locking is
 wanted.
+
+### A log region of a block's own
+
+In a file whose log is a region, a plain log block can keep its records in a
+region of its own instead of the one every other log block shares, so a
+read of that block's records frames those records alone:
+
+```rust,ignore
+varlit_format! {
+    pub format Run {
+        magic: b"RUNLOG01"; version: 1; schema_hash: computed;
+        keyed_storage: in_place;
+        blocks {
+            variable Balance(id = 1, key = [account]) { account: u64, note: Vec<u8>, }
+            variable Event(id = 2, log_region = own) { step: u64, body: Vec<u8>, }
+            variable Audit(id = 3) { step: u64, }
+        }
+    }
+}
+```
+
+`log_region = own` (or `"own"`; `shared`, the default, says the opposite)
+is a block setting of an inline block and of `#[derive(VarlitBlock)]`
+(`#[varlit(log_region = "own")]`). It sets `VarlitBlock::OWN_LOG_REGION`,
+which reaches the format through `BlockIdentity::with_own_log_region`; a
+manual format sets the identity itself. `FormatSpec::validate` refuses it:
+
+- on more than `FormatSpec::MAX_OWN_LOG_REGIONS` (7) blocks;
+- on a keyed block, whose history stays in the shared region, and on a
+  matrix block, which has no log records;
+- in a format whose log is not a region: `log_storage: linear`, or the
+  default where the format cannot hold one (a write-ahead ring,
+  `schema_hash: computed` and no policy a region refuses).
+
+Regions are numbered by the order the blocks are declared in:
+`FormatSpec::log_region_of(id)` answers 0 for the shared region and 1 to 7
+for a block with its own, and `own_log_regions()` how many there are. The
+computed schema hash folds the blocks with their own region in that order;
+a format without one hashes as before.
+
+What changes for such a file:
+
+- **One `sync` publishes every region.** A reader sees the records of all
+  regions up to the same publication, and follows every region.
+- **A walk of the whole file returns records in the order they were
+  written**, by sequence, whichever region holds them: `index_entries_into`,
+  `scan`, `verify_all`, the paged reads and a follow. A per-block read of a
+  block with its own region (`blocks`, `decode_blocks_into`,
+  `block_entries_into`) reads that region alone.
+- **A record offset names its region**: in `AppendInfo`,
+  `RecordIndexEntry::record_offset` and the paged cursors, a record of
+  region `i` has offset `i << 56 | position`; one of the shared region has
+  its position alone, as in a file without own regions. Pass an offset
+  back as it was given; it is not a file offset.
+- **A hash chain is one chain over every region**, in sequence order; its
+  head stays in the shared region's tail entry.
+- Refused for such a file: `record_map_from` from an offset other than the
+  start (a page cursor resumes a walk of several regions), and
+  `verify_chain` from a stored head (it verifies from the start).
+
+`diagnose_file` reports each region (`file.log_region.area`, "own log
+region `i` of block `id`") and holds each region's walk to its own tail
+entry. See [known limitations](known-limitations.md#shared-log-region) and
+the [design](design/log-as-matrix.md#what-step-7-adds-a-log-region-of-a-blocks-own).
 
 ### ReadLimit And ReadLimits
 
@@ -1856,7 +1921,9 @@ import `VarlitBlock` to use these associated constants. Each is a
 `BlockIdentity`, built with `BlockIdentity::new(id, endian, keyed, fingerprint)`
 and read with `id()`, `endian()`, `is_keyed()`, `fingerprint()` and
 `keyed_placement()` (set with `with_keyed_placement`, see [keyed
-storage](#keyed-storage)). Missing entries return
+storage](#keyed-storage)) and `has_own_log_region()` (set with
+`with_own_log_region`, see [a log region of a block's
+own](#a-log-region-of-a-blocks-own)). Missing entries return
 `Error::InvalidFormatSpec` before the codec runs. Raw record access does not
 require a typed identity. A manual implementation mirroring a generated block
 must reuse its schema fingerprint.
@@ -2725,4 +2792,7 @@ carries the error itself. `check_file` runs its structure, integrity and
 typed payload checks over the region's records; its `file.published_extent`
 check stays `Unverified` and carries no offset, since a record's end in a
 region is not a file offset. All of this holds for a region file with a
-matrix and for one with keyed storage alone.
+matrix and for one with keyed storage alone. In a file whose blocks have
+[log regions of their own](#a-log-region-of-a-blocks-own), each region is
+reported by its own `file.log_region.area`, and `tail_mismatch` holds each
+region's records to that region's tail entry.

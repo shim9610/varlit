@@ -5,7 +5,7 @@ Nothing here is implemented and no library code was changed. Written
 2026-12-11 against the 0.14 integration branch at `1df03ba`.
 
 Since the study: the maintainer decided five of its questions
-([Decisions](#decisions)), and steps 2 to 6 of the [staged
+([Decisions](#decisions)), and steps 2 to 7 of the [staged
 plan](#staged-plan) are implemented, with keyed storage without a matrix
 added after them; each step's status is noted there.
 The rest of the note is the study as written.
@@ -680,6 +680,11 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
    remaining refusals and a publication cut short at file level exist.
    Nothing in the file format changed.*
 7. **A region of its own per block**, as a block setting; the merge.
+   *Status: implemented; see [What step 7 adds: a log region of a block's
+   own](#what-step-7-adds-a-log-region-of-a-blocks-own). As many regions
+   as blocks declare one, at most 7; one hash chain over the whole file in
+   sequence order (both decided by the maintainer, 2026-12-14). A file
+   without such a block keeps every byte it had.*
 8. **Log-only formats:** the minimal ring, reader memory, lazy checkpoints;
    then the decision on the stream handles.
 9. **Hash chain fields**, when #99 proceeds.
@@ -764,13 +769,15 @@ area.
 | At | Bytes | Field | Changes |
 | ---: | ---: | --- | --- |
 | 0 | 4 | magic `VLGR` | never |
-| 4 | 2 | area version, `1` | never |
+| 4 | 2 | area version: `1`, or `2` in a file whose blocks have regions of their own (step 7) | never |
 | 6 | 2 | flags: bit 0, the tail entry carries a hash chain head; other bits zero | never |
 | 8 | 8 | stream bytes chunk 0 holds, at least 4096 | never |
 | 16 | 8 | stream bytes per region record, 1 to 2^30 | never |
 | 24 | 8 | stride: bytes from one region record's payload to the next, at least the bytes per record plus 32 | never |
-| 32 | 4 | CRC32 of bytes 0 to 32 | never |
-| 36 | 4 | zero | never |
+| 32 | 4 | CRC32 of bytes 0 to 32, and of bytes 36 to 40 in version 2 | never |
+| 36 | 1 | version 2: the number of regions of a block's own in the file, 1 to 7; zero in version 1 | never |
+| 37 | 1 | version 2: this area's region, 0 for the shared one; zero in version 1 | never |
+| 38 | 2 | zero | never |
 | 40 | 8 | next sequence: the sequence the file's next record gets | through the ring |
 | 48 | 32 or 64 | tail entry | through the ring, whole |
 | 80 or 112 | 512 | 64 chunk offsets, 8 bytes each; 0 where the chunk is not in the file | through the ring, one at a time, once each |
@@ -1296,6 +1303,121 @@ and mutations of it are seeds. Each file goes through a reader (count,
 `diagnose_file`, `check_file` and a writer (recovery, the same reads, a
 record and a cell, a publication). Every call must end, every walk within
 a bound, and an event a read returns must be one that was written.
+
+### What step 7 adds: a log region of a block's own
+
+A plain log block declared with `log_region = own` keeps its records in a
+region of its own; every other log record (other log blocks, keyed blocks,
+tombstones, ops, metadata entries) stays in the shared region. The
+maintainer decided two points on 2026-12-14: as many regions as blocks
+declare one, and one hash chain over the whole file. The rest below was
+the implementer's choice, made so that nothing observable changes for a
+file without such a block.
+
+**Declaration.** `log_region = own | shared` on an inline block or a derive
+sets `VarlitBlock::OWN_LOG_REGION`, which `BlockIdentity::with_own_log_region`
+carries into the format. `FormatSpec::validate` refuses an eighth such block,
+a keyed block (its history belongs with its keyed storage), a matrix block
+(no log records) and a format whose log is not a region. Regions are
+numbered 1 to 7 by declaration order (`FormatSpec::log_region_of`), and the
+computed schema hash folds `own-log-regions-v1` and those block ids in that
+order, under a region only; a format without such a block hashes as before.
+
+**Areas.** One area per region, 624 bytes apart: the shared region's first,
+where it was, then own region `i` at `area + i * 624`. In a matrix file the
+metadata record's area room grows to `(1 + own) * 624` bytes, rounded to
+whole pages; in keyed storage without a matrix the `VKMT` record grows by
+`own * 624` bytes and keeps its version. Every area of such a file carries
+area version 2, with the number of own regions at byte 36 and its own
+index at byte 37, both under its CRC32, so an area moved, copied or read
+at the wrong index is refused, and an earlier build answers the version
+with `StorageVersionMismatch` (besides the schema hash). Only the shared
+area may carry a hash chain head; an own area flagged chained is damage.
+Each area has its tail entry, next sequence and 64 chunk offsets, staged
+through the ring as in step 4; chunk 0 of every region is appended at
+create.
+
+**Record offsets.** A record of own region `i` has offset
+`i << 56 | position` (`region_offset`; a Kani harness proves the encoding
+round-trips and leaves shared offsets unchanged). In a file with own
+regions every tail end must stay below `2^56`, which the area decoder
+checks. Reads dispatch on the top byte: `SnapshotFile::end_for(offset)`
+is the bound a read at an offset is checked against, the region's
+published end, so a read that crosses into another region fails as a read
+past the end does.
+
+**Writes.** `push` and a batch push send records to their block's region
+(a batch is of one block type, and `batch_start` places it at the end of
+that block's region). `sync` stages the tail entry of every
+region that changed into the one ring generation it publishes, so a reader
+sees every region up to the same publication. A chunk appended to any
+region pays the second barrier, as in step 5. A writer that reopens
+resumes each region from its area; the file's next sequence is the largest
+any area names.
+
+**Walks.** A walk of the whole file merges the regions by sequence
+(`RegionMerge`, `file/region_walk.rs`): each region's next record is framed,
+and the one with the smallest sequence is taken. Sequences are strictly
+increasing across the merge; two regions holding the same one is refused as
+damage, and so is an own region holding a record of another block. A
+per-block read of an own block (`blocks`, `decode_blocks_into`,
+`block_entries_into`) walks that region alone (`only`); a test counts the
+records it frames (`reading_an_own_block_frames_its_region_alone`). Paged
+reads keep a `PageCursor` with the position reached in every region, so a
+page and a follow resume each region where it stopped. `record_map_from`
+from an offset other than the start is refused for such a file: one offset
+cannot say where every region stands.
+
+**Hash chain.** One chain, folded in sequence order over the merged walk;
+its head is in the shared tail entry. `verify_chain` from a stored head is
+refused for such a file for the reason `record_map_from` is; from genesis
+it walks every region.
+
+**Checks.** `verify_all` covers every region and counts progress over all
+of them together; `diagnose_file` reports each area
+(`file.log_region.area`, naming "own log region `i` of block `id`") and holds
+each region's walk to its own tail entry; `check_file` runs over the merged
+walk.
+
+**Tests** (`crates/varlit/tests/log_region_own.rs`,
+`log_region_own_crash.rs`): records go to their regions and read back in
+write order; a reopened writer continues every region; a reader follows
+every region and pages through them, resuming after a follow; the
+refusals; per-block framing; the checks; and, with `hash-chain`, one chain
+over every region and a changed own-region record breaking it. The crash
+tests of step 6 run again over a format whose two log blocks each have a
+region of their own: a writer killed 16 times and a publication cut short
+at every in-place write leave whole steps. That run found one fault, fixed
+with it: a streamed read of an own-region record stopped at the shared
+region's end, so a record longer than that failed to verify.
+
+**Measured** on `sim` (`FB_SMALL=1`, the step 1 set-up, 64 log records of
+256 bytes a step, all of the one log block `Event`, which the
+`log-region-own...` candidates give a region of its own; 1000 steps, two
+followers, three runs each, interleaved, median [min-max], on the 4-CPU
+container of step 1:
+
+| Candidate | Steps/s | Publish p99 ms | Barriers | Follower read us | Snapshots with the log ahead or behind |
+| --- | --- | --- | ---: | --- | --- |
+| `log-region` | 47.6 [43.7-50.4] | 22.6 [21.4-24.5] | 1516 | 7.39 [6.44-7.41] | 0 of 13,693 to 16,919 |
+| `log-region-own` | 46.5 [41.3-47.0] | 23.7 [21.2-27.2] | 1516 | 6.55 [6.00-6.89] | 0 of 13,908 to 16,228 |
+| `log-region-batch` | 53.1 [51.0-53.9] | 28.3 [27.4-30.8] | 1514 | 6.41 [6.23-6.77] | 0 of 13,592 to 14,599 |
+| `log-region-own-batch` | 52.9 [52.2-55.2] | 27.2 [27.1-28.3] | 1514 | 6.53 [6.01-6.57] | 0 of 11,198 to 12,698 |
+
+The ranges overlap in every column: moving the log into a region of its
+own costs nothing measurable here, with the same barriers and the same
+file growth (42.6 MB). No snapshot was torn or corrupt. Not measured: what
+a region of its own is for, a per-block read in a file where several log
+blocks interleave, since `sim` has one log block; the framing it saves is
+counted by the test above instead.
+
+**Fuzz.** `log_region_damage` damages, with bit 6 of its first input byte,
+a file of the same fixture whose `Event` has a region of its own; the
+damage aimed at the area aims at that region's area, and a seed sets its
+region index to the shared one with the checksum put right.
+
+**Not done.** Moving a block between the shared region and its own in an
+existing file; a region per keyed block.
 
 ### Keyed storage without a matrix
 

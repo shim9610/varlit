@@ -819,9 +819,11 @@ fn own_writer()
     Ok((directory, path, writer))
 }
 
-/// Every record of `path` as a whole-file walk returns it: block id,
-/// sequence and record offset.
-fn own_walk(path: &std::path::Path) -> Result<Vec<(u32, u64, u64)>, Box<dyn std::error::Error>> {
+/// A record's block id, sequence and record offset.
+type Walked = (u32, u64, u64);
+
+/// Every record of `path` as a whole-file walk returns it.
+fn own_walk(path: &std::path::Path) -> Result<Vec<Walked>, Box<dyn std::error::Error>> {
     let reader = OwnStore::open_reader(path)?;
     let mut entries = Vec::new();
     reader.inner().index_entries_into(&mut entries)?;

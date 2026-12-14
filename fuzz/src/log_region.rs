@@ -12,6 +12,11 @@
 //! its mutations are seeds: there the tail entry is in the ring, under the
 //! checksum of the frame that published it.
 //!
+//! With bit 6 of the first input byte set, the valid file is instead one of
+//! the same format with `Event` in a log region of its own (#153): its
+//! records are in region 1, whose area follows the shared one, and the
+//! damage that aims at the area aims at that one.
+//!
 //! Every call must end. A record a read returns is one that was written: the
 //! format checksums each record with its header and its position, so damage
 //! may hide records or fail a read, never invent one.
@@ -36,9 +41,31 @@ const AREA_CRC: usize = 32;
 const AREA_TAIL_RECORDS: usize = 56;
 const AREA_CHUNKS: usize = 80;
 const AREA_LEN: usize = 592;
+/// Bytes from one log region area to the next.
+const AREA_STRIDE: usize = 624;
+/// The control bit that picks the file with `Event` in a region of its own.
+const OWN: u8 = 0x40;
 
-fn spec() -> varlit::FormatSpec {
-    RegionFixture::spec()
+/// The fixture's blocks with `Event` in a log region of its own.
+const OWN_EVENT: &[varlit::BlockIdentity] = &[
+    <Field as varlit::VarlitBlock>::IDENTITY,
+    <Event as varlit::VarlitBlock>::IDENTITY.with_own_log_region(true),
+];
+
+fn spec(own: bool) -> varlit::FormatSpec {
+    if own {
+        RegionFixture::spec()
+            .with_block_identities(OWN_EVENT)
+            .with_computed_schema_hash()
+    } else {
+        RegionFixture::spec()
+    }
+}
+
+/// Where the area of the region that holds the events starts: the shared
+/// one, or the next in a file with `Event` in a region of its own.
+fn events_area(bytes: &[u8], own: bool) -> Option<usize> {
+    Some(area_at(bytes)? + if own { AREA_STRIDE } else { 0 })
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u64> {
@@ -62,22 +89,37 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// Makes the checksum of the area's fixed part match its bytes.
+/// Makes the checksum of the area's fixed part match its bytes: bytes 0 to
+/// 32, and in area version 2 bytes 36 to 40 too.
 fn reseal(bytes: &mut [u8], area: usize) {
     // A whole file given as input may end inside its area.
-    if bytes.len() >= area + AREA_CRC + 4 {
+    if bytes.len() >= area + AREA_CRC + 8 {
+        let mut fixed = [0u8; AREA_CRC + 4];
+        fixed[..AREA_CRC].copy_from_slice(&bytes[area..area + AREA_CRC]);
+        let covered = if bytes[area + 4..area + 6] == [2, 0] {
+            fixed[AREA_CRC..].copy_from_slice(&bytes[area + 36..area + 40]);
+            AREA_CRC + 4
+        } else {
+            AREA_CRC
+        };
+        let crc = crc32(&fixed[..covered]);
+        bytes[area + AREA_CRC..area + AREA_CRC + 4].copy_from_slice(&crc.to_le_bytes());
+    } else if bytes.len() >= area + AREA_CRC + 4 {
         let crc = crc32(&bytes[area..area + AREA_CRC]);
         bytes[area + AREA_CRC..area + AREA_CRC + 4].copy_from_slice(&crc.to_le_bytes());
     }
 }
 
-/// The valid file every input damages a copy of, built once per process.
-fn undamaged() -> &'static Vec<u8> {
-    static FILE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    FILE.get_or_init(|| {
+/// The valid file every input damages a copy of, built once per process:
+/// with `Event` in the shared region, or in one of its own.
+fn undamaged(own: bool) -> &'static Vec<u8> {
+    static SHARED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    static OWN_FILE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let file = if own { &OWN_FILE } else { &SHARED };
+    file.get_or_init(|| {
         let dir = tempfile::tempdir().expect("a scratch directory");
         let path = dir.path().join("region.varlit");
-        let mut writer = spec()
+        let mut writer = spec(own)
             .create_writer_with_dims(&path, fixture::dims())
             .expect("create");
         let cell = |writer: &mut varlit::VarlitWriter, cell: u64| {
@@ -99,7 +141,7 @@ fn undamaged() -> &'static Vec<u8> {
         writer.sync().expect("sync");
         // Publications of one cell until the ring is checkpointed: the tail
         // entry is then in place.
-        let area = area_at(&std::fs::read(&path).expect("read")).expect("the area");
+        let area = events_area(&std::fs::read(&path).expect("read"), own).expect("the area");
         let mut rounds = 0u64;
         loop {
             let bytes = std::fs::read(&path).expect("read");
@@ -252,9 +294,9 @@ fn read_all(file: &varlit::VarlitFile, published: Option<u64>) -> bool {
 /// again), through `diagnose_file` and `check_file`, and as a writer
 /// (recovery, every read, a record and a cell, a publication). With
 /// `published`, the file is undamaged. Returns whether every call succeeded.
-fn open_and_read(path: &std::path::Path, published: Option<u64>) -> bool {
+fn open_and_read(path: &std::path::Path, published: Option<u64>, own: bool) -> bool {
     let pristine = published.is_some();
-    let spec = spec();
+    let spec = spec(own);
     let mut whole = true;
     match spec.open_reader(path) {
         Ok(mut reader) => {
@@ -276,7 +318,9 @@ fn open_and_read(path: &std::path::Path, published: Option<u64>) -> bool {
     let report = varlit::diagnose_file(spec, path);
     assert!(!pristine || report.passed(), "{report:#?}");
     whole &= report.passed();
-    if let Ok(check) = RegionFixture::check_file(path) {
+    // The generated check takes the declared format, which keeps `Event`
+    // in the shared region; `diagnose_file` above checks the other file.
+    if !own && let Ok(check) = RegionFixture::check_file(path) {
         whole &= check.checks().iter().all(|check| check.error.is_none());
     }
     match spec.open_writer(path) {
@@ -322,8 +366,10 @@ fn open_and_read(path: &std::path::Path, published: Option<u64>) -> bool {
 /// - 7: the rest of the input is the whole file.
 ///
 /// With the top bit set, the checksum of the area's fixed part is put right
-/// afterwards. An input of the one byte reads the undamaged file. Returns
-/// whether every call succeeded.
+/// afterwards. Bit 6 picks the file with `Event` in a region of its own,
+/// whose area of that region the damage to the area aims at. An input of
+/// the one byte reads the undamaged file. Returns whether every call
+/// succeeded.
 pub fn run(data: &[u8]) -> bool {
     let Some((&control, rest)) = data.split_first() else {
         return true;
@@ -333,15 +379,16 @@ pub fn run(data: &[u8]) -> bool {
     };
     let path = dir.path().join("region.varlit");
     let pristine = rest.is_empty();
+    let own = control & OWN != 0;
     let whole_file = !pristine && control & 7 == 7;
     let mut bytes = if whole_file {
         rest.to_vec()
     } else {
-        undamaged().clone()
+        undamaged(own).clone()
     };
     if !pristine && !whole_file {
         let len = bytes.len();
-        let area = area_at(&bytes).expect("the area");
+        let area = events_area(&bytes, own).expect("the area");
         let scaled = |pair: &[u8], over: usize| {
             usize::from(u16::from_le_bytes([
                 pair[0],
@@ -414,7 +461,7 @@ pub fn run(data: &[u8]) -> bool {
     if std::fs::write(&path, &bytes).is_err() {
         return true;
     }
-    open_and_read(&path, pristine.then_some(PUBLISHED))
+    open_and_read(&path, pristine.then_some(PUBLISHED), own)
 }
 
 /// The committed fixture file of the library's tests, and where its area is.
@@ -459,6 +506,19 @@ pub fn seeds() -> std::io::Result<Vec<(&'static str, Vec<u8>)>> {
             vec![5, 0x10, 0x00, 1, 0x00, 0x30, 7, 0x00, 0x90, 2],
         ),
         ("ring-flips", vec![6, 0x00, 0x08, 1, 0x00, 0x40, 4]),
+        // The same file with `Event` in a region of its own.
+        ("own-undamaged", vec![OWN]),
+        ("own-area-tail", {
+            let mut input = vec![OWN | 3, 0xc1, 0x14];
+            input.extend_from_slice(&[0x10; 32]);
+            input
+        }),
+        // The area's region index (byte 37) set to the shared one, sealed.
+        ("own-area-index-sealed", vec![0x80 | OWN | 3, 0x00, 0x10, 0]),
+        (
+            "own-record-flips",
+            vec![OWN | 5, 0x10, 0x00, 1, 0x00, 0x30, 7, 0x00, 0x90, 2],
+        ),
     ];
     // The committed fixture as it is, and damaged in its area, in a record
     // and by a cut.
@@ -504,9 +564,15 @@ mod tests {
 
     #[test]
     fn the_undamaged_region_file_reads_back() {
-        assert!(run(&[0]));
-        let pristine = undamaged();
-        let area = area_at(pristine).expect("the area");
+        for own in [false, true] {
+            the_undamaged_file_reads_back(own);
+        }
+    }
+
+    fn the_undamaged_file_reads_back(own: bool) {
+        assert!(run(&[if own { OWN } else { 0 }]));
+        let pristine = undamaged(own);
+        let area = events_area(pristine, own).expect("the area");
         // The tail entry is in place.
         assert_eq!(word(pristine, area + AREA_TAIL_RECORDS), Some(PUBLISHED));
         // Three chunks, each offset in place.
@@ -528,7 +594,7 @@ mod tests {
                 // A recovering writer appends to the fixture as it does to
                 // any file; the oracle of the undamaged file is not held to
                 // a file of other contents, so only the calls' success is.
-                "undamaged" | "fixture" => assert!(whole, "{name}"),
+                "undamaged" | "own-undamaged" | "fixture" => assert!(whole, "{name}"),
                 "ring-flips" | "flips" | "overwrite" => {}
                 _ => assert!(!whole, "{name} damaged nothing"),
             }
@@ -539,7 +605,7 @@ mod tests {
     /// read comes back.
     #[test]
     fn area_words_at_the_edges_end() {
-        let len = undamaged().len() as u64;
+        let len = undamaged(false).len() as u64;
         let mut refused = 0;
         for index in 0..(AREA_LEN / 8) as u8 {
             // The fixed part is reached with its checksum put right, the
@@ -582,7 +648,22 @@ mod tests {
     #[test]
     fn damaged_region_files_are_refused_or_read_soundly() {
         let mut state = 0x0bad_5eed_u64;
-        let controls = [0u8, 1, 2, 3, 4, 5, 6, 0x83, 0x84];
+        let controls = [
+            0u8,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            0x83,
+            0x84,
+            OWN,
+            OWN | 3,
+            OWN | 4,
+            OWN | 5,
+            0x80 | OWN | 3,
+        ];
         let mut refused = vec![0usize; controls.len()];
         for (mode, control) in controls.into_iter().enumerate() {
             for len in [2usize, 9, 40, 200] {

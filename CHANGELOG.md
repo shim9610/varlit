@@ -21,6 +21,19 @@ This release has breaking API changes; see the
   linear;`. `log_storage: region` is no longer experimental
   ([upgrade notes](docs/api-changes.md#a-new-file-keeps-its-log-in-a-shared-region-by-default), #85).
 
+- Added: `log_region = own` on a log block, in a file whose log is a
+  region, keeps the block's records in a region of their own (at most 7
+  per format; `BlockIdentity::with_own_log_region`,
+  `VarlitBlock::OWN_LOG_REGION`, `FormatSpec::log_region_of`,
+  `own_log_regions`, `MAX_OWN_LOG_REGIONS`). A read of that block frames
+  its region alone; a walk of the whole file still returns every record in
+  write order, one `sync` publishes every region, and one hash chain covers
+  them all. Record offsets of such a region carry its number in their top
+  byte. The file's log region areas take version 2, which earlier builds
+  refuse (`StorageVersionMismatch`); files without own regions keep
+  version 1 and their bytes
+  ([API reference](docs/api-reference.md#a-log-region-of-a-blocks-own), #153).
+
 - Deprecated: the stream handles' entry points (`VarlitStreamWriter::create`
   and `open`, `VarlitStreamReader::open`, and the generated
   `create_stream_writer`, `open_stream_writer`, `open_stream_reader`), to be

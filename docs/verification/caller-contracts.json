@@ -2833,7 +2833,8 @@
         "matrix_tiles::log_region::log_region_proofs::a_place_splits_its_chunk_into_region_records_of_a_gibibyte",
         "matrix_tiles::log_region::log_region_proofs::a_place_maps_into_the_file_or_is_refused_61",
         "matrix_tiles::log_region::log_region_proofs::a_place_maps_into_the_file_or_is_refused_4096",
-        "matrix_tiles::log_region::log_region_proofs::a_place_maps_into_the_file_or_is_refused_a_gibibyte"
+        "matrix_tiles::log_region::log_region_proofs::a_place_maps_into_the_file_or_is_refused_a_gibibyte",
+        "matrix_tiles::log_region::log_region_proofs::a_record_offset_names_one_region_and_one_position"
       ]
     },
     "keyed-heap": {

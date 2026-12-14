@@ -336,7 +336,8 @@ observation it saw (`first_torn`), to tell which cell and which part was
 wrong.
 
 Where a candidate also appends log records (varlit `log...`: 64 a step,
-`FB_SIM_LOG_EVENTS`), a follower counts them in every snapshot it takes,
+`FB_SIM_LOG_EVENTS`; `log-region-own...` puts them in a log region of
+their block's own), a follower counts them in every snapshot it takes,
 including one at a step it has already seen, and compares the count with
 the step cell 0 shows. A snapshot with more records than the step has
 written is **log ahead** (`log_ahead`), one with fewer **log behind**

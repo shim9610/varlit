@@ -263,7 +263,14 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   region's area then carries a version of its own: the `VMTA` record layout
   version 4 in place of the version below, or, in a file with keyed storage
   and no matrix, the `VKMT` record version 8 (see Keyed Storage Wire
-  Contract).
+  Contract). A format whose blocks have log regions of their own
+  (`log_region = own`, folding `own-log-regions-v1` and those blocks' ids
+  into its schema hash) has one area per region, each 624 bytes after the
+  one before, the shared region's first; every area then carries area
+  version 2, its byte 36 the number of own regions and its byte 37 its own
+  index (0 for the shared region), both under the area's CRC32. A record of
+  own region `i` has record offset `i << 56 | position`
+  ([design](design/log-as-matrix.md#what-step-7-adds-a-log-region-of-a-blocks-own)).
 
 - Each record is appended once and its payload is then rewritten in place. For
   a record with `RECORD_FLAG_IN_PLACE` the record checksum leaves the payload
@@ -901,7 +908,7 @@ ring, the matrix's, and both engines publish through it as one generation.
 
 - The first record of the log, appended at create; its payload is read at
   `append_log_start + 32`. 1224 bytes (1848 in a file of version 8 or 10,
-  below):
+  below, and 624 more for each log region of a block's own):
 
   | Bytes | Field |
   | --- | --- |
@@ -918,6 +925,7 @@ ring, the matrix's, and both engines publish through it as one generation.
   | 72..200 | the state: 16 `u64` fields, changed through the ring |
   | 200..1224 | the first branch: 64 type roots of 16 bytes, changed through the ring |
   | 1224..1848 | versions 8 and 10 only: room for the log region area (`VLGR`; 592 bytes used, 624 reserved) |
+  | 1848.. | versions 8 and 10 only, in a file whose blocks have log regions of their own: 624 bytes for each own region's area, in region order |
 
 - **Version 8** (`LOG_META_VERSION` in `keyed_heap/mod.rs`; experimental) is
   what a file with keyed storage, no matrix and a shared log region
