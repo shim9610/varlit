@@ -509,7 +509,10 @@ impl SnapshotReader {
 #[cfg(any(unix, windows))]
 impl Read for SnapshotReader {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let available = self.snapshot.len().saturating_sub(self.position);
+        let available = self
+            .snapshot
+            .end_for(self.position)
+            .saturating_sub(self.position);
         let len = buffer
             .len()
             .min(usize::try_from(available).unwrap_or(usize::MAX));
