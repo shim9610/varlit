@@ -94,7 +94,7 @@ This opens the file read-only, reads logical payload bytes for records in the
 resident directory under the format's ordinary read policy, checks compression
 and CRC feature gates, compares embedded manifests when present, and reports
 matrix recovery findings. For a format with a shared log region
-(`log_storage: region`, experimental) it reports the region, walks the
+(`log_storage: region`, or the default for a format that can hold one) it reports the region, walks the
 region's records, and names damage in the region by its part
 ([codes](api-reference.md#a-file-with-a-shared-log-region)). It does not decode application types or certify
 coverage of all records. Use the [application qualification template](#application-qualification-template)

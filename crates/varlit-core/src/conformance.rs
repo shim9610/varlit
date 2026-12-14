@@ -377,7 +377,7 @@ pub fn check_file<P: AsRef<Path>>(
     let mut inspected_end = 0u64;
     // The records of a shared log region are at stream positions, not file
     // offsets: their ends say nothing about the file's physical extent.
-    let region = matches!(spec.log_storage(), crate::LogStorage::Region);
+    let region = matches!(file.spec().log_storage(), crate::LogStorage::Region);
     let records = match file.record_entries() {
         Ok(records) => records,
         Err(e) => {

@@ -1,5 +1,5 @@
 //! A shared log region in a format with keyed storage and no matrix
-//! (`keyed_storage: in_place; log_storage: region;`, experimental): the
+//! (`keyed_storage: in_place; log_storage: region;`): the
 //! region's area is the end of the keyed storage metadata record, which
 //! then carries version 8, and the log records are published through keyed
 //! storage's own ring, so one `sync` publishes log records and keyed values
@@ -33,7 +33,7 @@ varlit_format! {
     }
 }
 
-/// The same blocks without the declaration: a file of the append log.
+/// The same blocks with the append log: a file of the append log.
 mod linear {
     varlit::varlit_format! {
         pub format Ledger {
@@ -43,6 +43,7 @@ mod linear {
             schema_hash: computed;
             integrity: crc32_with_header;
             keyed_storage: in_place;
+            log_storage: linear;
             blocks {
                 variable Balance(id = 1, key = [account]) {
                     account: u64,

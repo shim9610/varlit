@@ -55,7 +55,7 @@ impl FormatSpec {
             ring_bytes: None,
             ring_growth_percent: Self::DEFAULT_RING_GROWTH_PERCENT,
             keyed_storage: None,
-            log_storage: LogStorage::Linear,
+            log_storage: LogStorage::Auto,
             hash_chain: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
@@ -284,8 +284,8 @@ impl FormatSpec {
         self
     }
 
-    /// Declares where log records go (see [`LogStorage`]).
-    /// [`LogStorage::Region`] is experimental and changes the computed
+    /// Declares where log records go (see [`LogStorage`]; the default is
+    /// [`LogStorage::Auto`]). [`LogStorage::Region`] changes the computed
     /// schema hash; [`FormatSpec::validate`] refuses it without a
     /// write-ahead ring (matrix blocks or keyed storage) and with the
     /// policies a region does not hold. Set it before

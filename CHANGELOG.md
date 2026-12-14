@@ -9,6 +9,18 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Changed: a new file of a format that declares no `log_storage` keeps
+  its log in a shared region where the format can hold one
+  (`LogStorage::Auto`, the new default; `FormatSpec::log_region_by_default`),
+  so one `sync` publishes its log records with its matrix and keyed changes
+  and a reader never sees one without the other. Measured on `sim`, the
+  append log was ahead of the ring in 64 % to 93 % of reader snapshots and
+  the region in none, at the same steps a second. An existing file opens
+  in the form it was written in; 0.13 files keep the append log. A format
+  whose files a release before 0.14 must read declares `log_storage:
+  linear;`. `log_storage: region` is no longer experimental
+  ([upgrade notes](docs/api-changes.md#a-new-file-keeps-its-log-in-a-shared-region-by-default), #85).
+
 - Deprecated: the stream handles' entry points (`VarlitStreamWriter::create`
   and `open`, `VarlitStreamReader::open`, and the generated
   `create_stream_writer`, `open_stream_writer`, `open_stream_reader`), to be
@@ -75,13 +87,13 @@ This release has breaking API changes; see the
   verification allocate nothing
   ([design](docs/design/log-hash-chain.md#implementation)).
 
-- Changed (experimental): in a file with a shared log region,
+- Changed: in a file with a shared log region,
   `push_op` and `write_metadata` are accepted instead of refused. Their
   records go into the region and are published with the rest of their
   `sync`; `metadata` returns the newest entry per key, and every entry stays
   in the file as history (#85).
 
-- Changed (experimental): in a file with a shared log region
+- Changed: in a file with a shared log region
   (`log_storage: region;`), `delete` of a keyed block placed in the log is
   accepted instead of refused. Its tombstone is appended to the region and
   published with the rest of its `sync`, all or nothing; the deleted value
@@ -113,7 +125,7 @@ This release has breaking API changes; see the
   record positions still grows by doubling until it spills to a temporary
   file ([known limitations](docs/known-limitations.md#resource-and-allocation-limits)).
 
-- Added (experimental): `log_storage: region;` in `varlit_format!`,
+- Added: `log_storage: region;` in `varlit_format!`,
   `LogStorage`, `FormatSpec::with_log_storage` and `FormatSpec::log_storage`
   declare that a format's log goes into a shared region published through
   the write-ahead ring. For a format with matrix blocks, pushes (single and
@@ -139,7 +151,7 @@ This release has breaking API changes; see the
   A format that does not declare it keeps its schema hash and its files
   unchanged
   ([design](docs/design/log-as-matrix.md#what-step-4-writes-and-reads)).
-- Added (experimental): `log_storage: region;` is accepted for a format
+- Added: `log_storage: region;` is accepted for a format
   with keyed storage and no matrix blocks, which was refused ("a log region
   needs matrix blocks in this build"). The region is published through
   keyed storage's ring, so one `sync` publishes log records and keyed

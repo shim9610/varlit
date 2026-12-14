@@ -149,7 +149,7 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// | `schema_hash` | `computed` (derived from the declaration) or a pinned literal |
 /// | `index`, `commit`, `manifest`, `integrity`, `compression` | policies |
 /// | `keyed_storage` | keep keyed blocks once per key in an in-file B-tree, updated in place; a keyed block opts out with `keyed_storage = log` |
-/// | `log_storage` | `linear` (the default: records are appended to the log) or `region` (experimental: the log goes into a shared region published through the write-ahead ring; needs matrix blocks or `keyed_storage`, and `schema_hash: computed`). A file of such a format keeps its log records in the region, and `sync` publishes them together with matrix and keyed changes; the policies and calls a region does not hold are refused (`docs/design/log-as-matrix.md`) |
+/// | `log_storage` | undeclared (the default): a new file keeps its log in a shared region published through the write-ahead ring where the format can hold one (matrix blocks or `keyed_storage`, log blocks, `schema_hash: computed`, no policy a region refuses), and in the append log otherwise; an existing file opens in the form it was written in. `linear`: every new file keeps the append log. `region`: always a region, and the format is refused where one cannot hold. A file whose log is a region keeps its log records there, and `sync` publishes them together with matrix and keyed changes; the policies and calls a region does not hold are refused (`docs/design/log-as-matrix.md`) |
 /// | `hash_chain` | `sha256`, `hmac_sha256` (both need the `hash-chain` cargo feature) or `custom(N)` with `N` from 128 to 255 (a caller-supplied `ChainHash`): fold every log record into a running hash and keep the head, so a reader can prove the log was not changed (`docs/design/log-hash-chain.md`). Needs `schema_hash: computed`, and `commit: transaction_marker` or `log_storage: region`; a block opts out with `hash_chain = off`, and the calls that rewrite history are refused |
 /// | `device_flush` | whether durable syncs flush the drive cache (`full`, the default) or stop at the OS (`os`); runtime policy, not stored in the file |
 /// | `dims`, `commit: cell_bitmap`, `aux` | tiled-matrix declarations |
@@ -788,8 +788,9 @@ mod tests {
         );
     }
 
-    /// `log_storage: region` reaches the spec through its setter, before
-    /// the schema hash is computed; `linear` and no declaration emit nothing.
+    /// `log_storage: region` and `linear` reach the spec through its setter,
+    /// before the schema hash is computed; no declaration emits nothing, so
+    /// the spec keeps its default, `LogStorage::Auto`.
     #[test]
     fn a_log_region_declaration_emits_its_setter() {
         let format = |log_storage: TokenStream2| {
@@ -815,9 +816,15 @@ mod tests {
             .find(". with_computed_schema_hash ()")
             .expect("the computed hash");
         assert!(set < hashed, "the hash must cover the declaration");
-        for undeclared in [quote!(), quote!(log_storage: linear;)] {
-            assert!(!format(undeclared).contains("with_log_storage"));
-        }
+        let linear = format(quote!(log_storage: linear;));
+        let linear_setter = ". with_log_storage (:: varlit :: __core :: LogStorage :: Linear)";
+        assert_eq!(linear.matches(linear_setter).count(), 1);
+        let set = linear.find(linear_setter).expect("the setter");
+        let hashed = linear
+            .find(". with_computed_schema_hash ()")
+            .expect("the computed hash");
+        assert!(set < hashed, "the hash must cover the declaration");
+        assert!(!format(quote!()).contains("with_log_storage"));
     }
 
     /// A log region without a ring, without a computed schema hash, of an

@@ -13,7 +13,8 @@
 //! once per step (and per initial publication) instead of one `put_keyed`
 //! per cell.
 //! `log...`: each step also appends `FB_SIM_LOG_EVENTS` (64) log records of
-//! `FB_SIM_LOG_BYTES` (256) to the append log before its `sync`;
+//! `FB_SIM_LOG_BYTES` (256) to the append log before its `sync` (every
+//! candidate but `log-region...` declares the append log);
 //! `log-region...`: the same records in a shared log region
 //! (`log_storage: region`), published by the same `sync` as the step.
 //! Followers count the `Event` records each snapshot shows.
@@ -139,12 +140,14 @@ fn spec(cand: &str) -> varlit::FormatSpec {
         _ => 16 << 20,
     };
     let spec = SimGrid::spec().with_ring_bytes(ring);
-    if cand.starts_with("log-region") {
-        spec.with_log_storage(varlit::LogStorage::Region)
-            .with_computed_schema_hash()
+    // Each candidate names its log: `SimGrid` declares none, which would
+    // give every file a region by default.
+    let log = if cand.starts_with("log-region") {
+        varlit::LogStorage::Region
     } else {
-        spec
-    }
+        varlit::LogStorage::Linear
+    };
+    spec.with_log_storage(log).with_computed_schema_hash()
 }
 
 fn env_usize(name: &str, default: usize) -> usize {

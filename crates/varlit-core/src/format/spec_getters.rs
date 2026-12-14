@@ -133,8 +133,9 @@ impl FormatSpec {
         self.keyed_storage
     }
 
-    /// Where log records go: [`LogStorage::Linear`] unless the format
-    /// declares a log region.
+    /// Where log records go: as declared, [`LogStorage::Auto`] unless the
+    /// format says otherwise. The spec of an open handle names the form its
+    /// file has: [`LogStorage::Linear`] or [`LogStorage::Region`].
     pub const fn log_storage(&self) -> LogStorage {
         self.log_storage
     }

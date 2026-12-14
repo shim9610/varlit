@@ -648,7 +648,8 @@ impl FormatSpec {
 
     fn validate_log_storage(self) -> Result<()> {
         match self.log_storage {
-            LogStorage::Linear => Ok(()),
+            // `Auto` gives a file a region only where the checks below pass.
+            LogStorage::Auto | LogStorage::Linear => Ok(()),
             LogStorage::Region => {
                 // The region's end is published by the ring's commit frame.
                 if self.keyed_storage.is_none() && !self.has_matrix_blocks() {
@@ -748,6 +749,7 @@ impl FormatSpec {
             ));
         }
         if !matches!(self.log_storage, LogStorage::Region)
+            && !self.log_region_by_default()
             && !self.commit_policy.is_transaction_marker()
         {
             return Err(Error::InvalidFormatSpec(
