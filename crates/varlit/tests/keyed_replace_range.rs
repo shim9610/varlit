@@ -471,7 +471,7 @@ fn a_range_walked_in_several_passes_counts_each_key_once() -> varlit::Result<()>
         .iter()
         .filter(|k| {
             let n: u32 = k[..5].parse().unwrap();
-            n % 5 == 0 || n % 7 == 0
+            n.is_multiple_of(5) || n.is_multiple_of(7)
         })
         .count() as u64;
     assert_eq!(
@@ -484,7 +484,7 @@ fn a_range_walked_in_several_passes_counts_each_key_once() -> varlit::Result<()>
     );
     for key in before {
         let n: u32 = key[..5].parse().unwrap();
-        if n % 5 == 0 || n % 7 == 0 {
+        if n.is_multiple_of(5) || n.is_multiple_of(7) {
             model.insert(key, n + 1);
         } else {
             model.remove(&key);

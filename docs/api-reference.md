@@ -1677,10 +1677,15 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   - A failure while replacing (an I/O error) poisons the writer: the part
     done is never published, and reopening the file shows the last
     publication.
-  - Cost: each record of the range is read once in key order, each removed
-    record costs a search from the tree's root, and the puts are stored as
-    `put_keyed_batch` stores them. Storing allocates nothing; a key longer
-    than the handle's buffers grows them once.
+  - Cost: each record of the range is read once in key order, the records
+    removed are gathered in the handle's keyed read buffer and removed in
+    key order, and the puts are stored as `put_keyed_batch` stores them.
+    Storing allocates nothing; a key longer than the handle's buffers grows
+    them once. Measured on 400,000 keys, replacing a range of 100,000 (25,000
+    kept, 25,000 added, 75,000 removed) took 102 to 104 ms, against 110 to
+    128 ms for a range read, `remove_keyed_many` and `put_keyed_batch`, and
+    left the file 12 % larger, since pages freed are reused only after the
+    replace is published.
   See [the design note](design/keyed-range-replace.md).
 - **Value size.** A keyed value (the block's fields but its key) is held
   to the logical payload limit and to the record payload limit

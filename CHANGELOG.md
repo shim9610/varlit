@@ -245,6 +245,19 @@ This release has breaking API changes; see the
 - Added: a fuzz target, `log_region_damage`, for files with a shared log
   region whose area, tail entry, chunk offsets, records or ring are
   damaged.
+- Added: `VarlitFile::replace_keyed_range(range, &mut KeyedBatch<T>)`, also
+  on `VarlitWriter` and as the generated `replace_<block>_range`, makes the
+  records of a keyed block with keys in `range` exactly the puts of the
+  batch and returns a `ReplaceReport` (`stored`, `replaced`, `removed`).
+  An operation outside the range is refused with the new
+  `Error::KeyedBatchOutsideRange` before anything changes. The replace is
+  published whole by the next publication, even past the ring and the
+  change budget: a reader and a crash see the range's old records or its
+  new ones. An I/O failure during it poisons the writer. On 400,000 keys,
+  replacing a range of 100,000 took 102 to 104 ms against 110 to 128 ms for
+  a range read, `remove_keyed_many` and `put_keyed_batch`, and left the
+  file 12 % larger
+  ([design note](docs/design/keyed-range-replace.md), #92).
 - Fixed: a publication that streamed past the write-ahead ring in a format
   whose record payload limit is below 1 MiB never finished, and the file
   grew until the disk was full. Overflow regions are sized in units of

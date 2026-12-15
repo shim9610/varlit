@@ -44,19 +44,26 @@ of the calls that exist.
    - past half the ring, staging streams into overflow space in the file,
      still one all-or-nothing publication;
    - pages the replace frees are reused only after it is published.
-3. **Remove.** A walk through the range in key order:
-   - Search the tree from the lower bound and scan forward. Pass over each
-     key whose last batch operation is a put; those keys are counted as
-     replaced.
-   - Stop at the first key the batch does not put and remove it.
-   - Search again from just past that key.
+3. **Remove.** A walk through the range in key order, in passes:
+   - Search the tree from the lower bound and scan forward.
+   - Pass over each key whose last batch operation is a put; those keys are
+     counted as replaced.
+   - Gather every other key into the handle's keyed read buffer, after the
+     encoded upper bound, while they fit.
+   - Remove the gathered keys in key order, through one leaf cursor.
+   - If the buffer filled, the next pass searches again from just past the
+     last key removed.
 
-   So each record of the range is read once, and each removed one costs one
-   search from the root. A scan cursor does not survive a change to the
-   tree, so the walk never holds one across a remove. The key being removed
-   is read into the handle's keyed read buffer, after the encoded upper
-   bound. The next search starts from it, copied into the record buffer.
-   Both buffers are reserved at open.
+   Each record of the range is read once. A scan cursor does not survive a
+   change to the tree, so no scan is held across a remove.
+
+   Kept keys passed after the last gathered key are counted only when the
+   walk ends, so a pass stopped for room never counts them twice.
+
+   The read buffer is reserved at open, at the record payload limit plus
+   4 KiB, so most ranges take one pass. The next pass's start is copied
+   into the record buffer, also reserved at open. A key longer than these
+   buffers grows them once, as a range read does.
 4. **Put.** The batch's puts are stored in key order through `put_near`
    with one leaf cursor, exactly as `put_keyed_batch` stores them. Removes
    in the batch were done by the walk.
@@ -78,11 +85,26 @@ range is old or new, never a mix.
 
 ## Cost
 
+**Measured.** 400,000 keys of 8 bytes with 100-byte values, one keyed type.
+Replace the range of 100,000 of them: the batch keeps 25,000 and adds
+25,000, and 75,000 are removed. Release build, ext4, 3 runs, each followed
+by a `sync`.
+
+| Call | Time | File after |
+| --- | --- | --- |
+| `replace_keyed_range` | 102 to 104 ms | 76,076,932 B |
+| `range_keyed` to find the removed keys, `remove_keyed_many`, `put_keyed_batch` | 110 to 128 ms | 67,680,004 B |
+| `replace_keyed_range`, first version: one search from the root per removed key | 162 to 763 ms | 76,076,932 B |
+
+The file is 12 % larger after the replace because the pages it frees are
+not reused before it is published (below). The caller's own sequence reuses
+them as its rounds publish part way, which is what lets a crash leave a mix.
+
 - **Reads.** The walk reads each record of the range once, through the
-  writer's page buffers. A replace that keeps most keys costs about one
-  scan of the range plus `put_keyed_batch` of the batch.
-- **Removes.** Each removed record costs a search from the root: tree
-  height page visits, mostly from the buffers.
+  writer's page buffers, plus a search from the root at the start of each
+  pass.
+- **Removes.** In key order through one leaf cursor, as `put_keyed_batch`
+  applies its operations.
 - **File growth.** Pages the replace frees are reused only after it is
   published. With rounds held, a replace that would have spanned several
   rounds instead takes new pages for all of them. Past half the ring the
@@ -117,4 +139,13 @@ splice can replace steps 3 and 4 behind the same call.
   (a reader before the `sync` sees the old records);
 - with fault injection, a replace and its sync whose `n`th write fails, for
   every `n`: the file shows the old records or the new ones, and a failed
-  replace poisons the writer.
+  replace poisons the writer;
+- a range whose removed keys do not fit the read buffer at once (a 70,000
+  byte record limit and keys of 200 bytes), walked in several passes,
+  against a model.
+
+`crates/varlit/tests/write_allocations.rs`: a warm replace and its sync
+make no allocator call.
+
+With the round hold disabled, the large-replace test and the fault test
+both find a mix of old and new records.
