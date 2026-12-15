@@ -421,13 +421,13 @@ impl Parse for FormatInput {
             ));
         }
 
-        if let Some(value) = &log_region {
-            if !matches!(schema_hash, SchemaHashChoice::Computed) {
-                return Err(syn::Error::new_spanned(
-                    value,
-                    "log_storage: region requires schema_hash: computed so a build that reads only the append log refuses the file",
-                ));
-            }
+        if let Some(value) = &log_region
+            && !matches!(schema_hash, SchemaHashChoice::Computed)
+        {
+            return Err(syn::Error::new_spanned(
+                value,
+                "log_storage: region requires schema_hash: computed so a build that reads only the append log refuses the file",
+            ));
         }
 
         if let Some((_, at)) = &hash_chain

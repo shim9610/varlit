@@ -430,7 +430,8 @@ impl varlit::VarlitDecode for ReplacingCodec {
 varlit::varlit_format! {
     struct QualificationProbe {
         magic: b"QUALIFY"; version: 1; endian: little; schema_hash: computed;
-        integrity: crc32_with_header; blocks: [Probe];
+        // Damaged at a payload's file offset: the append log.
+        integrity: crc32_with_header; log_storage: linear; blocks: [Probe];
     }
 }
 

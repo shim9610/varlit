@@ -174,9 +174,12 @@ impl VarlitFile {
                 ring.base.saturating_sub(RECORD_HEADER_LEN),
                 ring.base.saturating_add(ring.len),
             );
-            for index in 1..ring.count.min(MAX_SEGMENTS) {
-                let at = ring.segs[index];
-                segments[index] = (
+            let count = ring.count.min(MAX_SEGMENTS);
+            for (taken, &at) in segments[1..count.max(1)]
+                .iter_mut()
+                .zip(&ring.segs[1..count.max(1)])
+            {
+                *taken = (
                     at.saturating_sub(SEGMENT_STAMP),
                     at.saturating_add(ring.seg_area()),
                 );

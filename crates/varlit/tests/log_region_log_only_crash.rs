@@ -72,7 +72,7 @@ fn one_step(file: &varlit::VarlitFile, context: &str) -> varlit::Result<u64> {
     assert_eq!(file.spec().log_storage(), LogStorage::Region, "{context}");
     let records = file.record_count()? as u64;
     assert!(
-        records >= 2 && records % 2 == 0,
+        records >= 2 && records.is_multiple_of(2),
         "{context}: {records} records"
     );
     let at = records / 2 - 1;

@@ -109,7 +109,7 @@ fn a_new_file_keeps_its_log_in_a_region_on_a_minimal_ring() -> Result<()> {
     // The minimal ring, not the 2 MiB default: well under a megabyte.
     let len = std::fs::metadata(&path)?.len();
     assert!(
-        len >= FormatSpec::MIN_RING_BYTES as u64 && len < 256 * 1024,
+        (FormatSpec::MIN_RING_BYTES..256 * 1024).contains(&len),
         "{len}"
     );
 

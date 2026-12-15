@@ -781,7 +781,7 @@ mod tests {
                     blocks { fixed Item(id = 1) { id: u64 } }
                 }
             },
-            "ring_growth bounds the write-ahead ring of matrix blocks or keyed_storage",
+            "ring_growth bounds the write-ahead ring of matrix blocks, keyed_storage or a log region",
         );
         refused(
             quote! {
@@ -860,8 +860,10 @@ mod tests {
         assert!(!format(quote!()).contains("with_log_storage"));
     }
 
-    /// A log region without a ring, without a computed schema hash, of an
-    /// unknown kind or declared twice is refused when the format is parsed.
+    /// A log region without a computed schema hash, of an unknown kind or
+    /// declared twice is refused when the format is parsed. A log-only
+    /// format declares one: its region brings a ring of its own, and so do
+    /// `ring_bytes` and `ring_growth` then bound something.
     #[test]
     fn a_log_region_declaration_is_refused_where_it_cannot_hold() {
         let refused = |tokens: TokenStream2, message: &str| {
@@ -871,18 +873,18 @@ mod tests {
             };
             assert!(error.contains(message), "{error}");
         };
-        refused(
-            quote! {
-                pub format NoRing {
-                    magic: b"NORI";
-                    version: 1;
-                    schema_hash: computed;
-                    log_storage: region;
-                    blocks { fixed Item(id = 1) { id: u64 } }
-                }
-            },
-            "log_storage: region publishes the log through the write-ahead ring",
-        );
+        syn::parse2::<FormatInput>(quote! {
+            pub format LogOnly {
+                magic: b"LOGO";
+                version: 1;
+                schema_hash: computed;
+                log_storage: region;
+                ring_bytes: 1_048_576;
+                ring_growth: 20;
+                blocks { fixed Item(id = 1) { id: u64 } }
+            }
+        })
+        .expect("a log-only format with a log region and its ring");
         refused(
             quote! {
                 pub format Unpinned {
