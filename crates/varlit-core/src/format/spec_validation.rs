@@ -686,7 +686,7 @@ impl FormatSpec {
         };
         if !region {
             return Err(Error::InvalidFormatSpec(
-                "log_region = own needs a file whose log is a region: a write-ahead ring, schema_hash: computed and no policy a region refuses",
+                "log_region = own needs a file whose log is a region: schema_hash: computed and no policy a region refuses",
             ));
         }
         Ok(())
@@ -697,12 +697,10 @@ impl FormatSpec {
             // `Auto` gives a file a region only where the checks below pass.
             LogStorage::Auto | LogStorage::Linear => Ok(()),
             LogStorage::Region => {
-                // The region's end is published by the ring's commit frame.
-                if self.keyed_storage.is_none() && !self.has_matrix_blocks() {
-                    return Err(Error::InvalidFormatSpec(
-                        "a log region needs a write-ahead ring: matrix blocks or keyed storage",
-                    ));
-                }
+                // The region's end is published by the ring's commit frame:
+                // the matrix's, keyed storage's, or in a log-only format the
+                // ring of keyed storage that holds no keyed block, which a
+                // create or an open adds (`FormatSpec::with_ring_host`).
                 // The schema hash is what makes a build that reads only the
                 // append log refuse the file, and it is compared only when
                 // pinned.

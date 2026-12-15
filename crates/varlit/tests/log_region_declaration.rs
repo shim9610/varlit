@@ -3,8 +3,8 @@
 //! declaration existed. A format with a write-ahead ring that declares a
 //! region keeps its log blocks in a shared log region: with matrix blocks
 //! (`log_region.rs` tests that) and with keyed storage alone
-//! (`log_region_keyed.rs`). A format with neither is refused when a file is
-//! created or opened. An undeclared format (`LogStorage::Auto`) creates a
+//! (`log_region_keyed.rs`). A format with neither (a log-only format) gets
+//! a minimal ring of its own (`log_region_log_only.rs`). An undeclared format (`LogStorage::Auto`) creates a
 //! region file where it can hold one and opens a file of either form
 //! (`log_region_default.rs`); `linear` stands for a reader that knows only
 //! the append log.
@@ -124,14 +124,6 @@ const KEYED_ONLY_HASH: u64 = 0x8d6d_2cef_9d2e_2cff;
 const GRID_HASH: u64 = 0xca47_0f1d_30d9_279e;
 const GRID_GROWING_HASH: u64 = 0x9292_c0f3_218d_e731;
 
-/// What a format with neither matrix blocks nor keyed storage is refused
-/// with when it declares a region.
-const REFUSAL: &str = "a log region needs a write-ahead ring: matrix blocks or keyed storage";
-
-fn refused<T>(result: varlit::Result<T>) -> bool {
-    matches!(result, Err(Error::InvalidFormatSpec(message)) if message == REFUSAL)
-}
-
 #[test]
 fn a_format_that_declares_no_log_region_hashes_as_it_did() {
     for (name, spec, hash) in [
@@ -197,10 +189,10 @@ fn a_declared_log_region_is_carried_and_changes_the_hash() {
 /// Until keyed storage's metadata record could hold the region's area, a
 /// format with keyed storage and no matrix blocks was refused when it
 /// declared a region ("a log region needs matrix blocks in this build").
-/// It is accepted now; what is still refused is a format with no ring at
-/// all, at create and at open, leaving no file and changing none.
+/// It is accepted now, and so is a format with neither matrix blocks nor
+/// keyed storage, whose region brings a minimal ring of its own.
 #[test]
-fn a_declared_log_region_needs_no_matrix_blocks_but_a_ring() -> varlit::Result<()> {
+fn a_declared_log_region_needs_no_matrix_blocks() -> varlit::Result<()> {
     let dir = tempfile::tempdir().expect("tempdir");
     let declared = region::KeyedOnly::spec();
     declared.validate()?;
@@ -223,29 +215,37 @@ fn a_declared_log_region_needs_no_matrix_blocks_but_a_ring() -> varlit::Result<(
     assert_eq!(out.note, "one");
     assert_eq!(declared.open_reader(&path)?.record_count()?, 1);
 
-    // No ring: nothing is created, not through the spec's entry points and
-    // not through the file's.
-    let no_ring = PlainLog::spec()
+    // Neither matrix blocks nor keyed storage: the region brings its own
+    // write-ahead ring, and the file opens for reading and writing through
+    // the spec's entry points and the file's.
+    let log_only = PlainLog::spec()
         .with_log_storage(LogStorage::Region)
         .with_computed_schema_hash();
-    assert!(refused(no_ring.validate()));
-    let path = dir.path().join("no-ring.varlit");
-    assert!(refused(no_ring.create_writer(&path)));
-    assert!(refused(VarlitFile::create(no_ring, &path)));
-    assert!(!path.exists(), "a refused create leaves no file");
+    log_only.validate()?;
+    let path = dir.path().join("log-only.varlit");
+    {
+        let mut writer = log_only.create_writer(&path)?;
+        writer.push(&Tick { at: 7 })?;
+        writer.sync()?;
+    }
+    assert_eq!(log_only.open_reader(&path)?.record_count()?, 1);
+    assert_eq!(VarlitFile::open(log_only.clone(), &path)?.record_count()?, 1);
+    assert_eq!(PlainLog::spec().open_reader(&path)?.record_count()?, 1);
 
-    // A file of the format without a ring is not opened as a region file,
-    // for reading or for writing, and is left as it was.
+    // A file of the append log is not opened as a region file, for reading
+    // or for writing, and is left as it was.
     let path = dir.path().join("linear.varlit");
     {
-        let mut writer = PlainLog::create_writer(&path)?;
-        writer.push_tick(&Tick { at: 7 })?;
+        let mut writer = PlainLog::spec()
+            .with_log_storage(LogStorage::Linear)
+            .create_writer(&path)?;
+        writer.push(&Tick { at: 7 })?;
         writer.sync()?;
     }
     let before = std::fs::read(&path).expect("read the file");
-    assert!(refused(no_ring.open_reader(&path)));
-    assert!(refused(no_ring.open_writer(&path)));
-    assert!(refused(VarlitFile::open(no_ring, &path)));
+    assert!(log_only.open_reader(&path).is_err());
+    assert!(log_only.open_writer(&path).is_err());
+    assert!(VarlitFile::open(log_only, &path).is_err());
     assert_eq!(std::fs::read(&path).expect("read the file"), before);
     assert_eq!(PlainLog::spec().open_reader(&path)?.record_count()?, 1);
 
@@ -290,15 +290,15 @@ fn a_declared_log_region_needs_no_matrix_blocks_but_a_ring() -> varlit::Result<(
 }
 
 #[test]
-fn a_log_region_needs_a_ring_and_a_pinned_hash() {
+fn a_log_region_needs_a_pinned_hash() {
     let message = |spec: FormatSpec| match spec.validate() {
         Err(Error::InvalidFormatSpec(message)) => message,
         other => panic!("expected an invalid spec, got {other:?}"),
     };
-    let no_ring = PlainLog::spec().with_log_storage(LogStorage::Region);
+    // Without a pinned hash a region is refused whatever hosts its ring.
     assert_eq!(
-        message(no_ring),
-        "a log region needs a write-ahead ring: matrix blocks or keyed storage"
+        message(PlainLog::spec().with_log_storage(LogStorage::Region).with_schema_hash(0)),
+        "a log region requires a pinned schema hash"
     );
     let unpinned = KeyedOnly::spec()
         .with_log_storage(LogStorage::Region)
@@ -314,7 +314,13 @@ fn a_log_region_needs_a_ring_and_a_pinned_hash() {
         .with_computed_schema_hash()
         .validate()
         .expect("valid");
-    assert_eq!(message(no_ring.with_computed_schema_hash()), REFUSAL);
+    // A format with neither matrix blocks nor keyed storage declares one
+    // too: the region brings its own ring.
+    PlainLog::spec()
+        .with_log_storage(LogStorage::Region)
+        .with_computed_schema_hash()
+        .validate()
+        .expect("valid");
     // The undeclared formats are valid, as before.
     PlainLog::spec().validate().expect("valid");
     KeyedOnly::spec().validate().expect("valid");

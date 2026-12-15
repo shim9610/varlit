@@ -129,7 +129,12 @@ impl FormatSpec {
     /// record heap inside the file and updated in place, so the file follows
     /// its live data (see `docs/design/bounded-keyed-storage.md`). `None`:
     /// keyed records are appended to the log, as before.
+    /// Keyed storage that only hosts the ring of a log-only format's log
+    /// region is not reported.
     pub const fn keyed_storage(&self) -> Option<KeyedStorage> {
+        if self.ring_host {
+            return None;
+        }
         self.keyed_storage
     }
 

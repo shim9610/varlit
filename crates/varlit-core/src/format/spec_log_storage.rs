@@ -4,15 +4,16 @@
 // module it shares.
 impl FormatSpec {
     /// Whether a new file of this format gets a log region by default
-    /// ([`LogStorage::Auto`]): the format declares no other form, has a
-    /// write-ahead ring (matrix blocks or keyed storage) and at least one
-    /// block whose records go to the log, pins its schema hash to the
+    /// ([`LogStorage::Auto`]): the format declares no other form, has at
+    /// least one block whose records go to the log, pins its schema hash to the
     /// computed one (`schema_hash: computed`), and declares no policy a
-    /// region refuses (see [`FormatSpec::validate`]). Every other format
-    /// keeps the append log, as an explicit [`LogStorage::Linear`] does.
+    /// region refuses (see [`FormatSpec::validate`]). A format with neither
+    /// matrix blocks nor keyed storage (a log-only format) qualifies too:
+    /// its file gets a minimal write-ahead ring for the region. Every other
+    /// format keeps the append log, as an explicit [`LogStorage::Linear`]
+    /// does.
     pub fn log_region_by_default(&self) -> bool {
         matches!(self.log_storage, LogStorage::Auto)
-            && (self.has_matrix_blocks() || self.keyed_storage.is_some())
             && self.has_log_blocks()
             && self.schema_hash != 0
             && self.schema_hash == self.computed_schema_hash()
@@ -43,6 +44,28 @@ impl FormatSpec {
     fn with_default_log_region(self) -> Self {
         self.with_log_storage(LogStorage::Region)
             .with_computed_schema_hash()
+            .with_ring_host()
+    }
+
+    /// A log-only format with a log region, as a file of it is created and
+    /// opened: keyed storage that holds no keyed block hosts the ring that
+    /// publishes the region, with the smallest ring unless the format
+    /// declares one ([`FormatSpec::MIN_RING_BYTES`]). The schema hash does
+    /// not change, and [`FormatSpec::keyed_storage`] still answers `None`.
+    /// Any other spec is returned as it is.
+    pub(crate) fn with_ring_host(mut self) -> Self {
+        if !matches!(self.log_storage, LogStorage::Region)
+            || self.keyed_storage.is_some()
+            || self.has_matrix_blocks()
+        {
+            return self;
+        }
+        self.keyed_storage = Some(KeyedStorage::IN_PLACE);
+        self.ring_host = true;
+        if self.ring_bytes.is_none() {
+            self.ring_bytes = Some(Self::MIN_RING_BYTES);
+        }
+        self
     }
 
     /// The spec a new file is created with: [`LogStorage::Auto`] resolved
@@ -51,7 +74,7 @@ impl FormatSpec {
         match self.log_storage {
             LogStorage::Auto if self.log_region_by_default() => self.with_default_log_region(),
             LogStorage::Auto => self.with_log_storage(LogStorage::Linear),
-            _ => self,
+            _ => self.with_ring_host(),
         }
     }
 
@@ -63,7 +86,7 @@ impl FormatSpec {
     /// follows refuses it as it always did. Any other declaration is kept.
     pub(crate) fn resolve_log_storage_for_open(self, path: &std::path::Path) -> Self {
         if !matches!(self.log_storage, LogStorage::Auto) {
-            return self;
+            return self.with_ring_host();
         }
         let linear = self.with_log_storage(LogStorage::Linear);
         if !self.log_region_by_default() {
