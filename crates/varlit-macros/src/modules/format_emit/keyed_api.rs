@@ -3,7 +3,8 @@
 // Included by `format_emit.rs`, whose module it shares.
 
 /// The methods a keyed block of a keyed-storage format gets: `put_`,
-/// `put_..._many`, `put_..._batch`, `remove_`, `get_`, `range_` and
+/// `put_..._many`, `put_..._batch`, `replace_..._range`, `remove_`, `get_`,
+/// `range_` and
 /// `read_..._value_parts` on the writer, `get_`, `range_` and
 /// `read_..._value_parts` on the reader.
 pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<TokenStream2> {
@@ -14,6 +15,7 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
     let put_many = format_ident!("put_{}_many", name);
     let put_batch = format_ident!("put_{}_batch", name);
     let remove_many = format_ident!("remove_{}_many", name);
+    let replace_range = format_ident!("replace_{}_range", name);
     let get = format_ident!("get_{}", name);
     let get_method = quote! {
         /// Decodes the record of `key` into `out`; `false` (and `out`
@@ -113,6 +115,24 @@ pub(super) fn keyed_storage_methods(block: &InlineBlock, writer: bool) -> Vec<To
                 batch: &mut ::varlit::__core::KeyedBatch<#ty>,
             ) -> ::varlit::__core::Result<()> {
                 self.inner.put_keyed_batch(batch)
+            }
+        },
+        quote! {
+            /// Makes the records whose keys lie in `range` exactly the puts
+            /// of `batch`: the others in the range are removed, records
+            /// outside it are untouched, and an operation outside it is
+            /// refused before anything changes. Published whole by the next
+            /// publication; a crash leaves the old records or the new ones.
+            /// See `VarlitFile::replace_keyed_range`.
+            pub fn #replace_range<R>(
+                &mut self,
+                range: R,
+                batch: &mut ::varlit::__core::KeyedBatch<#ty>,
+            ) -> ::varlit::__core::Result<::varlit::__core::ReplaceReport>
+            where
+                R: ::core::ops::RangeBounds<<#ty as ::varlit::__core::VarlitKeyedBlock>::Key>,
+            {
+                self.inner.replace_keyed_range::<#ty, R>(range, batch)
             }
         },
         quote! {

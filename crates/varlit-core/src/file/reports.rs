@@ -26,6 +26,19 @@ pub struct AppendInfo {
     pub committed: bool,
 }
 
+/// What a [`VarlitFile::replace_keyed_range`] did to the records of the
+/// range it replaced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReplaceReport {
+    /// Records the batch stored: one per key whose last operation is a put.
+    pub stored: u64,
+    /// Of those, keys that held a record before, now replaced.
+    pub replaced: u64,
+    /// Records in the range whose key the batch does not put, removed.
+    pub removed: u64,
+}
+
 /// What a [`VarlitFile::defragment`] actually did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

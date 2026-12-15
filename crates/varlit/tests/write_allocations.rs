@@ -246,6 +246,63 @@ fn a_warm_keyed_batch_allocates_nothing() -> varlit::Result<()> {
     Ok(())
 }
 
+/// `replace_keyed_range` of a range whose keys change every round (half
+/// removed, half put back), then a sync, makes no allocator call once the
+/// handle has made the pages they touch: the walk through the range reads
+/// keys into the buffers the handle reserved at open.
+#[test]
+fn a_warm_keyed_range_replace_allocates_nothing() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let spec = Keyed::spec();
+    let mut file = spec.create(directory.path().join("kr.varlit"))?;
+    for id in 0..120u64 {
+        file.put_keyed(&Entry {
+            id,
+            body: vec![id as u8; 60],
+        })?;
+    }
+    file.sync()?;
+    let mut batch = varlit::KeyedBatch::<Entry>::new(
+        spec,
+        Vec::with_capacity(256 << 10),
+        Vec::with_capacity(256),
+    )?;
+    let mut blocks: Vec<Entry> = (20..100u64)
+        .map(|id| Entry {
+            id,
+            body: vec![id as u8; 40 + (id as usize % 3) * 900],
+        })
+        .collect();
+    let mut round = |file: &mut varlit::VarlitFile,
+                     batch: &mut varlit::KeyedBatch<Entry>,
+                     n: u8|
+     -> varlit::Result<u64> {
+        batch.clear();
+        for block in blocks.iter_mut().filter(|block| block.id % 2 == u64::from(n % 2)) {
+            block.body[0] = n;
+            batch.push(block)?;
+        }
+        let before = ALLOCATIONS.with(Cell::get);
+        let report = file.replace_keyed_range::<Entry, _>(20..100, batch)?;
+        file.sync()?;
+        let made = ALLOCATIONS.with(Cell::get) - before;
+        assert_eq!(report.stored, 40);
+        Ok(made)
+    };
+    for n in 0..4 {
+        round(&mut file, &mut batch, n)?;
+    }
+    let mut replaced = 0;
+    for n in 4..12 {
+        replaced += round(&mut file, &mut batch, n)?;
+    }
+    assert_eq!(
+        replaced, 0,
+        "warm keyed range replaces made {replaced} allocator calls"
+    );
+    Ok(())
+}
+
 #[test]
 fn settled_appends_deletes_and_syncs_allocate_nothing() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

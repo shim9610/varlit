@@ -141,6 +141,10 @@ pub(crate) struct KeyedHeap {
     /// Bytes the open round wrote, against the change budget: what it wrote
     /// back, not what each change might touch.
     round_bytes: u64,
+    /// Whether a call that must publish whole holds the open round: no
+    /// round ends until [`Self::release_rounds`] (see
+    /// [`Self::hold_rounds`]).
+    held: bool,
     /// Pages a batch asked the next block to hold at least (see
     /// [`Self::reserve_pages`]); zero when none.
     wanted: u64,
@@ -319,6 +323,7 @@ impl KeyedHeap {
             nodes: Nodes::new(tuning.verify, fixed.identity)?,
             tuning,
             round_bytes: 0,
+            held: false,
             wanted: 0,
             epoch: 0,
             stats: HeapStats::default(),
@@ -506,12 +511,34 @@ impl KeyedHeap {
         self.round_bytes += self.nodes.take_written();
         if !self.shared
             && !self.fixed.log
+            && !self.held
             && (self.round_bytes >= self.fixed.budget
                 || ring.ring_room() < Self::ring_reserve(ring))
         {
             return self.end_round(store, ring);
         }
         Ok(())
+    }
+
+    /// Holds the open round until [`Self::release_rounds`]: the changes
+    /// made meanwhile are published together, by the round that ends after
+    /// the release or by the next `sync`, never split between two
+    /// publications. Past the ring's room they stream into the file as a
+    /// shared ring's changes do, and pages they free are reused only after
+    /// that publication.
+    pub(crate) fn hold_rounds(&mut self) {
+        self.held = true;
+    }
+
+    /// Ends [`Self::hold_rounds`], and the round if it has written its
+    /// budget's worth or filled the ring meanwhile.
+    pub(crate) fn release_rounds(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+    ) -> Result<()> {
+        self.held = false;
+        self.after_change(store, ring)
     }
 
     // ---- lookups ----
