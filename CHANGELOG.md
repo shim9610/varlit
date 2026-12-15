@@ -245,6 +245,18 @@ This release has breaking API changes; see the
 - Added: a fuzz target, `log_region_damage`, for files with a shared log
   region whose area, tail entry, chunk offsets, records or ring are
   damaged.
+- Fixed: a publication that streamed past the write-ahead ring in a format
+  whose record payload limit is below 1 MiB never finished, and the file
+  grew until the disk was full. Overflow regions are sized in units of
+  1 MiB, rounded down to the record limit: below it the size fell to the
+  one range being staged, so the region had no room for the list head that
+  a new region is staged with, which appended another region, without end.
+  A new region now keeps room for the head, and below 1 MiB takes as much
+  of the limit as it can. Seen with keyed storage removing about 760 keys
+  of 200 bytes under a 70,000-byte limit, on 0.13.2 as well. A ring
+  segment's record could also pass that limit (`LimitExceeded` from a
+  `sync`); a ring whose next segment would pass it no longer grows, and
+  what does not fit streams instead.
 - Fixed: ring frames of two writers could be adopted as one publication.
   A publication larger than one frame writes several frames, and a crash
   before its barrier can keep the commit frame and lose an earlier one. If

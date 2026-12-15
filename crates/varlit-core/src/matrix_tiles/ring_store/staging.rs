@@ -483,7 +483,7 @@ impl RingStore {
         // of everything published always makes room for it; a ring that may
         // grow grows first.
         while self.open_ring_bytes + whole > self.ring.area() / 2 {
-            if !self.can_grow_now() {
+            if !self.can_grow_now() || !Self::grow_fits(&self.ring, &*store) {
                 return Ok(false);
             }
             self.grow(store)?;
