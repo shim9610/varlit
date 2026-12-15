@@ -1568,12 +1568,13 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
 ```
 
 - **Generated methods.** For each keyed block of such a format the writer has
-  `put_<block>`, `put_<block>_many`, `put_<block>_batch`, `remove_<block>`,
-  `remove_<block>_many`, `get_<block>`, `range_<block>` and
-  `read_<block>_value_parts`, the reader `get_<block>`, `range_<block>` and
-  `read_<block>_value_parts`. No `push_`, `delete_` or `replace_`
-  methods are generated for those blocks. The untyped equivalents are
-  `VarlitFile::put_keyed`, `put_keyed_many`, `put_keyed_batch`,
+  `put_<block>`, `put_<block>_many`, `put_<block>_batch`,
+  `replace_<block>_range`, `remove_<block>`, `remove_<block>_many`,
+  `get_<block>`, `range_<block>` and `read_<block>_value_parts`, the reader
+  `get_<block>`, `range_<block>` and `read_<block>_value_parts`. No
+  `push_`, `delete_` or log-record `replace_<block>` methods are generated
+  for those blocks. The untyped equivalents are `VarlitFile::put_keyed`,
+  `put_keyed_many`, `put_keyed_batch`, `replace_keyed_range`,
   `remove_keyed`, `remove_keyed_many`, `get_keyed`, `range_keyed` and
   `read_keyed_value_parts` (also on `VarlitWriter` and `VarlitReader`).
 - **Batches.** There are three ways to hand over many keys, all with the
@@ -1659,6 +1660,33 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   A failure while storing a `KeyedBatch` (an I/O error) may leave some of
   its operations applied and others not: each key holds its old record or
   its new one (none, for a remove).
+- **Replacing a key range.** `replace_keyed_range(range, &mut batch)`
+  (since 0.14) makes the records of `T` with keys in `range` exactly the
+  puts of a `KeyedBatch`: a key the batch puts holds its value, every
+  other record of the range is removed, and records outside the range are
+  untouched. It returns a `ReplaceReport` with `stored` (the batch's puts),
+  `replaced` (of those, keys that held a record) and `removed`.
+  - An operation of the batch outside `range`, put or remove, is refused
+    with `Error::KeyedBatchOutsideRange` before anything changes.
+  - The replace joins the next publication (the next `sync`, or a round the
+    change budget ends after the call) and is published whole: no round
+    ends during the call, so a reader and a crash see the range's old
+    records or its new ones, never a mix. A replace larger than the ring
+    streams past it into the file, as a publication on a shared ring does,
+    and the pages it frees are reused only after it is published.
+  - A failure while replacing (an I/O error) poisons the writer: the part
+    done is never published, and reopening the file shows the last
+    publication.
+  - Cost: each record of the range is read once in key order, the records
+    removed are gathered in the handle's keyed read buffer and removed in
+    key order, and the puts are stored as `put_keyed_batch` stores them.
+    Storing allocates nothing; a key longer than the handle's buffers grows
+    them once. Measured on 400,000 keys, replacing a range of 100,000 (25,000
+    kept, 25,000 added, 75,000 removed) took 102 to 104 ms, against 110 to
+    128 ms for a range read, `remove_keyed_many` and `put_keyed_batch`, and
+    left the file 12 % larger, since pages freed are reused only after the
+    replace is published.
+  See [the design note](design/keyed-range-replace.md).
 - **Value size.** A keyed value (the block's fields but its key) is held
   to the logical payload limit and to the record payload limit
   (`max_record_payload_len`), the most a reader reads: `put_keyed`,

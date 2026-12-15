@@ -380,6 +380,12 @@ pub enum Error {
     )]
     KeyedStorageBusy,
 
+    /// An operation of a keyed batch handed to
+    /// [`VarlitFile::replace_keyed_range`](crate::VarlitFile::replace_keyed_range)
+    /// has a key outside the range it replaces. Nothing was changed.
+    #[error("a keyed batch operation on block {block_id} lies outside the replaced key range")]
+    KeyedBatchOutsideRange { block_id: u32 },
+
     #[error("the requested operation is unsupported by bounded streaming handles")]
     StreamingUnsupported,
 

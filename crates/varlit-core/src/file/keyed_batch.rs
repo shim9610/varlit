@@ -318,6 +318,44 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
         })
     }
 
+    /// Whether every operation's key lies in `from..to`, bounds given as
+    /// encoded keys: what [`VarlitFile::replace_keyed_range`] checks before
+    /// it changes anything.
+    pub(super) fn keys_within(
+        &self,
+        from: core::ops::Bound<&[u8]>,
+        to: core::ops::Bound<&[u8]>,
+    ) -> bool {
+        use core::ops::Bound;
+        self.entries.iter().all(|entry| {
+            let key = &self.bytes[entry.at..entry.at + entry.key_len];
+            let above = match from {
+                Bound::Included(from) => key >= from,
+                Bound::Excluded(from) => key > from,
+                Bound::Unbounded => true,
+            };
+            let below = match to {
+                Bound::Included(to) => key <= to,
+                Bound::Excluded(to) => key < to,
+                Bound::Unbounded => true,
+            };
+            above && below
+        })
+    }
+
+    /// Whether the last operation of the sorted batch on `key` (an encoded
+    /// key) is a put. A search of the sorted entries: nothing is allocated.
+    pub(super) fn puts_key(&self, key: &[u8]) -> bool {
+        debug_assert!(self.sorted);
+        let key_of = |entry: &KeyedBatchEntry| &self.bytes[entry.at..entry.at + entry.key_len];
+        // The entries past the last one on `key` are those with a greater
+        // key; the one before them is the last operation on `key`, if any.
+        let end = self.entries.partition_point(|entry| key_of(entry) <= key);
+        end.checked_sub(1)
+            .map(|last| &self.entries[last])
+            .is_some_and(|entry| key_of(entry) == key && !entry.remove)
+    }
+
     /// Calls `visit` with each entry of the sorted batch that the next one
     /// does not override: the last of each run of equal keys.
     fn for_each_last(&self, mut visit: impl FnMut(&KeyedBatchEntry) -> Result<()>) -> Result<()> {
