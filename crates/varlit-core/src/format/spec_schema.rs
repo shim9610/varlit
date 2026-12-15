@@ -279,6 +279,7 @@ impl FormatSpec {
                     // does one that restates the format's choice.
                     if identity.is_keyed()
                         && self.keyed_storage.is_some()
+                        && !self.ring_host
                         && matches!(identity.keyed_placement(), KeyedPlacement::Log)
                     {
                         hash.write_bytes(b"keyed-placement-log-v1");

@@ -59,6 +59,7 @@ impl VarlitFile {
         }
         // Keyed-storage pages are records updated in place; a copying
         // rewrite would move them out from under the heap's metadata.
+        self.refuse_with_log_region("defragment is not supported on a file with a log region")?;
         if self.spec.keyed_storage.is_some() {
             return Err(Error::InvalidFormatSpec(
                 "defragment is not supported for keyed storage",

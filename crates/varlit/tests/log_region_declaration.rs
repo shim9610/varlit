@@ -229,7 +229,10 @@ fn a_declared_log_region_needs_no_matrix_blocks() -> varlit::Result<()> {
         writer.sync()?;
     }
     assert_eq!(log_only.open_reader(&path)?.record_count()?, 1);
-    assert_eq!(VarlitFile::open(log_only.clone(), &path)?.record_count()?, 1);
+    assert_eq!(
+        VarlitFile::open(log_only.clone(), &path)?.record_count()?,
+        1
+    );
     assert_eq!(PlainLog::spec().open_reader(&path)?.record_count()?, 1);
 
     // A file of the append log is not opened as a region file, for reading
@@ -297,7 +300,11 @@ fn a_log_region_needs_a_pinned_hash() {
     };
     // Without a pinned hash a region is refused whatever hosts its ring.
     assert_eq!(
-        message(PlainLog::spec().with_log_storage(LogStorage::Region).with_schema_hash(0)),
+        message(
+            PlainLog::spec()
+                .with_log_storage(LogStorage::Region)
+                .with_schema_hash(0)
+        ),
         "a log region requires a pinned schema hash"
     );
     let unpinned = KeyedOnly::spec()

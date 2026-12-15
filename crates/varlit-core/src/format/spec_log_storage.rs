@@ -21,6 +21,13 @@ impl FormatSpec {
                 .with_log_storage(LogStorage::Region)
                 .validate_log_storage()
                 .is_ok()
+            // A log-only format's minimal ring is one record: a record
+            // payload limit below it keeps the append log.
+            && self
+                .with_log_storage(LogStorage::Region)
+                .with_ring_host()
+                .validate_ring_fits()
+                .is_ok()
     }
 
     /// Whether some declared block's records go to the log: a block that is

@@ -255,7 +255,9 @@ impl FormatSpec {
                 "ring growth must be 0 to 100 percent of the file",
             ));
         }
-        if let Some(keyed) = self.keyed_storage {
+        if let Some(keyed) = self.keyed_storage
+            && !self.ring_host
+        {
             keyed.validate()?;
             if self.index_policy.keyed_offset_chain {
                 return Err(Error::InvalidFormatSpec(
@@ -282,25 +284,7 @@ impl FormatSpec {
         self.validate_log_storage()?;
         self.validate_own_log_regions()?;
         self.validate_hash_chain()?;
-        // The write-ahead ring is one record: a declared ring the record
-        // payload limit cannot hold could never be created. (One past the
-        // format's bound is refused at create, as it always was.)
-        if let (true, Some(ring), ReadLimit::Finite(limit)) = (
-            self.keyed_storage.is_some() || self.has_matrix_blocks(),
-            self.ring_bytes,
-            self.read_limits.max_record_payload_len,
-        ) {
-            let laid = ring
-                .max(crate::matrix_tiles::wal::MIN_RING)
-                .checked_next_multiple_of(8);
-            if laid.is_some_and(|laid| {
-                laid <= crate::matrix_tiles::wal::MAX_RING_BYTES && laid > limit
-            }) {
-                return Err(Error::InvalidFormatSpec(
-                    "the declared write-ahead ring is larger than the record payload limit",
-                ));
-            }
-        }
+        self.validate_ring_fits()?;
         for (index, block) in self.blocks.iter().enumerate() {
             if block.id >= RESERVED_BLOCK_ID_START {
                 return Err(Error::InvalidFormatSpec("user block id is reserved"));
@@ -358,7 +342,7 @@ impl FormatSpec {
                         "keyed placement declared for a block without a key",
                     ));
                 }
-                KeyedPlacement::InPlace if self.keyed_storage.is_none() => {
+                KeyedPlacement::InPlace if self.keyed_storage.is_none() || self.ring_host => {
                     return Err(Error::InvalidFormatSpec(
                         "a block is placed in keyed storage but the format declares none",
                     ));
@@ -634,7 +618,7 @@ impl FormatSpec {
             )
         } else if matches!(self.recovery_policy, RecoveryPolicy::MarkTail) {
             Some("linked commits cannot use mark_tail recovery")
-        } else if self.has_matrix_blocks() || self.keyed_storage.is_some() {
+        } else if self.has_matrix_blocks() || (self.keyed_storage.is_some() && !self.ring_host) {
             Some(
                 "linked commits do not support matrix blocks or keyed storage, whose records are rewritten in place",
             )
@@ -645,6 +629,29 @@ impl FormatSpec {
             Some(message) => Err(Error::InvalidFormatSpec(message)),
             None => Ok(()),
         }
+    }
+
+    /// The write-ahead ring is one record: a declared ring the record
+    /// payload limit cannot hold could never be created. (One past the
+    /// format's bound is refused at create, as it always was.)
+    pub(crate) fn validate_ring_fits(&self) -> Result<()> {
+        if let (true, Some(ring), ReadLimit::Finite(limit)) = (
+            self.keyed_storage.is_some() || self.has_matrix_blocks(),
+            self.ring_bytes,
+            self.read_limits.max_record_payload_len,
+        ) {
+            let laid = ring
+                .max(crate::matrix_tiles::wal::MIN_RING)
+                .checked_next_multiple_of(8);
+            if laid.is_some_and(|laid| {
+                laid <= crate::matrix_tiles::wal::MAX_RING_BYTES && laid > limit
+            }) {
+                return Err(Error::InvalidFormatSpec(
+                    "the declared write-ahead ring is larger than the record payload limit",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Blocks with a log region of their own: plain log blocks of a format

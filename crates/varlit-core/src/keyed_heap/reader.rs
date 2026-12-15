@@ -41,7 +41,30 @@ impl KeyedReader {
     ) -> Result<(Self, RingReader)> {
         let fixed = Self::fixed(source, meta)?.require_log(log)?;
         let mut ring = RingReader::open(source, fixed.ring)?;
-        let reader = Self::open_with(source, &mut ring, meta, fixed)?;
+        let cache = PageCache::new(fixed.identity)?;
+        let reader = Self::open_with(source, &mut ring, meta, fixed, cache)?;
+        Ok((reader, ring))
+    }
+
+    /// [`Self::open`] for keyed storage that only hosts the ring of a
+    /// log-only format's log region: it holds no keyed block, so the reader
+    /// keeps no tree page, and the ring reader keeps the fewest pages
+    /// (`matrix_tiles::index::MIN_CACHE_PAGES`) in place of the 1 MiB a
+    /// matrix or keyed reader keeps.
+    pub(crate) fn open_ring_host(source: &dyn TileSource, meta: u64) -> Result<(Self, RingReader)> {
+        let fixed = Self::fixed(source, meta)?.require_log(true)?;
+        let mut ring = RingReader::open_with_cache_pages(
+            source,
+            fixed.ring,
+            crate::matrix_tiles::index::MIN_CACHE_PAGES,
+        )?;
+        let reader = Self::open_with(
+            source,
+            &mut ring,
+            meta,
+            fixed,
+            PageCache::none(fixed.identity),
+        )?;
         Ok((reader, ring))
     }
 
@@ -55,7 +78,8 @@ impl KeyedReader {
         // In a file with a matrix the log region area is in the matrix's
         // metadata record, never here.
         let fixed = Self::fixed(source, meta)?.require_log(false)?;
-        Self::open_with(source, reader, meta, fixed)
+        let cache = PageCache::new(fixed.identity)?;
+        Self::open_with(source, reader, meta, fixed, cache)
     }
 
     fn open_with(
@@ -63,6 +87,7 @@ impl KeyedReader {
         reader: &mut RingReader,
         meta: u64,
         fixed: Fixed,
+        cache: PageCache,
     ) -> Result<Self> {
         if fixed.ring != (reader.ring.base, reader.ring.len) {
             return Err(Error::InvalidCanonicalEncoding(
@@ -74,7 +99,7 @@ impl KeyedReader {
             creation: fixed.creation,
             state: State::default(),
             roots: Roots::default(),
-            cache: PageCache::new(fixed.identity)?,
+            cache,
             identity: fixed.identity,
             lookups: 0,
         };

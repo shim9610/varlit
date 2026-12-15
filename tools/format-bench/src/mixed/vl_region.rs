@@ -1,9 +1,8 @@
 //! Varlit log in a shared log region (#154): the same three blocks, in a
-//! format whose log is published through a ring. The format declares keyed
-//! storage with no keyed block, which is how a log-only format gets a ring
-//! today; a region has no transaction markers, so `sync()` makes a window
+//! log-only format whose log is published through the minimal ring a region
+//! brings. A region has no transaction markers, so `sync()` makes a window
 //! visible and durable at once. `FB_REGION_RING=<bytes>` sets the ring
-//! (2 MiB, keyed storage's default, otherwise). Readers follow and walk
+//! (`FormatSpec::MIN_RING_BYTES`, 68 KiB, otherwise). Readers follow and walk
 //! forward from where they stopped, as the native candidates do.
 //! app-built: nothing
 use super::*;
@@ -24,7 +23,6 @@ varlit_format! {
         endian: little;
         schema_hash: computed;
         integrity: crc32_with_header;
-        keyed_storage: in_place;
         log_storage: region;
         blocks: [VA, VB, VC];
     }

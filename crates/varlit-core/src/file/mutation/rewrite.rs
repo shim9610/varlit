@@ -43,6 +43,7 @@ impl VarlitFile {
                 "native rewrite is not supported for matrix files",
             ));
         }
+        self.refuse_with_log_region("native rewrite is not supported on a file with a log region")?;
         if self.spec.keyed_storage.is_some() {
             return Err(Error::InvalidFormatSpec(
                 "native rewrite is not supported for keyed storage",

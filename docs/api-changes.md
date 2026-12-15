@@ -203,9 +203,11 @@ What to change:
 ### A new file keeps its log in a shared region by default
 
 `LogStorage` has a new default, `LogStorage::Auto`. A format that declares
-no `log_storage` and can hold a shared log region (a write-ahead ring, log
-blocks, `schema_hash: computed`, none of the policies a region refuses;
+no `log_storage` and can hold a shared log region (log blocks,
+`schema_hash: computed`, none of the policies a region refuses;
 `FormatSpec::log_region_by_default()`) creates every new file with one. A
+log-only format (no matrix blocks, no keyed storage) is one of them: its
+file gets a 68 KiB write-ahead ring for the region (#154). A
 file's log records are then published by the `sync` that publishes its
 matrix and keyed changes, so a reader never sees the log ahead of the ring
 or behind it (#85). An existing file opens in the form its schema hash
@@ -220,7 +222,13 @@ What to change:
   (`FormatSpec::with_log_storage(LogStorage::Linear)`) in its format. The
   hash does not change, so existing files open as before.
 - A record pushed into a region file is visible to readers from the next
-  `sync`, not from the push or a `flush`.
+  `sync`, not from the push or a `flush`, and a writer dropped without
+  `sync` leaves none of the records it pushed since the last one.
+- A log-only format's new file is at least about 134 KiB (its ring), and
+  `replace_block`, native rewrite, `defragment` and layout inspection
+  refuse it; a format that needs small files or those calls declares
+  `log_storage: linear;`. A spec with `schema_hash` 0 refuses to open a
+  log-only region file instead of reading it as an empty append log.
 - `FormatSpec::log_storage()` of a declared spec now answers `Auto` where
   it answered `Linear`; a handle's `spec().log_storage()` answers the form
   the file has. Code that matched on the enum needs an arm for `Auto`

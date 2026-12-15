@@ -75,6 +75,16 @@ fn ensure_custom_layout_spec(spec: FormatSpec) -> Result<()> {
 
 fn inspect_native_layout_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<LayoutFileInfo> {
     let path = path.as_ref();
+    // The declared form of the log, or, for `LogStorage::Auto`, the form
+    // the file was written in. The segments are the append log's records;
+    // a region keeps its records inside chunks, which this does not lay
+    // out.
+    let spec = spec.resolve_log_storage_for_open(path);
+    if matches!(spec.log_storage(), crate::LogStorage::Region) {
+        return Err(Error::InvalidFormatSpec(
+            "layout inspection lays out the append log: a file whose log is a log region is not supported",
+        ));
+    }
     let mut header_file =
         crate::primary_file::open_data_file(std::fs::OpenOptions::new().read(true), path)?;
     let file_header_len = crate::file::read_file_header(spec, &mut header_file)?;

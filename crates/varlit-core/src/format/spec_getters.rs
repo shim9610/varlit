@@ -205,7 +205,9 @@ impl FormatSpec {
     /// `false` for every block of a format without keyed storage. Keyedness
     /// is not checked: ask it of keyed blocks.
     pub const fn keyed_block_in_place(&self, id: u32) -> bool {
-        if self.keyed_storage.is_none() {
+        // A ring host's keyed storage holds no blocks: a keyed block of a
+        // log-only format stays a log block.
+        if self.keyed_storage.is_none() || self.ring_host {
             return false;
         }
         let mut index = 0;

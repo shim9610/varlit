@@ -38,6 +38,8 @@ varlit_format! {
         magic: b"HSWRITER";
         version: 1;
         schema_hash: computed;
+        // Offsets into the append log, and records kept without a sync.
+        log_storage: linear;
         header_slots {
             capacity: 4096;
             integrity: rolling;

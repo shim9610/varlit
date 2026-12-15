@@ -95,6 +95,9 @@ pub(crate) struct Tuning {
     /// How many own log regions the file has: their areas follow the
     /// shared one at the end of the record.
     pub log_own: u8,
+    /// Pages the ring's page cache holds: the default, or the fewest for
+    /// keyed storage that only hosts a log-only format's ring.
+    pub ring_cache_pages: usize,
 }
 
 impl Tuning {
@@ -104,6 +107,7 @@ impl Tuning {
         batch_order: crate::KeyedStorage::DEFAULT_BATCH_ORDER as usize,
         log_region: false,
         log_chained: false,
+        ring_cache_pages: crate::matrix_tiles::index::DEFAULT_CACHE_PAGES,
         log_own: 0,
         #[cfg(test)]
         without_identity: false,
@@ -179,7 +183,12 @@ impl KeyedHeap {
             Fixed::len_for(fixed.log)
                 + u64::from(tuning.log_own) * crate::matrix_tiles::log_region::LOG_AREA_MAX_LEN,
         )?;
-        let mut ring = RingStore::create(store, ring_len, meta + META_OVERFLOW_HEAD_AT)?;
+        let mut ring = RingStore::create_with_cache_pages(
+            store,
+            ring_len,
+            meta + META_OVERFLOW_HEAD_AT,
+            tuning.ring_cache_pages,
+        )?;
         let heap = Self::lay_out(store, &mut ring, meta, fixed, tuning)?;
         if fixed.log {
             crate::matrix_tiles::log_io::lay_out(
@@ -234,7 +243,12 @@ impl KeyedHeap {
         tuning: Tuning,
     ) -> Result<(Self, RingStore)> {
         let fixed = Self::read_fixed(store, meta)?.require_log(tuning.log_region)?;
-        let mut ring = RingStore::open(store, fixed.ring, meta + META_OVERFLOW_HEAD_AT)?;
+        let mut ring = RingStore::open_with_cache_pages(
+            store,
+            fixed.ring,
+            meta + META_OVERFLOW_HEAD_AT,
+            tuning.ring_cache_pages,
+        )?;
         let heap = Self::open_parts(store, &mut ring, meta, fixed, tuning)?;
         Ok((heap, ring))
     }

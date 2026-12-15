@@ -251,6 +251,8 @@ fn snapshot_status_then_follow_on_an_unmarked_format() -> varlit::Result<()> {
             endian: little;
             schema_hash: computed;
             integrity: crc32_with_header;
+            // Visible once written: the append log.
+            log_storage: linear;
             commit: record_footer;
             blocks {
                 variable Line(id = 1) { n: u64, }

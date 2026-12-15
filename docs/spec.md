@@ -929,7 +929,11 @@ ring, the matrix's, and both engines publish through it as one generation.
 
 - **Version 8** (`LOG_META_VERSION` in `keyed_heap/mod.rs`; experimental) is
   what a file with keyed storage, no matrix and a shared log region
-  (`log_storage: region`) carries, and only such a file. The record is
+  (`log_storage: region`) carries, and only such a file. A log-only format
+  (no matrix blocks, no keyed storage) with a region carries one too: the
+  record hosts the region's ring and holds no keyed block, and its ring is
+  68 KiB unless the format declares `ring_bytes`. Nothing in the schema
+  hash names that record; the region's `log-region-v1` does. The record is
   longer by the
   [log region area](design/log-as-matrix.md#the-log-region-area), which
   starts at byte 1224 (592 bytes used, 624 reserved, as in the matrix's

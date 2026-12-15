@@ -103,15 +103,25 @@ An entry changed to point at other well-formed tiles is not detected.
 
 ## Shared log region
 
-- **A shared log region is for formats with a write-ahead ring**: matrix
-  blocks, or keyed storage without a matrix. A format with neither that
-  declares `log_storage: region` is refused: nothing would publish the
-  region's end
-  ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)).
+- **A log-only format's region file carries a ring of its own.** A format
+  with neither matrix blocks nor keyed storage gets a write-ahead ring for
+  its region: 68 KiB (`FormatSpec::MIN_RING_BYTES`) unless it declares
+  `ring_bytes`, held in a keyed storage metadata record that holds no keyed
+  block. Such a file is at least about 134 KiB where the append log's is a
+  few hundred bytes (137,138 bytes for 1 to 100 records of 100 bytes,
+  73,728 to 90,112 bytes on disk on ext4); a reader holds about 260 KB
+  after open and a writer about 670 KB, against about 150 KB and 220 KB
+  with the append log. A format whose record limit is below the ring keeps
+  the append log
+  ([design](design/log-as-matrix.md#what-step-8-adds-log-only-formats)).
 - **It is the default for a new file of a format that can hold one**
-  (`LogStorage::Auto`). Such a file is not read by a release before 0.14,
-  and the calls a region refuses (`seek_sequence`, mmap record views,
-  manifests and markers) fail on it. A format that needs either declares
+  (`LogStorage::Auto`), log-only formats included. Such a file is not read
+  by a release before 0.14, a record in it is visible from the `sync` that
+  publishes it (not once written, nor after a `flush`; a writer dropped
+  without `sync` leaves none of its records since the last one), and the
+  calls a region refuses (`seek_sequence`, `replace_block`, native
+  rewrite, `defragment`, mmap record views, layout inspection, manifests
+  and markers) fail on it. A format that needs either declares
   `log_storage: linear`. An existing file of the append log opens and is
   continued as one.
 - **With keyed storage and no matrix, a region file publishes keyed changes

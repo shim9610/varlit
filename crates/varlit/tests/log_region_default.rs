@@ -188,14 +188,17 @@ fn a_reader_sees_the_log_and_the_ring_together() -> Result<()> {
 }
 
 /// A format that cannot hold a region keeps the append log for a new
-/// file: without a ring, with an unpinned or literal schema hash, with a
-/// policy a region refuses, or without a block whose records go to the log.
+/// file: a log-only format whose record limit is below the minimal ring
+/// (a log-only format otherwise gets one, `log_region_log_only.rs`), with
+/// an unpinned or literal schema hash, with a policy a region refuses, or
+/// without a block whose records go to the log.
 #[test]
 fn a_format_that_cannot_hold_a_region_keeps_the_append_log() -> Result<()> {
     varlit::varlit_format! {
-        pub format NoRing {
+        pub format SmallRecords {
             magic: b"LGRDFLT2";
             version: 1;
+            limits { record_payload: 1024; }
             schema_hash: computed;
             blocks { fixed Tick(id = 1) { at: u64, } }
         }
@@ -211,7 +214,7 @@ fn a_format_that_cannot_hold_a_region_keeps_the_append_log() -> Result<()> {
     }
     let dir = tempfile::tempdir()?;
     for (name, spec) in [
-        ("no ring", NoRing::spec()),
+        ("record limit below the ring", SmallRecords::spec()),
         ("unpinned", Ledger::spec().with_schema_hash(0)),
         ("literal", Ledger::spec().with_schema_hash(0x1234)),
         (

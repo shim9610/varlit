@@ -396,13 +396,23 @@ impl RingReader {
     /// Opens the newest published snapshot of the ring at `ring`
     /// (payload offset, length).
     pub(crate) fn open(source: &dyn TileSource, ring: (u64, u64)) -> Result<Self> {
+        Self::open_with_cache_pages(source, ring, index::DEFAULT_CACHE_PAGES)
+    }
+
+    /// [`Self::open`] with a page cache of `pages` pages (at least
+    /// [`index::MIN_CACHE_PAGES`]).
+    pub(crate) fn open_with_cache_pages(
+        source: &dyn TileSource,
+        ring: (u64, u64),
+        pages: usize,
+    ) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, source)?;
         let mut reader = Self {
             ring,
             snapshot: 0,
             scanned_head: 0,
             layers: Layers::new(ring)?,
-            cache: PageCache::with_pages(index::DEFAULT_CACHE_PAGES)?,
+            cache: PageCache::with_pages(pages)?,
             scratch: scan_buffer()?,
             seen: RingHeader::default(),
             trimmed: 0,

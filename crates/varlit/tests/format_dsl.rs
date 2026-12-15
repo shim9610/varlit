@@ -736,7 +736,7 @@ fn inline_and_derived_declarations_read_each_others_files() -> varlit::Result<()
             text: "seven".to_string(),
             flags: 3,
         })?;
-        writer.flush()?;
+        writer.sync()?;
     }
 
     // The block's byte order, not the format's, is what reached the file.
