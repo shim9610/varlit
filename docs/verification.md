@@ -480,6 +480,35 @@ skipped in the report and under `not_covered`, never as passed. The default
 profile is bounded so the whole workflow fits in a few hours of runner time;
 it is a regular check, not a stress campaign.
 
+### Recorded runs
+
+| Run | Commit | Profile | Result |
+| --- | --- | --- | --- |
+| [45024479552](https://github.com/shim9610/varlit/actions/runs/45024479552), 2026-11-22 | `4a6c69f` (0.13.0-alpha.2) | smoke | scalable I/O passed. Endurance (matrix, io) and performance smoke failed: the workflow's endurance paths and the perf smoke publication did not match tiled storage. Fixed by `f92dcda` and `4153d72` before 0.13.0. |
+| [46269326495](https://github.com/shim9610/varlit/actions/runs/46269326495), 2026-11-29 | `64f575b` | smoke | all four jobs passed |
+| [47657965949](https://github.com/shim9610/varlit/actions/runs/47657965949), 2026-12-06 | `e4beb11` | smoke | all four jobs passed |
+| [49153750713](https://github.com/shim9610/varlit/actions/runs/49153750713), 2026-12-13 | `06ea81b` (0.13.2) | smoke | all four jobs passed (details below) |
+
+The 2026-12-13 run on 0.13.2, on an `ubuntu-latest` runner (x86_64, kernel
+7.0.0-1020-azure, rustc 1.100.1):
+
+- **Scalable I/O.** Smoke profile, seed 42, 8 epochs, 8 kill cycles. All 13
+  stages passed, and the source was unchanged during the run. The stages:
+  regression, immediate policy, immediate native, reader management, schema
+  key kinds, finite key limit, the redb index oracle, reader follow, reader
+  open churn, the fault matrix, history (seed 42), external kill and the
+  sparse TiB probe. The report lists as not covered: results from other
+  hosts, power loss and torn storage writes, long sanitizer and fuzz
+  campaigns, released stream fixtures, production soak and resource
+  exhaustion, and the 1 PiB sparse probe.
+- **Endurance.** Each mode ran 20 minutes, and cleanup was verified:
+  - `matrix`: 1 cycle, 1,208 s, passed;
+  - `io`: 118 cycles, 1,204 s, passed.
+- **Performance smoke.** Passed. Its timings are kept in the run's artifact
+  and are not a threshold.
+
+The `qualification` profile, started by hand, has not been recorded yet.
+
 ## Dependency and CodeQL checks
 
 Required jobs run cargo-audit/cargo-deny and
