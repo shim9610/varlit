@@ -635,6 +635,7 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
         | Error::KeyedChainNotDeclared { .. }
         | Error::KeyedStorageRequiresPut { .. }
         | Error::KeyedStorageBusy
+        | Error::KeyedBatchOutsideRange { .. }
         | Error::NoResidentDirectory { .. }
         // Caller usage rather than file data: the file is fine, and so is the
         // directory — they just belong to different generations of it.

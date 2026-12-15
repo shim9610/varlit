@@ -248,6 +248,18 @@ hashes as before. In such a file a record offset of an own region is
 and `verify_chain` only from genesis
 ([API reference](api-reference.md#a-log-region-of-a-blocks-own)).
 
+### Replacing a keyed range from a batch
+
+New, nothing to change in existing code: `VarlitFile::replace_keyed_range`
+(also on `VarlitWriter`, and the generated `replace_<block>_range` on the
+writer of a format with keyed storage) makes a key range hold exactly the
+puts of a `KeyedBatch` (#92). It returns the new `ReplaceReport`; a batch
+operation outside the range is refused with the new
+`Error::KeyedBatchOutsideRange`. A `match` on `Error` already has a
+wildcard arm, since the enum is `#[non_exhaustive]`
+([API reference](api-reference.md#keyed-storage),
+[design note](design/keyed-range-replace.md)).
+
 ## 0.13.2
 
 Update the Cargo dependency requirement to `0.13.2`. No public item changed

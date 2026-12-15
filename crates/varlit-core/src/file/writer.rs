@@ -185,6 +185,19 @@ impl VarlitWriter {
         self.file.put_keyed_batch(batch)
     }
 
+    /// See [`VarlitFile::replace_keyed_range`].
+    pub fn replace_keyed_range<T, R>(
+        &mut self,
+        range: R,
+        batch: &mut KeyedBatch<T>,
+    ) -> Result<ReplaceReport>
+    where
+        T: VarlitKeyedBlock,
+        R: core::ops::RangeBounds<T::Key>,
+    {
+        self.file.replace_keyed_range::<T, R>(range, batch)
+    }
+
     /// See [`VarlitFile::remove_keyed_many`].
     pub fn remove_keyed_many<T: VarlitKeyedBlock>(&mut self, keys: &[T::Key]) -> Result<u64> {
         self.file.remove_keyed_many::<T>(keys)
