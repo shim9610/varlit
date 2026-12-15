@@ -3,7 +3,6 @@
 //! of the tree; operations outside the range refused before anything
 //! changes; and a replace larger than the ring and the change budget that
 //! fails part way, which leaves the old records or the new ones.
-// The test formats declare `integrity: crc32`.
 
 use std::collections::BTreeMap;
 use std::ops::{Bound, RangeBounds};
@@ -124,10 +123,6 @@ fn bound(kind: u8, key: u64) -> Bound<u64> {
     }
 }
 
-fn in_range(range: &(Bound<u64>, Bound<u64>), id: u64) -> bool {
-    range.contains(&id)
-}
-
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
 
@@ -161,7 +156,7 @@ proptest::proptest! {
         let mut ops_batch = batch::<Account>(spec(), 256, 1 << 20);
         let mut last = BTreeMap::new();
         for (id, len, fill, op) in ops {
-            if !in_range(&range, id) {
+            if !range.contains(&id) {
                 continue;
             }
             if op == 0 {
@@ -210,7 +205,14 @@ fn an_empty_range_changes_nothing() -> varlit::Result<()> {
     let mut ops = batch::<Account>(spec(), 8, 4096);
     #[allow(clippy::reversed_empty_ranges)]
     let report = file.replace_keyed_range::<Account, _>(30..30, &mut ops)?;
-    assert_eq!(counts(report), ReplaceReportCounts { stored: 0, replaced: 0, removed: 0 });
+    assert_eq!(
+        counts(report),
+        ReplaceReportCounts {
+            stored: 0,
+            replaced: 0,
+            removed: 0
+        }
+    );
     assert_eq!(ids(&file), (0..50).collect::<Vec<_>>());
     ops.push(&account(30, 4, 1))?;
     assert!(matches!(
@@ -225,7 +227,14 @@ fn an_empty_range_changes_nothing() -> varlit::Result<()> {
         ops.push(&account(id, 4, id))?;
     }
     let report = fresh.replace_keyed_range::<Account, _>(.., &mut ops)?;
-    assert_eq!(counts(report), ReplaceReportCounts { stored: 3, replaced: 0, removed: 0 });
+    assert_eq!(
+        counts(report),
+        ReplaceReportCounts {
+            stored: 3,
+            replaced: 0,
+            removed: 0
+        }
+    );
     assert_eq!(ids(&fresh), [1, 2, 3]);
     Ok(())
 }
@@ -242,13 +251,27 @@ fn ranges_at_either_end_of_the_tree() -> varlit::Result<()> {
         ops.push(&account(id, 9, 100 + id))?;
     }
     let report = file.replace_keyed_range::<Account, _>(..=10, &mut ops)?;
-    assert_eq!(counts(report), ReplaceReportCounts { stored: 3, replaced: 3, removed: 8 });
+    assert_eq!(
+        counts(report),
+        ReplaceReportCounts {
+            stored: 3,
+            replaced: 3,
+            removed: 8
+        }
+    );
     ops.clear();
     for id in [4990, 6000] {
         ops.push(&account(id, 9, 200 + id))?;
     }
     let report = file.replace_keyed_range::<Account, _>(4980.., &mut ops)?;
-    assert_eq!(counts(report), ReplaceReportCounts { stored: 2, replaced: 1, removed: 19 });
+    assert_eq!(
+        counts(report),
+        ReplaceReportCounts {
+            stored: 2,
+            replaced: 1,
+            removed: 19
+        }
+    );
     let mut want: Vec<u64> = vec![0, 5, 7];
     want.extend(11..4980);
     want.extend([4990, 6000]);
@@ -256,7 +279,14 @@ fn ranges_at_either_end_of_the_tree() -> varlit::Result<()> {
     file.sync()?;
     ops.clear();
     let report = file.replace_keyed_range::<Account, _>(.., &mut ops)?;
-    assert_eq!(report.removed, want.len() as u64);
+    assert_eq!(
+        counts(report),
+        ReplaceReportCounts {
+            stored: 0,
+            replaced: 0,
+            removed: want.len() as u64
+        }
+    );
     assert!(ids(&file).is_empty());
     file.sync()?;
     assert_eq!(file.keyed_storage_stats()?.keys, 0);
@@ -296,14 +326,24 @@ fn an_operation_outside_the_range_is_refused() -> varlit::Result<()> {
     let mut ops = batch::<Account>(spec(), 8, 4096);
     ops.push(&account(50, 4, 1))?;
     let report = writer.replace_keyed_range::<Account, _>(40..60, &mut ops)?;
-    assert_eq!(counts(report), ReplaceReportCounts { stored: 1, replaced: 1, removed: 19 });
+    assert_eq!(
+        counts(report),
+        ReplaceReportCounts {
+            stored: 1,
+            replaced: 1,
+            removed: 19
+        }
+    );
     writer.sync()?;
+    drop(writer);
+    let file = VarlitFile::open_readonly(spec(), dir.path().join("outside"))?;
+    let want: Vec<u64> = (0..40).chain([50]).chain(60..100).collect();
+    assert_eq!(ids(&file), want);
     Ok(())
 }
 
-/// The old records and the new ones of a replace that writes past the ring
-/// and the change budget, which would end rounds part way through a
-/// `put_keyed_batch`.
+/// A ring and a change budget of 1 MiB, which the replace below writes
+/// past: a `put_keyed_batch` of the same size would end rounds part way.
 fn crash_spec() -> FormatSpec {
     Format::spec()
         .with_keyed_storage(KeyedStorage::IN_PLACE.with_change_budget(1 << 20))
@@ -337,9 +377,18 @@ fn whole(file: &VarlitFile, what: &str) -> bool {
     let before: Vec<Account> = (0..CRASH_KEYS).map(old).collect();
     let after: Vec<Account> = (0..CRASH_KEYS)
         .filter(|id| !(100..500).contains(id) || id % 2 == 0)
-        .map(|id| if (100..500).contains(&id) { new(id) } else { old(id) })
+        .map(|id| {
+            if (100..500).contains(&id) {
+                new(id)
+            } else {
+                old(id)
+            }
+        })
         .collect();
-    assert!(got == before || got == after, "{what}: a mix of old and new records");
+    assert!(
+        got == before || got == after,
+        "{what}: a mix of old and new records"
+    );
     got == after
 }
 
@@ -352,8 +401,9 @@ fn crash_template(path: &std::path::Path) -> varlit::Result<()> {
 }
 
 /// A replace larger than the ring and the change budget is published
-/// whole: a reader that follows while it runs and a reopen after it show
-/// the old records or the new ones.
+/// whole. It writes past the change budget, so the round that ends when the
+/// call returns publishes all of it: a reader opened then and a reopen
+/// after the sync show the new records.
 #[test]
 fn a_replace_larger_than_the_ring_is_published_whole() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -362,10 +412,20 @@ fn a_replace_larger_than_the_ring_is_published_whole() -> varlit::Result<()> {
     let mut file = VarlitFile::open(crash_spec(), &path)?;
     let mut ops = crash_batch()?;
     let report = file.replace_keyed_range::<Account, _>(100..500, &mut ops)?;
-    assert_eq!(counts(report), ReplaceReportCounts { stored: 200, replaced: 200, removed: 200 });
+    assert_eq!(
+        counts(report),
+        ReplaceReportCounts {
+            stored: 200,
+            replaced: 200,
+            removed: 200
+        }
+    );
     {
         let reader = VarlitFile::open_readonly(crash_spec(), &path)?;
-        whole(&reader, "a reader before the sync");
+        assert!(
+            whole(&reader, "a reader before the sync"),
+            "a replace past the change budget is published when the call returns"
+        );
     }
     file.sync()?;
     drop(file);
@@ -376,7 +436,8 @@ fn a_replace_larger_than_the_ring_is_published_whole() -> varlit::Result<()> {
 
 /// A replace and its sync whose `n`th in-place write fails, for every `n`
 /// until both go through: the file shows the old records or the new ones,
-/// and a failure during the replace poisons the writer.
+/// never a mix; a replace that returned published the new ones (it writes
+/// past the change budget); a failed replace poisons the writer.
 #[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_replace_that_fails_part_way_leaves_old_or_new_records() -> varlit::Result<()> {
@@ -385,121 +446,49 @@ fn a_replace_that_fails_part_way_leaves_old_or_new_records() -> varlit::Result<(
     crash_template(&template)?;
     let bytes = std::fs::read(&template)?;
     let mut ops = crash_batch()?;
-    let (mut failures, mut new_seen) = (0, 0);
+    let (mut failures, mut old_seen) = (0, 0);
     let mut after = 0;
     loop {
         let path = dir.path().join(format!("fail-{after}"));
         std::fs::write(&path, &bytes)?;
-        let done = {
+        let (replaced, done) = {
             let mut file = VarlitFile::open(crash_spec(), &path)?;
             VarlitFile::inject_in_place_write_failure(Some(after));
-            let replaced = file.replace_keyed_range::<Account, _>(100..500, &mut ops);
-            let synced = replaced.is_ok() && file.sync().is_ok();
+            let replaced = file
+                .replace_keyed_range::<Account, _>(100..500, &mut ops)
+                .is_ok();
+            let synced = replaced && file.sync().is_ok();
             VarlitFile::inject_in_place_write_failure(None);
-            if replaced.is_err() {
+            if !replaced {
                 assert!(
-                    file.sync().is_err(),
+                    matches!(file.sync(), Err(Error::WriterPoisoned(_))),
                     "after {after} writes: a failed replace left the writer usable"
                 );
             }
-            synced
+            (replaced, synced)
         };
         let file = VarlitFile::open_readonly(crash_spec(), &path)?;
         let shows_new = whole(&file, &format!("after {after} writes"));
         drop(file);
         std::fs::remove_file(&path)?;
+        if replaced {
+            assert!(
+                shows_new,
+                "after {after} writes: a replace that returned is not published"
+            );
+        }
         if done {
-            assert!(shows_new, "a completed replace is not shown");
             break;
         }
         failures += 1;
-        new_seen += u32::from(shows_new);
+        old_seen += u32::from(!shows_new);
         after += 7;
         assert!(after < 100_000, "the replace never completed");
     }
     assert!(failures > 20, "{failures} failed");
-    let _ = new_seen;
-    Ok(())
-}
-
-#[derive(Clone, Debug, PartialEq, VarlitBlock)]
-#[varlit(id = 1, version = 1, kind = "variable", key = "name")]
-struct Small {
-    #[varlit(field_id = 1)]
-    name: String,
-    #[varlit(field_id = 2)]
-    value: u32,
-}
-
-varlit_format! { struct SmallFormat {
-    magic: b"KEYREPLS"; version: 1; endian: little; integrity: crc32;
-    limits { record_payload: 70_000; }
-    blocks: [Small];
-} }
-
-/// A range whose removed keys do not all fit in the handle's read buffer
-/// (70,000 bytes of record payload and 4 KiB more, the least a minimal
-/// ring allows; keys of 200 bytes) is walked in
-/// several passes: the counts and the records are those of the model,
-/// with kept keys between passes counted once.
-#[test]
-fn a_range_walked_in_several_passes_counts_each_key_once() -> varlit::Result<()> {
-    let spec = || SmallFormat::spec().with_keyed_storage(KeyedStorage::IN_PLACE);
-    // Keys of one length, so the model's string order is the encoded order
-    // (a string key's encoding starts with its length).
-    let name = |n: u32| format!("{n:05}{}", "k".repeat(195));
-    let added = |n: u32| format!("{n:05}{}", "n".repeat(195));
-    let dir = tempfile::tempdir()?;
-    let mut file = VarlitFile::create(spec(), dir.path().join("passes"))?;
-    let mut model = BTreeMap::new();
-    for n in 0..3000u32 {
-        file.put_keyed(&Small { name: name(n), value: n })?;
-        model.insert(name(n), n);
-    }
-    file.sync()?;
-    let (low, high) = (name(100), name(2900));
-    let mut ops = batch::<Small>(spec(), 4096, 1 << 20);
-    for n in (100..2900u32).filter(|n| n % 5 == 0 || n % 7 == 0) {
-        ops.push(&Small { name: name(n), value: n + 1 })?;
-    }
-    for n in 150..154u32 {
-        ops.push(&Small { name: added(n), value: 9 })?;
-    }
-    let report = file.replace_keyed_range::<Small, _>(low.clone()..high.clone(), &mut ops)?;
-    let before: Vec<String> = model.range(low.clone()..high.clone()).map(|(k, _)| k.clone()).collect();
-    let kept = before
-        .iter()
-        .filter(|k| {
-            let n: u32 = k[..5].parse().unwrap();
-            n.is_multiple_of(5) || n.is_multiple_of(7)
-        })
-        .count() as u64;
-    assert_eq!(
-        counts(report),
-        ReplaceReportCounts {
-            stored: kept + 4,
-            replaced: kept,
-            removed: before.len() as u64 - kept,
-        }
+    assert!(
+        old_seen > 0,
+        "no failure left the old records: {failures} failed"
     );
-    for key in before {
-        let n: u32 = key[..5].parse().unwrap();
-        if n.is_multiple_of(5) || n.is_multiple_of(7) {
-            model.insert(key, n + 1);
-        } else {
-            model.remove(&key);
-        }
-    }
-    for n in 150..154u32 {
-        model.insert(added(n), 9);
-    }
-    file.sync()?;
-    let mut out = Small { name: String::new(), value: 0 };
-    let mut seen = Vec::new();
-    file.range_keyed::<Small, _>(.., &mut out, &mut |record| {
-        seen.push((record.name.clone(), record.value));
-        Ok(true)
-    })?;
-    assert_eq!(seen, model.into_iter().collect::<Vec<_>>());
     Ok(())
 }

@@ -278,7 +278,10 @@ fn a_warm_keyed_range_replace_allocates_nothing() -> varlit::Result<()> {
                      n: u8|
      -> varlit::Result<u64> {
         batch.clear();
-        for block in blocks.iter_mut().filter(|block| block.id % 2 == u64::from(n % 2)) {
+        for block in blocks
+            .iter_mut()
+            .filter(|block| block.id % 2 == u64::from(n % 2))
+        {
             block.body[0] = n;
             batch.push(block)?;
         }

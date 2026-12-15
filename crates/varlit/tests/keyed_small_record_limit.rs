@@ -1,8 +1,8 @@
 //! Keyed storage in a format whose record payload limit is below the 1 MiB
 //! unit overflow regions are sized in, but holds the ring: a publication
 //! that streams past the ring finishes, the file stays bounded, and a ring
-//! that may not grow past the limit streams instead.
-// The test formats declare `integrity: crc32`.
+//! that may not grow past the limit streams instead; and a range replace
+//! whose removed keys do not fit the handle's read buffer at once.
 
 use std::time::Duration;
 use varlit::*;
@@ -117,4 +117,82 @@ fn a_publication_larger_than_the_ring_streams_within_the_limit() {
         assert!(file.get_keyed::<Entry>(&name(n), &mut out).unwrap());
         assert_eq!(out.value, n);
     }
+}
+
+/// The value a record of the walk below holds: kept keys get `n + 1`.
+fn kept(n: u32) -> bool {
+    n.is_multiple_of(5) || n.is_multiple_of(7)
+}
+
+/// A replace whose removed keys do not all fit in the handle's read buffer
+/// (the 70,000-byte record limit and 4 KiB more) is walked in several
+/// passes: the counts and the records are those of the model, with the
+/// kept keys between passes counted once. Keys are of one length, so the
+/// model's string order is the encoded order (a string key's encoding
+/// starts with its length).
+#[test]
+fn a_range_walked_in_several_passes_counts_each_key_once() -> varlit::Result<()> {
+    let added = |n: u32| format!("{n:05}{}", "n".repeat(195));
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("passes");
+    let mut file = VarlitFile::create(spec(), &path)?;
+    let mut model = std::collections::BTreeMap::new();
+    for n in 0..3000u32 {
+        file.put_keyed(&Entry {
+            name: name(n),
+            value: n,
+        })?;
+        model.insert(name(n), n);
+    }
+    file.sync()?;
+    let range = name(100)..name(2900);
+    let before: Vec<u32> = (100..2900).collect();
+    let removed = before.iter().filter(|n| !kept(**n)).count() as u64;
+    // Each gathered key takes its 200 bytes and an 8-byte length.
+    assert!(
+        removed * (200 + 8) > 3 * (70_000 + 4096),
+        "the walk must need more than three passes"
+    );
+    let mut ops = KeyedBatch::<Entry>::new(
+        spec(),
+        Vec::with_capacity(1 << 20),
+        Vec::with_capacity(4096),
+    )?;
+    for n in before.iter().copied().filter(|n| kept(*n)) {
+        ops.push(&Entry {
+            name: name(n),
+            value: n + 1,
+        })?;
+        model.insert(name(n), n + 1);
+    }
+    for n in 150..154u32 {
+        ops.push(&Entry {
+            name: added(n),
+            value: 9,
+        })?;
+        model.insert(added(n), 9);
+    }
+    for n in before.iter().copied().filter(|n| !kept(*n)) {
+        model.remove(&name(n));
+    }
+    let report = file.replace_keyed_range::<Entry, _>(range, &mut ops)?;
+    let replaced = before.len() as u64 - removed;
+    assert_eq!(
+        (report.stored, report.replaced, report.removed),
+        (replaced + 4, replaced, removed)
+    );
+    file.sync()?;
+    drop(file);
+    let file = VarlitFile::open_readonly(spec(), &path)?;
+    let mut out = Entry {
+        name: String::new(),
+        value: 0,
+    };
+    let mut seen = Vec::new();
+    file.range_keyed::<Entry, _>(.., &mut out, &mut |entry| {
+        seen.push((entry.name.clone(), entry.value));
+        Ok(true)
+    })?;
+    assert_eq!(seen, model.into_iter().collect::<Vec<_>>());
+    Ok(())
 }
