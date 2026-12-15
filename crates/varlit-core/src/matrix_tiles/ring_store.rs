@@ -107,6 +107,8 @@ const OVERFLOW_MAGIC: &[u8; 4] = b"VOVF";
 const MAX_REGIONS: usize = 64;
 /// Regions are whole multiples of this, and at least this long.
 const REGION_UNIT: u64 = 1 << 20;
+/// The bytes of the list's head, staged when a new region becomes it.
+const HEAD_BYTES: u64 = 8;
 
 fn encode_overflow_header(next: u64, len: u64, carved: u64) -> [u8; 40] {
     let mut out = [0u8; 40];
@@ -258,8 +260,19 @@ impl Space {
             self.reused += 1;
             return Ok(region.at + OVERFLOW_HEADER);
         }
-        let least = OVERFLOW_HEADER + taken;
-        let limit = store.record_limit() / REGION_UNIT * REGION_UNIT;
+        // A new region becomes the head of the list, and the head is staged
+        // next, into the region being filled: it keeps room for those
+        // bytes, or staging the head would append another region, whose
+        // head would append another, without end.
+        let least = OVERFLOW_HEADER + taken + HEAD_BYTES;
+        // Whole units when the record limit holds one; below that, as much
+        // of the limit as a region can use.
+        let record_limit = store.record_limit();
+        let limit = if record_limit >= REGION_UNIT {
+            record_limit / REGION_UNIT * REGION_UNIT
+        } else {
+            record_limit / 8 * 8
+        };
         let capacity = least
             .max(self.streamed)
             .next_multiple_of(REGION_UNIT)
@@ -847,7 +860,9 @@ impl RingStore {
                     self.write_header(store, header)?;
                     self.cursor = 0;
                 }
-                FramePlan::Grow if self.may_grow() => self.grow(store)?,
+                FramePlan::Grow if self.may_grow() && Self::grow_fits(&self.ring, &*store) => {
+                    self.grow(store)?;
+                }
                 FramePlan::Grow | FramePlan::Checkpoint => self.checkpoint(store, len)?,
                 FramePlan::TooLarge => break,
             }
@@ -931,14 +946,27 @@ impl RingStore {
         self.ring.count < self.max_segments() && overlay.len() < overlay.capacity() / 4 * 3
     }
 
+    /// The payload of the record a new segment is appended in: its stamp,
+    /// its area, and room to start the area on a page boundary.
+    fn segment_room(ring: &Ring) -> u64 {
+        wal::SEGMENT_STAMP + ring.seg_area() + (PAGE_ALIGN - 1)
+    }
+
+    /// Whether the record a new segment needs is within the store's record
+    /// limit. A ring whose segments would not fit does not grow: what does
+    /// not fit in it streams into overflow space, as a ring at its most
+    /// segments does.
+    fn grow_fits(ring: &Ring, store: &dyn TileStore) -> bool {
+        Self::segment_room(ring) <= store.record_limit()
+    }
+
     /// Appends a segment after the last one. It is made durable before the
     /// table names it, so an entry that checks out always names a segment
     /// the file holds; the entry itself becomes durable with the barrier
     /// before the commit frame of the first publication that writes in the
     /// segment (an appended record calls for one).
     fn grow(&mut self, store: &mut dyn TileStore) -> Result<()> {
-        let area = self.ring.seg_area();
-        let room = wal::SEGMENT_STAMP + area + (PAGE_ALIGN - 1);
+        let room = Self::segment_room(&self.ring);
         let (payload, _) = self.append_hole_record(store, RecordKind::Ring, room)?;
         let at = (payload + wal::SEGMENT_STAMP).next_multiple_of(PAGE_ALIGN);
         let index = self.ring.count;
