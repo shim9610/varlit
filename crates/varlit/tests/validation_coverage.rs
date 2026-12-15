@@ -856,13 +856,7 @@ fn placed_writer()
 -> Result<(tempfile::TempDir, std::path::PathBuf, PlacedStoreWriter), Box<dyn std::error::Error>> {
     let directory = private_tempdir::private_tempdir()?;
     let path = directory.path().join("placed.varlit");
-    // A file of the append log, as these contracts were written for: the
-    // format declares no log storage, and would create a region file.
-    let writer = PlacedStoreWriter::from_inner(
-        PlacedStore::spec()
-            .with_log_storage(varlit::LogStorage::Linear)
-            .create_writer(&path)?,
-    )?;
+    let writer = PlacedStore::create_writer(&path)?;
     Ok((directory, path, writer))
 }
 
@@ -2072,7 +2066,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("macros/modules/block_decl.rs::block_decl::generator:parse_endian_decl@84c33de253c7ad59", generated "push_parity_note",
         valid { assert_eq!(<ParityNote as varlit::VarlitBlock>::ENDIAN,Some(varlit::Endian::Big)); assert_eq!(<ParityDerived as varlit::VarlitBlock>::ENDIAN,Some(varlit::Endian::Big)); let (_directory, path)=parity_path()?; let mut writer=ParityInline::create_writer(&path)?; writer.push_parity_note(&parity_note())?; writer.sync()?; drop(writer); let bytes=std::fs::read(&path)?; assert!(bytes.windows(8).any(|window| window==[1,2,3,4,5,6,7,8])); let reader=ParityDerivedFormat::spec().open_readonly(&path)?; let mut out=[<ParityDerived as varlit::VarlitEmpty>::empty()]; let page=reader.blocks::<ParityDerived>(&mut Vec::new(),&mut out)?; assert_eq!(page.filled,1); assert_eq!(out,[parity_derived()]); Ok(()) },
-        invalid { let (_directory, path)=parity_path()?; let mut writer=ParityInline::create_writer(&path)?; writer.push_parity_note(&parity_note())?; writer.sync()?; drop(writer); assert_ne!(ParityLittleFormat::spec().schema_hash(),ParityInline::spec().schema_hash()); assert!(ParityLittleFormat::spec().open_readonly(&path).is_err()); Ok(()) }
+        invalid { let (_directory, path)=parity_path()?; let mut writer=ParityInline::create_writer(&path)?; writer.push_parity_note(&parity_note())?; writer.sync()?; drop(writer); assert_ne!(ParityLittleFormat::spec().schema_hash(),ParityInline::spec().schema_hash()); let refused = ParityLittleFormat::spec().open_readonly(&path).err(); assert!(matches!(refused, Some(varlit::Error::SchemaHashMismatch { expected, .. }) if expected == ParityLittleFormat::spec().schema_hash()), "{refused:?}"); Ok(()) }
     ),
     contract!("macros/modules/block_decl.rs::block_decl::generator:parse_durability_decl@7e65f0540b7fa662", generated "immediate_if",
         valid { assert!(<ParityNote as varlit::VarlitBlock>::IMMEDIATE); assert!(<ParityDerived as varlit::VarlitBlock>::IMMEDIATE); assert!(varlit::VarlitBlock::immediate_if(&parity_derived())); Ok(()) },
@@ -2453,15 +2447,15 @@ const CONTRACTS: &[Contract] = &[
     // at create and open.
     contract!("core/format.rs::format::enum:LogStorage@cbf29ce484222325",
         valid { assert_eq!(varlit::LogStorage::default(), varlit::LogStorage::Auto); assert_eq!(PlacedStore::spec().log_storage(), varlit::LogStorage::Auto); PlacedStore::spec().validate()?; Ok(()) },
-        invalid { let spec = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("a log region requires a pinned schema hash"))); Ok(()) }
+        invalid { let spec = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec("a log region requires a pinned schema hash")))); Ok(()) }
     ),
     contract!("core/lib.rs::::export:LogStorage@7704dafac773c443",
-        valid { use varlit::LogStorage; assert_ne!(LogStorage::Linear, LogStorage::Region); assert_eq!(ProbeFormat::spec().log_storage(), LogStorage::Auto); assert!(!ProbeFormat::spec().log_region_by_default()); Ok(()) },
-        invalid { use varlit::LogStorage; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let spec = ProbeFormat::spec().with_log_storage(LogStorage::Region).with_schema_hash(0); assert!(varlit::VarlitFile::create(spec, &path).is_err()); assert!(!path.exists(), "a refused create leaves no file"); Ok(()) }
+        valid { use varlit::LogStorage; assert_eq!(ProbeFormat::spec().log_storage(), LogStorage::Auto); assert!(!ProbeFormat::spec().log_region_by_default()); Ok(()) },
+        invalid { use varlit::LogStorage; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let spec = ProbeFormat::spec().with_log_storage(LogStorage::Region).with_schema_hash(0); assert!(matches!(varlit::VarlitFile::create(spec, &path), Err(varlit::Error::InvalidFormatSpec("a log region requires a pinned schema hash")))); assert!(!path.exists(), "a refused create leaves no file"); Ok(()) }
     ),
     contract!("core/format.rs::format::LogStorage::variant:Linear@e7a532063ef7b740",
         valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Linear); spec.validate()?; assert_eq!(spec.computed_schema_hash(), PlacedStore::spec().computed_schema_hash()); assert!(!spec.schema_debug_dump().contains("log_storage")); Ok(()) },
-        invalid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region); assert_ne!(spec.log_storage(), varlit::LogStorage::Linear); assert_ne!(spec.computed_schema_hash(), PlacedStore::spec().computed_schema_hash()); Ok(()) }
+        invalid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region); assert_ne!(spec.computed_schema_hash(), PlacedStore::spec().computed_schema_hash()); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); varlit::VarlitFile::create(PlacedStore::spec(), &path)?.sync()?; let linear = PlacedStore::spec().with_log_storage(varlit::LogStorage::Linear); let refused = varlit::VarlitFile::open(linear, &path).err(); assert!(matches!(refused, Some(varlit::Error::SchemaHashMismatch { expected, .. }) if expected == linear.schema_hash()), "a declared linear log does not open a region file: {refused:?}"); Ok(()) }
     ),
     contract!("core/format.rs::format::LogStorage::variant:Region@b51270e19988f9bd",
         valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); assert_eq!(spec.log_storage(), varlit::LogStorage::Region); assert_eq!(spec.schema_hash(), spec.computed_schema_hash()); assert!(spec.schema_debug_dump().contains("log_storage: Region")); GridMatrix::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash().validate()?; spec.validate()?; let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let mut file = varlit::VarlitFile::create(spec, &path)?; file.push(&logged_value(1, 7))?; file.sync()?; assert_eq!(varlit::VarlitFile::open_readonly(spec, &path)?.record_count()?, 1); Ok(()) },
@@ -2481,11 +2475,11 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/format.rs::format::FormatSpec::fn:log_storage@8679109341be7b95",
         valid { assert_eq!(PlacedStore::spec().log_storage(), varlit::LogStorage::Auto); assert_eq!(GridMatrix::spec().log_storage(), varlit::LogStorage::Auto); assert_eq!(PlacedStore::spec().with_log_storage(varlit::LogStorage::Linear).log_storage(), varlit::LogStorage::Linear); Ok(()) },
-        invalid { let declared = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert_eq!(declared.log_storage(), varlit::LogStorage::Region); assert!(declared.validate().is_err(), "a region needs a pinned schema hash"); Ok(()) }
+        invalid { let declared = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert_eq!(declared.log_storage(), varlit::LogStorage::Region); assert!(matches!(declared.validate(), Err(varlit::Error::InvalidFormatSpec("a log region requires a pinned schema hash")))); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpec::fn:with_log_storage@5317f2432f6857ed",
-        valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_log_storage(varlit::LogStorage::Linear); assert_eq!(spec.log_storage(), varlit::LogStorage::Linear); let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(spec, dir.path().join("linear"))?; file.sync()?; Ok(()) },
-        invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let unpinned = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert!(matches!(varlit::VarlitFile::create(unpinned, &path), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("a log region requires a pinned schema hash"))); assert!(!path.exists()); let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); let (_d, placed, writer) = placed_writer()?; drop(writer); assert!(matches!(varlit::VarlitFile::open(spec, &placed), Err(varlit::Error::SchemaHashMismatch { .. })), "a file of the append log is not opened as a region file"); assert!(matches!(varlit::VarlitFile::open(spec.with_schema_hash(PlacedStore::spec().schema_hash()), &placed), Err(varlit::Error::StorageVersionMismatch { storage: "keyed storage", expected: 10, actual: 9 }))); Ok(()) }
+        valid { let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_log_storage(varlit::LogStorage::Linear); assert_eq!(spec.log_storage(), varlit::LogStorage::Linear); let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("linear"); let mut file = varlit::VarlitFile::create(spec, &path)?; assert_eq!(file.spec().log_storage(), varlit::LogStorage::Linear); file.push(&logged_value(1, 7))?; file.sync()?; drop(file); let file = varlit::VarlitFile::open_readonly(spec, &path)?; assert_eq!(file.spec().log_storage(), varlit::LogStorage::Linear); let mut values = Vec::new(); file.decode_blocks_into::<LoggedValue>(&mut values)?; assert_eq!(values, [logged_value(1, 7)]); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("region"); let unpinned = ProbeFormat::spec().with_log_storage(varlit::LogStorage::Region).with_schema_hash(0); assert!(matches!(varlit::VarlitFile::create(unpinned, &path), Err(varlit::Error::InvalidFormatSpec("a log region requires a pinned schema hash")))); assert!(!path.exists()); let spec = PlacedStore::spec().with_log_storage(varlit::LogStorage::Region).with_computed_schema_hash(); let placed = dir.path().join("placed-linear"); varlit::VarlitFile::create(PlacedStore::spec().with_log_storage(varlit::LogStorage::Linear), &placed)?.sync()?; assert!(matches!(varlit::VarlitFile::open(spec, &placed), Err(varlit::Error::SchemaHashMismatch { .. })), "a file of the append log is not opened as a region file"); assert!(matches!(varlit::VarlitFile::open(spec.with_schema_hash(PlacedStore::spec().schema_hash()), &placed), Err(varlit::Error::StorageVersionMismatch { storage: "keyed storage", expected: 10, actual: 9 }))); Ok(()) }
     ),
     // Issue #87: keyed placement per block.
     contract!("core/format.rs::format::enum:KeyedPlacement@cbf29ce484222325",
@@ -2494,7 +2488,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/lib.rs::::export:KeyedPlacement@70a9cf790df1ff75",
         valid { use varlit::KeyedPlacement; assert_eq!(<RestatedValue as varlit::VarlitBlock>::IDENTITY.keyed_placement(), KeyedPlacement::InPlace); assert_ne!(KeyedPlacement::InPlace, KeyedPlacement::Log); Ok(()) },
-        invalid { use varlit::KeyedPlacement; assert_eq!(PROBE_PLACED[0].keyed_placement(), KeyedPlacement::InPlace); assert!(ProbeFormat::spec().with_block_identities(PROBE_PLACED).with_keyed_storage(varlit::KeyedStorage::IN_PLACE).validate().is_err()); Ok(()) }
+        invalid { use varlit::KeyedPlacement; assert_eq!(PROBE_PLACED[0].keyed_placement(), KeyedPlacement::InPlace); assert!(matches!(ProbeFormat::spec().with_block_identities(PROBE_PLACED).with_keyed_storage(varlit::KeyedStorage::IN_PLACE).validate(), Err(varlit::Error::InvalidFormatSpec("keyed placement declared for a block without a key")))); Ok(()) }
     ),
     contract!("core/format.rs::format::KeyedPlacement::variant:Format@a3c9339de23c1752",
         valid { assert_eq!(<PlacedValue as varlit::VarlitBlock>::IDENTITY.keyed_placement(), varlit::KeyedPlacement::Format); assert!(PlacedStore::spec().keyed_block_in_place(101)); let following = PlacedStore::spec().with_block_identities(PLACED_FOLLOWING); following.validate()?; assert!(following.keyed_block_in_place(102)); Ok(()) },
@@ -2734,7 +2728,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("core/file/keyed_access.rs::file::keyed_access::VarlitFile::fn:put_keyed_batch@d07e5aeebec7369a",
         valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 2, bytes: vec![2; 1] })?; batch.remove(&2)?; batch.push(&KeyedValue { id: 9, bytes: vec![9; 2] })?; file.put_keyed_batch(&mut batch)?; assert!(!file.get_keyed::<KeyedValue>(&2, &mut keyed_out())?); let mut out = keyed_out(); assert!(file.get_keyed::<KeyedValue>(&9, &mut out)?); assert_eq!(out.bytes, vec![9; 2]); Ok(()) },
-        invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 2, bytes: vec![2; 1] })?; assert!(file.put_keyed_batch(&mut batch).is_err()); Ok(()) }
+        invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("plain"))?; let mut batch = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(4096), Vec::with_capacity(4))?; batch.push(&KeyedValue { id: 2, bytes: vec![2; 1] })?; let refused = file.put_keyed_batch(&mut batch); assert!(matches!(refused, Err(varlit::Error::InvalidFormatSpec("the format declares no keyed storage"))), "{refused:?}"); Ok(()) }
     ),
     contract!("core/file.rs::file::export:KeyedBatch@7285f9b3fbd9d28e",
         valid { let batch: varlit::KeyedBatch<KeyedValue> = varlit::KeyedBatch::<KeyedValue>::new(KeyedStore::spec(), Vec::with_capacity(64), Vec::with_capacity(2))?; assert_eq!((batch.len(), batch.capacity()), (0, 2)); Ok(()) },

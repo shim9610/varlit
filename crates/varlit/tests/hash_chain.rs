@@ -280,26 +280,36 @@ fn a_chain_is_declared_only_where_it_can_be_kept() {
     let unpinned = plain::Plain::spec()
         .with_schema_hash(0)
         .with_hash_chain(HashChain::custom(200));
-    assert!(unpinned.validate().is_err());
-    assert!(
+    assert!(matches!(
+        unpinned.validate(),
+        Err(Error::InvalidFormatSpec(
+            "a hash chain requires a pinned schema hash"
+        ))
+    ));
+    // `linear` keeps the log-only format off a log region, so it has no
+    // commit point.
+    assert!(matches!(
         chained(
             unmarked::Unmarked::spec().with_log_storage(LogStorage::Linear),
             HashChain::custom(200)
         )
-        .validate()
-        .is_err()
-    );
+        .validate(),
+        Err(Error::InvalidFormatSpec(
+            "a hash chain links records at commit points: it requires a transaction_marker commit policy or log_storage: region"
+        ))
+    ));
     // Without a commit point the format still keeps a chain where its file
     // gets a log region, whose publication is the commit point: a log-only
     // format does by default.
     chained(unmarked::Unmarked::spec(), HashChain::custom(200))
         .validate()
         .expect("a chained log-only format with a log region");
-    assert!(
-        chained(plain::Plain::spec(), HashChain::custom(7))
-            .validate()
-            .is_err()
-    );
+    assert!(matches!(
+        chained(plain::Plain::spec(), HashChain::custom(7)).validate(),
+        Err(Error::InvalidFormatSpec(
+            "unknown hash chain function: use sha256, hmac_sha256, or an application id of 128 or above"
+        ))
+    ));
     // The declaration, its function and the opted-out blocks are in the
     // schema hash, so a build that reads the file another way refuses it.
     let plain = plain::Plain::spec()

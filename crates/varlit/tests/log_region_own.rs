@@ -281,7 +281,12 @@ fn a_reader_pages_through_every_region_and_resumes_after_follow() -> Result<()> 
 #[test]
 fn own_regions_are_refused_where_they_cannot_hold() {
     let spec = Split::spec().with_log_storage(LogStorage::Linear);
-    assert!(matches!(spec.validate(), Err(Error::InvalidFormatSpec(_))));
+    assert!(matches!(
+        spec.validate(),
+        Err(Error::InvalidFormatSpec(
+            "log_region = own needs a file whose log is a region: schema_hash: computed and no policy a region refuses"
+        ))
+    ));
 }
 
 /// Reading one own-region block walks that region alone: it frames that
@@ -513,7 +518,19 @@ mod chained {
         bytes[at + 10] ^= 0x01;
         std::fs::write(&path, &bytes)?;
         let reader = Chained::spec().open_reader(&path)?;
-        assert!(reader.file().verify_chain(None, Some(head)).is_err());
+        // The flipped byte is in the first event, the chain's first link.
+        let refused = reader.file().verify_chain(None, Some(head));
+        assert!(
+            matches!(
+                refused,
+                Err(Error::ChainMismatch {
+                    kind: ChainMismatchKind::Expected,
+                    link_index: 0,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
         Ok(())
     }
 }
