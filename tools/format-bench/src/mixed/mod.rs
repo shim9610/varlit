@@ -278,6 +278,7 @@ pub trait AcqReader {
 mod vl_native;
 mod vl_native_raw;
 mod vl_native_rec;
+mod vl_region;
 mod vl_stream;
 use vl_stream as vl;
 
@@ -329,7 +330,7 @@ fn producer<R: Send + 'static>(
 
 pub fn candidates(engine: &str) -> Result<&'static [&'static str]> {
     Ok(match engine {
-        "varlit" => &["native", "native-rec", "native-raw", "stream"],
+        "varlit" => &["native", "native-rec", "native-raw", "stream", "region"],
         "sqlite" | "hdf5" | "parquet" => &["default"],
         _ => return Err(format!("unknown engine {engine}").into()),
     })
@@ -344,6 +345,9 @@ pub fn adapter_files(engine: &str, cand: &str) -> &'static str {
         ("varlit", "native-raw") => {
             "src/mixed/vl_native_raw.rs,src/mixed/vl_native.rs,src/mixed/vl_stream.rs"
         }
+        ("varlit", "region") => {
+            "src/mixed/vl_region.rs,src/mixed/vl_native.rs,src/mixed/vl_stream.rs"
+        }
         ("varlit", _) => "src/mixed/vl_stream.rs",
         ("sqlite", _) => "src/mixed/sq.rs",
         ("hdf5", _) => "src/mixed/h5.rs",
@@ -357,6 +361,7 @@ fn create(engine: &str, cand: &str, p: &Path) -> Result<Box<dyn AcqWriter>> {
         ("varlit", "native") => vl_native::create(p),
         ("varlit", "native-rec") => vl_native_rec::create(p),
         ("varlit", "native-raw") => vl_native_raw::create(p),
+        ("varlit", "region") => vl_region::create(p),
         ("sqlite", _) => sq::create(p),
         #[cfg(feature = "hdf5")]
         ("hdf5", _) => h5::create(p),
@@ -370,6 +375,7 @@ fn open(engine: &str, cand: &str, p: &Path, want: [bool; 3]) -> Result<Box<dyn A
         ("varlit", "native") => vl_native::open(p, want),
         ("varlit", "native-rec") => vl_native_rec::open(p, want),
         ("varlit", "native-raw") => vl_native_raw::open(p, want),
+        ("varlit", "region") => vl_region::open(p, want),
         ("sqlite", _) => sq::open(p, want),
         #[cfg(feature = "hdf5")]
         ("hdf5", _) => h5::open(p, want),

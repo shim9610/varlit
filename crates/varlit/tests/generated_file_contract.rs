@@ -108,7 +108,9 @@ fn successful_native_files_keep_values_across_reopen_and_read_policies() -> varl
             ] {
                 let directory = tempfile::tempdir()?;
                 let path = directory.path().join("generated.varlit");
+                // The append log: its layout is inspected below.
                 let mut spec = Format::spec()
+                    .with_log_storage(varlit::LogStorage::Linear)
                     .with_integrity_policy(integrity)
                     .with_commit_policy(commit);
                 spec = spec.with_endian(endian);

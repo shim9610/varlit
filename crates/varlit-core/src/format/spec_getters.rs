@@ -129,7 +129,12 @@ impl FormatSpec {
     /// record heap inside the file and updated in place, so the file follows
     /// its live data (see `docs/design/bounded-keyed-storage.md`). `None`:
     /// keyed records are appended to the log, as before.
+    /// Keyed storage that only hosts the ring of a log-only format's log
+    /// region is not reported.
     pub const fn keyed_storage(&self) -> Option<KeyedStorage> {
+        if self.ring_host {
+            return None;
+        }
         self.keyed_storage
     }
 
@@ -200,7 +205,9 @@ impl FormatSpec {
     /// `false` for every block of a format without keyed storage. Keyedness
     /// is not checked: ask it of keyed blocks.
     pub const fn keyed_block_in_place(&self, id: u32) -> bool {
-        if self.keyed_storage.is_none() {
+        // A ring host's keyed storage holds no blocks: a keyed block of a
+        // log-only format stays a log block.
+        if self.keyed_storage.is_none() || self.ring_host {
             return false;
         }
         let mut index = 0;

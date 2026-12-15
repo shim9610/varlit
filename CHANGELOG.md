@@ -20,6 +20,26 @@ This release has breaking API changes; see the
   whose files a release before 0.14 must read declares `log_storage:
   linear;`. `log_storage: region` is no longer experimental
   ([upgrade notes](docs/api-changes.md#a-new-file-keeps-its-log-in-a-shared-region-by-default), #85).
+- Changed: a log-only format (no matrix blocks, no keyed storage) gets a
+  shared log region too, by default and with `log_storage: region`, which
+  it was refused: its file carries a write-ahead ring of its own, 68 KiB
+  (`FormatSpec::MIN_RING_BYTES`) unless the format declares `ring_bytes`,
+  in a keyed storage metadata record that holds no keyed block and that
+  neither the schema hash nor `keyed_storage()` reports. Measured on
+  `mixed` (3 interleaved runs, median): 971 MB/s against 995 MB/s for the
+  append log, publish p99 11.0 ms against 45.4 ms, reader lag p99 68.3 ms
+  against 64.5 ms. Such a file is at least 137,138 bytes (73,728 on
+  disk on ext4) where the append log's is 206 bytes for one record; a
+  release before 0.14 does not read it; a record is visible from the
+  `sync` that publishes it; and `replace_block`, native rewrite,
+  `defragment` and layout inspection refuse it by name. A format whose
+  record limit is below the ring keeps the append log, as does every
+  format that declares `log_storage: linear;`. A reader of such a file
+  keeps no keyed page cache and the smallest ring page cache. A spec that
+  does not pin its schema hash refuses to open a log-only region file
+  instead of reading it as an empty append log. The deprecated stream
+  handles refuse `log_storage: region`
+  ([design](docs/design/log-as-matrix.md#what-step-8-adds-log-only-formats), #154).
 
 - Added: `log_region = own` on a log block, in a file whose log is a
   region, keeps the block's records in a region of their own (at most 7
@@ -179,8 +199,7 @@ This release has breaking API changes; see the
   `diagnose_file` names it `file.log_region.undeclared` or
   `file.log_region.absent`. Earlier builds refuse a version 8 file: with
   `SchemaHashMismatch` when the format pins its hash, otherwise with an
-  `InvalidCanonicalEncoding` that words it as an unfinished create. A
-  format with neither matrix blocks nor keyed storage is still refused
+  `InvalidCanonicalEncoding` that words it as an unfinished create
   ([design](docs/design/log-as-matrix.md#keyed-storage-without-a-matrix)).
 - Changed: opening a file whose keyed storage metadata record is intact and
   of a version this build does not read answers `StorageVersionMismatch`

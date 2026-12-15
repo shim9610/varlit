@@ -287,6 +287,7 @@ fn keyed_chain_is_refused_without_the_declaration() {
             .push_reading2(&Reading2 { sensor: 1, value })
             .expect("append");
     }
+    writer.sync().expect("sync");
     drop(writer);
 
     let file = Unchained::open_readonly(&path).expect("open");

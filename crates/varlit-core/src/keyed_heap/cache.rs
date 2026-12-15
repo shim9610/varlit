@@ -67,6 +67,21 @@ impl PageCache {
         })
     }
 
+    /// A cache that keeps no page, for a reader that looks nothing up: the
+    /// keyed storage that only hosts the ring of a log-only format's log
+    /// region holds no keyed block.
+    pub(crate) fn none(identity: bool) -> Self {
+        Self {
+            pages: Box::default(),
+            ways: Box::default(),
+            clock: 0,
+            verify: true,
+            identity,
+            hits: 0,
+            misses: 0,
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.ways.fill(Way::default());
     }
@@ -77,6 +92,9 @@ impl PageCache {
     }
 
     fn get(&mut self, at: u64) -> Option<&[u8]> {
+        if self.ways.is_empty() {
+            return None;
+        }
         let set = Self::set(at);
         self.clock += 1;
         let index = (set * WAYS..set * WAYS + WAYS).find(|&i| self.ways[i].at == at)?;
@@ -85,6 +103,9 @@ impl PageCache {
     }
 
     fn put(&mut self, at: u64, page: &[u8]) {
+        if self.ways.is_empty() {
+            return;
+        }
         let set = Self::set(at);
         self.clock += 1;
         let index = (set * WAYS..set * WAYS + WAYS)

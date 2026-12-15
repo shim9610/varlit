@@ -58,6 +58,9 @@ varlit_format! {
         version: 1;
         schema_hash: computed;
         integrity: crc32;
+        // The append log: a file without a ring. (A log-only format's
+        // region brings a ring of its own; see the end of the test.)
+        log_storage: linear;
         blocks {
             variable Event(id = 3) {
                 step: u64,
@@ -265,5 +268,17 @@ fn a_checkpoint_needs_a_writer_and_only_syncs_a_file_without_a_ring() -> varlit:
     let reader = Plain::spec().open_reader(&plain)?;
     assert_eq!(reader.file().record_count()?, 1);
     assert!(Path::new(&plain).exists());
+
+    // A log-only format whose log is a region checkpoints its own ring.
+    let region = dir.path().join("region");
+    let spec = Plain::spec()
+        .with_log_storage(varlit::LogStorage::Region)
+        .with_computed_schema_hash();
+    let mut file = varlit::VarlitFile::create(spec, &region)?;
+    file.push(&Event { step: 8 })?;
+    file.checkpoint()?;
+    assert_eq!(file.storage_stats()?.checkpoints, 1);
+    drop(file);
+    assert_eq!(spec.open_reader(&region)?.file().record_count()?, 1);
     Ok(())
 }

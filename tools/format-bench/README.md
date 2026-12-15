@@ -284,8 +284,12 @@ loss interval, with its cheapest mechanism for each:
 | varlit (stream) | `sync()` (stream followers advance on the end `sync` publishes; `flush()` is not visible to them, so visibility and durability cannot be separated) | same `sync()` |
 | varlit-native | `commit()` (transaction marker, no fsync) | `commit_durable()`, single-barrier commit (`transaction_marker(explicit, single_barrier)`, one `sync_all`) |
 | sqlite | WAL `COMMIT` with `synchronous=NORMAL` | `synchronous=FULL` for that transaction; WAL checkpoints only at durable commits once ~4 MB accumulated (`wal_autocheckpoint=0`) |
+| varlit-region | `sync()` (a log-only format whose log is a shared log region on the minimal ring; followers advance on the end the ring publishes) | same `sync()` |
 | hdf5 | SWMR `H5Fflush` | `H5Fflush` + fsync |
 | parquet | one file per type closed with its footer, then a marker renamed into place | the same, plus fsync of every file and marker since the last durable point, then the directory |
+
+`FB_REGION_RING=<bytes>` sets varlit-region's ring (default
+`FormatSpec::MIN_RING_BYTES`, 68 KiB).
 
 Metrics: `realtime_factor` with producers flat out (`max`, 2 s of data);
 follower lag p50/p99 and the share of windows seen later than the freshness

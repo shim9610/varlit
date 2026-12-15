@@ -151,7 +151,6 @@ fn declaration_parity_compile_contracts() {
     // `log_storage: linear | region` (experimental): the declaration and
     // what the macro refuses of it.
     tests.pass("tests/ui/pass_log_storage_region.rs");
-    tests.compile_fail("tests/ui/fail_log_storage_region_without_ring.rs");
     tests.compile_fail("tests/ui/fail_log_storage_region_unpinned.rs");
     tests.compile_fail("tests/ui/fail_log_storage_unknown.rs");
     // Field settings on an inline field: the derive's validation.

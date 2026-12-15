@@ -26,6 +26,10 @@ impl VarlitFile {
                 "replacement is not supported for matrix storage",
             ));
         }
+        // Log records never change once written; a region holds them
+        // packed, with nothing to replace in place (log-as-matrix, "Lost
+        // functions").
+        self.refuse_with_log_region("replace_block is not supported on a file with a log region")?;
         if self.spec.keyed_storage.is_some() {
             return Err(Error::InvalidFormatSpec(
                 "replace_block is not supported for keyed storage",

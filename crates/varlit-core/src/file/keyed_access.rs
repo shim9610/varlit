@@ -391,6 +391,9 @@ impl VarlitFile {
     /// no data, and every keyed call on it would fail. Create it again. A
     /// matrix format is checked by opening its matrix.
     pub(super) fn check_keyed_storage_created(&self) -> Result<()> {
+        if self.spec.keyed_storage.is_none() && !self.spec.has_matrix_blocks() {
+            return self.refuse_unexpected_ring_host();
+        }
         if self.spec.keyed_storage.is_none() || self.spec.has_matrix_blocks() {
             return Ok(());
         }
@@ -426,6 +429,33 @@ impl VarlitFile {
                 "keyed storage metadata is missing: the file's creation did not finish; create it again",
             ))
         }
+    }
+
+    /// Refuses a file whose log is a region, opened by a spec that resolved
+    /// to the append log of a log-only format: one that does not pin its
+    /// schema hash, so the hash cannot tell the two forms apart. Such a
+    /// file starts with the keyed storage metadata record that hosts its
+    /// ring, a storage record no append-log file of a log-only format
+    /// has; read as the append log, the file would show no log records.
+    fn refuse_unexpected_ring_host(&self) -> Result<()> {
+        if self.has_log_region() {
+            return Ok(());
+        }
+        let at = append_log_start_for_file(self)?;
+        let mut bytes = [0u8; crate::width::small(RECORD_HEADER_LEN)];
+        let fits = at
+            .checked_add(RECORD_HEADER_LEN)
+            .is_some_and(|end| end <= self.file.len().unwrap_or(0));
+        if !fits || self.file.read_logical_exact(at, &mut bytes).is_err() {
+            return Ok(());
+        }
+        let header = crate::native_layout::read_native_record_header(&mut bytes.as_slice(), at)?;
+        if header.fields.block_id == MATRIX_TILE_BLOCK_ID {
+            return Err(Error::InvalidFormatSpec(
+                "the file keeps its log in a log region: open it with a format that pins its schema hash (schema_hash: computed)",
+            ));
+        }
+        Ok(())
     }
 
     fn require_keyed_storage(&self) -> Result<()> {
@@ -526,11 +556,18 @@ impl VarlitFile {
     fn keyed_tuning(&self) -> Tuning {
         Tuning {
             verify: self.keyed_verify(),
+            // A ring host's keyed storage takes no batch: no order buffer.
             batch_order: self
                 .spec
                 .keyed_storage
+                .filter(|_| !self.spec.ring_host)
                 .map_or(0, |keyed| keyed.batch_order() as usize),
             log_region: self.log_region_in_keyed_meta(),
+            ring_cache_pages: if self.spec.ring_host {
+                crate::matrix_tiles::index::MIN_CACHE_PAGES
+            } else {
+                crate::matrix_tiles::index::DEFAULT_CACHE_PAGES
+            },
             log_chained: self.spec.hash_chain().is_some(),
             log_own: u8::try_from(self.spec.own_log_regions()).unwrap_or(u8::MAX),
             ..Tuning::DEFAULT
@@ -620,8 +657,11 @@ impl VarlitFile {
                     adopted,
                 }
             } else {
-                let (mut keyed, ring) =
-                    KeyedReader::open(&source, meta, self.log_region_in_keyed_meta())?;
+                let (mut keyed, ring) = if self.spec.ring_host {
+                    KeyedReader::open_ring_host(&source, meta)?
+                } else {
+                    KeyedReader::open(&source, meta, self.log_region_in_keyed_meta())?
+                };
                 keyed.set_verify(verify);
                 let adopted = ring.snapshot();
                 KeyedRead {
@@ -1364,7 +1404,8 @@ const KEY_RESERVE: u64 = 4096;
 /// without a finite record limit.
 pub(super) fn scratch_for_spec(spec: FormatSpec) -> Result<Vec<u8>> {
     let mut scratch = Vec::new();
-    if spec.keyed_storage.is_none() {
+    // A ring host's keyed storage holds no values to read.
+    if spec.keyed_storage.is_none() || spec.ring_host {
         return Ok(scratch);
     }
     let crate::format::ReadLimit::Finite(limit) = spec.read_limits.max_record_payload_len else {

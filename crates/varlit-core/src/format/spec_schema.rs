@@ -193,7 +193,11 @@ impl FormatSpec {
         }
         // Folded only when declared: keyed records then live in the heap,
         // not in the log, and a reader of the other kind finds none.
-        if let Some(keyed) = self.keyed_storage {
+        // Keyed storage that only hosts a log-only format's ring is not
+        // declared: the log region marker below names the file.
+        if let Some(keyed) = self.keyed_storage
+            && !self.ring_host
+        {
             hash.write_bytes(b"keyed-storage-v1");
             hash.write_bytes(&keyed.free_space_permille.to_le_bytes());
         }
@@ -275,6 +279,7 @@ impl FormatSpec {
                     // does one that restates the format's choice.
                     if identity.is_keyed()
                         && self.keyed_storage.is_some()
+                        && !self.ring_host
                         && matches!(identity.keyed_placement(), KeyedPlacement::Log)
                     {
                         hash.write_bytes(b"keyed-placement-log-v1");

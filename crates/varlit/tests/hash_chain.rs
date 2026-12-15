@@ -4,7 +4,7 @@
 //! head was taken.
 
 use varlit::{
-    ChainHash, ChainHead, ChainMismatchKind, Error, FormatSpec, HashChain, VarlitFile,
+    ChainHash, ChainHead, ChainMismatchKind, Error, FormatSpec, HashChain, LogStorage, VarlitFile,
     varlit_format,
 };
 
@@ -282,10 +282,19 @@ fn a_chain_is_declared_only_where_it_can_be_kept() {
         .with_hash_chain(HashChain::custom(200));
     assert!(unpinned.validate().is_err());
     assert!(
-        chained(unmarked::Unmarked::spec(), HashChain::custom(200))
-            .validate()
-            .is_err()
+        chained(
+            unmarked::Unmarked::spec().with_log_storage(LogStorage::Linear),
+            HashChain::custom(200)
+        )
+        .validate()
+        .is_err()
     );
+    // Without a commit point the format still keeps a chain where its file
+    // gets a log region, whose publication is the commit point: a log-only
+    // format does by default.
+    chained(unmarked::Unmarked::spec(), HashChain::custom(200))
+        .validate()
+        .expect("a chained log-only format with a log region");
     assert!(
         chained(plain::Plain::spec(), HashChain::custom(7))
             .validate()

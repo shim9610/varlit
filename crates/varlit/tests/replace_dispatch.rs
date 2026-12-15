@@ -63,6 +63,8 @@ varlit_format! {
         version: 1;
         endian: little;
         schema_hash: computed;
+        // Replacement is a function of the append log.
+        log_storage: linear;
         integrity: crc32;
         index: scan_on_open;
         commit: none;

@@ -397,38 +397,37 @@ impl Parse for FormatInput {
                 TransactionLimitDecl::Unbounded(value) => syn::Error::new_spanned(value, message),
             });
         }
+        // A log-only format has a ring when its log is a region: declared,
+        // or the default, which needs `schema_hash: computed` and no
+        // `log_storage: linear`.
+        let ring = !dims.is_empty()
+            || keyed_storage.is_some()
+            || log_region.is_some()
+            || (log_linear.is_none() && matches!(schema_hash, SchemaHashChoice::Computed));
         if let Some(value) = &ring_bytes
-            && dims.is_empty()
-            && keyed_storage.is_none()
+            && !ring
         {
             return Err(syn::Error::new_spanned(
                 value,
-                "ring_bytes sizes the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
+                "ring_bytes sizes the write-ahead ring of matrix blocks, keyed_storage or a log region; this format has none",
             ));
         }
         if let Some(value) = &ring_growth
-            && dims.is_empty()
-            && keyed_storage.is_none()
+            && !ring
         {
             return Err(syn::Error::new_spanned(
                 value,
-                "ring_growth bounds the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
+                "ring_growth bounds the write-ahead ring of matrix blocks, keyed_storage or a log region; this format has none",
             ));
         }
 
-        if let Some(value) = &log_region {
-            if dims.is_empty() && keyed_storage.is_none() {
-                return Err(syn::Error::new_spanned(
-                    value,
-                    "log_storage: region publishes the log through the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
-                ));
-            }
-            if !matches!(schema_hash, SchemaHashChoice::Computed) {
-                return Err(syn::Error::new_spanned(
-                    value,
-                    "log_storage: region requires schema_hash: computed so a build that reads only the append log refuses the file",
-                ));
-            }
+        if let Some(value) = &log_region
+            && !matches!(schema_hash, SchemaHashChoice::Computed)
+        {
+            return Err(syn::Error::new_spanned(
+                value,
+                "log_storage: region requires schema_hash: computed so a build that reads only the append log refuses the file",
+            ));
         }
 
         if let Some((_, at)) = &hash_chain

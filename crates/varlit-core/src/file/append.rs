@@ -911,8 +911,8 @@ impl VarlitFile {
     /// [`Error::SnapshotExpired`](crate::Error::SnapshotExpired) instead of a
     /// mix of generations, as after a checkpoint the ring runs itself, and
     /// reads again after [`VarlitReader::follow`](crate::VarlitReader::follow).
-    /// A file with no matrix and no keyed storage has no ring: the call then
-    /// only syncs.
+    /// A file with no matrix, no keyed storage and no log region has no
+    /// ring: the call then only syncs.
     ///
     /// # Errors
     ///

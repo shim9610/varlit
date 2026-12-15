@@ -67,6 +67,16 @@ first half), 7 and 13 below; the text of the study is left as written.
    the points the format section marks *provisional* are fixed as written:
    a file of this layout is read by later releases.
 
+7. **Log-only formats get a minimal ring (2026-12-15).** After the
+   measurement of step 8 (a file of at least 137,138 bytes against 206;
+   on `mixed` publish p99 shorter, throughput and reader lag about the
+   same), a format
+   with neither matrix blocks nor keyed storage holds a region too, by
+   default and when it declares one: its file carries a write-ahead ring of
+   its own, hosted by a keyed storage metadata record that holds no keyed
+   block. This settles open question 4
+   ([What step 8 adds](#what-step-8-adds-log-only-formats)).
+
 What is implemented of them is listed under the
 [staged plan](#staged-plan); the bytes are in
 [The format of a shared log region](#the-format-of-a-shared-log-region).
@@ -687,6 +697,9 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
    without such a block keeps every byte it had.*
 8. **Log-only formats:** the minimal ring, reader memory, lazy checkpoints;
    then the decision on the stream handles.
+   *Status: implemented (decision 7); see [What step 8 adds: log-only
+   formats](#what-step-8-adds-log-only-formats). The stream handles stay
+   deprecated (#101) and refuse a region.*
 9. **Hash chain fields**, when #99 proceeds.
 
 Step 4 is the first point at which #85's criteria can be measured.
@@ -1551,6 +1564,97 @@ which is the same engine whichever storage owns it; they were not repeated
 with keyed storage as the owner. The fuzz target `log_region_damage` still
 damages files with a matrix only.
 
+### What step 8 adds: log-only formats
+
+For a format with neither matrix blocks nor keyed storage (issue #154,
+decision 7). The region, its area, its rules and its decoder are those of
+[keyed storage without a matrix](#keyed-storage-without-a-matrix); what is
+added is where its ring comes from.
+
+**The ring host.** A create or open that resolves such a format to a
+region (`LogStorage::Auto` where `log_region_by_default()` holds, or a
+declared `log_storage: region`) gives the spec keyed storage
+(`KeyedStorage::IN_PLACE`) that holds no keyed block, marked
+`FormatSpec::ring_host`, with a ring of `FormatSpec::MIN_RING_BYTES` (68
+KiB, `wal::MIN_RING`) unless the format declares `ring_bytes`. The file is
+then laid out as a keyed-storage region file: the `VKMT` record, version 10
+(8 before page identities), 1848 bytes, first; the ring; chunk 0 of the
+region. Nothing new is in the file format. The host is not part of the
+format:
+
+- the schema hash does not fold `keyed-storage-v1` for it; the region's
+  `log-region-v1` names the file, as for every region file;
+- `FormatSpec::keyed_storage()` answers `None`, and a block with a key
+  stays a log block (`keyed_block_in_place` is false for every block);
+- validation of the keyed storage declaration and the hash folding of
+  keyed placement skip it.
+
+**What `Auto` gives a log-only format.** A region where the format has
+log blocks, pins the computed schema hash, declares no policy a region
+refuses, and has a record limit the ring fits in (the ring is one record).
+Otherwise the append log, as before.
+
+**Memory.** A reader of a ring host keeps no keyed page cache (2 MiB in a
+keyed reader) and a ring page cache of 8 pages (`index::MIN_CACHE_PAGES`,
+32 KiB, in place of 1 MiB); a writer's ring keeps the same 8 pages and no
+batch order buffer (256 KiB). Measured with a counting allocator, a file of
+100 records of 100 bytes: a reader holds 261,838 bytes after open (148,986
+for the append log), a writer 674,370 (217,498). Before the cuts they were
+over 3 MiB and 1,960,250 bytes. Lazy checkpoints are keyed storage's, which
+the host is.
+
+**Refusals.** The functions the study listed as lost refuse a region file
+by name before they look at keyed storage: `replace_block`, native
+rewrite, `defragment`; and layout inspection (`inspect_layout_file`),
+which lays out the append log. A spec that does not pin its hash resolves
+`Auto` to the append log, and would read a region file as an append log
+with no records: the open refuses a log-only file whose first record is a
+storage record of the ring (`MATRIX_TILE_BLOCK_ID`). `check_file` reports
+the bytes past the published end and the ring as unverified, as for other
+region files. The stream handles (#101) stay deprecated and refuse
+`log_storage: region`; a stream reader does not open a region file.
+
+**Measured** (`tools/format-bench`, 1 machine, ext4, interleaved, 3 runs
+each, median [min-max]). `mixed`, `FB_SMALL=1 FB_WINDOWS=2000`, freshness
+10 ms, loss bound 0; `region` is the log-only format with the 68 KiB ring:
+
+| Candidate | MB/s | publish p99 ms | reader lag p99 ms | file bytes |
+| --- | --- | --- | --- | --- |
+| native (append log) | 995 [913-1018] | 45.4 [12.4-50.0] | 64.5 [39.9-68.3] | 2,074,206,208 |
+| region | 971 [941-980] | 11.0 [9.7-12.8] | 68.3 [68.0-75.0] | 2,074,062,848 |
+
+A first run with keyed storage's 2 MiB ring, before decision 7, gave 881
+against 711 MB/s and publish p99 37.8 against 211 ms. The two sets differ
+between runs of the same candidate by more than the candidates differ
+within a set; the rows above are the ones taken with the ring that ships. The `native`
+followers count 372 to 374 cross-type inconsistent observations in every
+run, the region's none; the base commit shows the same for `native`, and
+library probes of the same reads found none, so it is taken as an
+artifact of the benchmark's native follower, not investigated further.
+
+Small files on ext4, records of 100 bytes, 1, 8 or 64 log blocks (the
+block count changed nothing):
+
+| Form | 1 record | 10 records | 100 records |
+| --- | --- | --- | --- |
+| append log | 206 B (4 KiB on disk) | 1,826 B (4 KiB) | 18,026 B (20 KiB) |
+| region, 68 KiB ring | 137,138 B (73,728 B on disk) | 137,138 B (73,728 B) | 137,138 B (90,112 B) |
+| region, 2 MiB ring | 2,164,658 B | 2,164,658 B | 2,164,658 B |
+
+NTFS, APFS and FAT were not available to measure.
+
+**Tests.** `log_region_log_only.rs`: the default and its hash, a file on
+the minimal ring (size, reopen, writer, `diagnose_file`), a follower
+across ring wraps, the append log kept by `linear`, by a policy a region
+refuses, by an unpinned hash and by a record limit below the ring, a
+declared ring size, a keyed block that stays a log block, the refusal of
+an unpinned reader, `check_file` and the refused calls, the stream
+handles. `log_region_log_only_crash.rs`: a writer killed 16 times, and a
+step whose `n`th in-place write fails for every `n`. Tests that exercised
+a function of the append log on a log-only format (replace, layout bytes,
+visibility at `flush`, a record kept without `sync`) declare
+`log_storage: linear`.
+
 ## Open questions for the maintainer
 
 1. Global order: a region per block (A), one shared region (B), or shared by
@@ -1568,7 +1672,7 @@ damages files with a matrix only.
    the region the same way; `metadata` reads the newest entry per key from
    the region's records.
 4. Does a log-only format get a minimal ring, or does it keep the linear log
-   and the stream rule?
+   and the stream rule? *Settled (2026-12-15): a minimal ring, decision 7.*
 5. May a region file drop visible-once-written for `none` and
    `record_footer` formats, and what do `commit()` and on-flush `flush()`
    do in it? (One-publication's questions 3 and 4.)

@@ -56,6 +56,8 @@ fn spec_with_blocks(blocks: &'static [BlockDescriptor]) -> FormatSpec {
         blocks,
     )
     .with_read_limits(ReadLimits::finite_all(u64::MAX))
+    // The append log: these tests read the hash an ordinary file stores.
+    .with_log_storage(varlit::LogStorage::Linear)
 }
 
 /// The review's exact hole: reordered field declarations previously hashed

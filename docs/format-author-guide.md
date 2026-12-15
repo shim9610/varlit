@@ -163,9 +163,10 @@ format's). They are the
 same in `pub format` and `pub struct` declarations, except that matrix
 settings, finite keys and the generated typed API need inline blocks.
 
-A shared log region keeps the log records of a format with a write-ahead
-ring (matrix blocks, or `keyed_storage` without a matrix) in a region
-published through that ring, so one `sync` publishes log records, matrix
+A shared log region keeps the log records of a format in a region
+published through its write-ahead ring (that of its matrix blocks, of its
+`keyed_storage`, or, in a format with neither, a 68 KiB ring the region
+brings), so one `sync` publishes log records, matrix
 cells and keyed values together, and a record is visible to readers from
 that `sync` on, never before
 ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). With the
@@ -173,17 +174,18 @@ append log a reader can see a step's log records before the matrix and
 keyed changes of the same step.
 
 A format that declares no `log_storage` gets a region in every new file
-where it can hold one: it has a ring and log blocks, declares
-`schema_hash: computed`, and declares none of the policies a region refuses
+where it can hold one: it has log blocks, declares `schema_hash: computed`,
+and declares none of the policies a region refuses
 (`FormatSpec::log_region_by_default()` says whether it does). An existing
 file opens in the form it was written in, told by the schema hash in its
 header, so a file written before this default, or with the append log, keeps
 opening and stays a file of the append log. `log_storage: region;` asks for
 a region always; it needs `schema_hash: computed` and changes the hash, and
-releases before 0.14 refuse a region file. A format with neither matrix blocks nor
-keyed storage that declares it is refused, as are the policies and calls a
-region does not hold (commit markers, segments, digests, offset chains,
-mmap record views, among others; the design note lists them). A `delete` of
+releases before 0.14 refuse a region file. The policies and calls a region
+does not hold are refused (commit markers, segments, digests, offset
+chains, `replace_block`, mmap record views, among others; the design note
+lists them). A log-only format's region file is at least about 134 KiB,
+for its ring. A `delete` of
 a keyed block placed in the log is kept: its tombstone goes into the region
 as history, and so do the records of `push_op` and `write_metadata`. `log_storage: linear;` keeps the
 append log in every new file, for a format whose files must be read by a

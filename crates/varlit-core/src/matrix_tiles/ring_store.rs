@@ -575,6 +575,17 @@ impl RingStore {
     /// the engine over it. The owner records the ring's place and keeps the
     /// overflow list head at `head_at`, zero for now.
     pub(crate) fn create(store: &mut dyn TileStore, ring_len: u64, head_at: u64) -> Result<Self> {
+        Self::create_with_cache_pages(store, ring_len, head_at, index::DEFAULT_CACHE_PAGES)
+    }
+
+    /// [`Self::create`] with a page cache of `pages` pages (at least
+    /// [`index::MIN_CACHE_PAGES`]).
+    pub(crate) fn create_with_cache_pages(
+        store: &mut dyn TileStore,
+        ring_len: u64,
+        head_at: u64,
+        pages: usize,
+    ) -> Result<Self> {
         let ring_len = ring_len.max(MIN_RING).next_multiple_of(8);
         // A longer ring would be refused when the file is opened again.
         if ring_len > wal::MAX_RING_BYTES {
@@ -596,7 +607,7 @@ impl RingStore {
             .copy_from_slice(&header.encode());
         let base = store.append_zeroed(RecordKind::Ring, &slots, ring_len)?;
         let ring = Ring::single(base, ring_len);
-        Self::with_parts(store, head_at, ring, header)
+        Self::with_parts(store, head_at, ring, header, pages)
     }
     /// Opens the engine over the ring at `ring` (payload offset, length).
     /// Publications the ring still holds are adopted as an overlay, not
@@ -617,6 +628,17 @@ impl RingStore {
     /// leaves the file as it was; the first frame this writer places clears
     /// it otherwise (issue #121).
     pub(crate) fn open(store: &mut dyn TileStore, ring: (u64, u64), head_at: u64) -> Result<Self> {
+        Self::open_with_cache_pages(store, ring, head_at, index::DEFAULT_CACHE_PAGES)
+    }
+
+    /// [`Self::open`] with a page cache of `pages` pages (at least
+    /// [`index::MIN_CACHE_PAGES`]).
+    pub(crate) fn open_with_cache_pages(
+        store: &mut dyn TileStore,
+        ring: (u64, u64),
+        head_at: u64,
+        pages: usize,
+    ) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, store)?;
         let header = ring.read_header(store)?;
         // The header names offsets only in segments the table held before
@@ -625,7 +647,7 @@ impl RingStore {
         if !header.fits(ring.area()) {
             return Err(Error::InvalidMatrixLayout);
         }
-        let mut engine = Self::with_parts(store, head_at, ring, header)?;
+        let mut engine = Self::with_parts(store, head_at, ring, header, pages)?;
         engine.recover(store)?;
         #[cfg(test)]
         let clears = CLEARS.with(std::cell::Cell::get);
@@ -641,6 +663,7 @@ impl RingStore {
         head_at: u64,
         ring: Ring,
         header: RingHeader,
+        pages: usize,
     ) -> Result<Self> {
         let mut copy = Vec::new();
         copy.try_reserve_exact(COALESCE_BYTES)
@@ -655,7 +678,7 @@ impl RingStore {
             cursor: header.head,
             header,
             layers: Layers::new(ring)?,
-            cache: Mutex::new(PageCache::with_pages(index::DEFAULT_CACHE_PAGES)?),
+            cache: Mutex::new(PageCache::with_pages(pages)?),
             scratch: scan_buffer()?,
             copy: copy.into_boxed_slice(),
             held_at: 0,

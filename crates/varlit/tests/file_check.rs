@@ -7,6 +7,8 @@ use varlit::{FileCheckStatus, VarlitBlock, VarlitFile, varlit_format};
 varlit_format! {
     pub format CheckedFormat {
         magic: b"CHECKED"; version: 1; endian: little; schema_hash: computed;
+        // Checked at the file offsets of the append log.
+        log_storage: linear;
         blocks {
             fixed Point(id = 1) { x: u64, y: i64 }
             variable Reading(id = 2, key = [station]) { station: u64, samples: Vec<u64> }
@@ -331,7 +333,7 @@ fn trusted_read_policy_does_not_disable_stored_crc_verification() -> varlit::Res
     varlit_format! {
         struct CrcFormat {
             magic: b"CRC-CHECK"; version: 1; endian: little; schema_hash: computed;
-            integrity: crc32; blocks: [Point, Reading, Flag];
+            integrity: crc32; log_storage: linear; blocks: [Point, Reading, Flag];
         }
     }
     let dir = private_tempdir::private_tempdir()?;

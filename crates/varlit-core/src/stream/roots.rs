@@ -2,14 +2,19 @@
 
 // Included by `stream.rs`, whose module it shares.
 
-/// A plain stream has no matrix engine and no keyed-storage heap, so the
-/// public stream entry points refuse a format declaring matrix blocks or
-/// keyed storage. A stream writer would otherwise append keyed blocks as
-/// ordinary records and leave a file whose keyed storage cannot be opened.
+/// A plain stream has no matrix engine, no keyed-storage heap and no log
+/// region, so the public stream entry points refuse a format declaring
+/// matrix blocks, keyed storage or `log_storage: region`. A stream writer
+/// would otherwise append keyed blocks or region records as ordinary
+/// records and leave a file whose keyed storage or region cannot be opened.
 fn refuse_matrix_stream(spec: FormatSpec) -> Result<()> {
     // A stream writer writes no chain; a chained format is written with the
     // native handles.
-    if spec.has_matrix_blocks() || spec.keyed_storage.is_some() || spec.hash_chain().is_some() {
+    if spec.has_matrix_blocks()
+        || spec.keyed_storage.is_some()
+        || spec.hash_chain().is_some()
+        || matches!(spec.log_storage, crate::LogStorage::Region)
+    {
         return Err(Error::StreamingUnsupported);
     }
     Ok(())

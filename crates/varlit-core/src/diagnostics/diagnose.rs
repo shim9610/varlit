@@ -562,11 +562,10 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
         // The hash the file carries is the one this format computes once it
         // declares a log region.
         Error::SchemaHashMismatch { actual, .. } => {
-            (spec.has_matrix_blocks() || spec.keyed_storage.is_some())
-                && *actual
-                    == spec
-                        .with_log_storage(LogStorage::Region)
-                        .computed_schema_hash()
+            *actual
+                == spec
+                    .with_log_storage(LogStorage::Region)
+                    .computed_schema_hash()
         }
         _ => false,
     };

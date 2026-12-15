@@ -45,6 +45,10 @@ pub(crate) const INNER_MAX: usize = (PAGE_LEN - HEAD) / INNER_ENTRY;
 /// Pages the default cache holds (1 MiB).
 pub(crate) const DEFAULT_CACHE_PAGES: usize = 256;
 
+/// The fewest pages a cache holds (32 KiB), what [`PageCache::with_pages`]
+/// takes at least: a reader of a log-only format's ring keeps no more.
+pub(crate) const MIN_CACHE_PAGES: usize = 8;
+
 #[derive(Clone, Copy, Default)]
 struct Tag {
     /// Page offset; `0` marks an empty slot (no page lives at offset 0).
@@ -239,7 +243,7 @@ fn checked_leaf_entry(page: &[u8], i: usize, available: u64) -> Result<(u64, u64
 impl PageCache {
     /// A cache of `pages` pages, its memory taken now.
     pub(crate) fn with_pages(pages: usize) -> Result<Self> {
-        let pages = pages.max(8);
+        let pages = pages.max(MIN_CACHE_PAGES);
         let len = pages * PAGE_LEN;
         let mut bytes = Vec::new();
         bytes

@@ -1144,6 +1144,13 @@ pub struct FormatSpec {
     /// Not stored in the file: a writer applies its own.
     pub(crate) ring_growth_percent: u8,
     pub(crate) keyed_storage: Option<KeyedStorage>,
+    /// Whether `keyed_storage` is there only to host the write-ahead ring of
+    /// a log region in a format with neither matrix blocks nor declared keyed
+    /// storage (a log-only format). Set when a create or an open resolves
+    /// such a format to a region; such keyed storage holds no keyed block,
+    /// is not folded into the schema hash, and
+    /// [`FormatSpec::keyed_storage`] does not report it.
+    pub(crate) ring_host: bool,
     /// Where log records go: see [`LogStorage`].
     pub(crate) log_storage: LogStorage,
     /// The hash chain over log records, when declared: see
@@ -1166,16 +1173,18 @@ pub struct FormatSpec {
 ///
 /// [`LogStorage::Region`] is part of the schema hash. A file whose log is a
 /// region keeps its log records in one region shared by every log block,
-/// published through the format's write-ahead ring: the matrix's, or keyed
-/// storage's in a format without matrix blocks.
-/// [`FormatSpec::validate`] refuses an explicit `Region` without a ring and
-/// with the policies a region does not hold (`docs/design/log-as-matrix.md`).
+/// published through the format's write-ahead ring: the matrix's, keyed
+/// storage's in a format without matrix blocks, or, in a format with
+/// neither (a log-only format), a minimal ring the region brings
+/// ([`FormatSpec::MIN_RING_BYTES`] unless the format declares `ring_bytes`).
+/// [`FormatSpec::validate`] refuses an explicit `Region` with the policies a
+/// region does not hold (`docs/design/log-as-matrix.md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LogStorage {
     /// The default. A new file gets a log region where the format can hold
-    /// one ([`FormatSpec::log_region_by_default`]): a write-ahead ring,
-    /// log blocks, a computed schema hash and no policy a region refuses.
+    /// one ([`FormatSpec::log_region_by_default`]): log blocks, a computed
+    /// schema hash and no policy a region refuses.
     /// Otherwise, and for a file written with the append log, records go to
     /// the append log. An existing file opens in the form it was written in,
     /// told by the schema hash it carries, so files written before this
@@ -1188,8 +1197,9 @@ pub enum LogStorage {
     Linear,
     /// Records go into one region of the file shared by every log block,
     /// in file order, and become visible when the write-ahead ring
-    /// publishes the region's end. The format must have a ring (matrix
-    /// blocks or keyed storage) and a pinned schema hash.
+    /// publishes the region's end. The format must pin its schema hash; a
+    /// format without matrix blocks or keyed storage gets a minimal ring
+    /// for the region.
     Region,
 }
 

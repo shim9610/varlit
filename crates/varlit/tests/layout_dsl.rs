@@ -42,6 +42,8 @@ varlit_format! {
         }
         endian: little;
         schema_hash: computed;
+        // The native layout of the append log.
+        log_storage: linear;
         blocks: [NativePoint];
     }
 }
@@ -69,6 +71,7 @@ varlit_format! {
         }
         endian: little;
         schema_hash: computed;
+        log_storage: linear;
         preset: varlit_native;
         blocks: [NativePoint];
     }
@@ -98,6 +101,7 @@ varlit_format! {
         endian: little;
         schema_hash: computed;
         commit: record_footer;
+        log_storage: linear;
         blocks: [NativePoint];
     }
 }

@@ -30,7 +30,8 @@ struct Blob {
 varlit_format! {
     pub struct PlainFormat {
         magic: b"NBATCH01"; version: 1; endian: little; schema_hash: computed;
-        integrity: none;
+        // Flush is a commit point of the append log.
+        integrity: none; log_storage: linear;
         blocks: [Tick, Blob];
     }
 }
