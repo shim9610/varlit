@@ -220,8 +220,8 @@ fn a_publication_cut_short_by_a_failed_write_is_whole_or_absent() -> varlit::Res
     let base = dir.path().join("base");
     {
         let mut writer = spec().create_writer(&base)?;
-        // Step 5 appends a chunk of the region; the failed step is the one
-        // after it and the one that appends the next chunk.
+        // Steps 5 (which appends a chunk of the region) and 6 are failed
+        // in turn below.
         for at in 0..=4 {
             step(&mut writer, at)?;
             writer.sync()?;

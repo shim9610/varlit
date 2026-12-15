@@ -3,9 +3,10 @@
 //! declaration existed. A format with a write-ahead ring that declares a
 //! region keeps its log blocks in a shared log region: with matrix blocks
 //! (`log_region.rs` tests that) and with keyed storage alone
-//! (`log_region_keyed.rs`). A format with neither (a log-only format) gets
-//! a minimal ring of its own (`log_region_log_only.rs`). An undeclared format (`LogStorage::Auto`) creates a
-//! region file where it can hold one and opens a file of either form
+//! (`log_region_keyed.rs`). A format with neither (a log-only format)
+//! gets a minimal ring of its own (`log_region_log_only.rs`). An
+//! undeclared format (`LogStorage::Auto`) creates a region file where it
+//! can hold one and opens a file of either form
 //! (`log_region_default.rs`); `linear` stands for a reader that knows only
 //! the append log.
 // The test formats declare `integrity: crc32`.
@@ -189,10 +190,10 @@ fn a_declared_log_region_is_carried_and_changes_the_hash() {
 /// Until keyed storage's metadata record could hold the region's area, a
 /// format with keyed storage and no matrix blocks was refused when it
 /// declared a region ("a log region needs matrix blocks in this build").
-/// It is accepted now, and so is a format with neither matrix blocks nor
-/// keyed storage, whose region brings a minimal ring of its own.
+/// It is accepted now. A format with neither matrix blocks nor keyed
+/// storage is covered by `log_region_log_only.rs`.
 #[test]
-fn a_declared_log_region_needs_no_matrix_blocks() -> varlit::Result<()> {
+fn a_keyed_only_format_keeps_a_declared_region() -> varlit::Result<()> {
     let dir = tempfile::tempdir().expect("tempdir");
     let declared = region::KeyedOnly::spec();
     declared.validate()?;
@@ -214,40 +215,6 @@ fn a_declared_log_region_needs_no_matrix_blocks() -> varlit::Result<()> {
     assert!(reader.get_balance(&1, &mut out)?);
     assert_eq!(out.note, "one");
     assert_eq!(declared.open_reader(&path)?.record_count()?, 1);
-
-    // Neither matrix blocks nor keyed storage: the region brings its own
-    // write-ahead ring, and the file opens for reading and writing through
-    // the spec's entry points and the file's.
-    let log_only = PlainLog::spec()
-        .with_log_storage(LogStorage::Region)
-        .with_computed_schema_hash();
-    log_only.validate()?;
-    let path = dir.path().join("log-only.varlit");
-    {
-        let mut writer = log_only.create_writer(&path)?;
-        writer.push(&Tick { at: 7 })?;
-        writer.sync()?;
-    }
-    assert_eq!(log_only.open_reader(&path)?.record_count()?, 1);
-    assert_eq!(VarlitFile::open(log_only, &path)?.record_count()?, 1);
-    assert_eq!(PlainLog::spec().open_reader(&path)?.record_count()?, 1);
-
-    // A file of the append log is not opened as a region file, for reading
-    // or for writing, and is left as it was.
-    let path = dir.path().join("linear.varlit");
-    {
-        let mut writer = PlainLog::spec()
-            .with_log_storage(LogStorage::Linear)
-            .create_writer(&path)?;
-        writer.push(&Tick { at: 7 })?;
-        writer.sync()?;
-    }
-    let before = std::fs::read(&path).expect("read the file");
-    assert!(log_only.open_reader(&path).is_err());
-    assert!(log_only.open_writer(&path).is_err());
-    assert!(VarlitFile::open(log_only, &path).is_err());
-    assert_eq!(std::fs::read(&path).expect("read the file"), before);
-    assert_eq!(PlainLog::spec().open_reader(&path)?.record_count()?, 1);
 
     // A file of the keyed format's append log is not opened as a region
     // file either: the declared format computes another hash, and the file
@@ -318,13 +285,6 @@ fn a_log_region_needs_a_pinned_hash() {
         .with_computed_schema_hash()
         .validate()
         .expect("valid");
-    // A format with neither matrix blocks nor keyed storage declares one
-    // too: the region brings its own ring.
-    PlainLog::spec()
-        .with_log_storage(LogStorage::Region)
-        .with_computed_schema_hash()
-        .validate()
-        .expect("valid");
     // The undeclared formats are valid, as before.
     PlainLog::spec().validate().expect("valid");
     KeyedOnly::spec().validate().expect("valid");
@@ -370,7 +330,7 @@ fn a_reader_of_the_append_log_refuses_the_declared_hash() -> varlit::Result<()> 
     VarlitFile::open(unpinned, &path)?;
 
     // A region file of the same format stops that reader too: its keyed
-    // storage metadata record carries version 8, which a reader of the
+    // storage metadata record carries version 10, which a reader of the
     // append log, pinned or not, does not read.
     let path = dir.path().join("region.varlit");
     {
@@ -383,10 +343,10 @@ fn a_reader_of_the_append_log_refuses_the_declared_hash() -> varlit::Result<()> 
         Err(Error::SchemaHashMismatch { .. })
     ));
     // The undeclared format opens it in the form it has.
-    assert_eq!(
-        KeyedOnly::open_reader(&path)?.inner().spec().log_storage(),
-        LogStorage::Region
-    );
+    let reader = KeyedOnly::open_reader(&path)?;
+    assert_eq!(reader.inner().spec().log_storage(), LogStorage::Region);
+    assert_eq!(reader.inner().record_count()?, 1);
+    drop(reader);
     for opened in [
         unpinned.open_reader(&path).err(),
         unpinned.open_writer(&path).err(),

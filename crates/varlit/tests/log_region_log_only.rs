@@ -182,7 +182,7 @@ fn a_reader_follows_a_log_only_region() -> Result<()> {
     }
     reader.follow()?;
     assert_eq!(ticks(reader.file())?, (0..2_000).collect::<Vec<_>>());
-    reader.verify_all()?;
+    assert_eq!(reader.verify_all()?, 3961);
     Ok(())
 }
 
@@ -211,8 +211,20 @@ fn a_declared_linear_log_and_an_old_file_stay_on_the_append_log() -> Result<()> 
 
     // The declared region format does not open it.
     let before = std::fs::read(&path)?;
-    assert!(region::Journal::open_reader(&path).is_err());
-    assert!(region::Journal::open_writer(&path).is_err());
+    for opened in [
+        region::Journal::open_reader(&path).err(),
+        region::Journal::open_writer(&path).err(),
+    ] {
+        assert!(
+            matches!(
+                opened,
+                Some(Error::SchemaHashMismatch { expected, actual })
+                    if expected == region::Journal::spec().schema_hash()
+                        && actual == linear::Journal::spec().schema_hash()
+            ),
+            "{opened:?}"
+        );
+    }
     assert_eq!(std::fs::read(&path)?, before);
     assert!(diagnose_file(Journal::spec(), &path).passed());
     Ok(())
@@ -261,10 +273,23 @@ fn the_stream_handles_refuse_a_log_region() -> Result<()> {
     let mut writer = Journal::create_writer(&path)?;
     write(&mut writer, 0, 2)?;
     drop(writer);
-    assert!(VarlitStreamReader::open(Journal::spec(), &path, StreamOptions::default()).is_err());
+    // The undeclared format reads a stream as the append log, whose hash
+    // the region file does not carry; the declared region is refused as
+    // when creating.
+    let opened = VarlitStreamReader::open(Journal::spec(), &path, StreamOptions::default()).err();
     assert!(
-        VarlitStreamReader::open(region::Journal::spec(), &path, StreamOptions::default()).is_err()
+        matches!(
+            opened,
+            Some(Error::SchemaHashMismatch { expected, actual })
+                if expected == linear::Journal::spec().schema_hash()
+                    && actual == region::Journal::spec().schema_hash()
+        ),
+        "{opened:?}"
     );
+    assert!(matches!(
+        VarlitStreamReader::open(region::Journal::spec(), &path, StreamOptions::default()),
+        Err(Error::StreamingUnsupported)
+    ));
     Ok(())
 }
 
@@ -307,7 +332,9 @@ fn a_keyed_block_of_a_log_only_format_stays_in_the_log() -> Result<()> {
         .inner()
         .file()
         .decode_blocks_into::<Reading>(&mut all)?;
-    assert_eq!(all.len(), 5);
+    let mut seen: Vec<(u32, u64)> = all.iter().map(|r| (r.sensor, r.value)).collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [(1, 0), (1, 1), (1, 2), (1, 3), (2, 9)]);
     let tails = reader.inner().file().key_tail_offsets::<Reading>()?;
     assert_eq!(tails.len(), 2);
     Ok(())

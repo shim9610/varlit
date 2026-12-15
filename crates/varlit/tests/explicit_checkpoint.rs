@@ -4,8 +4,6 @@
 #[path = "common/private_tempdir.rs"]
 mod private_tempdir;
 
-use std::path::Path;
-
 use varlit::{MatrixDimensions, MatrixKey, VarlitWriter, varlit_format};
 
 varlit_format! {
@@ -267,7 +265,6 @@ fn a_checkpoint_needs_a_writer_and_only_syncs_a_file_without_a_ring() -> varlit:
     drop(writer);
     let reader = Plain::spec().open_reader(&plain)?;
     assert_eq!(reader.file().record_count()?, 1);
-    assert!(Path::new(&plain).exists());
 
     // A log-only format whose log is a region checkpoints its own ring.
     let region = dir.path().join("region");
