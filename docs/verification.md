@@ -488,6 +488,8 @@ it is a regular check, not a stress campaign.
 | [46269326495](https://github.com/shim9610/varlit/actions/runs/46269326495), 2026-11-29 | `64f575b` | smoke | all four jobs passed |
 | [47657965949](https://github.com/shim9610/varlit/actions/runs/47657965949), 2026-12-06 | `e4beb11` | smoke | all four jobs passed |
 | [49153750713](https://github.com/shim9610/varlit/actions/runs/49153750713), 2026-12-13 | `06ea81b` (0.13.2) | smoke | all four jobs passed (details below) |
+| [49733091057](https://github.com/shim9610/varlit/actions/runs/49733091057), 2026-12-16 | `06ea81b` (0.13.2) | qualification | Endurance and performance smoke passed. Scalable I/O stopped before its first stage: the cache had restored its output directory under `target/`, and the script requires a new one. Fixed by #161 and #162, which write the report under the runner's temporary directory. |
+| [49787033282](https://github.com/shim9610/varlit/actions/runs/49787033282), 2026-12-16 | `cf5c66c` (0.13.2 and the workflow fix) | qualification | all four jobs passed (details below) |
 
 The 2026-12-13 run on 0.13.2, on an `ubuntu-latest` runner (x86_64, kernel
 7.0.0-1020-azure, rustc 1.100.1):
@@ -507,7 +509,22 @@ The 2026-12-13 run on 0.13.2, on an `ubuntu-latest` runner (x86_64, kernel
 - **Performance smoke.** Passed. Its timings are kept in the run's artifact
   and are not a threshold.
 
-The `qualification` profile, started by hand, has not been recorded yet.
+The 2026-12-16 `qualification` run on `cf5c66c`, started by hand on the same
+kind of runner and compiler. That commit is 0.13.2 with only the workflow
+fix added.
+
+- **Scalable I/O.** Qualification profile: seeds 0, 1, 42 and 2^64 - 1, 64
+  epochs, 64 kill cycles.
+  - All 16 stages passed: the 12 stages of the smoke run, a history stage
+    for each of the four seeds, each with 64 epochs (about 29 s each), and
+    external kill with 64 cycles (19 s).
+  - Each stage's marker was found in its log, and the source was unchanged
+    during the run.
+  - The report lists the same items as not covered as the smoke run.
+- **Endurance.** Each mode ran 20 minutes, and cleanup was verified:
+  - `matrix`: 1 cycle, 1,222 s, passed;
+  - `io`: 164 cycles, 1,205 s, passed.
+- **Performance smoke.** Passed.
 
 ## Dependency and CodeQL checks
 
