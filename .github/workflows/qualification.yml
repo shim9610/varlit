@@ -69,15 +69,18 @@ jobs:
             echo "- $(uname -srm)"
             echo "- filesystem: $(df -T . | awk 'NR==2 {print $2}')"
           } >> "$GITHUB_STEP_SUMMARY"
+      # The report goes under the runner's temporary directory, not
+      # `target/`: rust-cache restores `target/`, including this directory
+      # from an earlier run, and the script requires a new directory.
       - name: run the qualification
         run: |
-          args=(--profile "$PROFILE" --output target/qualification/scalable)
+          args=(--profile "$PROFILE" --output "$RUNNER_TEMP/qualification-scalable")
           if [[ "$PROFILE" == smoke ]]; then args+=(--seed "$SEED"); fi
           python3 scripts/qualify_scalable.py "${args[@]}"
       - name: summarize
         if: always()
         run: |
-          report=target/qualification/scalable/report.json
+          report="$RUNNER_TEMP/qualification-scalable/report.json"
           if [[ -f "$report" ]]; then
             python3 - "$report" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           import json, sys
@@ -93,7 +96,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qualification-scalable
-          path: target/qualification/scalable/
+          path: ${{ runner.temp }}/qualification-scalable/
           if-no-files-found: warn
           retention-days: 30
 
