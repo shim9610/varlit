@@ -659,6 +659,11 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
         Error::ChainHashRequired { .. } => DiagnosticDomain::CallerUsage,
 
         Error::InvalidFollowCursor(_) | Error::InvalidImmediatePolicy => DiagnosticDomain::CallerUsage,
+        // A reference is the caller's data: the file is fine, the reference
+        // names something else, or nothing.
+        Error::ReferenceTypeMismatch { .. }
+        | Error::DanglingReference { .. }
+        | Error::InvalidReference(_) => DiagnosticDomain::CallerUsage,
 
         Error::Io(_)
         | Error::AppendedButImmediateFailed { .. }

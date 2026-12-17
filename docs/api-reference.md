@@ -1967,6 +1967,68 @@ declared identity for its id, which rejects a keyedness disagreement
 (`Error::BlockKeyednessMismatch`). Manual
 implementations must state `IS_KEYED` explicitly (no chain-unsafe default).
 
+### References between storage kinds
+
+A block field can name data elsewhere in the same file, typed by the block it
+points at ([design note](design/typed-references.md)):
+
+| Type | Names | Made with | Resolved with |
+| --- | --- | --- | --- |
+| `RecordRef<T>` | one log record of `T`: its record offset and its sequence | `RecordRef::from_append(&info)` from the `AppendInfo` that `push_info` (or a generated `push_<block>`) returns, or `from_parts(offset, sequence)` | `read_record_ref(&r, &mut scratch, &mut out)` |
+| `RecordRange<T>` | the records of `T` from one record to another, both included, in log order | `RecordRange::new(first, last)`, `RecordRange::single(r)` | `read_record_range(&range, from, &mut payload, &mut out) -> Page`, page by page |
+| `KeyRef<T>` | a key of keyed block `T` | `KeyRef::new(key)` | `read_key_ref(&r, &mut out)` |
+| `MatrixRef<T>` | a region of the cells of matrix block `T` | `MatrixRef::new(region)` | `read_matrix_ref(&r, from, &mut out) -> MatrixPage`, page by page |
+
+The four resolves are on `VarlitFile`, `VarlitReader` and `VarlitWriter`,
+and use their buffers as `read_block_at`, `blocks_from`, `get_keyed` and
+`read_matrix_region_into` use them. Once those buffers are warm, a record or
+key resolve and a range page of a file whose log is one shared region allocate
+nothing; a range page in a file with own log regions allocates what
+`blocks_from` allocates there.
+
+What a resolve checks, and what it refuses with:
+
+- The target block is in the file's format, or `Error::UnregisteredBlock`.
+- A record reference: the record at its offset is one of `T`'s
+  (`Error::ReferenceTypeMismatch { expected, found }` otherwise), of `T`'s
+  version (`Error::BlockVersionMismatch`), with the reference's sequence and
+  inside the handle's snapshot (`Error::DanglingReference { block_id }`
+  otherwise, also for a null reference and for an offset where no record
+  starts).
+- A range: both ends, as a record reference; a page cursor that is not one
+  of this range's is refused with `Error::InvalidFollowCursor`.
+  `RecordRange::new` refuses ends out of order, in two log regions, or with
+  one of them null, with `Error::InvalidReference`; decoding such a range
+  from a record fails as malformed input.
+- A key reference: `T` is placed in keyed storage (a block kept in the log
+  is refused as `get_keyed` refuses it), and the key has a record, or
+  `Error::DanglingReference`.
+- A matrix reference: as `read_matrix_region_into` checks a region
+  (`Error::MatrixKeyOutOfBounds` for an empty region or one outside the
+  extents). A matrix reference names a place, so it reads whatever the cells
+  hold now.
+
+A record reference survives what keeps the record where it is with its
+sequence: appends, `sync`, and `replace_block` (a generated `replace_<block>`).
+In an append-log file, `replace_rewrite`, `defragment`, compaction and merge
+renumber or move records, and a reference made before them is then refused,
+never read as another record. A file whose log is a region refuses those
+rewrites, so its references hold for the file's life.
+
+Crash consistency: in a file whose log is a region, the default for a new
+file of a format with a ring, a reference and what it names published by the
+same `sync` are seen together or not at all, by a reader and after a crash.
+In an append-log file the log and the ring publish apart, and a reference a
+crash left without its target is refused.
+
+Each reference is a field of wire type `Bytes`; its `SCHEMA_ID` folds the
+target block's id and version, so `RecordRef<A>` and `RecordRef<B>` are
+different field types, and a block may refer to its own type. A reference
+cannot be a matrix field, since it has no width fixed by its wire type.
+`VarlitEmpty` gives the null reference (an empty region for `MatrixRef`, the
+key's empty value for `KeyRef`); an optional reference is declared
+`Option<RecordRef<T>>`.
+
 ## Matrix API
 
 Matrix API exists on `VarlitFile`, `VarlitReader`, `VarlitWriter`, and generated

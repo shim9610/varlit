@@ -258,6 +258,18 @@ This release has breaking API changes; see the
   a range read, `remove_keyed_many` and `put_keyed_batch`, and left the
   file 12 % larger
   ([design note](docs/design/keyed-range-replace.md), #92).
+- Added: typed references between storage kinds. `RecordRef<T>`,
+  `RecordRange<T>`, `KeyRef<T>` and `MatrixRef<T>` are block fields that
+  name a log record, a span of log records, a key in keyed storage or a
+  region of a matrix block, and `read_record_ref`, `read_record_range`,
+  `read_key_ref` and `read_matrix_ref` resolve them into the caller's
+  buffers. A resolve checks the target's block type and sequence, and
+  refuses a stale or wrong reference with the new
+  `Error::ReferenceTypeMismatch` or `Error::DanglingReference` instead of
+  reading whatever is there. In a file whose log is a region, a reference
+  and its target published by one `sync` survive a crash together
+  ([API reference](docs/api-reference.md#references-between-storage-kinds),
+  [design note](docs/design/typed-references.md), #86).
 - Fixed: a publication that streamed past the write-ahead ring in a format
   whose record payload limit is below 1 MiB never finished, and the file
   grew until the disk was full. Overflow regions are sized in units of

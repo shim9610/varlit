@@ -113,6 +113,7 @@ fn macro_compile_contracts() {
     // matrix field — and neither is an unrelated user type that merely shares
     // its name.
     tests.compile_fail("tests/ui/fail_matrix_packed_bitmap_field.rs");
+    tests.compile_fail("tests/ui/fail_matrix_record_ref_field.rs");
     tests.compile_fail("tests/ui/fail_matrix_shadowed_packed_bitmap.rs");
     // the permissive shape check still refuses source forms that can
     // never denote a fixed-stride type.

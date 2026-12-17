@@ -61,6 +61,7 @@ pub mod scalable_fault;
 mod packed_rows;
 mod publication_protocol;
 mod published_end;
+mod references;
 mod scan_control;
 mod snapshot;
 mod spill_file;
@@ -127,6 +128,7 @@ pub use diagnostics::{
     FormatSelfTestReport, SelfTestStepReport, SelfTestStepStatus, classify_error, diagnose_file,
     diagnose_spec, error_hint,
 };
+pub use references::{KeyRef, MatrixRef, RecordRange, RecordRef};
 
 pub use anchor::{Anchor, AnchorLayout, AnchorPolicy};
 pub use chain::{

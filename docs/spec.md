@@ -1275,6 +1275,16 @@ publication by a recovery, or handed out twice.
   with the `u64` bit length and `Vec<u8>` payload it emits. Both are const
   expressions over compile-time constants, so they are stable across builds and
   platforms, and both are usable as ordinary derived variable fields.
+- The reference codecs encode as `WireType::Bytes`: `RecordRef<T>` as its
+  record offset then its sequence (`u64` each), `RecordRange<T>` as its first
+  then its last `RecordRef<T>`, `KeyRef<T>` as `T::Key`'s own encoding, and
+  `MatrixRef<T>` as `row_start`, `row_end`, `col_start`, `col_end` (`u64`
+  each). Each `SCHEMA_ID` folds a tag (`record_ref`, `record_range`,
+  `key_ref`, `matrix_ref`), the identities of what it emits, and `T`'s block
+  id and version; not `T`'s fingerprint, so a block may refer to its own
+  type. A `RecordRange` whose last record starts before its first, or lies
+  in another log region, or whose ends are not both null or both set, is
+  rejected as a non-canonical encoding. None is a fixed-width matrix field.
 - `PackedBitmap` is **not** a fixed-width matrix field. A matrix slot needs a
   stride known at compile time, and a `Vec`-backed encoding has none. Inline
   matrix `SLOT_STRIDE` is generated from each element's `VarlitEncode::WIRE_TYPE`

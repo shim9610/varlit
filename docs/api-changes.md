@@ -260,6 +260,19 @@ wildcard arm, since the enum is `#[non_exhaustive]`
 ([API reference](api-reference.md#keyed-storage),
 [design note](design/keyed-range-replace.md)).
 
+### References between storage kinds
+
+New, nothing to change in existing code: `RecordRef<T>`, `RecordRange<T>`,
+`KeyRef<T>` and `MatrixRef<T>` are field types that name a log record, a
+span of log records, a key in keyed storage or a region of a matrix block,
+and `read_record_ref`, `read_record_range`, `read_key_ref` and
+`read_matrix_ref` on `VarlitFile`, `VarlitReader` and `VarlitWriter` resolve
+them, refusing a reference that names something else (#86). Three error
+variants are new: `Error::ReferenceTypeMismatch`,
+`Error::DanglingReference` and `Error::InvalidReference`
+([API reference](api-reference.md#references-between-storage-kinds),
+[design note](design/typed-references.md)).
+
 ## 0.13.2
 
 Update the Cargo dependency requirement to `0.13.2`. No public item changed
