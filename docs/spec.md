@@ -1,7 +1,8 @@
 # Varlit Implementation Spec
 
-This specification describes [Varlit 0.13.0](api-changes.md#0130). Dated sections
-and versioned wire markers retain their stated compatibility scope.
+This specification describes the unreleased Varlit 0.14 line (see the
+[0.14.0 upgrade notes](api-changes.md#0140-unreleased)). Dated sections and
+versioned wire markers retain their stated compatibility scope.
 
 ## Goal
 
@@ -194,6 +195,11 @@ functions; see [the design note](design/log-hash-chain.md#implementation).
 
 ### Stream records
 
+Stream files are written by the stream handles, deprecated since 0.14.0
+([upgrade notes](api-changes.md#the-stream-handles-are-deprecated)); the
+records below are still read and written as described, and
+`VarlitFile::convert_from_stream` converts a stream file into a native one.
+
 - A stream primary's first record is its creation nonce (`0xFFFF_FFF8`,
   version 1, internal): the bare 16-byte nonce, unique per create (not secret), written
   once at create.
@@ -257,12 +263,17 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
 
   Block version 8 is a record of a shared log region
   ([design](design/log-as-matrix.md#the-format-of-a-shared-log-region)):
-  a hole that log records are written into. Experimental: only a file of a
-  format that declares `log_storage: region` (which folds `log-region-v1`
-  into its schema hash) holds one. The metadata record that holds the
-  region's area then carries a version of its own: the `VMTA` record layout
-  version 4 in place of the version below, or, in a file with keyed storage
-  and no matrix, the `VKMT` record version 8 (see Keyed Storage Wire
+  a hole that log records are written into. Only a file whose log is a
+  region holds one: a file of a format that declares `log_storage: region`,
+  or a new file of a format that declares no `log_storage` and can hold a
+  region (`LogStorage::Auto`, the default; `FormatSpec::log_region_by_default`).
+  The schema hash such a file carries folds `log-region-v1`; an existing
+  file opens in the form the hash in its header names. The metadata record
+  that holds the region's area then carries a version of its own: the
+  `VMTA` record layout version 4 in place of the version below, or, in a
+  file with no matrix (keyed storage, or a log-only format whose ring keyed
+  storage holding no keyed block hosts), the `VKMT` record version 10 (8 in
+  storage created before page identities; see Keyed Storage Wire
   Contract). A format whose blocks have log regions of their own
   (`log_region = own`, folding `own-log-regions-v1` and those blocks' ids
   into its schema hash) has one area per region, each 624 bytes after the
@@ -280,7 +291,7 @@ of the file's append log. The code is in `crates/varlit-core/src/matrix_tiles`
   page, see Keyed Storage Wire Contract). The record validator refuses
   `RECORD_FLAG_IN_PLACE` on any other block id, and `RECORD_FLAG_IN_PLACE`
   missing on `0xFFFF_FFF3`, with `InvalidCanonicalEncoding("in-place record
-  flag disagrees with block id")`, and a block version outside `1..=7` with
+  flag disagrees with block id")`, and a block version outside `1..=8` with
   `InvalidCanonicalEncoding("unsupported internal record version")`.
 - Creation appends the metadata record, then the ring record, then each
   block's region records (see Tile Regions), and syncs. In a native file the
@@ -757,7 +768,9 @@ the first record. Frames are written circularly through the segments.
   ring and the keyed storage that shares it), or by default twice the
   slot bytes of the create-time extents over all blocks, clamped to
   `[256 KiB, 16 MiB]` and to the record payload limit, and at least 2 MiB
-  when the format also declares keyed storage. A declared size over
+  when the format also declares keyed storage. The ring of a log-only
+  format's log region is `FormatSpec::MIN_RING_BYTES` (68 KiB) unless the
+  format declares `ring_bytes`. A declared size over
   `MAX_RING_BYTES` (64 MiB) is `LimitExceeded`. The writer raises a size below
   `MIN_RING` to `MIN_RING` and rounds it up to a multiple of 8.
 
@@ -853,7 +866,8 @@ the first record. Frames are written circularly through the segments.
   nothing is written in place on open, so an open reader's snapshot stays
   readable across a writer reopen.
 - A matrix overwrite does not grow the file: slots change in place and the
-  ring has a fixed size. A first write into a tile fills its place in its
+  ring grows only by its bounded segments (see Growth under Write-Ahead
+  Ring). A first write into a tile fills its place in its
   region; only a growing matrix's first write past its allocated chunks
   appends a chunk (`overwrites_keep_the_file_size_and_new_tiles_add_one_tile`).
 
@@ -927,24 +941,26 @@ ring, the matrix's, and both engines publish through it as one generation.
   | 1224..1848 | versions 8 and 10 only: room for the log region area (`VLGR`; 592 bytes used, 624 reserved) |
   | 1848.. | versions 8 and 10 only, in a file whose blocks have log regions of their own: 624 bytes for each own region's area, in region order |
 
-- **Version 8** (`LOG_META_VERSION` in `keyed_heap/mod.rs`; experimental) is
-  what a file with keyed storage, no matrix and a shared log region
-  (`log_storage: region`) carries, and only such a file. A log-only format
-  (no matrix blocks, no keyed storage) with a region carries one too: the
-  record hosts the region's ring and holds no keyed block, and its ring is
-  68 KiB unless the format declares `ring_bytes`. Nothing in the schema
+- **Version 8** (`LOG_META_VERSION` in `keyed_heap/mod.rs`) is the layout
+  of a file with keyed storage, no matrix and a shared log region (declared
+  with `log_storage: region`, or a new file's default, see Records), and
+  only such a file; this build creates it as version 10 (below). A log-only
+  format (no matrix blocks, no keyed storage) with a region carries one too:
+  the record hosts the region's ring and holds no keyed block, and its ring
+  is 68 KiB unless the format declares `ring_bytes`. Nothing in the schema
   hash names that record; the region's `log-region-v1` does. The record is
   longer by the
   [log region area](design/log-as-matrix.md#the-log-region-area), which
   starts at byte 1224 (592 bytes used, 624 reserved, as in the matrix's
-  record); bytes 0..1224 are laid out as in version 7, and the
+  record), followed by 624 bytes for each log region of a block's own;
+  bytes 0..1224 are laid out as in version 7, and the
   version is the only difference in them. The area's fixed part (its first
   40 bytes, under a CRC32 of its own) is written once at create; its next
   sequence, tail entry and chunk offsets change through the ring, as the
   state and the first branch do. The region's chunks are records of block
   version 8, appended after the ring. A file without a region, and a file
-  with a matrix (whose `VMTA` record holds the area), carry version 7 and
-  1224 bytes, bit for bit as before. A build that reads only version 7
+  with a matrix (whose `VMTA` record holds the area), carry the layout of
+  version 7 and 1224 bytes (version 9 when this build creates them). A build that reads only version 7
   refuses a version 8 record: 0.13.x and earlier 0.14 builds answer the
   open of such a file with `InvalidCanonicalEncoding("keyed storage
   metadata is missing: the file's creation did not finish; create it
@@ -988,10 +1004,11 @@ ring, the matrix's, and both engines publish through it as one generation.
 ### Blocks And Pages
 
 - A block is a record of block version 7 holding whole 4096-byte pages: 16
-  for the first, twice the last after that up to 256 (1 MiB), and never
-  more than a record within the format's record payload limit holds with
-  4095 bytes of alignment room; a reader
-  accepts blocks of up to 4096 pages (16 MiB). Pages are
+  for the first, twice the last after that up to the larger of 256 (1 MiB)
+  and an eighth of the pages the file already holds, or more when a batch
+  asks for them, never more than 4096 pages (16 MiB) nor than a record
+  within the format's record payload limit holds with 4095 bytes of
+  alignment room; a reader accepts blocks of up to 4096 pages (16 MiB). Pages are
   carved from the last block in order; a new block is appended when it is
   used up and the free list has none to give.
 - Every page starts on a 4096-byte boundary of the file, so writing a page
@@ -1167,7 +1184,8 @@ publication by a recovery, or handed out twice.
   publication would take more than half the ring less room for the writer's
   page buffers: past either, the writer publishes the round and raises the
   mark to it, so a `sync` that changes more is several publications, each
-  atomic. The ring is 2 MiB unless the format declares another size.
+  atomic. The ring is 2 MiB unless the format declares another size (68 KiB
+  for the ring that hosts a log-only format's log region).
 - After a publication that leaves publications taking half of what the
   ring may grow to or more, the writer puts all of them in place (raising `mark` to the
   last), so a frame rarely finds no room and checkpoints only some.
@@ -1177,7 +1195,9 @@ publication by a recovery, or handed out twice.
   its generation's.
 - `sync` publishes the changes staged since the last publication as one
   generation (with a matrix in the format, rounds do not end: see Keyed
-  Storage With A Matrix). A writer that stops without one publishes nothing
+  Storage With A Matrix; nor do they in a file with a log region, where
+  `sync` alone publishes, so that its log records and keyed values are
+  published together). A writer that stops without one publishes nothing
   past the last round it ended: a put or remove that ends a round publishes everything
   staged up to and including it, so changes larger than a round reach readers
   (and survive a reopen) in round-sized atomic steps before the `sync`.
@@ -1204,7 +1224,8 @@ publication by a recovery, or handed out twice.
 - `LayoutSegmentInfo` exposes validated lead-in and footer field values so
   callers can inspect ToC masks, versions, offset fields, and footer metadata
   without re-parsing bytes manually.
-- Durability is explicit: writes are buffered until `flush`, and durable fsync is exposed as `sync`.
+- Durability is explicit: writes are buffered until `flush`, and durable fsync is exposed as `sync`. In a file whose log is a region, a record is visible to readers from the `sync` that publishes it, not from its push or a `flush`.
+- `LogStorage` selects the form of a file's log: `Linear` (the append log), `Region` (a shared log region published through the write-ahead ring), or `Auto`, the default, which gives a new file a region when the format can hold one (`FormatSpec::log_region_by_default`) and opens an existing file in the form its schema hash names.
 - `RecoveryPolicy::Strict` rejects incomplete tails.
 - `RecoveryPolicy::TruncateTail` truncates incomplete record header/payload tails and returns a recovery report through `open_recover_with_report`.
 - Read-only open never truncates. Recovery truncation is explicit through `open_recover` or `open_recover_with_report`.
@@ -1329,8 +1350,9 @@ publication by a recovery, or handed out twice.
   `<path>`. A format's `crate` is forwarded to the derive of each inline block
   as `#[varlit(crate = <path>)]`. The macros do not read `Cargo.toml`.
 - An inline block and `#[derive(VarlitBlock)]` take the same block settings
-  (`id`, `version`, `key`, `endian`, `durability`, `immediate_if`; the derive
-  also `kind`, which an inline block states with its leading keyword) and the
+  (`id`, `version`, `key`, `endian`, `durability`, `immediate_if`,
+  `keyed_storage`, `hash_chain`, `log_region`; the derive also `kind`, which
+  an inline block states with its leading keyword) and the
   same field settings (`#[varlit(field_id = N)]`, `#[varlit(default)]`; an
   inline field also `= default`). A value is written bare or as a string in
   either (`key = [a, b]` or `key = "a, b"`, `endian = big` or
@@ -1339,7 +1361,7 @@ publication by a recovery, or handed out twice.
   block are compile errors in both. `key_values`, `key_domain`, `dims`,
   `category` and `tile` are inline only.
 - In format-first form, block structs, `VarlitBlock` implementations, typed reader/writer wrappers, and typed read/write traits are generated from the format declaration.
-- `varlit_format!` supports `magic`, `version`, optional `limits`, `endian`, optional `schema_hash`, optional `commit`, optional `integrity`, optional `index`, optional `recovery`, optional `manifest`, optional `liveness` (`none` or `footer_flags`), optional `keyed_storage` (`in_place` or `in_place(free_space = N%, change_budget = B)`, each option optional and at most once, N from 1 to 5, B from 1 MiB to 1 TiB; `change_budget` is not part of the schema hash), optional `ring_bytes` (the one write-ahead ring of new files, `FormatSpec::with_ring_bytes`: keyed storage's alone, a matrix's, or the ring they share, from `FormatSpec::MIN_RING_BYTES` to `FormatSpec::MAX_RING_BYTES`, checked at compile time; not part of the schema hash), optional `ring_growth` (`FormatSpec::with_ring_growth_percent`, 0 to 100, checked at compile time; not part of the schema hash; `ring_bytes` and `ring_growth` are refused in a format with neither matrix blocks nor keyed storage), optional `header_slots { .. }`, optional `extension`, optional `compression`, optional `preset` / `layout`, optional `dims` / `aux` for matrices, and `blocks`.
+- `varlit_format!` supports `magic`, `version`, optional `limits`, `endian`, optional `schema_hash`, optional `commit`, optional `integrity`, optional `index`, optional `recovery`, optional `manifest`, optional `liveness` (`none` or `footer_flags`), optional `keyed_storage` (`in_place` or `in_place(free_space = N%, change_budget = B)`, each option optional and at most once, N from 1 to 5, B from 1 MiB to 1 TiB; `change_budget` is not part of the schema hash), optional `ring_bytes` (the one write-ahead ring of new files, `FormatSpec::with_ring_bytes`: keyed storage's alone, a matrix's, the ring they share, or the ring of a log-only format's log region, from `FormatSpec::MIN_RING_BYTES` to `FormatSpec::MAX_RING_BYTES`, checked at compile time; not part of the schema hash), optional `ring_growth` (`FormatSpec::with_ring_growth_percent`, 0 to 100, checked at compile time; not part of the schema hash; `ring_bytes` and `ring_growth` are refused in a format that has no ring: no matrix blocks, no keyed storage and no log region, declared or the default under `schema_hash: computed` without `log_storage: linear`), optional `log_storage` (`region` or `linear`; undeclared is `LogStorage::Auto`), optional `hash_chain` (`sha256`, `hmac_sha256` or `custom(N)`), optional `header_slots { .. }`, optional `extension`, optional `compression`, optional `preset` / `layout`, optional `dims` / `aux` for matrices, and `blocks`.
 - `limits { ... }` is an optional, partial set of operational defaults. Unknown
   and duplicate keys are compile errors. Limits do not affect wire bytes,
   schema hashes, or manifests. Ordinary handles fill missing fields from

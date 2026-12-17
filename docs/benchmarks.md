@@ -27,7 +27,7 @@ Varlit format built for each workload.
 | oltp | `BANKMTX1` | matrix blocks, one account per cell, branch index as two more matrix blocks | [`oltp/vl_matrix.rs`](../tools/format-bench/src/oltp/vl_matrix.rs) |
 | oltp-sparse | `BANKROW1` | keyed storage (`keyed_storage: in_place`), one record per account key | [`oltp/vl_keyed.rs`](../tools/format-bench/src/oltp/vl_keyed.rs) |
 | analytics | one format per candidate layout | finite-keyed records, one per column chunk, zstd, zone-map record per row group | [`analytics/vl.rs`](../tools/format-bench/src/analytics/vl.rs) |
-| mixed, mixed-live | `MIXEDNSB` | native append log, one record per type per burst, explicit transaction markers with a single-barrier durable commit | [`mixed/vl_native.rs`](../tools/format-bench/src/mixed/vl_native.rs) |
+| mixed, mixed-live | `MIXEDNSB` | native append log, one record per type per burst, explicit transaction markers with a single-barrier durable commit, transactions kept whole (`max_transaction_bytes: inf`) | [`mixed/vl_native.rs`](../tools/format-bench/src/mixed/vl_native.rs) |
 | cells | `CELLGRID` | matrix block, 1 KiB cells overwritten in place | [`cells/varlit_matrix.rs`](../tools/format-bench/src/cells/varlit_matrix.rs) |
 | sim | `SIMGRID1` (`SIMROWS1` for the `keyed` candidates) | a matrix block for the fixed fields and keyed storage for the particle lists, sharing one write-ahead ring (or keyed storage alone, one record per cell) | [`sim/vl.rs`](../tools/format-bench/src/sim/vl.rs) |
 
@@ -389,7 +389,6 @@ check in the same scenario, the failure is listed beside its value.
 
 | Scenario | Metric | Run | Varlit | Best value |
 | --- | --- | --- | --- | --- |
-| --- | --- | --- | --- | --- |
 | grid | All reads (s) | macOS 1 GB | 1.98 | HDF5 1.28 |
 | grid | All reads (s) | Linux 10 GB | 1.55 | HDF5 1.13 |
 | grid | Time series (ms) | macOS 1 GB | 21 | HDF5 19 |
@@ -398,12 +397,12 @@ check in the same scenario, the failure is listed beside its value.
 | grid | 16 sub-cubes (ms) | Linux 10 GB | 841 | HDF5 544 |
 | grid | Ensemble means (ms) | Linux 10 GB | 41 | SQLite 38 |
 | grid | Write (s) | Linux 10 GB | 25.1 | HDF5 21.8 |
-| oltp | 20k cold point reads (s) | macOS 1 GB | 2.81 | SQLite 1.86 |
+| oltp | 20k cold point reads (s) | macOS 1 GB, 2026-12-17 | 2.83 | SQLite 1.47 |
 | oltp | 200 branch sums (s) | macOS 1 GB | 0.047 | SQLite 0.025 |
 | oltp | 200 branch sums (s) | Linux 10 GB | 0.119 | SQLite 0.073 |
 | oltp | Load (s) | macOS 1 GB | 3.6 | HDF5 0.9 |
 | oltp-sparse | 1000 transfers (s) | macOS 1 GB | 5.06 | SQLite 4.83 |
-| oltp-sparse | 20k cold point reads (s) | macOS 1 GB | 2.01 | SQLite 1.55 |
+| oltp-sparse | 20k cold point reads (s) | macOS 1 GB, 2026-12-17 | 2.01 | SQLite 1.60 |
 | oltp-sparse | 20k cold point reads (s) | Linux 10 GB | 1.81 | SQLite 1.59 |
 | oltp-sparse | 20k warm point reads (s) | macOS 1 GB | 0.060 | SQLite 0.050 |
 | oltp-sparse | 20k warm point reads (s) | Linux 10 GB | 0.169 | SQLite 0.089 |

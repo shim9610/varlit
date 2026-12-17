@@ -1,9 +1,9 @@
 # Durability Model
 
 This document defines what each storage path makes durable and visible, and
-when: append-log transaction markers, stream syncs, matrix and keyed-storage
-publications, ordered barriers for matrix writes, and the boundary for
-post-commit hooks. [How Varlit works](how-it-works.md) shows how the paths fit
+when: append-log transaction markers, stream syncs, matrix, keyed-storage and
+log-region publications, ordered barriers for matrix writes, and the boundary
+for post-commit hooks. [How Varlit works](how-it-works.md) shows how the paths fit
 together.
 
 Append writers also expose [Immediate policies](immediate-policy.md): block
@@ -16,7 +16,9 @@ Without an ordered barrier policy, matrix writers follow the existing Varlit
 durability model:
 
 - writes may be buffered
-- `flush` pushes buffered bytes to the operating system
+- `flush` pushes buffered bytes to the operating system; it publishes no
+  matrix or keyed-storage change and no record of a shared log region, which
+  only `sync` (and `commit_durable`) publish
 - `sync` requests durable persistence
 - no per-cell fsync is implied
 - `sync` (and `commit_durable`) additionally makes a pathname *created by that
@@ -72,7 +74,9 @@ away. The published end is a `VPUB` header block (see the
 
 - `commit_durable` and `sync` publish after their barrier returns;
 - `commit`, `flush` (with `OnFlush` markers) and releasing the writer promise
-  visibility without durability, and publish at once;
+  visibility without durability, and publish at once, except under a
+  `linked` mode, where they publish nothing (see
+  [linked commit](#linked-commit));
 - a read-write open syncs what an earlier writer left and publishes it.
 
 Publishing costs one 24-byte positional write and no barrier. A reader stops
@@ -87,8 +91,10 @@ published before it (the next barrier makes each end durable), which can hide
 the last durable commit until a writer opens the file again and publishes
 what it holds. It never shows a commit that was not durable.
 
-Formats under other commit policies have no block: their records are visible
-once written, by contract, and no visibility waits on a barrier.
+Formats under other commit policies have no block. In an append log their
+records are visible once written, by contract, and no visibility waits on a
+barrier; in a file whose log is a shared region they are visible from the
+`sync` that publishes them (see [log region publication](#log-region-publication)).
 
 This is the same published-outcome family as `PublishedButRebindFailed`,
 `MatrixCommittedButHookFailed` and `MatrixCommittedButDurabilityUnproven`: a
@@ -261,6 +267,12 @@ adds no fallible step in either direction of the commit.
 
 ## Stream Sync
 
+The stream handles are deprecated in 0.14 and planned for removal in the next
+release; a native format with `transaction_marker(on_flush | explicit, linked)`
+gives the same commit (see [linked commit](#linked-commit)), and
+`VarlitFile::convert_from_stream` converts an existing stream file. The stream
+handles refuse `log_storage: region`.
+
 A stream file's durable boundary is in the file: the `VPUB` published end in
 its header.
 
@@ -279,17 +291,20 @@ a slot torn by the crash fails its checksum and the other slot holds. See
 
 ## Matrix Storage And Publication
 
-A matrix lives inside the primary file. Its metadata record and a fixed-size
-write-ahead ring are the first records of the append log. Each tile (the
-`tile = [rows, cols]` shape a matrix block declares) is an internal record
-appended the first time one of its cells is written, together with the radix
-directory pages that locate it. After that, cell slots, tile commit bitmaps,
-directory entries, single and per-channel commit flags and aux bytes are
-rewritten in place. Overwrites do not grow the file
+A matrix lives inside the primary file. Its metadata record and a write-ahead
+ring are the first records of the append log. Each matrix block's
+tiles (the `tile = [rows, cols]` shape a matrix block declares) lie back to
+back in a region of internal records laid out as holes when the matrix is
+created, so a tile's position is computed from its coordinates; a growing
+dimension appends the region in chunks that double, the first time a write
+reaches one ([design](design/matrix-computed-tile-positions.md)). Cell slots,
+tile headers and commit bitmaps, chunk offsets, single and per-channel commit
+flags and aux bytes are rewritten in place. Overwrites do not grow the file
 (`overwrites_keep_the_file_size_and_new_tiles_add_one_tile`,
 `the_ring_holds_the_disk_space_constant`), except that a publication larger
 than half the ring adds overflow records once, which later large publications
-of the same writer reuse (see below). There is no companion file:
+of the same writer reuse (see below), and that the ring may grow by segments
+(see below). There is no companion file:
 the matrix lives in the file `path()` names, and copying the primary
 copies the whole matrix. Primary-file replacement, rewrite and defragmentation
 are refused for matrix files with `InvalidFormatSpec`. Stream handles refuse
@@ -304,11 +319,12 @@ regardless of slot bytes. A slot holds the payload followed by its CRC32;
 ### What a publication is
 
 Matrix changes are staged in the writer and reach the file when they are
-staged. A change inside a tile appended since the last publication is written
-in place at once, because nothing published points at that tile yet; any other
-change is written into the open ring frame, which is not yet committed, or,
-once the publication outgrows the ring, into overflow space under an on-disk
-index (see [publications larger than the ring](#publications-larger-than-the-ring)).
+staged. A change to a tile no publication has written is written in place at
+once, its header naming the open generation and the writer's session; a
+reader treats a tile newer than its snapshot as not there, so it appears with
+the publication. Any other change is written into the open ring frame,
+which is not yet committed, or, once the publication outgrows the ring, into
+overflow space under an on-disk index (see [publications larger than the ring](#publications-larger-than-the-ring)).
 Bytes are copied through a fixed 64 KiB buffer, so staging holds no growing
 set in memory. A writer handle reads its own staged changes; no other handle
 sees them.
@@ -317,8 +333,9 @@ sees them.
 `commit_durable()` and the durable cell API publish them as the next
 generation. A publication:
 
-1. syncs the file first if it appended tiles or directory pages, so they are
-   durable before a frame points at them;
+1. syncs the file first if it appended records (region chunks, ring
+   segments, overflow data or index pages), so they are durable before a
+   frame points at them;
 2. writes the staged byte ranges to the ring as one or more frames, each with a
    four-byte check, the last one marked as the commit frame. In a ring
    created by 0.14 or later the frames of a publication are chained: the
@@ -384,13 +401,22 @@ use `commit_durable()`, or `flush()` followed by `sync()` for `OnFlush` markers.
 
 ### The ring and checkpoints
 
-The ring size is fixed when the matrix is created.
+The ring size is set when the matrix is created.
 `FormatSpec::with_ring_bytes(bytes)` (`ring_bytes` in `varlit_format!`)
 declares it, for keyed storage sharing the ring too; otherwise it is twice
 the slot bytes of the declared extents, kept between 256 KiB and 16 MiB and no
 larger than the `RecordPayloadLen` limit, and at least 2 MiB when keyed
-storage shares it. A ring larger than 64 MiB is refused
+storage shares it. Keyed storage alone takes 2 MiB, and the ring a log-only
+format's [log region](#log-region-publication) brings takes
+`FormatSpec::MIN_RING_BYTES` (68 KiB); a declared ring below that is rounded
+up to it. A ring larger than 64 MiB (`FormatSpec::MAX_RING_BYTES`) is refused
 with `LimitExceeded`. A frame holds at most a quarter of the ring.
+
+A writer may grow the ring by segments appended after its last one, up to
+the share of the file `FormatSpec::with_ring_growth_percent` allows
+(`ring_growth: P;`, 12 % by default, at most 32 segments), before it
+checkpoints to make room. A segment is made durable before the ring names
+it.
 
 ### Publications larger than the ring
 
@@ -421,13 +447,8 @@ a few regions of doubling size) and at most the record payload limit. The
 metadata record points at a list of the regions, so a reopened writer finds
 and reuses them too.
 
-Free overflow space also takes new tiles and directory pages: one that fits
-is placed at the end of a free region instead of being appended, and the
-region's header records the space as taken with the publication that first
-points at it. Rewriting a large part of the matrix and then extending it
-therefore fills the space the rewrite used before the file grows
-(`new_tiles_fill_free_overflow_space_and_the_space_survives_a_reopen`,
-`a_crash_while_tiles_fill_overflow_space_recovers_all_or_nothing`).
+Overflow space holds only publications: since layout version 3 a tile's
+place is computed, so new tiles never go into it.
 
 ### Memory
 
@@ -436,12 +457,13 @@ A matrix handle allocates what it needs when it is opened: the ring overlay
 buffers, and cell, bitmap and key-order buffers sized by the format. After
 that, writing and committing cells, publishing (through the ring or an
 index), following, reading and checkpointing allocate nothing
-(`matrix_data_paths_allocate_nothing_after_open`). New tiles, directory
-pages and overflow regions are appended as records of zeros written from a
-static page, without a buffer of their size; the file's in-memory record
-index still grows by one entry for each such record.
+(`matrix_data_paths_allocate_nothing_after_open`). Region chunks,
+ring segments and overflow regions are appended as hole records, without a
+buffer of their size; the file's in-memory record index still grows by one
+entry for each such record.
 
-When a frame does not fit, the writer runs a checkpoint inside that call. It
+When a frame does not fit and the ring may not grow, the writer runs a
+checkpoint inside that call. It
 chooses the oldest published generations whose removal leaves room for the
 frame and at least half the ring free, records in the ring header that the
 file is about to hold values of those generations, writes the newest bytes of
@@ -510,7 +532,7 @@ takes its number (`a_generation_needing_records_a_recovery_cut_off_is_not_adopte
 
 A crash inside a publication leaves either the previous generation or the
 whole new one (`a_crash_inside_a_publication_recovers_all_or_nothing`,
-`a_crash_while_allocating_tiles_recovers_all_or_nothing`), and a crash inside a
+`a_crash_while_allocating_chunks_recovers_all_or_nothing`), and a crash inside a
 checkpoint loses no published value
 (`a_crash_inside_a_checkpoint_keeps_every_published_value`). These tests run
 the engine on an in-memory store whose crash keeps the synced bytes plus an
@@ -540,8 +562,8 @@ which checks each tile's header.
 ### Compaction
 
 There is no matrix compaction; `compact_matrix()` was removed in 0.13.0.
-Overwrites happen in place and the ring has a fixed size, so there is nothing
-to reclaim. Tiles, once appended, are never removed.
+Overwrites happen in place and the ring's size is bounded, so there is
+nothing to reclaim. Tiles, once appended, are never removed.
 
 ## Keyed Storage Publication
 
@@ -555,7 +577,10 @@ once and to readers once it is published:
 - A put or remove that ends a *round* — it filled the change budget
   (`KeyedStorage::with_change_budget`, default 64 MiB) or the ring — publishes
   everything staged up to and including it before `sync`. A large load is
-  therefore several publications, each atomic.
+  therefore several publications, each atomic. In a file with a shared
+  [log region](#log-region-publication) no put or remove ends a round: the
+  ring also publishes the region's records, which only `sync` stages, so
+  `sync` alone publishes.
 - A publication pays one barrier. Values it writes straight into space the
   file already held (overflow pages, pages carved from free space) are named
   with their CRC32s in a frame of checks before its commit frame instead of
@@ -578,7 +603,8 @@ once and to readers once it is published:
   block of pages), wrote more than 256 such ranges, or staged a range over
   one of them in the same generation still makes them durable before its
   commit frame: two barriers.
-  The ring grows by segments (8 at most by default) before it checkpoints,
+  The ring grows by segments (up to 12 % of the file by default, see
+  [the ring and checkpoints](#the-ring-and-checkpoints)) before it checkpoints,
   and once publications fill half of what it may grow to, the writer puts
   them all in place in one pass: a few large checkpoints instead of many
   small ones. That checkpoint has no barriers of its own: its pages become
@@ -604,6 +630,45 @@ ring: `sync` publishes both as one generation, and no put or remove ends a
 round (it would publish the matrix's staged changes). A `sync` larger than the
 ring streams past it into a publication index, still one generation.
 
+## Log Region Publication
+
+A new file of a format that declares no `log_storage` keeps its log records
+in a shared log region, not in the append log, where the format can hold one
+(`LogStorage::Auto`, the default; `FormatSpec::log_region_by_default()`): it
+has log blocks, pins its computed schema hash, and declares none of the
+policies a region refuses (transaction markers, index checkpoints, segments,
+open digests, header tails, offset chains, an embedded manifest, liveness
+flags); a log-only format also needs a record limit its ring fits in.
+`log_storage: linear;` keeps the append log, and an existing file
+opens in the form it was written in, so a file written by 0.13 or with the
+append log keeps it. A release before 0.14 does not read a file with a
+region. The format of the region is in the
+[design note](design/log-as-matrix.md#the-format-of-a-shared-log-region).
+
+- **Visibility.** A push writes its record into the region at once, but
+  readers see it only from the `sync` that publishes it: `sync` stages the
+  region's tail entry into the same ring generation as the matrix and keyed
+  changes, so a reader and a crash see all of them or none. `flush` and a
+  writer's drop publish nothing; a writer dropped without `sync` leaves none
+  of the records it pushed since the last one.
+- **The ring.** The region is published through the format's ring: the
+  matrix's, keyed storage's in a format without matrix blocks, or, in a
+  log-only format (no matrix blocks, no keyed storage), a ring of its own of
+  `FormatSpec::MIN_RING_BYTES` (68 KiB) unless the format declares
+  `ring_bytes`. A log block declared `log_region = own` keeps its records in
+  a region of its own; one `sync` publishes every region.
+- **Barriers.** A publication whose log records went into chunks of the
+  region the file already held pays one barrier: the ring records a CRC32 of
+  their bytes, and a recovery that finds the publication unconfirmed reads
+  them back and keeps the publication before it when they did not all
+  arrive. A publication that appends a chunk of the region, puts more than
+  32 MiB of log records under such checks, or records more than 256 checks
+  pays two, as when it appends any other record
+  ([one barrier](design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+- **Hash chain.** With `hash_chain` declared, `sync` folds the records into
+  the chain and stores its head in the region's tail entry, in the same
+  publication.
+
 ## Append-Log Transaction Markers
 
 Append-log transaction markers follow the same explicit durability principle.
@@ -624,7 +689,10 @@ Then readers may adopt the marker, and any staged matrix or keyed-storage
 changes are published as their own generation, with their own barriers.
 A writer that changes both can therefore be seen half-done, by a follower and
 after a crash; [one publication over the ring and the log](design/one-publication.md)
-lists where, and proposes a single publication for both.
+lists where. A shared [log region](#log-region-publication) publishes log
+records with the matrix and keyed changes in one `sync`, but holds no
+transaction markers: a transaction-marker format keeps the append log and
+this split.
 
 ### Transaction limit
 
@@ -705,9 +773,9 @@ the file's size nor any transaction's. The design note is
   one barrier, then publishes its end. When the commit leaves more than the
   bound between the previous durable end and its own, a second barrier makes
   the published end durable before the call returns.
-- **`commit` and `flush`** write a marker and publish nothing: readers see
-  those commits after the next durable one, as stream readers saw only synced
-  data.
+- **`commit` and `flush`** (under `on_flush`) write a marker and publish
+  nothing: readers see those commits after the next durable commit or
+  `sync`, as stream readers saw only synced data.
 - **Readers** adopt the published end without checking anything: every
   published end was written after a barrier. They frame from the newest
   anchor to it, at most one anchor spacing.
@@ -758,8 +826,8 @@ run (`matrix_durable_barrier_observes_data_then_commit_sync_then_hook`). A
 callback failure is returned as is, poisons the writer, and leaves readers on
 the previous generation
 (`barrier_failures_before_generation_publication_leave_readers_unchanged`).
-Before step 5 the staged slot and commit bit are in a tile appended since the
-last publication, in uncommitted ring frames or in overflow space, none of
+Before step 5 the staged slot and commit bit are in a tile no publication has
+written, in uncommitted ring frames or in overflow space, none of
 which a reader or an open adopts, so the barriers alone do not make the new
 value durable; the publication's commit frame and its sync do. Other staged matrix changes are published with the
 cell.
@@ -872,7 +940,9 @@ without changing the logical barrier.
 With the default `FileMatrixDurabilityBarrier`, `write_matrix_cell_durable`
 calls `sync_data` on the primary file as the data barrier and `sync_all` as the
 commit barrier, then publishes with the publication's own sync (two if the
-write appended a tile), then invokes the hook.
+write appended a region chunk), then invokes the hook. The first write of a
+generation into a tile no publication has written pays one more barrier
+before it.
 `write_matrix_cell_durable_with_barrier` takes a caller-supplied
 `MatrixDurabilityBarrier` for the two barrier phases, which lets tests and
 policy adapters record or replace them; the publication's sync is not part of

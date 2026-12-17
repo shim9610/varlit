@@ -8,7 +8,8 @@ actions; callers choose domain policy. Crash recovery of the write-ahead ring
 
 ## What Is Checked
 
-Keyed storage shares the matrix's ring but not its tiles: its pages are
+Keyed storage shares the matrix's ring when a format declares both, but
+never its tiles: its pages are
 checked as the [spec](spec.md#page-identity) describes, by their checksums,
 which cover each page's offset, and by the generations each page is stamped
 with, so a page a recovery or a lost write left older than the tree around
@@ -151,7 +152,7 @@ and `MatrixRecoveryAction::ClearCell` / `ClearCategory` through
 `apply_matrix_recovery_action`. `clear_matrix_category` returns the number of
 commit bits it cleared and counts zero on a second call
 (`matrix_recovery_clear_category_and_cell_actions_are_applied`,
-`clearing_a_category_counts_the_open_chunk_and_refuses_a_written_one`). It
+`clearing_a_category_counts_the_open_chunk_and_reaches_a_written_one`). It
 reaches every tile of the category, including tiles past a growing
 dimension's declared extent (`the_bulk_clear_reaches_every_written_chunk_and_reaches_the_file`).
 

@@ -1,8 +1,11 @@
 # One publication over the ring and the log
 
-Status: proposal for review (issue #85, with the checkpoint cost of #73; the #73 changes were reverted, see [Outcome](#outcome)).
-Nothing here is implemented. Written 2026-12-10 against the 0.14 integration
-branch at `91f595b`.
+Status: superseded (issue #85, with the checkpoint cost of #73; the #73 changes were reverted, see [Outcome](#outcome)).
+Written 2026-12-10 against the 0.14 integration branch at `91f595b`. Neither
+option below was built: #85 was answered in 0.14 by the shared log region
+of [log blocks in regions of their own](log-as-matrix.md), which publishes
+the log through the ring and is the default for new files (#108, #110,
+#152). The rest of the note is the proposal as written.
 
 How to read the evidence in this note:
 

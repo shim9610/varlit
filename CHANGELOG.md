@@ -62,13 +62,16 @@ This release has breaking API changes; see the
   [upgrade notes](docs/api-changes.md#the-stream-handles-are-deprecated) (#101).
 
 - Changed: a `transaction_marker` writer bounds a transaction at the
-  format's `TransactionLimit` (4 MiB unless declared): before a record that
+  format's `TransactionLimit` (4 MiB, `TransactionLimit::DEFAULT`, unless
+  declared): before a record that
   would append to a transaction already holding the limit, it commits the
   transaction on its own, durably under `linked`, so a crash never leaves
   more than about the limit for an open to cut. `commit`, `commit_durable`,
   `flush` and `sync` return `CommitOutcome` (`Committed`, `Split` or
   `NotCommitted`) instead of `()`. `max_transaction_bytes: N;` sets another
-  limit and `max_transaction_bytes: inf;` keeps transactions whole
+  limit, at least 4096 bytes (`TransactionLimit::MIN_BYTES`), and
+  `max_transaction_bytes: inf;` (`TransactionLimit::Unbounded`,
+  `FormatSpec::with_transaction_limit`) keeps transactions whole
   ([upgrade notes](docs/api-changes.md#transactions-are-bounded-and-commits-return-commitoutcome)).
 
 - Added: linked commits, `transaction_marker(on_flush | explicit, linked)`
@@ -266,7 +269,9 @@ This release has breaking API changes; see the
   buffers. A resolve checks the target's block type and sequence, and
   refuses a stale or wrong reference with the new
   `Error::ReferenceTypeMismatch` or `Error::DanglingReference` instead of
-  reading whatever is there. In a file whose log is a region, a reference
+  reading whatever is there; a reference that cannot name anything (a
+  record range whose ends are out of order or in different log regions) is
+  the new `Error::InvalidReference`. In a file whose log is a region, a reference
   and its target published by one `sync` survive a crash together
   ([API reference](docs/api-reference.md#references-between-storage-kinds),
   [design note](docs/design/typed-references.md), #86).
@@ -295,7 +300,7 @@ This release has breaking API changes; see the
   the CRC32 of the frame before it, so a commit frame is accepted only
   after the frames it was written after. Publishing pays the same barriers
   as before. **Format:** files created by this release have ring header
-  version 4 (see the next entry); 0.13.1 and earlier refuse them with
+  version 4 (see the next entry); 0.13.2 and earlier refuse them with
   `InvalidMatrixLayout` on every open and leave them unchanged. Files created by earlier releases
   keep their ring version (1 or 2): they open, read and write as before,
   the ring stays one 0.13 reads after this release wrote to it, and they stay
@@ -332,7 +337,7 @@ This release has breaking API changes; see the
   Publishing pays the same barriers and writes the same ring bytes as before;
   the writer digests each frame's body instead of taking its CRC32.
   **Format:** files created by this release have ring header version 4,
-  which builds that know versions up to 3 (0.13.1 and earlier, and earlier
+  which builds that know no version past 3 (0.13.2 and earlier, and earlier
   builds of the 0.14 line) refuse with `InvalidMatrixLayout`. Rings of
   version 1 to 3 keep their version and rule and stay exposed to this case
   ([limitations](docs/known-limitations.md#concurrency-and-publication),
@@ -618,6 +623,28 @@ This release has breaking API changes; see the
   may leave some items of the batch stored and others not, in no
   particular order, where it used to leave a prefix of the batch. Each key
   or cell holds its old value or its new one.
+- Documented: macOS keeps `F_RDADVISE` before a cold matrix cell read
+  (#75). Against no hint and against the kernel's read-ahead turned off,
+  6 interleaved runs each on an Apple M4 Mac mini (1 GB), it was the fastest
+  for cold `oltp` point reads (2.86 s against 3.42 s without the hint) and
+  cold `analytics` queries (6 to 10 %), and tied on `oltp-sparse` and
+  `grid`; it costs one system call on warm reads too (0.046 s against
+  0.037 s for 20,000). No code change
+  ([benchmarks](docs/benchmarks.md#latest-results),
+  [limitations](docs/known-limitations.md#matrix-io-and-storage)).
+- Documented: how dense matrix updates scale with data size (#74). In the
+  `oltp` benchmark on Linux, 1000 transactions took 0.16 to 0.19 s from
+  0.5 GB to 10 GB with the file in the page cache, and under a 1 GiB memory
+  cap 0.30 s at 1 GB and 1.1 to 1.2 s at 4 to 10 GB: one disk read per cell
+  read, not growing with the size
+  ([limitations](docs/known-limitations.md#matrix-io-and-storage)).
+- Documented: the first full scaling study, 0.25 to 10 GB on a Linux VM,
+  uncapped and under a 1 GiB cap (#81). File size grows linearly and insert
+  cost stays flat in every scenario; in `sim` the checkpoint of the full
+  write-ahead ring pauses longer as the file grows (step p99 66 ms at
+  0.25 GB, 540 ms at 10 GB, median flat), and calling `checkpoint()` every
+  step cut it from 245 to 94 ms at 4 GB
+  ([benchmarks](docs/benchmarks.md#scaling-study)).
 
 ## 0.13.2 - 2026-12-11
 

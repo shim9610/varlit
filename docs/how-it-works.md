@@ -33,7 +33,8 @@ The macro handles repetitive code:
 - fixed/variable/matrix block structs
 - typed writer methods, including `put_*` / `remove_*` for keyed storage
 - typed reader methods
-- native, stream and keyed handle families for the same declaration
+- native, stream (deprecated since 0.14.0) and keyed handle families for the
+  same declaration
 - static registry entries
 - schema hash computation when requested
 
@@ -46,6 +47,7 @@ The runtime handles storage mechanics:
 - compression/decompression
 - integrity checks
 - the published end (`VPUB`) that bounds what readers see
+- log regions: log records published through the write-ahead ring
 - stream sync-marker chains and anchor-based resume
 - matrix tiles at computed positions, commit bitmaps, and the write-ahead ring
 - the keyed-storage B-tree, published through the same ring
@@ -57,7 +59,8 @@ the record framing and the ring machinery:
 ```mermaid
 flowchart TD
     D["varlit_format! declaration"] --> N["native append log<br/>fixed, variable and keyed blocks"]
-    D --> S["stream file<br/>append log with a sync-marker chain"]
+    D --> G["log region<br/>the same blocks, published by sync"]
+    D --> S["stream file (deprecated)<br/>append log with a sync-marker chain"]
     D --> M["matrix blocks<br/>tiles overwritten in place"]
     D --> K["keyed storage<br/>B-tree of pages, one record per key"]
     D --> L["custom physical layout<br/>preset: none"]
@@ -66,12 +69,14 @@ flowchart TD
     S --> A["anchors with stream summaries"]
     M --> R["write-ahead ring<br/>publication index, overflow regions"]
     K --> R
+    G --> R
 ```
 
 | Path | Declared with | Writes | Readers see | Read about it in |
 | --- | --- | --- | --- | --- |
-| Native append log | fixed / variable / keyed blocks | appends records | committed records ([commit policies](#commit-policies)) | [Append-Log Records](#append-log-records) |
-| Stream file | the same blocks, opened with the stream handles | appends records in bounded batches | records up to the last verified `sync()` | [Stream Files](#stream-files) |
+| Native append log | fixed / variable / keyed blocks; `log_storage: linear`, or a format that cannot hold a region | appends records | committed records ([commit policies](#commit-policies)) | [Append-Log Records](#append-log-records) |
+| Log region | the same blocks; the default for a new file of a format that can hold one, or `log_storage: region` | appends records into the region | records up to the last `sync()` | [Log Regions](#log-regions) |
+| Stream file (deprecated) | the same blocks, opened with the stream handles | appends records in bounded batches | records up to the last verified `sync()` | [Stream Files](#stream-files) |
 | Matrix blocks | `matrix` blocks | overwrites cells in tiles | one published generation | [Matrix Storage](#matrix-storage) |
 | Keyed storage | `keyed_storage: in_place` | puts and removes records by key | one published generation | [Keyed Storage](#keyed-storage) |
 | Custom layout | `preset: none` | the declared segments | the validated segments | [Custom Physical Layouts](#custom-physical-layouts) |
@@ -79,7 +84,7 @@ flowchart TD
 A format may declare keyed storage and matrix blocks together: they then
 share the matrix's ring and every `sync` publishes both as one generation
 (see [Keyed Storage](#keyed-storage)). The stream handles refuse a format that
-declares keyed storage.
+declares matrix blocks, keyed storage, a hash chain or `log_storage: region`.
 
 ## File Header
 
@@ -176,7 +181,9 @@ recovery, compression, and index semantics stay in the native reader/writer.
 
 ## Append-Log Records
 
-Fixed and variable blocks are stored as append-log records.
+Fixed and variable blocks are stored as append-log records. In a file whose
+log is a region, the same records go into the region instead; see
+[Log Regions](#log-regions).
 
 ```mermaid
 flowchart TD
@@ -342,6 +349,14 @@ Varlit supports these append-log commit modes:
 | `transaction_marker(<mode>, linked)` | `commit_durable()` uses one barrier and records carry no footer; each marker holds the CRC of the bytes since the previous one; `commit()` publishes nothing; opens check at most 4 MiB past the published end ([linked commit](durability-model.md#linked-commit)) |
 | `transaction_marker(<mode>, single_barrier)` | as above, but `commit_durable()` uses one storage barrier instead of two; open verifies the newest transaction before trusting it ([single-barrier commit](durability-model.md#single-barrier-commit)) |
 
+A transaction-marker writer bounds a transaction at the format's
+`max_transaction_bytes` (4 MiB, `TransactionLimit::DEFAULT`, unless declared;
+`inf` for no bound): before a record that would append to a transaction
+already holding the limit, it commits that transaction on its own, durably
+under `linked`. `commit`, `commit_durable`, `flush` and `sync` return a
+`CommitOutcome`, which is `Split` when the writer committed pieces on its
+own ([transaction limit](durability-model.md#transaction-limit)).
+
 Offset chains use `VARVE3` footers to link previous records with the same block
 id and, for keyed generated writers, previous records with the same key.
 
@@ -356,8 +371,12 @@ adopts a durable transaction before its sync has completed.
 `fsync`.
 
 - `flush()` pushes buffered Varlit records and writes configured checkpoint,
-  manifest, or transaction marker records.
-- `sync()` asks the operating system to durably persist the file.
+  manifest, or transaction marker records. In a file whose log is a region
+  it publishes nothing: readers see a record from the `sync()` that
+  publishes it.
+- `sync()` asks the operating system to durably persist the file, and
+  publishes the staged ring changes (matrix, keyed storage, log region) as
+  one generation.
 - `commit()` writes a logical explicit marker but does not imply fsync.
 - `commit_durable()` flushes/syncs covered data before writing and syncing the
   explicit marker.
@@ -369,6 +388,11 @@ This is deliberate: applications choose their own durability/performance trade.
 cache or OS); see the [durability model](durability-model.md#drive-cache-flush-deviceflush).
 
 ## Stream Files
+
+The stream handles are deprecated since 0.14.0: native handles with a
+`transaction_marker(..., linked)` format cover what they did, and
+`VarlitFile::convert_from_stream` converts an existing stream file (see the
+[upgrade notes](api-changes.md#the-stream-handles-are-deprecated)).
 
 The stream handles (`create_stream_writer`, `open_stream_writer`,
 `open_stream_reader`) write the same declared blocks to an append log whose
@@ -422,7 +446,7 @@ layout is in [stream records](spec.md#stream-records).
 ## Matrix Storage
 
 A matrix lives in internal records of the append log, the first records after
-the file header: a metadata record, a fixed-size write-ahead ring, and each
+the file header: a metadata record, a write-ahead ring, and each
 block's region of tiles. The byte layout is in the
 [matrix wire contract](spec.md#tiled-matrix-wire-contract).
 
@@ -535,9 +559,64 @@ flowchart TD
   storage publishes through the matrix's ring and only `sync` publishes:
   rounds do not end on their own, so a step that changes the matrix and keyed
   records together is seen whole or not at all, by readers and after a crash.
+  The same holds in a file whose log is a region (see
+  [Log Regions](#log-regions)): `sync` publishes log records and keyed
+  values together.
 
 The byte layout is in the
 [keyed storage wire contract](spec.md#keyed-storage-wire-contract).
+
+## Log Regions
+
+A new file of a format that declares no `log_storage` keeps its log records
+in a **shared log region** when the format can hold one
+(`LogStorage::Auto`, the default; `FormatSpec::log_region_by_default`): it
+has log blocks, pins its schema hash (`schema_hash: computed`) and declares
+none of the policies a region refuses (commit markers, index checkpoints,
+segments, digests, header tails, offset chains, an embedded manifest,
+liveness flags). `log_storage: region;` asks for a region always,
+`log_storage: linear;` keeps the append log always.
+
+```mermaid
+flowchart TD
+    A["push_*(&record)"] --> B["append the record into the region<br/>(chunks of hole records)"]
+    B --> C["sync()"]
+    C --> D["ring frame: region tail entry with the matrix and keyed changes"]
+    D --> E["readers that follow() see the records, cells and keys of that sync together"]
+```
+
+- **Publication.** A record pushed into a region is visible to readers from
+  the next `sync()`, not from the push or a `flush()`, and its offset is its
+  position in the region. The region's tail entry is published through the
+  write-ahead ring by the same `sync` that publishes the file's matrix and
+  keyed changes, so a reader never sees the log ahead of them or behind
+  them. A writer dropped without `sync` leaves none of the records it pushed
+  since the last one.
+- **Which ring.** A format with matrix blocks keeps the region's area in the
+  matrix metadata record; one with keyed storage and no matrix in keyed
+  storage's metadata record, whose rounds then end only at `sync`. A
+  log-only format (no matrix blocks, no keyed storage) gets a ring of its
+  own, 68 KiB (`FormatSpec::MIN_RING_BYTES`) unless it declares `ring_bytes`,
+  hosted by keyed storage that holds no keyed block; such a file is at least
+  about 134 KiB.
+- **Regions of a block's own.** `log_region = own` on a log block keeps its
+  records in a region of their own (at most 7 per format). A read of that
+  block frames its region alone; a walk of the whole file still returns
+  every record in write order, one `sync` publishes every region, and one
+  hash chain covers them all. A record offset of own region `i` is
+  `i << 56 | position`.
+- **Compatibility.** The region folds `log-region-v1` into the schema hash
+  and gives the metadata record a version of its own, so a release before
+  0.14 refuses the file. An existing file opens in the form its schema hash
+  names: a file written by 0.13, or with the append log, stays an append-log
+  file. Calls a region does not serve (`seek_sequence`, mmap record views,
+  `replace_block`, native rewrite, `defragment`, layout inspection, the
+  stream handles) are refused on a region file; a format that needs them, or files an earlier release must read,
+  declares `log_storage: linear;`.
+
+The byte layout is in the
+[matrix wire contract](spec.md#records) and the
+[design note](design/log-as-matrix.md#the-format-of-a-shared-log-region).
 
 ## Aux Regions
 
@@ -590,7 +669,7 @@ flowchart TD
     A["Format::self_test(temp_path)"] --> B["diagnose static spec"]
     B --> C["create disposable file"]
     C --> D["write sample blocks/cells/aux"]
-    D --> E["flush and close writer"]
+    D --> E["flush, sync and close writer"]
     E --> F["open readonly"]
     F --> G["read back typed values"]
     G --> H["classify failures by domain"]

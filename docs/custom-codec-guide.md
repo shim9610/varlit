@@ -362,6 +362,13 @@ if let Some(point) = unsafe { mmap.raw_fixed_or_decode::<RawPoint>(index, &mut s
 }
 ```
 
+`mmap_payloads`, `mmap_payload_window` and `mmap_payload_range` refuse a file
+whose log is a shared region with `InvalidFormatSpec`: a record of the region
+is not one run of the file's bytes. A new file gets such a region by default
+where its format can hold one, so a format whose records are read through raw
+views declares `log_storage: linear;`
+([log storage](format-author-guide.md#the-same-declarations-inline-and-derived)).
+
 The mapping constructor requires backing-file immutability for the mapping's
 entire lifetime. The raw view has an additional representation contract for the
 returned reference lifetime.

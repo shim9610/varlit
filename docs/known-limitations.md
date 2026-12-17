@@ -1,6 +1,7 @@
 # Known limitations
 
-This describes Varlit 0.13.2. Choose the storage path and budgets for the actual
+This describes the unreleased Varlit 0.14 (the crates still carry version
+0.13.2). Choose the storage path and budgets for the actual
 workload; [API reference](api-reference.md) gives the supported options.
 
 <a id="1-matrix-opening-a-matrix-is-not-o1-because-opening-it-verifies-it"></a>
@@ -24,7 +25,11 @@ is visible; a publication that needs ring space also runs a checkpoint, which
 syncs twice more, unless the writer ran one with `checkpoint()` at a moment it
 chose. A reader that falls further behind than the ring holds gets
 `SnapshotExpired` and must `follow()`; the ring is sized once per format
-(`ring_bytes`, `FormatSpec::with_ring_bytes`), at most 64 MiB. `verify_matrix_metadata()` visits the tiles that exist; its cost is
+(`ring_bytes`, `FormatSpec::with_ring_bytes`), at most 64 MiB. The automatic
+checkpoint's pause grows with the file: in the `sim` scaling study, step p99
+was 66 ms at 0.25 GB and 540 ms at 10 GB with the median flat, and calling
+`checkpoint()` every step cut it from 245 to 94 ms at 4 GB
+([benchmarks](benchmarks.md#scaling-study)). `verify_matrix_metadata()` visits the tiles that exist; its cost is
 proportional to written tiles, not to the cells a reader intends to access.
 
 `ReadLimits` has no matrix residency, verification or cache-size settings; they
@@ -63,11 +68,12 @@ flags and aux bytes carry no checksum. See [recovery](recovery-model.md).
 A cold single-cell read waits for two pages of a tile, its header (which holds
 the commit bitmap) and the cell's slot; the reader hints the slot to the
 kernel first so the two are fetched together. On macOS the hint
-(`F_RDADVISE`) is a costly call: in the `oltp` benchmark (1 GB) it took
-18.6 % off cold point reads by median, with overlapping ranges, and made reads
-from the page cache 27 % slower
-([measurement](../tools/format-bench/results-mac/20261202-prefetch.md)). A
-macOS-specific read path is future work.
+(`F_RDADVISE`) is a system call on every hinted read, warm ones included. It
+was kept after the alternatives were measured (issue #75): in the `oltp`
+benchmark (1 GB), 20,000 cold point reads took 2.86 s with it and 3.42 s
+without, turning the kernel's read-ahead off did not help, and 20,000 reads
+from the page cache took 0.046 s with it and 0.037 s without
+([measurement](../tools/format-bench/results-mac/20261217-cold-read.md)).
 
 A cell update reads the cell first (`read_matrix_cell`, then
 `put_matrix_cell`), so updates to cells outside the page cache wait for one
@@ -150,8 +156,7 @@ An entry changed to point at other well-formed tiles is not detected.
   manifest and liveness flags are refused, at validation or by the call.
   `seek_sequence` and the mmap record views are refused; `anchor` answers
   `None`. `replace_block`, `replace_rewrite`, `defragment` and stream
-  handles refuse the format as they refuse any format with a matrix or
-  keyed storage.
+  handles refuse a region file, log-only formats' included.
 - **Record offsets are positions in the region**, not file offsets, in
   `AppendInfo`, `RecordIndexEntry` and the cursors of paged reads.
 - **One barrier for a publication whose log records went into chunks the
@@ -236,11 +241,11 @@ An entry changed to point at other well-formed tiles is not detected.
   block) for data whose history is the information, such as an audit trail;
   it is no longer planned for removal
   ([design](design/bounded-keyed-storage.md#implementation-order)).
-- **A kept history is not tamper-evident.** Log records carry CRC-32, which
-  detects accidental damage. Nothing in the file shows that a record was
-  changed or removed on purpose, or that the log was cut at a commit
-  boundary ([proposal](design/log-hash-chain.md) for a hash chain over log
-  records; not implemented).
+- **A kept history is not tamper-evident by default.** Log records carry
+  CRC-32, which detects accidental damage. Nothing in the file shows that a
+  record was changed or removed on purpose, or that the log was cut at a
+  commit boundary, unless the format declares the experimental
+  `hash_chain` ([hash chain](#hash-chain-experimental)).
 - **A block in the log of a keyed-storage format only grows.** Keyed merge
   and compaction, `defragment`, `replace_block` and `replace_rewrite` refuse
   a format with keyed storage, also for its blocks placed in the log, so
@@ -354,6 +359,11 @@ RSS accounting. See [spill policy](scalable-io.md#private-spill-policy).
 
 Under transaction-marker commit, reopening a writer discards its uncommitted
 tail. Save required pending work before closing or recovering that writer.
+The writer commits a transaction on its own once it holds the format's
+`TransactionLimit` (4 MiB unless declared), so that tail is at most about the
+limit; a format that declares `max_transaction_bytes: inf;` keeps
+transactions whole and its tail unbounded
+([transaction limit](durability-model.md#transaction-limit)).
 
 <a id="4-concurrency-what-is-self-and-what-a-reader-sees-of-a-writer"></a>
 <a id="41-what-takes-self-today"></a>
@@ -664,6 +674,8 @@ of that code has native/ASan coverage and explicit gaps. Fuzz smoke runs are
 finite campaigns. Process kills do not simulate loss of the OS page cache.
 See the [verification guide](verification.md), live CI artifacts and manifests.
 
-Performance qualification is pending a controlled local rerun. The current tree
-retains the [benchmark harness](../tools/storage-bench/README.md), without cloud
-results or performance conclusions. Historical material remains in Git history.
+Performance qualification is pending a controlled local rerun. The measured
+results, the scaling study included, are on the [benchmarks](benchmarks.md)
+page; they come from cloud VMs and one Mac and are comparisons, not
+qualification. The older [storage harness](../tools/storage-bench/README.md)
+is retained. Historical material remains in Git history.
