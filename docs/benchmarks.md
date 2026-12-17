@@ -115,10 +115,27 @@ exceeds the fit by more than 0.2. A flagged step in lookup time is attributed
 to the hardware when device bytes per lookup jump while read calls stay flat,
 and to the structure when read calls or pages visited per lookup rise.
 
-No study has been run at full size yet. A smoke run on a 4-vCPU cloud VM
-(0.05 and 0.1 GB, one repeat, Varlit only, uncapped and under a 256 MiB
-cgroup v1 cap) exercised every scenario but `grid`, which is skipped below
-its 2.15 GB smallest shape; its numbers are too small to describe scaling.
+The first full study ran at `4f9b4ea` on a 4-vCPU Linux cloud VM: Varlit
+only, 0.25 to 10 GB, uncapped and under a 1 GiB cgroup v1 cap, three
+repeats
+([results](../tools/format-bench/results-linux/20261217-scaling.md)). The VM
+flushes cheaply (ext4 `nobarrier`), so durable-write costs are understated
+there; how they change with size still holds.
+
+- In every scenario, file size grows linearly with the data and insert cost
+  per operation stays flat.
+- Read calls per lookup stay flat in `oltp`, `cells`, `mixed` and
+  `mixed-live`. In `oltp-sparse` and `sim`, the keyed tree gains a level
+  between 4 and 10 GB, adding one page per lookup, as a B-tree should.
+  `analytics` queries grow with the data because each one covers a fixed
+  share of the table.
+- Under the 1 GiB cap, random lookups slow down once the file passes about
+  1 GB, and read calls stay flat. The device reads the pages the cache no
+  longer holds, so the cost comes from the hardware, not the structure.
+- One departure: in `sim`, the step that checkpoints the write-ahead ring
+  pauses longer as the file grows. Step p99 is 66 ms at 0.25 GB and 540 ms
+  at 10 GB, with the median flat. The total checkpoint work stays about the
+  same, but it is done in fewer, longer pauses (issue #175).
 
 ## Latest results
 
