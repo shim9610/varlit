@@ -45,7 +45,7 @@ class CodeQLGateTests(unittest.TestCase):
                 gate.validate(item)
 
     def test_codeql_pack_rules_in_extensions_are_checked(self):
-        # CodeQL 2.27.2 emits an empty driver inventory and per-pack extensions.
+        # CodeQL 2.27 emits an empty driver inventory and per-pack extensions.
         value = report()
         driver = value['runs'][0]['tool']['driver']
         rules = driver.pop('rules')
