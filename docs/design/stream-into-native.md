@@ -1,8 +1,15 @@
 # Folding the stream handles into the native handles
 
-Status: feasibility study for review (0.14.0 milestone). Nothing here is
-implemented and no library code was changed. Written 2026-12-11 against the
-0.14 integration branch at `2f3b001`.
+Status: carried out for 0.14 (#101), with the stream handles deprecated
+rather than removed. The study was written 2026-12-11 against the 0.14
+integration branch at `2f3b001`, when nothing of it was implemented. Since
+then: the native writer has a batch push (#105, gap 1), native readers have
+the stream readers' follow API (#142), existing stream files are converted
+with `VarlitFile::convert_from_stream` (#143, gap 2), the stream handles'
+entry points are deprecated, to be removed in the next release (#144), and
+linked commits give native files a commit marker of bounded cost (#145,
+[linked commits](linked-commits.md)). The sections touched carry an update;
+the rest of the note is the study as written.
 
 How to read the evidence in this note:
 

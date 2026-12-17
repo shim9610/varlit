@@ -1,6 +1,6 @@
 # Linked commits: stream-speed commits for native files
 
-Status: in progress (issue #101 follow-up).
+Status: implemented for 0.14 (#145, a follow-up of issue #101).
 
 ## Why
 
@@ -220,4 +220,4 @@ Both are proportional to how much was written since the last commit, which
 the transaction limit (`max_transaction_bytes`, 4 MiB unless declared)
 bounds unless a format declares `inf`. Linked commits are the mode without
 that dependence. The stream deprecation
-note will point to linked commits.
+notes point to the native handles with a `transaction_marker` format.

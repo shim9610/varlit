@@ -1,6 +1,8 @@
 # Tuning keyed storage per block type
 
-Status: proposal for review (issue #87). Nothing here is implemented. Written
+Status: proposal for review (issue #87). The per-block placement it
+recommends merging is in 0.14 (`keyed_storage = log | in_place` per block,
+#97); none of the per-type tuning below (A, B or C) is implemented. Written
 2026-12-10 against `design/keyed-heaps-per-block` at `94075ac`, which already
 holds the per-block placement work (`28f33c5`).
 

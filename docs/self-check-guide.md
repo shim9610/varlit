@@ -91,8 +91,10 @@ for item in &report.items {
 ```
 
 This opens the file read-only, reads logical payload bytes for records in the
-resident directory under the format's ordinary read policy, checks compression
-and CRC feature gates, compares embedded manifests when present, and reports
+resident directory under the format's ordinary read policy, checks the
+compression feature gate (integrity checking is always compiled in since
+0.14, so no CRC feature gate remains), compares embedded manifests when
+present, and reports
 matrix recovery findings. For a format with a shared log region
 (`log_storage: region`, or the default for a format that can hold one) it reports the region, walks the
 region's records, and names damage in the region by its part
@@ -392,8 +394,8 @@ python3 scripts/endurance.py --mode io --hours 24 --file-gib 20 --output /path/t
 Remove `--plan` to execute; use `--hours 72` for a longer run. Run matrix and I/O
 campaigns sequentially. Output and data directories must be new, outside the
 checkout, with existing parents. Keep source and binaries unchanged throughout.
-Matrix mode retains pinned and following readers during mutation and explicit
-compaction; I/O mode rotates the `raw-20g`, `stream-20g` and `stream-r8-20g`
+Matrix mode retains pinned and following readers during mutation; I/O mode
+rotates the `raw-20g`, `stream-20g` and `stream-r8-20g`
 cases, with full
 payload verification and cleanup each cycle. The requested duration is a lower
 bound: I/O finishes the current case before stopping.
@@ -417,8 +419,9 @@ Run the same focused gate used by CI on Linux, Windows and macOS:
 python scripts/check_platform_io.py --output target/platform-io
 ```
 
-It tests temporary directory spills, unpublished matrix writes, bounded record
-and matrix-cell mappings, keyed predecessors, independent readers and compaction.
+It tests temporary directory spills, unpublished and torn matrix publications,
+matrix checkpoints, bounded record and matrix-cell mappings, keyed
+predecessors, an external merge and independent readers.
 Each named test must run exactly once and pass the test runner's temporary-file
 cleanup check. A missing or filtered-out test fails the gate. Commands run
 sequentially; each has a 15-minute timeout including initial compilation.

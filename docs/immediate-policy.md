@@ -5,11 +5,18 @@ record, durable before returning success. What it means for readers depends on
 the writer:
 
 - A native writer (`VarlitFile`, `VarlitWriter` and the generated native
-  wrappers) makes each write visible to readers at once. Its Immediate
-  boundaries decide only what is synced.
+  wrappers) runs `sync()` at an Immediate boundary: `immediate()` is
+  `sync()`. What that publishes follows the
+  [durability model](durability-model.md): in an append log without
+  transaction markers each write is visible to readers at once and the
+  boundary decides only what is synced; in a file whose log is a shared
+  region (the default for a new file of a format that can hold one) records
+  are visible only from a `sync`, so each boundary is also a publication.
 - A stream writer (`VarlitStreamWriter` and the generated stream wrapper)
   makes records visible to readers only at a durability boundary, so each
-  Immediate boundary is also a publication: `immediate()` is `sync()`.
+  Immediate boundary is also a publication: `immediate()` is `sync()`. The
+  stream handles' entry points are deprecated in 0.14
+  ([upgrade notes](api-changes.md#the-stream-handles-are-deprecated)).
 
 There are three ways to request one.
 
@@ -101,7 +108,10 @@ these attributes: use the matrix ordered-barrier API.
 
 On a native format with transaction markers, `immediate()` syncs bytes but does
 not implicitly create a logical commit marker. Use `commit_durable()` when the
-transaction itself must become committed and durable.
+transaction itself must become committed and durable. The exception is
+`transaction_marker(on_flush, linked)`, where `sync()`, and so `immediate()`,
+is a durable commit
+([linked commit](durability-model.md#linked-commit)).
 
 ## Stream commit and recovery order
 

@@ -1,9 +1,11 @@
 # Bounded keyed storage
 
-Status: in progress. The indexed primary is removed; keyed storage (step 2
-below: record heap, slot buckets, compaction) is implemented as an opt-in
-declaration and is being reworked to hold the bounds under "Bounds at the
-extremes"; sorted runs and the removal of keyed history are pending.
+Status: partly implemented. The indexed primary is removed; keyed storage
+(steps 1 and 2 below, now the [B-tree of 4 KiB
+pages](#the-b-tree-of-4-kib-pages-version-5)) is implemented as an opt-in
+declaration and holds the bounds under "Bounds at the extremes". Step 4 was
+revised: keyed history stays, for a block placed in the log by declaration
+(`keyed_storage = log`, #97). Sorted runs (step 3) are not implemented.
 
 ## Problem
 

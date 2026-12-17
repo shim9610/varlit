@@ -4,6 +4,55 @@ Varlit migrations are explicit. Normal typed reads reject block version
 mismatches; migration code names both the source and target block types and
 performs semantic conversion in Rust.
 
+## Upgrading from 0.13.2 to 0.14
+
+0.14 is not released yet; this describes its integration branch. Once it is,
+set the requirement to `varlit = "0.14"`. The
+[0.14 upgrade notes](api-changes.md#0140-unreleased) list every API change.
+What most code meets:
+
+- `commit`, `commit_durable`, `flush` and `sync` return
+  `Result<CommitOutcome>`. `writer.sync()?;` compiles as before; a function
+  that ended with `writer.sync()` as its `Result<()>` needs `.map(|_| ())`.
+- A transaction-marker writer commits a transaction larger than 4 MiB in
+  pieces (`CommitOutcome::Split`). Declare `max_transaction_bytes: inf;` to
+  keep transactions all or nothing.
+- A crate that renames the `varlit` dependency, or reaches it through a
+  re-export, adds `crate = vv` to each derive, `crate: vv;` to each
+  `varlit_format!`, or `extern crate vv as varlit;` at its root.
+- Drop the `integrity` feature and the match arms for
+  `Error::IntegrityFeatureDisabled`; both are deprecated and integrity
+  checking is always compiled in.
+- A block setting given twice, and `version = 0` on a derived block, are
+  compile errors.
+- A declared `file_len` limit is enforced, and `ReadLimits::UNTRUSTED`
+  refuses files over 16 GiB.
+- The stream handles are deprecated; see the files below.
+
+Files: 0.14 opens and continues files written by 0.13.x in the form they
+were written: an append log stays an append log, and a write-ahead ring and
+keyed storage keep their versions. Those older rings and keyed pages keep
+the checks of their version; copy a file's contents into a new file to get
+the newer ones (chained ring frames, keyed page identities). The reverse
+does not hold:
+
+- A new file of a format that declares no `log_storage` and can hold a
+  shared log region gets one (`LogStorage::Auto`), and releases before 0.14
+  do not read it. Declare `log_storage: linear;` in a format whose new files
+  an earlier release must read; the schema hash does not change. A log-only
+  format's region file is also larger (at least about 134 KiB) and refuses
+  `replace_block`, native rewrite and `defragment`; see
+  [known limitations](known-limitations.md#shared-log-region).
+- A new file with a matrix or keyed storage has a ring of header version 4
+  and, with keyed storage, metadata version 9 (10 with a log region), which
+  0.13.x refuses whatever its log storage.
+- Stream files: convert each once with `VarlitFile::convert_from_stream`
+  into a format that declares the same blocks with
+  `transaction_marker(..., linked)`, then read and write it with the native
+  handles ([converting a stream file](api-reference.md#converting-a-stream-file-into-a-native-file)).
+  Until then, allow the `deprecated` lint where a stream handle is opened;
+  the handles are planned for removal in the release after 0.14.
+
 ## Upgrading from 0.12.1 to 0.13.0
 
 Set the Cargo dependency requirement to `varlit = "0.13.0"`. Cargo treats
@@ -180,8 +229,8 @@ the `.vki` sidecar, the generated `create_indexed_writer`,
 `DiskIndexError::PageReclaimed` and `DiskIndexOptions::max_tail_records`.
 Updating keyed records grew its files without bound, and it could never
 reclaim superseded versions. The replacement design is
-[bounded keyed storage](design/bounded-keyed-storage.md); it is not
-implemented.
+[bounded keyed storage](design/bounded-keyed-storage.md), available as
+`keyed_storage: in_place` ([keyed storage](api-reference.md#keyed-storage)).
 
 There is no automatic conversion. For each file written through an indexed
 writer:

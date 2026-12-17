@@ -204,7 +204,8 @@ What to change:
 
 `LogStorage` has a new default, `LogStorage::Auto`. A format that declares
 no `log_storage` and can hold a shared log region (log blocks,
-`schema_hash: computed`, none of the policies a region refuses;
+`schema_hash: computed`, none of the policies a region refuses and, for a
+log-only format, a record limit the ring fits in;
 `FormatSpec::log_region_by_default()`) creates every new file with one. A
 log-only format (no matrix blocks, no keyed storage) is one of them: its
 file gets a 68 KiB write-ahead ring for the region (#154). A
@@ -220,10 +221,13 @@ What to change:
   region refuses (`seek_sequence`, mmap record views, manifests and
   markers), needs `log_storage: linear;`
   (`FormatSpec::with_log_storage(LogStorage::Linear)`) in its format. The
-  hash does not change, so existing files open as before.
+  hash does not change, so existing files open as before. A format with
+  matrix blocks or keyed storage is refused by 0.13 releases even then;
+  see [the next section](#new-files-with-a-ring-are-refused-by-013).
 - A record pushed into a region file is visible to readers from the next
-  `sync`, not from the push or a `flush`, and a writer dropped without
-  `sync` leaves none of the records it pushed since the last one.
+  `sync`, not from the push or a `flush`: in such a file `flush` publishes
+  nothing, and a writer dropped without `sync` leaves none of the records
+  it pushed since the last one.
 - A log-only format's new file is at least about 134 KiB (its ring), and
   `replace_block`, native rewrite, `defragment` and layout inspection
   refuse it; a format that needs small files or those calls declares
@@ -233,6 +237,26 @@ What to change:
   it answered `Linear`; a handle's `spec().log_storage()` answers the form
   the file has. Code that matched on the enum needs an arm for `Auto`
   (the enum is `#[non_exhaustive]`).
+
+### New files with a ring are refused by 0.13
+
+A file this release creates with a write-ahead ring (a format with matrix
+blocks, keyed storage or a log region) has ring header version 4, whose
+frames are chained and checked over a digest of their bodies (#111, #121),
+and keyed storage it creates carries metadata version 9, or 10 with a log
+region area, whose pages carry an identity. 0.13 releases refuse such a
+file on every open (`InvalidMatrixLayout`, or `InvalidCanonicalEncoding`
+for keyed storage alone) and write nothing to it. No setting creates the
+earlier versions: a file that 0.13 must read has to be created by 0.13. A file
+created by an earlier release keeps its ring and keyed storage versions
+when this release writes to it, and 0.13 still reads it
+([write-ahead ring](spec.md#write-ahead-ring),
+[page identity](spec.md#page-identity)).
+
+An open of keyed storage whose metadata record is intact but of a version
+the build does not read now answers `StorageVersionMismatch { storage:
+"keyed storage", .. }` instead of `InvalidCanonicalEncoding`, which stays
+the answer for a missing or damaged record.
 
 ### A log block can have a region of its own
 
@@ -272,6 +296,87 @@ variants are new: `Error::ReferenceTypeMismatch`,
 `Error::DanglingReference` and `Error::InvalidReference`
 ([API reference](api-reference.md#references-between-storage-kinds),
 [design note](design/typed-references.md)).
+
+### Batch writes are applied in key and tile order
+
+`put_keyed_many` and `remove_keyed_many` (and the generated `_many`
+methods) apply a batch a chunk of `KeyedStorage::batch_order()` items
+(16,384 by default) at a time, each chunk sorted by key, and
+`put_matrix_cells` puts a batch in tile order (#82). The result is the same
+as before: a key given twice keeps its later value. What changes:
+
+- A batch put or remove that fails while storing (an I/O error) may leave
+  some items stored and others not, in no particular order, where it used
+  to leave a prefix of the batch. Each key or cell holds its old value or
+  its new one. Code that resumed a failed batch after the prefix it
+  assumed stored must store the whole batch again.
+- A keyed writer reserves the order, 16 bytes per entry, when it opens.
+  `KeyedStorage::with_batch_order(0)` keeps the order given and reserves
+  nothing.
+
+New with it: `KeyedBatch<T>` and `put_keyed_batch` (generated
+`put_<block>_batch`), a batch in buffers the caller owns, sorted whole, and
+`put_matrix_region` (generated `put_<block>_region`)
+([keyed storage](api-reference.md#keyed-storage),
+[matrix API](api-reference.md#matrix-api)).
+
+### Reading a keyed value in parts
+
+New, nothing to change in existing code: `read_keyed_value_parts(key,
+offset, buf, visit)` on `VarlitFile`, `VarlitReader` and `VarlitWriter`
+(generated `read_<block>_value_parts`) reads a keyed value as stored, from
+any offset, through a buffer of the caller's of any size, passing each
+part to `visit` as a `KeyedValuePart`; it returns the value's length, or
+`None` for a key with no record (#91). A value up to the record payload
+limit no longer needs a buffer of its size
+([keyed storage](api-reference.md#keyed-storage)).
+
+### A hash chain over the log (experimental)
+
+New, nothing to change in existing code: `hash_chain: sha256 | hmac_sha256
+| custom(N);` in `varlit_format!` (`FormatSpec::with_hash_chain`) folds
+every log record into a running hash whose head the file keeps (#99).
+`chain_head`, `verify_chain`, `verify_chain_with` and `set_chain_hash` are
+on `VarlitFile`; a block opts out with `hash_chain = off`. SHA-256 and
+HMAC-SHA-256 need the new off-by-default `hash-chain` cargo feature, which
+adds `sha2`; without it such a format answers
+`Error::HashChainFeatureDisabled`. A function of the application's own
+(ids 128 to 255, the `ChainHash` trait) needs no feature. New errors:
+`HashChainFeatureDisabled`, `ChainHashRequired` and `ChainMismatch`. A
+format that declares no chain hashes as before
+([format author guide](format-author-guide.md#a-hash-chain-over-the-log-hash_chain),
+[design note](design/log-hash-chain.md#implementation)).
+
+### Other additions
+
+New, nothing to change in existing code (details in the
+[changelog](../CHANGELOG.md#unreleased)):
+
+- linked commits, `transaction_marker(on_flush | explicit, linked)`, under
+  which `commit` and `flush` publish nothing and `commit_durable` (or
+  `sync` under `on_flush`) publishes
+  ([linked commit](durability-model.md#linked-commit));
+- `VarlitWriter::push_batch` and `push_iter`, with `lend_batch_buffer` and
+  `take_batch_buffer` (generated `push_<blocks>_in` and `push_<blocks>`);
+- `committed_len`, `snapshot_status`, `verify_all_with_progress` on the
+  native handles and `Page::resume`
+  ([following a writer](api-reference.md#following-a-writer-with-a-native-reader));
+- `checkpoint` on `VarlitFile`, `VarlitWriter` and the generated writers;
+- `storage_stats()` and `StorageStats`
+  ([counters](api-reference.md#storage-engine-counters));
+- keyed placement per block, `keyed_storage = log | in_place`
+  (`KeyedPlacement`, `BlockIdentity::with_keyed_placement`), which changes
+  the computed schema hash of a format that uses it;
+- in a file whose log is a region, `delete` of a keyed block kept in the
+  log, `push_op` and `write_metadata` are accepted instead of refused.
+
+### Dependencies
+
+`varlit-core` no longer depends on `windows-sys` (#76) and depends on
+`tempfile` only for its tests (#79), and `varlit-macros` no longer depends
+on `proc-macro-crate` (see [above](#facade-path-for-the-macros)). Nothing
+in the API changes with them. The new `hash-chain` feature is the only one
+that adds a dependency.
 
 ## 0.13.2
 
