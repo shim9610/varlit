@@ -373,7 +373,9 @@ cloud VM, 10 GB per scenario): [results-10gb-0.13.0.md](results-10gb-0.13.0.md),
 and macOS (Apple M4, 1 GB per scenario):
 [results-mac/0.13.0.md](results-mac/0.13.0.md). The Linux report includes a
 Varlit-only A/B of the dependency update; the macOS one is
-[results-mac/0.13.0-deps.md](results-mac/0.13.0-deps.md). Earlier runs: macOS
+[results-mac/0.13.0-deps.md](results-mac/0.13.0-deps.md). The macOS cold read
+path (`F_RDADVISE` against no hint and `F_RDAHEAD`) is compared in
+[results-mac/20261217-cold-read.md](results-mac/20261217-cold-read.md). Earlier runs: macOS
 [20261202-prefetch](results-mac/20261202-prefetch.md) (`3171f70`, with an
 A/B against `d2b34df`),
 [20261201](results-mac/20261201.md) (`d2b34df`) and
