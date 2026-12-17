@@ -375,7 +375,9 @@ and macOS (Apple M4, 1 GB per scenario):
 Varlit-only A/B of the dependency update; the macOS one is
 [results-mac/0.13.0-deps.md](results-mac/0.13.0-deps.md). The macOS cold read
 path (`F_RDADVISE` against no hint and `F_RDAHEAD`) is compared in
-[results-mac/20261217-cold-read.md](results-mac/20261217-cold-read.md). Earlier runs: macOS
+[results-mac/20261217-cold-read.md](results-mac/20261217-cold-read.md). A Varlit-only
+A/B of 0.13.0 against the 0.14 integration branch (`133c85b`) is
+[results-mac/20261217-ab-0.13.0.md](results-mac/20261217-ab-0.13.0.md). Earlier runs: macOS
 [20261202-prefetch](results-mac/20261202-prefetch.md) (`3171f70`, with an
 A/B against `d2b34df`),
 [20261201](results-mac/20261201.md) (`d2b34df`) and
