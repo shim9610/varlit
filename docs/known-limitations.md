@@ -155,8 +155,8 @@ An entry changed to point at other well-formed tiles is not detected.
   digests, header tails, index checkpoints, offset chains, an embedded
   manifest and liveness flags are refused, at validation or by the call.
   `seek_sequence` and the mmap record views are refused; `anchor` answers
-  `None`. `replace_block`, `replace_rewrite`, `defragment` and stream
-  handles refuse a region file, log-only formats' included.
+  `None`. `replace_block`, `replace_rewrite`, `replace_fixed`,
+  `defragment` and stream handles refuse a region file, log-only formats' included.
 - **Record offsets are positions in the region**, not file offsets, in
   `AppendInfo`, `RecordIndexEntry` and the cursors of paged reads.
 - **One barrier for a publication whose log records went into chunks the

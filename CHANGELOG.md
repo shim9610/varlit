@@ -32,7 +32,8 @@ This release has breaking API changes; see the
   disk on ext4) where the append log's is 206 bytes for one record; a
   release before 0.14 does not read it; a record is visible from the
   `sync` that publishes it; and `replace_block`, native rewrite,
-  `defragment` and layout inspection refuse it by name. A format whose
+  in-place replacement (`replace_fixed`), `defragment` and layout
+  inspection refuse it by name. A format whose
   record limit is below the ring keeps the append log, as does every
   format that declares `log_storage: linear;`. A reader of such a file
   keeps no keyed page cache and the smallest ring page cache. A spec that

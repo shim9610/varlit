@@ -294,6 +294,12 @@ impl VarlitFile {
         self.refuse_with_hash_chain(
             "in-place replacement is not supported with a hash chain: it changes records the chain covers",
         )?;
+        // A record of a region is packed into region records with others, so
+        // it has no place of its own to patch; without this refusal the
+        // resolved position fails the generation check and reads as damage.
+        self.refuse_with_log_region(
+            "in-place replacement is not supported on a file with a log region",
+        )?;
         if self.spec.index_policy.segment_on_flush {
             return Err(Error::InvalidFormatSpec(
                 "in-place replacement is not supported for segment_on_flush formats",
