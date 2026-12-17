@@ -398,6 +398,25 @@ fn the_tools_handle_a_log_only_region() -> Result<()> {
         matches!(&replaced, Err(Error::InvalidFormatSpec(message)) if message.contains("log region")),
         "{replaced:?}"
     );
+    // In-place replacement too, before it reads the record's place: a
+    // record of the region is not one run of the file's bytes.
+    let replaced = file.replace_fixed(0, &Tick { at: 99 });
+    assert!(
+        matches!(&replaced, Err(Error::InvalidFormatSpec(message)) if message.contains("log region")),
+        "{replaced:?}"
+    );
+    let replaced = file.replace(0, &Tick { at: 99 });
+    assert!(
+        matches!(&replaced, Err(Error::InvalidFormatSpec(message)) if message.contains("log region")),
+        "{replaced:?}"
+    );
+    // SAFETY: refused before it writes, so no reader can see a torn record.
+    #[allow(unsafe_code)]
+    let replaced = unsafe { file.replace_fixed_in_place_exclusive(0, &Tick { at: 99 }) };
+    assert!(
+        matches!(&replaced, Err(Error::InvalidFormatSpec(message)) if message.contains("log region")),
+        "{replaced:?}"
+    );
     drop(file);
     assert_eq!(
         ticks(&VarlitFile::open_readonly(Journal::spec(), &path)?)?,
