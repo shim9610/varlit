@@ -10,7 +10,8 @@ macro_rules! suite {
     #[allow(dead_code)] // the generated API this file does not use
     mod $module {
         use varlit::{
-            Error, FormatSpec, LogStorage, RecordRange, RecordRef, VarlitEmpty, varlit_format,
+            CommitPolicy, Error, FormatSpec, LogStorage, RecordRange, RecordRef,
+            TransactionMarkerMode, VarlitEmpty, varlit_format,
         };
 
         varlit_format! {
@@ -46,7 +47,15 @@ macro_rules! suite {
 
         fn spec(linear: bool) -> FormatSpec {
             if linear {
-                Crash::spec().with_log_storage(LogStorage::Linear)
+                // Without a log region nothing records where the log ends. A
+                // marker per `sync` does: an open stops at the newest one,
+                // where with no commit policy (or a record footer alone) it
+                // refuses a torn record as `CorruptTail`.
+                Crash::spec()
+                    .with_log_storage(LogStorage::Linear)
+                    .with_commit_policy(CommitPolicy::TransactionMarker(
+                        TransactionMarkerMode::OnFlush,
+                    ))
             } else {
                 Crash::spec()
             }
@@ -76,7 +85,8 @@ macro_rules! suite {
         }
 
         /// Writes step `step`: an event, an audit, and an index record naming
-        /// them and every event so far. One `sync` publishes it.
+        /// them and every event so far. One `sync` publishes it; in the
+        /// append-log file a marker commits the log first.
         fn step(
             writer: &mut varlit::VarlitWriter,
             first: Option<RecordRef<Event>>,
@@ -92,6 +102,11 @@ macro_rules! suite {
                 events: RecordRange::new(first, event_ref)?,
                 audit,
             })?;
+            if LINEAR {
+                // The marker commits the log; `sync` then publishes the keyed
+                // record. A crash between the two is the case this file allows.
+                writer.commit_durable()?;
+            }
             writer.sync()?;
             Ok(first)
         }
@@ -171,6 +186,26 @@ macro_rules! suite {
             Ok(newest)
         }
 
+        /// The newest step an event in the log names. In an append-log file an
+        /// event can outlive the index record that named it, since the two are
+        /// published apart; a writer that went by the index alone would then
+        /// append a second event for the same step.
+        fn newest_event_step(file: &varlit::VarlitFile) -> varlit::Result<u64> {
+            let mut entries = Vec::new();
+            file.index_entries_into(&mut entries)?;
+            let Some(entry) = entries.iter().rev().find(|entry| entry.block_id() == 2) else {
+                return Ok(0);
+            };
+            let mut scratch = Vec::new();
+            let mut newest = Event::empty();
+            file.read_record_ref(
+                &RecordRef::<Event>::from_parts(entry.record_offset(), entry.sequence()),
+                &mut scratch,
+                &mut newest,
+            )?;
+            Ok(newest.step)
+        }
+
         fn acked(path: &std::path::Path) -> u64 {
             std::fs::read(path)
                 .ok()
@@ -196,8 +231,8 @@ macro_rules! suite {
                 .open_writer_with_lock_policy(&path, varlit::WriterLockBreakPolicy::BreakIfProcessAbsent)?;
             let first = Some(first_event(writer.file())?);
             // The step the recovering writer shows, which a reader opened before
-            // it may show one behind.
-            let mut at = newest_step(writer.file())?;
+            // it may show one behind; and past any event whose index record was lost.
+            let mut at = newest_step(writer.file())?.max(newest_event_step(writer.file())?);
             loop {
                 at += 1;
                 step(&mut writer, first, at)?;

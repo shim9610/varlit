@@ -42,6 +42,12 @@ How to read the evidence in this note:
   refusal), `typed_references_crash.rs` (16 killed writers each, a region
   file and an append-log file: every reference resolved in both, none was
   refused), `typed_references_allocations.rs` (no allocation once warm).
+  The append-log file commits its log with a transaction marker before each
+  `sync`. With no commit policy, a writer killed partway through a record
+  leaves a torn tail that a strict open refuses as `CorruptTail`, before any
+  reference is read. The child writer also continues from the newest event in
+  the log, not only from the index, since in an append-log file an event can
+  outlive the keyed record that named it.
 
 ## Problem
 
