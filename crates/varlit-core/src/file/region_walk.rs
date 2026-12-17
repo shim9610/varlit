@@ -95,6 +95,22 @@ impl RegionMerge {
         }
     }
 
+    /// Reads region `region` alone, from record offset `at` in it.
+    /// Refused when the file has no such region or `at` is past what the
+    /// walk's snapshot shows of it.
+    pub(crate) fn start_alone(&mut self, region: u8, at: u64) -> Result<()> {
+        let index = usize::from(region);
+        if index >= self.regions || region_of(at) != region || at > self.end[index] {
+            return Err(Error::InvalidFollowCursor(
+                "record range start is outside this handle's log regions",
+            ));
+        }
+        self.only = Some(index);
+        self.rewind();
+        self.next[index] = at;
+        Ok(())
+    }
+
     /// Continues from `cursor`, a cursor a walk of the same file handed
     /// out: each region from the position it names. Refused when a
     /// position is past what the walk's snapshot shows.

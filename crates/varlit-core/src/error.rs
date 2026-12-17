@@ -176,6 +176,22 @@ pub enum Error {
     #[error("block id {0} is not registered in this format")]
     UnregisteredBlock(u32),
 
+    /// A typed reference names a record of another block type than its own
+    /// (`docs/design/typed-references.md`).
+    #[error("reference to block {expected} names a record of block {found}")]
+    ReferenceTypeMismatch { expected: u32, found: u32 },
+
+    /// A typed reference names nothing this handle can read: no record of
+    /// its block starts at its offset with its sequence, the key is absent,
+    /// or the reference is null.
+    #[error("reference to block {block_id} names nothing this handle can read")]
+    DanglingReference { block_id: u32 },
+
+    /// A typed reference that cannot name anything: a record range whose
+    /// ends are out of order, or in different log regions.
+    #[error("invalid reference: {0}")]
+    InvalidReference(&'static str),
+
     #[error("invalid format spec: {0}")]
     InvalidFormatSpec(&'static str),
 

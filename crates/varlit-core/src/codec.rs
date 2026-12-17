@@ -117,6 +117,22 @@ pub(crate) const fn container_schema_id_with_arity(
     acc
 }
 
+/// Identity of a reference codec (`crate::references`): a container over
+/// the codecs it emits, then the target block's id and version. The target's
+/// schema fingerprint is left out, so a block may refer to its own type.
+pub(crate) const fn reference_schema_id(
+    tag: &[u8],
+    emitted: &[u64],
+    block_id: u32,
+    block_version: u16,
+) -> u64 {
+    let acc = container_schema_id(tag, emitted);
+    if acc == 0 {
+        return 0;
+    }
+    schema_id_u64(schema_id_u64(acc, block_id as u64), block_version as u64)
+}
+
 pub trait VarlitEncode {
     const WIRE_TYPE: WireType;
 

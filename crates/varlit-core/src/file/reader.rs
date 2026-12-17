@@ -98,6 +98,46 @@ impl VarlitReader {
         self.file.get_keyed(key, out)
     }
 
+    /// See [`VarlitFile::read_record_ref`].
+    pub fn read_record_ref<T: VarlitBlock>(
+        &self,
+        reference: &crate::RecordRef<T>,
+        scratch: &mut Vec<u8>,
+        out: &mut T,
+    ) -> Result<()> {
+        self.file.read_record_ref(reference, scratch, out)
+    }
+
+    /// See [`VarlitFile::read_record_range`].
+    pub fn read_record_range<T: VarlitBlock>(
+        &self,
+        range: &crate::RecordRange<T>,
+        from: Option<PageCursor>,
+        payload: &mut Vec<u8>,
+        out: &mut [T],
+    ) -> Result<Page> {
+        self.file.read_record_range(range, from, payload, out)
+    }
+
+    /// See [`VarlitFile::read_key_ref`].
+    pub fn read_key_ref<T: VarlitKeyedBlock>(
+        &self,
+        reference: &crate::KeyRef<T>,
+        out: &mut T,
+    ) -> Result<()> {
+        self.file.read_key_ref(reference, out)
+    }
+
+    /// See [`VarlitFile::read_matrix_ref`].
+    pub fn read_matrix_ref<T: VarlitMatrixBlock>(
+        &self,
+        reference: &crate::MatrixRef<T>,
+        from: Option<MatrixCursor>,
+        out: &mut [T],
+    ) -> Result<MatrixPage> {
+        self.file.read_matrix_ref(reference, from, out)
+    }
+
     /// See [`VarlitFile::read_keyed_value_parts`].
     pub fn read_keyed_value_parts<T: VarlitKeyedBlock>(
         &self,

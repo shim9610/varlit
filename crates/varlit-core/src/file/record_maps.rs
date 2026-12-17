@@ -312,6 +312,32 @@ impl<'a> RecordMap<'a> {
         Ok(map)
     }
 
+    /// A walk of log region `region` alone from record offset `at`: what
+    /// a record range reads. In a file read as one stream `region` is 0 and
+    /// the walk reads that stream from `at`.
+    pub(crate) fn new_range(
+        file: &VarlitFile,
+        entries: &'a mut Vec<RecordIndexEntry>,
+        region: u8,
+        at: u64,
+        window: ReadAhead,
+    ) -> Result<Self> {
+        let mut map = Self::new_through(file, entries, window)?;
+        if let Some(merge) = map.merge.as_mut() {
+            merge.start_alone(region, at)?;
+            map.next = merge.shared_next();
+        } else {
+            if region != 0 || at < map.start || at > map.end {
+                return Err(Error::InvalidFollowCursor(
+                    "record range start is outside this handle's append log",
+                ));
+            }
+            map.next = at;
+        }
+        map.accounting = ScanAccounting::default();
+        Ok(map)
+    }
+
     /// Reads the own log region of `block_id` alone, when the file has
     /// one for it: the walk then gives that block's records, in order, and
     /// reads nothing of any other region. Nothing changes otherwise.

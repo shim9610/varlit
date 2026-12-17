@@ -796,6 +796,7 @@ include!("file/lifecycle.rs");
 include!("file/append.rs");
 include!("file/append_batch.rs");
 include!("file/directory.rs");
+include!("file/references_io.rs");
 include!("file/mutation.rs");
 include!("file/follow.rs");
 include!("file/convert.rs");

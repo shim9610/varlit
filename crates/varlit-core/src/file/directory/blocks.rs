@@ -54,39 +54,54 @@ impl VarlitFile {
                     actual: entry.block_version,
                 });
             }
-            // A budget per record, owned by this call: each block is charged
-            // on its own, and the budget never leaves the closure as a loan.
-            let mut budget = MaterializationBudget::new(self.spec);
-            // A small plain record the walk's window already holds is checked
-            // and decoded from there, with the same checks and charge as the
-            // read below; this was one read per record.
-            if let Some(whole) = whole
-                && let Some(bytes) = entry.payload_from_whole(self.spec, &self.snapshot, whole)?
-            {
-                // `logical_payload_len_snapshot`'s last check, for a record
-                // whose logical length is its stored length.
-                self.spec
-                    .read_limits
-                    .check(ReadLimitKey::LogicalPayloadLen, entry.payload_len)?;
-                budget.consume(entry.payload_len)?;
-                budget.decode_into(
-                    bytes,
-                    T::ENDIAN.unwrap_or(self.spec.endian),
-                    &mut out[filled],
-                )?;
-                return Ok(true);
-            }
-            decode_record_into(
-                self.spec,
-                &self.snapshot,
-                entry,
-                payload,
-                &mut budget,
-                &self.record_cache,
-                &mut out[filled],
-            )?;
+            self.decode_page_entry(entry, whole, payload, &mut out[filled])?;
             Ok(true)
         })
+    }
+
+    /// Decodes one record a page walk framed into `out`: from the walk's
+    /// window when it holds the whole record (`whole`), else through
+    /// `payload`.
+    #[inline]
+    fn decode_page_entry<T: VarlitBlock>(
+        &self,
+        entry: &RecordIndexEntry,
+        whole: Option<&[u8]>,
+        payload: &mut Vec<u8>,
+        out: &mut T,
+    ) -> Result<()> {
+        // A budget per record, owned by this call: each block is charged
+        // on its own, and the budget never leaves the call as a loan.
+        let mut budget = MaterializationBudget::new(self.spec);
+        // A small plain record the walk's window already holds is checked
+        // and decoded from there, with the same checks and charge as the
+        // read below; this was one read per record.
+        if let Some(whole) = whole
+            && let Some(bytes) = entry.payload_from_whole(self.spec, &self.snapshot, whole)?
+        {
+            // `logical_payload_len_snapshot`'s last check, for a record
+            // whose logical length is its stored length.
+            self.spec
+                .read_limits
+                .check(ReadLimitKey::LogicalPayloadLen, entry.payload_len)?;
+            budget.consume(entry.payload_len)?;
+            budget.decode_into(
+                bytes,
+                T::ENDIAN.unwrap_or(self.spec.endian),
+                out,
+            )?;
+            return Ok(());
+        }
+        decode_record_into(
+            self.spec,
+            &self.snapshot,
+            entry,
+            payload,
+            &mut budget,
+            &self.record_cache,
+            out,
+        )?;
+        Ok(())
     }
 
     fn blocks_in<T: VarlitBlock, D: RecordDirectory + ?Sized>(

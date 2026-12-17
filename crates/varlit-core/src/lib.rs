@@ -61,6 +61,7 @@ pub mod scalable_fault;
 mod packed_rows;
 mod publication_protocol;
 mod published_end;
+mod references;
 mod scan_control;
 mod snapshot;
 mod spill_file;
@@ -127,6 +128,7 @@ pub use diagnostics::{
     FormatSelfTestReport, SelfTestStepReport, SelfTestStepStatus, classify_error, diagnose_file,
     diagnose_spec, error_hint,
 };
+pub use references::{KeyRef, MatrixRef, RecordRange, RecordRef};
 
 pub use anchor::{Anchor, AnchorLayout, AnchorPolicy};
 pub use chain::{
@@ -145,11 +147,12 @@ pub use file::{
     FileMatrixDurabilityBarrier, KeyedBatch, KeyedBatchEntry, KeyedChain, KeyedMergeEstimate,
     KeyedValuePart, LazyOpenSource, MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page,
     PageCursor, RecordCursor, RecordDirectory, RecordIndexEntry, RecordMap, RecordPage,
-    RecoveryReport, ReplacePublicationFailure, ReplaceReport, ReplacementInfo, SchemaBlockDescriptor,
-    SchemaFieldDescriptor, SchemaManifest, VarlitFile, VarlitReader, VarlitView, VarlitWriter,
-    WriterLockBreakPolicy, WriterLockInfo, classify_replace_publication_error,
-    clear_stale_writer_lock, compact_keyed_files, compact_keyed_files_with_key_limit,
-    estimate_keyed_merge, merge_keyed_files, merge_keyed_files_with_key_limit,
+    RecoveryReport, ReplacePublicationFailure, ReplaceReport, ReplacementInfo,
+    SchemaBlockDescriptor, SchemaFieldDescriptor, SchemaManifest, VarlitFile, VarlitReader,
+    VarlitView, VarlitWriter, WriterLockBreakPolicy, WriterLockInfo,
+    classify_replace_publication_error, clear_stale_writer_lock, compact_keyed_files,
+    compact_keyed_files_with_key_limit, estimate_keyed_merge, merge_keyed_files,
+    merge_keyed_files_with_key_limit,
 };
 #[cfg(feature = "mmap")]
 pub use file::{MmapMatrix, MmapPayloadWindow, MmapPayloads};
