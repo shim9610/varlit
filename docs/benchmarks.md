@@ -132,10 +132,13 @@ there; how they change with size still holds.
 - Under the 1 GiB cap, random lookups slow down once the file passes about
   1 GB, and read calls stay flat. The device reads the pages the cache no
   longer holds, so the cost comes from the hardware, not the structure.
-- One departure: in `sim`, the step that checkpoints the write-ahead ring
-  pauses longer as the file grows. Step p99 is 66 ms at 0.25 GB and 540 ms
-  at 10 GB, with the median flat. The total checkpoint work stays about the
-  same, but it is done in fewer, longer pauses (issue #175).
+- In `sim`, the step that checkpoints the full write-ahead ring pauses
+  longer as the file grows. Step p99 is 66 ms at 0.25 GB and 540 ms at
+  10 GB, with the median flat. The total checkpoint work stays about the
+  same, but it is done in fewer, longer pauses. This is the pause described
+  under [sim](#sim) below. Calling `checkpoint()` every step still bounds
+  it at 4 GB: step p99 drops from 245 to 94 ms and 1,000 steps take the same
+  time (47.3 s against 48.7 s). At 1 GB the same call gave 47 to 52 ms.
 
 ## Latest results
 
