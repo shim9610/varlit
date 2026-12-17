@@ -1037,13 +1037,7 @@ impl VarlitFile {
                     len.copy_from_slice(&scratch[next..next + LEN_BYTES]);
                     let key_len = crate::width::index(u64::from_le_bytes(len))?;
                     last = next + LEN_BYTES..next + LEN_BYTES + key_len;
-                    heap.delete_near(
-                        store,
-                        ring,
-                        Some(&mut cursor),
-                        T::ID,
-                        &scratch[last.clone()],
-                    )?;
+                    heap.delete_near(store, ring, Some(&mut cursor), T::ID, &scratch[last.clone()])?;
                     report.removed += 1;
                     next = last.end;
                 }
