@@ -34,8 +34,8 @@ spec.open_reader_with_resource_limits(path, limits)
 
 The selection is the public field `ReadLimits::read_validation`
 (`Option<ReadValidation>`); `with_read_validation` sets it, and `None` keeps
-the checks the stored integrity policy implies. For stream handles, pass the
-same `limits` value as `StreamOptions::default().with_limits(limits)` (it sets
+the checks the stored integrity policy implies. For the stream handles
+(deprecated since 0.14.0), pass the same `limits` value as `StreamOptions::default().with_limits(limits)` (it sets
 the field `StreamOptions::limits`). `overlay` replaces an existing selection
 only when the new one is explicit; `tighten` keeps an existing declaration. `effective_read_validation(integrity)`
 resolves record-payload checks; backend admission also distinguishes the unset
@@ -180,7 +180,7 @@ Generated typed methods depend on block names:
 | `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points_page(&mut payload, &mut out) -> Page`, `points_page_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
 | `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
 | `variable User(key=[id], keyed_storage = log)` in a `keyed_storage: in_place` format | as `variable User(key=[id])` without keyed storage: `push_user`, `delete_user` | `users_by_key()` |
-| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `put_user_many(&[User])`, `put_user_batch(&mut KeyedBatch<User>)`, `remove_user(&key)`, `get_user`, `range_user` | `get_user(&key, &mut out)`, `range_user(..)` (see [keyed storage](#keyed-storage)) |
+| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `put_user_many(&[User])`, `put_user_batch(&mut KeyedBatch<User>)`, `replace_user_range(range, &mut KeyedBatch<User>)`, `remove_user(&key)`, `get_user`, `range_user`, `read_user_value_parts` | `get_user(&key, &mut out)`, `range_user(..)`, `read_user_value_parts(&key, offset, &mut buf, visit)` (see [keyed storage](#keyed-storage)) |
 | `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
 | `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux_into(offset, len, &mut out)`, `thumbnail_aux_len()` |
 
@@ -200,6 +200,14 @@ and stream handles (`AppLayoutReader`, `AppLayoutWriter`, `AppStreamReader`,
 `AppStreamWriter`) check their `from_inner` handle the same way;
 `VarlitStreamReader::spec()` and `VarlitStreamWriter::spec()` return the spec a
 stream handle was opened with.
+
+Generated code names the facade `::varlit` (since 0.14.0 the macros no longer
+read the calling crate's `Cargo.toml`). A crate that renames the dependency, or
+reaches it through a re-export, says where it is with `crate: vv;` in
+`varlit_format!` (which also covers the blocks the format declares inline) and
+`#[varlit(crate = vv)]` on a block derived on its own, or with
+`extern crate vv as varlit;` at its root. See the
+[upgrade notes](api-changes.md#facade-path-for-the-macros).
 
 The verbs that take a record away differ on purpose, because the storage
 does:
@@ -234,9 +242,11 @@ does:
 | `with_header_slots(slots)` | reserve an [editable header region](#an-editable-region-in-the-header); changes the computed schema hash |
 | `with_block_residency(descriptors)` | keep the listed blocks out of the resident index |
 | `with_keyed_storage(KeyedStorage)` | store keyed blocks in place ([keyed storage](#keyed-storage)). A block's identity may keep it in the log: `BlockIdentity::with_keyed_placement(KeyedPlacement::Log)` |
-| `with_log_storage(LogStorage)`, `log_storage()` | `LogStorage::Auto`, the default, gives a new file a shared log region where the format can hold one (`log_region_by_default()`: log blocks, a computed schema hash, no policy a region refuses, and for a log-only format a record limit the ring fits in) and the append log otherwise; an existing file opens in the form its schema hash names, and a handle's `spec().log_storage()` says which (`Linear` or `Region`, never `Auto`). `LogStorage::Region` declares that the log goes into a shared region published through the ring (`log_storage: region;`). It changes the computed schema hash. The format's log records are written to and read from the region, published through its write-ahead ring by `sync` together with matrix and keyed changes, and their offsets are positions in the region: the ring of its matrix blocks, of its keyed storage without a matrix, or, in a log-only format, a ring of `FormatSpec::MIN_RING_BYTES` (or the declared `ring_bytes`) the region brings, which `keyed_storage()` does not report and the schema hash does not include. With the policies a region does not hold `validate()` refuses it. In a format with keyed storage and no matrix, keyed changes are then published by `sync` alone, never by a round that filled the change budget or the ring ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). `LogStorage::Linear` (`log_storage: linear;`) keeps the append log in every new file |
+| `with_log_storage(LogStorage)`, `log_storage()` | `LogStorage::Auto`, the default, gives a new file a shared log region where the format can hold one (`log_region_by_default()`: log blocks, a computed schema hash, no policy a region refuses, and for a log-only format a record limit the ring fits in) and the append log otherwise; an existing file opens in the form its schema hash names, and a handle's `spec().log_storage()` says which (`Linear` or `Region`, never `Auto`). `LogStorage::Region` declares that the log goes into a shared region published through the ring (`log_storage: region;`). It changes the computed schema hash. The format's log records are written to and read from the region, published through its write-ahead ring by `sync` together with matrix and keyed changes, and their offsets are positions in the region: the ring of its matrix blocks, of its keyed storage without a matrix, or, in a log-only format, a ring of `FormatSpec::MIN_RING_BYTES` (or the declared `ring_bytes`) the region brings, which `keyed_storage()` does not report and the schema hash does not include. With the policies a region does not hold `validate()` refuses it. In a format with keyed storage and no matrix, keyed changes are then published by `sync` alone, never by a round that filled the change budget or the ring ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). A file whose log is a region is not read by releases before 0.14, publishes its records at `sync` only, and refuses `seek_sequence`, mmap record views, manifests and commit markers, `replace_block`, `replace_rewrite`, `defragment` and layout inspection ([upgrade notes](api-changes.md#a-new-file-keeps-its-log-in-a-shared-region-by-default)). `LogStorage::Linear` (`log_storage: linear;`) keeps the append log in every new file |
 | `own_log_regions()`, `log_region_of(block_id)`, `MAX_OWN_LOG_REGIONS` | how many blocks have a [log region of their own](#a-log-region-of-a-blocks-own) (at most `MAX_OWN_LOG_REGIONS`, 7), and the region a block's records go into: 0 for the shared one, otherwise the block's place among those blocks in declaration order, from 1 |
-| `with_ring_bytes(bytes)`, `ring_bytes()` | the one write-ahead ring size of new files: the matrix's, keyed storage's, or the ring they share (`ring_bytes: N;`). Unset: with matrix blocks, two rewrites of the declared cells within 256 KiB to 16 MiB (at least 2 MiB when keyed storage shares it); keyed storage alone, 2 MiB. Past `MAX_RING_BYTES` the create fails; under `MIN_RING_BYTES` it is rounded up. Not part of the schema hash |
+| `with_ring_bytes(bytes)`, `ring_bytes()` | the one write-ahead ring size of new files: the matrix's, keyed storage's, the ring they share, or the one a log-only format's log region brings (`ring_bytes: N;`). Unset: with matrix blocks, two rewrites of the declared cells within 256 KiB to 16 MiB (at least 2 MiB when keyed storage shares it); keyed storage alone, 2 MiB; a log-only format's region, `MIN_RING_BYTES` (68 KiB). Past `MAX_RING_BYTES` the create fails; past the declared record payload limit `validate()` refuses it; under `MIN_RING_BYTES` it is rounded up. Not part of the schema hash |
+| `with_transaction_limit(TransactionLimit)`, `transaction_limit()` | how many bytes one transaction of a `transaction_marker` format may hold before the writer commits it on its own (`max_transaction_bytes: N;` or `inf;`): `TransactionLimit::DEFAULT` (`Bytes(4 MiB)`, `LINKED_COMMIT_BOUND`) unless set, `TransactionLimit::Unbounded` to keep every transaction whole, and at least `TransactionLimit::MIN_BYTES` (4096). `bytes()` reads it back (`None` when unbounded). See [the commit outcome](#transaction-limit-and-commitoutcome). Not part of the schema hash |
+| `with_hash_chain(HashChain)`, `hash_chain()`, `block_in_hash_chain(id)` | a [hash chain](#a-hash-chain-over-the-log-records) over the log records (`hash_chain: sha256 \| hmac_sha256 \| custom(N);`), and whether it covers a block's records. Changes the computed schema hash |
 | `with_ring_growth_percent(percent)`, `ring_growth_percent()` | the share of the file (0 to 100, default 12) the ring may grow to (`ring_growth: P;`); `validate()` refuses a value above 100 |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |
 | `with_layout(layout)` | custom physical layout ([physical layout API](#physical-layout-api)) |
@@ -268,7 +278,7 @@ through a getter named after it, and set through the `with_*` methods above
 | `index_policy()`, `commit_policy()`, `integrity_policy()`, `liveness_policy()`, `recovery_policy()`, `manifest_policy()`, `compression_policy()` | the declared policies |
 | `blocks()`, `block_identities()`, `block_compression()`, `block_residency()` | the declared blocks and their per-block settings |
 | `matrix_dimensions()`, `matrix_commits()`, `matrix_blocks()`, `matrix_aux()`, `growing_matrix()` | the matrix registry |
-| `header_slots()`, `keyed_storage()`, `layout()`, `read_limits()`, `device_flush()` | the remaining settings |
+| `header_slots()`, `keyed_storage()`, `log_storage()`, `hash_chain()`, `transaction_limit()`, `layout()`, `read_limits()`, `device_flush()` | the remaining settings |
 | `keyed_block_in_place(id)` | whether keyed block `id` lives in keyed storage: the format declares it and the block's identity does not place the block in the log |
 
 Three settings keep the method they already had instead of a getter of the
@@ -511,8 +521,8 @@ removed when their owning handle is dropped.
 refuses a result exceeding its materialization budget. Writer construction
 builds the spillable directory directly instead of calling this owned-map API.
 Priming each keyed block still walks the input directory (or its block chains
-for a directoryless handle). Use stream writers for bounded ingest without the
-resident input directory or the per-block priming scans.
+for a directoryless handle). The stream writers (deprecated since 0.14.0)
+ingest without the resident input directory or the per-block priming scans.
 
 ## Reader And Writer Handles
 
@@ -600,8 +610,10 @@ opened: an open that starts from an anchor adds the records the anchor's
 summary counts to the ones it frames, and refuses the file as an open that
 walked it from the header would.
 
-For bounded-directory workloads, use [Scalable Stream
-Handles](#scalable-stream-handles) below, available by default. `VarlitReader` is a snapshot as of its own open: records
+For bounded-directory workloads, the [stream handles](#scalable-stream-handles)
+below are deprecated since 0.14.0; a native handle avoids the directory with
+`open_readonly_without_directory`, `record_map` or a lazy open (below), and a
+`transaction_marker(..., linked)` format bounds the open. `VarlitReader` is a snapshot as of its own open: records
 another handle appends afterwards are not visible until it advances with
 `follow()` or is reopened. See
 [Known Limitations §2.1](known-limitations.md#21-varlitfile-scans-the-whole-file-at-open-and-holds-a-record-index).
@@ -635,9 +647,11 @@ was emptied and created again at the same path is `Error::FileRecreated`.
   the open is non-blocking, so a FIFO cannot stall it.
 - **Published end.** Under a transaction-marker commit policy a reader adopts
   a commit only once the writer has published it (a `VPUB` header block
-  rewritten in place; `commit_durable` and `sync` publish after their barrier
-  returns), so a follower never adopts a transaction a power loss could take
-  away. See [what readers see before the barrier returns](durability-model.md#what-readers-see-before-the-barrier-returns).
+  rewritten in place). `commit_durable` and `sync` publish after their barrier
+  returns, so a follower never adopts from them a transaction a power loss
+  could take away; `commit` and `flush` (with `OnFlush` markers) promise
+  visibility without durability and publish at once. In a file whose log is a
+  region, records are published by `sync` alone. See [what readers see before the barrier returns](durability-model.md#what-readers-see-before-the-barrier-returns).
 - **Single-barrier commit.** `transaction_marker(<mode>, single_barrier)`
   (`TransactionMarkerMode::{OnFlushSingleBarrier, ExplicitSingleBarrier}`,
   `CommitPolicy::single_barrier`) makes `commit_durable` issue one storage
@@ -660,7 +674,7 @@ was emptied and created again at the same path is `Error::FileRecreated`.
   in a build for macOS or iOS, the platforms where the two settings behave
   differently. See
   [drive cache flush](durability-model.md#drive-cache-flush-deviceflush).
-- **Stream durable boundary.** A stream file carries a `VPUB` block as well,
+- **Stream durable boundary** (deprecated stream handles). A stream file carries a `VPUB` block as well,
   although stream formats use no transaction markers: each stream `sync()`
   appends a sync marker, issues one storage barrier and then publishes its
   end. Readers adopt that end plus every later sync whose marker verifies.
@@ -1052,7 +1066,7 @@ Available on `VarlitFile` and `VarlitWriter` when the format declares
 The mark is **advisory**: the record is still framed, still returned by every
 collection, and still on every chain that pointed at it. A defragmenting rewrite
 is what acts on it. Refused for an internal record (`ReservedBlockId`) and for a
-format without the option (`InvalidFormatSpec`).
+format without the option or with a hash chain (`InvalidFormatSpec`).
 
 ### Reclaiming the space a dead record holds
 
@@ -1066,7 +1080,8 @@ unlinked but alive while a handle holds it — and moves with `is_current()` plu
 generations exist at once.
 
 Refused (`InvalidFormatSpec`) without `liveness: footer_flags`, for custom
-physical layouts, for matrix storage and for keyed storage; refused
+physical layouts, for matrix storage, for keyed storage, for a file whose log
+is a region and for a format with a hash chain; refused
 (`NoResidentDirectory`) on a handle that keeps no directory.
 
 <a id="an-open-that-reads-no-record"></a>
@@ -1154,16 +1169,32 @@ Common `VarlitWriter` APIs:
 | `replace_rewrite(index, &block)` | rewrite whole file through temp file |
 | `commit()` | write explicit transaction marker without an implied fsync; returns a `CommitOutcome` |
 | `commit_durable()` | write an explicit transaction marker with ordered flush/sync barriers; returns a `CommitOutcome` |
-| `flush()` | write buffered records/checkpoints/manifests/marker; returns a `CommitOutcome` |
-| `sync()` | request durable persistence; returns a `CommitOutcome` |
+| `flush()` | write buffered records/checkpoints/manifests/marker (an `OnFlush` marker); returns a `CommitOutcome`. In a file whose log is a region, and for matrix and keyed changes, it publishes nothing |
+| `sync()` | request durable persistence and publish; returns a `CommitOutcome` |
 | `close()` | consume the writer: `sync`, mark the file cleanly closed, release the writer lock, and return the first of those steps that fails (also on `VarlitFile`, where a read-only handle does nothing) |
 
-A `CommitOutcome` says what the call committed: `Committed(info)` names the
+<a id="transaction-limit-and-commitoutcome"></a>
+
+A `CommitOutcome` (`#[non_exhaustive]`, since 0.14.0) says what the call
+committed: `Committed(info)` names the
 marker of a transaction committed whole, `Split { last, auto_commits }` one
 the writer committed in pieces on its own because it reached the format's
 `TransactionLimit` (see [transaction limit](durability-model.md#transaction-limit)),
-and `NotCommitted` a call that wrote no marker. `info()` and `auto_commits()`
-read it without a match; `?` alone ignores it.
+and `NotCommitted` a call that wrote no marker (a `sync` or `flush` under an
+explicit commit policy, or a policy without markers). `info()` and
+`auto_commits()` read it without a match; `writer.sync()?;` alone ignores it,
+and a function that returned the call as its `Result<()>` needs
+`.map(|_| ())`.
+
+The limit is the format's `TransactionLimit`: 4 MiB (`TransactionLimit::DEFAULT`)
+in every `transaction_marker` format unless it declares `max_transaction_bytes:
+N;` (at least `TransactionLimit::MIN_BYTES`, 4096) or `max_transaction_bytes:
+inf;` (`TransactionLimit::Unbounded`); the DSL refuses the key without
+`commit: transaction_marker(...)`. Before a record that would append to a
+transaction already holding the limit, the writer commits the transaction on
+its own, durably under `linked`, so a crash leaves at most about the limit for
+the next open to cut. A transaction larger than the limit is therefore not all
+or nothing; declare `inf` or a larger limit where it must be.
 
 Dropping a writer also releases it, but promises no durability and cannot
 report an error; `close` is the way to learn that the last writes reached
@@ -1374,6 +1405,96 @@ Undeclared, the region costs nothing: the header bytes and
 combines with matrix blocks: a matrix's records start after the file header,
 wherever it ends (`header_tails_and_header_slots_combine_with_a_matrix`).
 
+### A hash chain over the log records
+
+Experimental, since 0.14.0 (#99). A format that declares `hash_chain` folds
+every log record into a running hash whose head the file keeps, so a holder
+of an earlier head can show that the log was not changed, cut or reordered
+since ([design note](design/log-hash-chain.md)):
+
+```rust,ignore
+varlit_format! {
+    pub format Audit {
+        magic: b"AUDIT001"; version: 1; schema_hash: computed;
+        commit: transaction_marker(explicit);
+        hash_chain: sha256;              // or hmac_sha256, or custom(200)
+        blocks {
+            variable Entry(id = 1) { at: u64, text: String, }
+            fixed Noise(id = 2, hash_chain = off) { at: u64, }
+        }
+    }
+}
+
+let mut writer = Audit::create_writer(&path)?;
+writer.push_entry(&entry)?;
+writer.commit_durable()?;
+let head = writer.inner().file().chain_head()?;       // keep head.to_bytes() elsewhere
+
+let reader = Audit::open_reader(&path)?;
+let report = reader.inner().file().verify_chain(None, head)?;
+```
+
+| Declaration | Function | Needs |
+| --- | --- | --- |
+| `hash_chain: sha256;` (`HashChain::SHA256`) | SHA-256, computed by the handle itself | the `hash-chain` cargo feature |
+| `hash_chain: hmac_sha256;` (`HashChain::HMAC_SHA256`) | HMAC-SHA-256 under a 32-byte key the application lends (`HmacSha256Chain::new(&key)`); a rewrite without the key cannot produce verifying heads | the `hash-chain` feature |
+| `hash_chain: custom(N);` (`HashChain::custom(N)`, `N` from 128, `CHAIN_FUNCTION_CUSTOM_FIRST`, to 255) | the application's own `ChainHash` (`function_id`, `keyed`, `reset`, `update`, `finish` returning 32 bytes) | no feature |
+
+A build without the `hash-chain` feature refuses a handle of a format that
+declares SHA-256 or HMAC-SHA-256 with `Error::HashChainFeatureDisabled`.
+Every log block is covered, and so are tombstones, ops and metadata entries;
+a block opts out with `hash_chain = off` (`#[varlit(hash_chain = "off")]`,
+`VarlitBlock::HASH_CHAIN`, `BlockIdentity::without_hash_chain` /
+`in_hash_chain()`). `FormatSpec::validate` refuses a chain without a pinned
+schema hash, without a commit point (a `transaction_marker` policy or a log
+region), with `header_tails`, and with an unknown function id
+(`InvalidFormatSpec`). The declaration, its function and the blocks that opt
+out change the computed schema hash, so a build that does not declare the
+chain refuses the file.
+
+The calls, all on `VarlitFile` (reach it from a `VarlitReader` with `file()`,
+from a `VarlitWriter` with `file()` / `file_mut()`):
+
+| API | Meaning |
+| --- | --- |
+| `set_chain_hash(Box<dyn ChainHash>)` | lend the hasher for an HMAC or custom chain (for SHA-256 the handle has its own, which this replaces). A writer of such a format refuses to append, and `verify_chain` to run, until it has one (`Error::ChainHashRequired { function }`, also for a hasher of another function id) |
+| `chain_head() -> Result<Option<ChainHead>>` | the newest head the file stores as the handle sees it; `None` before the first. Export it after a `sync` or `commit_durable` |
+| `verify_chain(from, expect) -> Result<ChainReport>` | recompute the chain with the handle's hasher and check every stored head; `from = None` starts at the beginning of the log, `Some(head)` after a head checked earlier; `expect` is a head held outside the file that the file must hold |
+| `verify_chain_with(&mut dyn ChainHash, from, expect)` | the same with a hasher the caller passes, on a `&self` handle |
+
+- **Where the head lives.** In an append-log file, in a link record
+  appended just before each commit marker that follows new covered records,
+  so `chain_head()` after a `commit()` is as durable as that commit. In a
+  file whose log is a region, in the region's tail entry, staged with the
+  publication at `sync`, so the published end and the head never disagree.
+  With [log regions of a block's own](#a-log-region-of-a-blocks-own) one chain
+  covers every region in sequence order and verifies from the start only.
+- **`ChainHead`** encodes to 48 bytes (`to_bytes`, `from_bytes`,
+  `ChainHead::ENCODED_LEN`) to keep or sign outside the file; `function_id()`,
+  `position()` (where the head covers the records below) and `digest()` read
+  it.
+- **`ChainReport`** (`#[non_exhaustive]`): `links` (stored heads checked),
+  `records` (covered records folded), `head` (the newest stored head
+  reached), `compared_external_head`, and `pending_records` (on a writer,
+  covered records not yet linked; a reader refuses such a record).
+- **What a pass shows.** Without `expect` and with an unkeyed function, that
+  the records agree with the heads stored beside them: damage and dropped,
+  duplicated or reordered records are found, a rewrite that recomputed every
+  head is not. With `expect`, also that the file still holds that head.
+- **Failures** are `Error::ChainMismatch { kind, link_index, offset }` with a
+  `ChainMismatchKind` (`#[non_exhaustive]`): `Head` (a stored head is not the
+  one its records give), `Expected` (the held head is not in the file),
+  `Truncated` (the file ends before it), `Unlinked` (a published covered
+  record with no link after it), `Structure`, `Function`.
+- **Refused on a chained format** (`InvalidFormatSpec`): `replace_block`,
+  `replace_rewrite`, `replace_fixed`, `replace_fixed_in_place_exclusive`,
+  `mark_record_dead`, `defragment`,
+  and keyed merge and compaction; the stream constructors refuse it with
+  `StreamingUnsupported`.
+- **Cost.** The writer folds at the commit point by reading back what it
+  appended; settled commits and syncs, and verification, allocate nothing.
+  Verification from the start reads every covered record once.
+
 ## Scalable Stream Handles
 
 > **Deprecated since 0.14.0.** The stream entry points
@@ -1411,8 +1532,8 @@ method for a keyed block, because it keeps no previous-key chain. Stream
 readers expose `events()`, `verify_all()`, lazy typed plural methods for
 explicit sequential scans, `follow()`, `follow_events`, `follow_blocks`,
 and `snapshot_status()`. They have no lookup by key, and
-every stream constructor refuses a format that declares keyed storage
-(`StreamingUnsupported`); use the native handles' [keyed storage](#keyed-storage)
+every stream constructor refuses a format that declares keyed storage, matrix
+blocks, `log_storage: region` or a hash chain (`StreamingUnsupported`); use the native handles' [keyed storage](#keyed-storage)
 for lookup by key.
 
 Stream readers also expose
@@ -1524,7 +1645,8 @@ wildcard arm so new diagnostics can be added without another enum-shape break.
 The same holds for `Endian`, the layout enums (`LayoutPreset`, `SegmentRepeat`,
 `LayoutPartKind`, `LayoutBytesSource`, `LayoutFieldType`, `LayoutFieldSource`,
 `LayoutAnchor`, `LayoutValue`) and the adapter enums `TaggedValue` and
-`ChunkLayout`. Output and descriptor structs such as `Page`, `RecordPage`,
+`ChunkLayout`, as well as `LogStorage`, `TransactionLimit`, `CommitOutcome` and
+`ChainMismatchKind`. Output and descriptor structs such as `Page`, `RecordPage`,
 `MatrixPage`, `BlockEvent`, `ImmediateEvent`, `MatrixCommitEvent`, `Anchor`,
 `Diagnostic` and `LayoutSegmentInfo` are `#[non_exhaustive]` too: read their
 fields, and build the ones a caller supplies with `new(..)`
@@ -1796,7 +1918,12 @@ if reader.get_profile(&"bob".to_string(), &mut out)? { /* ... */ }
   `sync`, as one generation, or earlier by a put or remove that ends a round
   (one that filled the change budget or the ring), which publishes everything
   staged up to and including it. Each publication is atomic; a writer dropped
-  without `sync` publishes nothing past the last round it ended.
+  without `sync` publishes nothing past the last round it ended. In a file
+  whose log is a region (the default for a new file of a format that can
+  hold one, see `LogStorage::Auto` in [FormatSpec](#formatspec)), and when
+  matrix blocks share the ring,
+  no round ends on its own: keyed changes are published by `sync` alone,
+  together with the log records and matrix changes written with them.
   A reader keeps its generation until `follow`; one the ring has moved past
   gets `SnapshotExpired` and must `follow`.
 - **Space.** Records live in a B-tree of 4 KiB pages, one tree per keyed
@@ -1815,7 +1942,9 @@ page; freed pages are reused once no reader can still show them. Beyond the
 - **Change budget.** `KeyedStorage::with_change_budget(bytes)`, or
   `change_budget = B` in `in_place(..)` (1 MiB to 1 TiB, 64 MiB by default) bounds what one round of changes allocates. Past
   it the writer publishes the round by itself: changes before a `sync` may
-  become visible, and survive a crash, in rounds of at most the budget.
+  become visible, and survive a crash, in rounds of at most the budget. Not
+  in a file whose log is a region or whose ring a matrix shares, where a
+  large change streams past the ring and `sync` publishes it.
 - **Refusals.** In a keyed-storage format, appending a keyed block to the log
   (`push_info`, `push_keyed`, `delete`) fails with
   `Error::KeyedStorageRequiresPut`; keyed calls on a format without keyed
@@ -1824,8 +1953,8 @@ page; freed pages are reused once no reader can still show them. Beyond the
   (`StreamingUnsupported`), `merge_keyed_files`, `compact_keyed_file[s]`,
   `defragment`, `replace_block` and `replace_rewrite` (`InvalidFormatSpec`).
   An equal-size `replace_fixed` of an ordinary block works. A format cannot
-  declare both keyed storage and `keyed_offset_chain`, or keyed storage and
-  matrix blocks.
+  declare both keyed storage and `keyed_offset_chain`. A format may declare
+  keyed storage and matrix blocks; they share one write-ahead ring.
 - **Stats.** `keyed_storage_stats()` on `VarlitFile`, `VarlitReader`,
   `VarlitWriter` and the generated reader and writer of a keyed-storage format
   returns `KeyedStorageStats`: the generation shown (`generation`), `keys`,
@@ -1949,9 +2078,10 @@ import `VarlitBlock` to use these associated constants. Each is a
 `BlockIdentity`, built with `BlockIdentity::new(id, endian, keyed, fingerprint)`
 and read with `id()`, `endian()`, `is_keyed()`, `fingerprint()` and
 `keyed_placement()` (set with `with_keyed_placement`, see [keyed
-storage](#keyed-storage)) and `has_own_log_region()` (set with
+storage](#keyed-storage)), `has_own_log_region()` (set with
 `with_own_log_region`, see [a log region of a block's
-own](#a-log-region-of-a-blocks-own)). Missing entries return
+own](#a-log-region-of-a-blocks-own)) and `in_hash_chain()` (cleared with
+`without_hash_chain`, see [hash chain](#a-hash-chain-over-the-log-records)). Missing entries return
 `Error::InvalidFormatSpec` before the codec runs. Raw record access does not
 require a typed identity. A manual implementation mirroring a generated block
 must reuse its schema fingerprint.
@@ -2784,6 +2914,7 @@ survives.
 | `compression-zstd` | zstd record compression | stable |
 | `mmap` | mmap payload/matrix views | stable, `unsafe` entry points |
 | `zero-copy` | raw mmap views; implies `mmap` | stable, `unsafe` entry points |
+| `hash-chain` | SHA-256 and HMAC-SHA-256 for [hash chains](#a-hash-chain-over-the-log-records) (`Sha256Chain`, `HmacSha256Chain`); adds the `sha2` crate. A chain over an application's own `ChainHash` needs no feature | **experimental** |
 | `experimental-matrix-reuse` | the `experimental_matrix` module: explicit opt-in matrix page reuse | **experimental**: own format and compatibility rules, see [experimental matrix reuse](experimental-matrix-reuse.md) |
 | `__test-fault-injection` | fault-injection counters and hooks for the scalable-path tests | **test infrastructure**: not a production feature; the counters it exposes are `#[doc(hidden)]` |
 | `integrity` | nothing | **deprecated** since 0.14.0: kept for one release so that `features = ["integrity"]` still builds; delete it from dependency feature lists |
@@ -2839,6 +2970,15 @@ minor-version policy as the rest of the library.
 | `ScanCancelled { progress }` | an explicit scalable scan stopped cooperatively at the reported boundary |
 | `BufferTooSmall { resource, required, provided }` | caller scratch is insufficient; provide a suitable buffer and retry. A nonempty chunk range requires at least one byte |
 | `InvalidChunkedRange { start, end, len }` | decoded range is reversed or exceeds the declared decoded length |
+| `LimitExceeded { resource: "file length" }` | the file's append log is longer than `max_file_len` (at open or `follow`), or an append would make it longer; a refused append changed nothing |
+| `KeyedBatchOutsideRange { block_id }` | `replace_keyed_range` was given a batch with an operation outside the range; nothing changed |
+| `ReferenceTypeMismatch { expected, found }` | a [typed reference](#references-between-storage-kinds) names a record of another block type |
+| `DanglingReference { block_id }` | a typed reference names nothing the handle can read: a stale or null reference, or a key with no record |
+| `InvalidReference` | a `RecordRange` whose ends are out of order, in two log regions, or null |
+| `HashChainFeatureDisabled` | the format declares a SHA-256 or HMAC-SHA-256 hash chain and the build lacks the `hash-chain` feature |
+| `ChainHashRequired { function }` | a hash-chain format needs a hasher of that function id: lend one with `set_chain_hash` |
+| `ChainMismatch { kind, link_index, offset }` | `verify_chain` found the log and its hash chain disagree; `kind` says how |
+| `BatchBufferNotLent` | `push_iter` / generated `push_<blocks>` was called with no buffer lent; nothing was appended |
 | `ErrorContextAllocationFailed { context }` | detailed error storage was refused; inspect `AllocationFailureContext` for completed or uncertain publication before retrying |
 
 ## Matrix file diagnostics
@@ -2882,7 +3022,7 @@ carries the error itself. `check_file` runs its structure, integrity and
 typed payload checks over the region's records; its `file.published_extent`
 check stays `Unverified` and carries no offset, since a record's end in a
 region is not a file offset. All of this holds for a region file with a
-matrix and for one with keyed storage alone. In a file whose blocks have
+matrix, for one with keyed storage alone and for a log-only format's file. In a file whose blocks have
 [log regions of their own](#a-log-region-of-a-blocks-own), each region is
 reported by its own `file.log_region.area`, and `tail_mismatch` holds each
 region's records to that region's tail entry.

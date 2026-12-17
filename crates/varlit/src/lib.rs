@@ -208,8 +208,9 @@
 //! # Cargo features
 //!
 //! All features are off by default; the default build is the pure-Rust core
-//! with no optional dependencies. Stream handles, finite keys and scan control
-//! are part of this default API; no Cargo feature is required. The former
+//! with no optional dependencies. Finite keys and scan control are part of
+//! this default API, as are the stream handles (deprecated since 0.14.0); no
+//! Cargo feature is required. The former
 //! `high-cardinality-dev` feature has been removed.
 //!
 //! | Feature | Adds | Stability |
@@ -218,6 +219,7 @@
 //! | `compression-zstd` | zstd compression of variable-block payloads and of [`ChunkedBytes`] | stable |
 //! | `mmap` | read-only memory-mapped payload and matrix windows | stable, `unsafe` entry points |
 //! | `zero-copy` | raw typed views over mapped bytes; implies `mmap` | stable, `unsafe` entry points |
+//! | `hash-chain` | SHA-256 and HMAC-SHA-256 for `hash_chain: sha256` / `hmac_sha256`; adds the `sha2` crate. A chain over an application's own `ChainHash` (`custom(N)`) needs no feature | **experimental** |
 //! | `experimental-matrix-reuse` | opt-in page slot reuse and automatic-follow owned matrix reads | **experimental**, disabled by default |
 //! | `__test-fault-injection` | fault-injection counters and hooks used by the scalable-path tests | **test infrastructure**: not a production feature, and the counters it exposes are `#[doc(hidden)]` |
 //!

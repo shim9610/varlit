@@ -1,13 +1,18 @@
 # Log blocks in regions of their own
 
-Status: proposal for review (0.14.0 milestone; issues #85, #99, #101).
-Nothing here is implemented and no library code was changed. Written
-2026-12-11 against the 0.14 integration branch at `1df03ba`.
+Status: implemented for 0.14 (issues #85, #99, #101, #153, #154). The
+study was written 2026-12-11 against the 0.14 integration branch at
+`1df03ba`, when nothing of it was implemented.
 
-Since the study: the maintainer decided five of its questions
-([Decisions](#decisions)), and steps 2 to 7 of the [staged
-plan](#staged-plan) are implemented, with keyed storage without a matrix
-added after them; each step's status is noted there.
+Since the study: the maintainer decided seven of its questions
+([Decisions](#decisions)), and every step of the [staged
+plan](#staged-plan) is implemented: the measurement of step 1 (#151), the
+read side (#107), the running check (#106), the shared region (#108, with
+keyed storage without a matrix in #114, tombstones in #138, ops and
+metadata entries in #141, and the region as the default in #152), one
+barrier (#110), the checks around the library (#113), a region of a
+block's own (#153, #155), log-only formats (#154, #156) and the hash chain
+head in the tail entry (#99, #139). Each step's status is noted there.
 The rest of the note is the study as written.
 
 How to read the evidence in this note:
@@ -701,6 +706,9 @@ Each step can be merged alone. Steps 1 to 3 change no behaviour of any file.
    formats](#what-step-8-adds-log-only-formats). The stream handles stay
    deprecated (#101) and refuse a region.*
 9. **Hash chain fields**, when #99 proceeds.
+   *Status: implemented with the hash chain (#99, #139); the tail entry of
+   a chained region carries the head (decision 4), see
+   [the hash chain note](log-hash-chain.md#where-the-head-lives).*
 
 Step 4 is the first point at which #85's criteria can be measured.
 
