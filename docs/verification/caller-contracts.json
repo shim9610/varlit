@@ -1063,11 +1063,6 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/directory/blocks.rs>::blocks_page::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/directory/blocks.rs}, _2: usize, _3: &file::RecordIndexEntry, _4: Option<&[u8]>) -> std::result::Result<bool, error::Error> [body:f5d7d271483863f9]",
-            "target": "collections::MaterializationBudget::consume",
-            "result": "model/caller-specific"
-          },
-          {
             "caller": "file::<impl at crates/varlit-core/src/file/directory/blocks.rs>::decode_blocks_fill(_1: &file::VarlitFile, _2: &D, _3: &mut Vec<T>, _4: &mut usize) -> std::result::Result<(), error::Error> [body:dd1ff84acb5985de]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
@@ -1075,6 +1070,11 @@
           {
             "caller": "file::<impl at crates/varlit-core/src/file/directory/blocks.rs>::decode_blocks_fill(_1: &file::VarlitFile, _2: &D, _3: &mut Vec<T>, _4: &mut usize) -> std::result::Result<(), error::Error> [body:dd1ff84acb5985de]",
             "target": "collections::MaterializationBudget::reset",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "file::<impl at crates/varlit-core/src/file/directory/blocks.rs>::decode_page_entry(_1: &file::VarlitFile, _2: &file::RecordIndexEntry, _3: Option<&[u8]>, _4: &mut Vec<u8>, _5: &mut T) -> std::result::Result<(), error::Error> [body:83435bd83babe5fa]",
+            "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
           {
@@ -1265,11 +1265,6 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/directory/blocks.rs>::blocks_page::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/directory/blocks.rs}, _2: usize, _3: &file::RecordIndexEntry, _4: Option<&[u8]>) -> std::result::Result<bool, error::Error> [body:f5d7d271483863f9]",
-            "target": "collections::MaterializationBudget::consume",
-            "result": "model/caller-specific"
-          },
-          {
             "caller": "file::<impl at crates/varlit-core/src/file/directory/blocks.rs>::decode_blocks_fill(_1: &file::VarlitFile, _2: &D, _3: &mut Vec<T>, _4: &mut usize) -> std::result::Result<(), error::Error> [body:dd1ff84acb5985de]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
@@ -1277,6 +1272,11 @@
           {
             "caller": "file::<impl at crates/varlit-core/src/file/directory/blocks.rs>::decode_blocks_fill(_1: &file::VarlitFile, _2: &D, _3: &mut Vec<T>, _4: &mut usize) -> std::result::Result<(), error::Error> [body:dd1ff84acb5985de]",
             "target": "collections::MaterializationBudget::reset",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "file::<impl at crates/varlit-core/src/file/directory/blocks.rs>::decode_page_entry(_1: &file::VarlitFile, _2: &file::RecordIndexEntry, _3: Option<&[u8]>, _4: &mut Vec<u8>, _5: &mut T) -> std::result::Result<(), error::Error> [body:83435bd83babe5fa]",
+            "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
           {
@@ -1925,7 +1925,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "error::<impl at crates/varlit-core/src/error.rs>::with_pending_parent_sync(_1: error::Error, _2: error::Error) -> error::Error [body:e2fb6f8c9f09b981]",
+            "caller": "error::<impl at crates/varlit-core/src/error.rs>::with_pending_parent_sync(_1: error::Error, _2: error::Error) -> error::Error [body:3ae42c6256817327]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2022,7 +2022,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "error::<impl at crates/varlit-core/src/error.rs>::with_pending_parent_sync(_1: error::Error, _2: error::Error) -> error::Error [body:e2fb6f8c9f09b981]",
+            "caller": "error::<impl at crates/varlit-core/src/error.rs>::with_pending_parent_sync(_1: error::Error, _2: error::Error) -> error::Error [body:3ae42c6256817327]",
             "target": "try_box",
             "result": "model/caller-specific"
           },

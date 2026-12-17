@@ -167,15 +167,6 @@ impl<T: VarlitBlock> RecordRange<T> {
         }
     }
 
-    /// The null range, which resolves to [`Error::DanglingReference`].
-    pub const fn null() -> Self {
-        Self::single(RecordRef::null())
-    }
-
-    pub const fn is_null(&self) -> bool {
-        self.first.is_null()
-    }
-
     pub const fn first(&self) -> RecordRef<T> {
         self.first
     }
@@ -241,8 +232,9 @@ impl<T: VarlitBlock> fmt::Debug for RecordRange<T> {
 }
 
 impl<T: VarlitBlock> VarlitEmpty for RecordRange<T> {
+    /// The null range, which resolves to [`Error::DanglingReference`].
     fn empty() -> Self {
-        Self::null()
+        Self::single(RecordRef::null())
     }
 }
 
@@ -293,10 +285,6 @@ impl<T: VarlitKeyedBlock> KeyRef<T> {
 
     pub const fn key(&self) -> &T::Key {
         &self.key
-    }
-
-    pub fn into_key(self) -> T::Key {
-        self.key
     }
 }
 

@@ -888,6 +888,124 @@ fn keyed_fixture() -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn st
     Ok((directory, path))
 }
 
+varlit::varlit_format! {
+    pub format RefStore {
+        magic: b"VCREFS01";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        keyed_storage: in_place;
+        blocks {
+            variable RefIndex(id = 91, key = [name]) {
+                name: u64,
+                first: varlit::RecordRef<RefEvent>,
+                events: varlit::RecordRange<RefEvent>,
+                peer: varlit::KeyRef<RefIndex>,
+            }
+            fixed RefEvent(id = 92) { step: u64, }
+            fixed RefNote(id = 93) { step: u64, }
+        }
+    }
+}
+
+varlit::varlit_format! {
+    pub format RefGrid {
+        magic: b"VCREFGRD";
+        version: 1;
+        dims { scan: u32, ch: u32, }
+        commit: cell_bitmap { keyspace = [scan, ch]; categories = [data]; };
+        blocks {
+            matrix RefCell(id = 94, dims = [scan, ch], category = data) { value: u64, }
+        }
+    }
+}
+
+/// A typed-reference file: events of steps 0 to 4, a note after the
+/// second, and index record 1 naming events 1 to 3 and record 2. Returns
+/// the event references and the note's.
+type RefFixture = (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    Vec<varlit::RecordRef<RefEvent>>,
+    varlit::RecordRef<RefNote>,
+);
+
+fn refs_fixture() -> Result<RefFixture, Box<dyn std::error::Error>> {
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("refs.varlit");
+    let mut writer = RefStore::create_writer(&path)?;
+    let mut events = Vec::new();
+    let mut note = varlit::RecordRef::null();
+    for step in 0..5 {
+        events.push(varlit::RecordRef::from_append(
+            &writer.push_ref_event(&RefEvent { step })?,
+        ));
+        if step == 1 {
+            note = varlit::RecordRef::from_append(&writer.push_ref_note(&RefNote { step })?);
+        }
+    }
+    for name in [1, 2] {
+        writer.put_ref_index(&RefIndex {
+            name,
+            first: events[name as usize],
+            events: varlit::RecordRange::new(events[1], events[3])?,
+            peer: varlit::KeyRef::new(3 - name),
+        })?;
+    }
+    writer.sync()?;
+    Ok((directory, path, events, note))
+}
+
+/// The steps of every record `range` names, through pages of two.
+fn ref_range_steps(
+    read: impl Fn(
+        Option<varlit::PageCursor>,
+        &mut Vec<u8>,
+        &mut [RefEvent],
+    ) -> varlit::Result<varlit::Page>,
+) -> varlit::Result<Vec<u64>> {
+    let mut out = vec![<RefEvent as varlit::VarlitEmpty>::empty(); 2];
+    let mut payload = Vec::new();
+    let (mut steps, mut from) = (Vec::new(), None);
+    loop {
+        let page = read(from, &mut payload, &mut out)?;
+        steps.extend(out[..page.filled].iter().map(|event| event.step));
+        match page.next {
+            Some(next) => from = Some(next),
+            None => return Ok(steps),
+        }
+    }
+}
+
+/// A 4 by 2 matrix whose cell (scan, ch) holds `scan * 10 + ch`.
+fn ref_grid_fixture() -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn std::error::Error>>
+{
+    let directory = private_tempdir::private_tempdir()?;
+    let path = directory.path().join("grid.varlit");
+    let mut writer = RefGrid::spec().create_writer_with_dims(
+        &path,
+        varlit::MatrixDimensions::from_pairs([("scan", 4), ("ch", 2)]),
+    )?;
+    for scan in 0..4 {
+        for ch in 0..2 {
+            let key = varlit::MatrixKey::new(scan, ch);
+            writer.write_matrix_cell(
+                key,
+                &RefCell {
+                    value: scan * 10 + ch,
+                },
+            )?;
+            writer.commit_matrix_cell::<RefCell>(key)?;
+        }
+    }
+    writer.sync()?;
+    Ok((directory, path))
+}
+
+fn ref_cells() -> Vec<RefCell> {
+    vec![<RefCell as varlit::VarlitEmpty>::empty(); 8]
+}
+
 /// Storage counters after real work: a keyed writer with a 1 MiB ring that
 /// stores, publishes and removes enough records to split, merge, run rounds,
 /// checkpoint and grow its ring; a reader of the 2x2 `AuxGrid` fixture after
@@ -5575,6 +5693,154 @@ const CONTRACTS: &[Contract] = &[
     contract!("macros/modules/format_parse.rs::format_parse::generator:parse_hash_chain_decl@9d842bf378fce3af", generated "hash_chain",
         valid { assert_eq!(ChainProbe::spec().hash_chain(), Some(varlit::HashChain::custom(200))); Ok(()) },
         invalid { assert_eq!(ProbeFormat::spec().hash_chain(), None); Ok(()) }
+    ),
+    contract!("core/error.rs::error::Error::variant:DanglingReference@91f7d90502e83ef5",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); let stale = varlit::RecordRef::<RefEvent>::from_parts(events[2].offset(), events[2].sequence() + 1); assert!(matches!(file.read_record_ref(&stale, &mut Vec::new(), &mut out), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); file.read_record_ref(&events[2], &mut Vec::new(), &mut out)?; assert!(!matches!(file.read_record_ref(&events[2], &mut Vec::new(), &mut out), Err(varlit::Error::DanglingReference { .. }))); assert_eq!(out.step, 2); Ok(()) }
+    ),
+    contract!("core/error.rs::error::Error::variant:InvalidReference@2f28465823364fd0",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert!(matches!(varlit::RecordRange::new(events[3], events[1]), Err(varlit::Error::InvalidReference(_)))); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let range = varlit::RecordRange::new(events[1], events[3]); assert!(!matches!(range, Err(varlit::Error::InvalidReference(_)))); assert_eq!(range?.first(), events[1]); Ok(()) }
+    ),
+    contract!("core/error.rs::error::Error::variant:ReferenceTypeMismatch@a2bdb68fd1e86fd6",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); let wrong = varlit::RecordRef::<RefEvent>::from_parts(note.offset(), note.sequence()); assert!(matches!(file.read_record_ref(&wrong, &mut Vec::new(), &mut out), Err(varlit::Error::ReferenceTypeMismatch { expected: 92, found: 93 }))); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let mut got = <RefNote as varlit::VarlitEmpty>::empty(); let result = file.read_record_ref(&note, &mut Vec::new(), &mut got); assert!(!matches!(result, Err(varlit::Error::ReferenceTypeMismatch { .. }))); result?; assert_eq!(got.step, 1); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:read_record_ref@0fd5309fbda54091",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); file.read_record_ref(&events[4], &mut Vec::new(), &mut out)?; assert_eq!(out.step, 4); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_record_ref(&varlit::RecordRef::null(), &mut Vec::new(), &mut out), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:read_record_range@64f5c5c9a3f2bddd",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let range = varlit::RecordRange::new(events[0], events[4])?; assert_eq!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out))?, vec![0, 1, 2, 3, 4]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let range = varlit::RecordRange::new(events[0], varlit::RecordRef::from_parts(events[4].offset(), 0))?; assert!(matches!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out)), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:read_key_ref@d9f0afca6a27dd6c",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(2), &mut index)?; assert_eq!(index.name, 2); assert_eq!(index.peer, varlit::KeyRef::new(1)); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(9), &mut index), Err(varlit::Error::DanglingReference { block_id: 91 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitFile::fn:read_matrix_ref@8ad009fb422dfca4",
+        valid { let (_d, path) = ref_grid_fixture()?; let file = varlit::VarlitFile::open(RefGrid::spec(), &path)?; let mut out = ref_cells(); let page = file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::new(1..3, 0..2)), None, &mut out)?; assert_eq!(page.filled, 4); assert_eq!(out[..4].iter().map(|cell| cell.value).collect::<Vec<_>>(), vec![10, 11, 20, 21]); Ok(()) },
+        invalid { let (_d, path) = ref_grid_fixture()?; let file = varlit::VarlitFile::open(RefGrid::spec(), &path)?; let mut out = ref_cells(); assert!(matches!(file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::new(3..5, 0..2)), None, &mut out), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitReader::fn:read_record_ref@0fd5309fbda54091",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_reader(&path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); file.read_record_ref(&events[4], &mut Vec::new(), &mut out)?; assert_eq!(out.step, 4); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_reader(&path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_record_ref(&varlit::RecordRef::null(), &mut Vec::new(), &mut out), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitReader::fn:read_record_range@64f5c5c9a3f2bddd",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_reader(&path)?; let range = varlit::RecordRange::new(events[0], events[4])?; assert_eq!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out))?, vec![0, 1, 2, 3, 4]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_reader(&path)?; let range = varlit::RecordRange::new(events[0], varlit::RecordRef::from_parts(events[4].offset(), 0))?; assert!(matches!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out)), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitReader::fn:read_key_ref@d9f0afca6a27dd6c",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_reader(&path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(2), &mut index)?; assert_eq!(index.name, 2); assert_eq!(index.peer, varlit::KeyRef::new(1)); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_reader(&path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(9), &mut index), Err(varlit::Error::DanglingReference { block_id: 91 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitReader::fn:read_matrix_ref@8ad009fb422dfca4",
+        valid { let (_d, path) = ref_grid_fixture()?; let file = RefGrid::spec().open_reader(&path)?; let mut out = ref_cells(); let page = file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::new(1..3, 0..2)), None, &mut out)?; assert_eq!(page.filled, 4); assert_eq!(out[..4].iter().map(|cell| cell.value).collect::<Vec<_>>(), vec![10, 11, 20, 21]); Ok(()) },
+        invalid { let (_d, path) = ref_grid_fixture()?; let file = RefGrid::spec().open_reader(&path)?; let mut out = ref_cells(); assert!(matches!(file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::new(3..5, 0..2)), None, &mut out), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:read_record_ref@0fd5309fbda54091",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_writer(&path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); file.read_record_ref(&events[4], &mut Vec::new(), &mut out)?; assert_eq!(out.step, 4); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_writer(&path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_record_ref(&varlit::RecordRef::null(), &mut Vec::new(), &mut out), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:read_record_range@64f5c5c9a3f2bddd",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_writer(&path)?; let range = varlit::RecordRange::new(events[0], events[4])?; assert_eq!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out))?, vec![0, 1, 2, 3, 4]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_writer(&path)?; let range = varlit::RecordRange::new(events[0], varlit::RecordRef::from_parts(events[4].offset(), 0))?; assert!(matches!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out)), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:read_key_ref@d9f0afca6a27dd6c",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_writer(&path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(2), &mut index)?; assert_eq!(index.name, 2); assert_eq!(index.peer, varlit::KeyRef::new(1)); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = RefStore::spec().open_writer(&path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(9), &mut index), Err(varlit::Error::DanglingReference { block_id: 91 }))); Ok(()) }
+    ),
+    contract!("core/file.rs::file::VarlitWriter::fn:read_matrix_ref@8ad009fb422dfca4",
+        valid { let (_d, path) = ref_grid_fixture()?; let file = RefGrid::spec().open_writer(&path)?; let mut out = ref_cells(); let page = file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::new(1..3, 0..2)), None, &mut out)?; assert_eq!(page.filled, 4); assert_eq!(out[..4].iter().map(|cell| cell.value).collect::<Vec<_>>(), vec![10, 11, 20, 21]); Ok(()) },
+        invalid { let (_d, path) = ref_grid_fixture()?; let file = RefGrid::spec().open_writer(&path)?; let mut out = ref_cells(); assert!(matches!(file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::new(3..5, 0..2)), None, &mut out), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:KeyRef@f3e4b3d2b2bdc655",
+        valid { let key: varlit::KeyRef<RefIndex> = varlit::KeyRef::new(7); assert_eq!(*key.key(), 7); assert_ne!(<varlit::KeyRef<RefIndex> as varlit::VarlitEncode>::SCHEMA_ID, 0); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(7), &mut index), Err(varlit::Error::DanglingReference { .. }))); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:MatrixRef@08313f316387d4c5",
+        valid { let cells: varlit::MatrixRef<RefCell> = varlit::MatrixRef::new(varlit::MatrixRegion::row(0, 0..2)); assert_eq!(cells.region().cells(), Some(2)); assert_ne!(<varlit::MatrixRef<RefCell> as varlit::VarlitEncode>::SCHEMA_ID, 0); Ok(()) },
+        invalid { let (_d, path) = ref_grid_fixture()?; let file = varlit::VarlitFile::open(RefGrid::spec(), &path)?; let mut out = ref_cells(); assert!(matches!(file.read_matrix_ref(&<varlit::MatrixRef<RefCell> as varlit::VarlitEmpty>::empty(), None, &mut out), Err(varlit::Error::MatrixKeyOutOfBounds { .. }))); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:RecordRange@a10b11575a7d37b5",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let range: varlit::RecordRange<RefEvent> = varlit::RecordRange::new(events[1], events[2])?; assert_eq!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out))?, vec![1, 2]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let range = <varlit::RecordRange<RefEvent> as varlit::VarlitEmpty>::empty(); assert!(matches!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out)), Err(varlit::Error::DanglingReference { .. }))); Ok(()) }
+    ),
+    contract!("core/lib.rs::::export:RecordRef@619f0ee2505c011d",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); let first: varlit::RecordRef<RefEvent> = events[0]; file.read_record_ref(&first, &mut Vec::new(), &mut out)?; assert_eq!(out.step, 0); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); let empty = <varlit::RecordRef<RefEvent> as varlit::VarlitEmpty>::empty(); assert!(empty.is_null()); assert!(file.read_record_ref(&empty, &mut Vec::new(), &mut out).is_err()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::KeyRef < T >::fn:key@3d4a28ec638ec8a2",
+        valid { let key = varlit::KeyRef::<RefIndex>::new(4); assert_eq!(*key.key(), 4); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); let key = varlit::KeyRef::<RefIndex>::new(4); assert_eq!(*key.key(), 4); assert!(file.read_key_ref(&key, &mut index).is_err()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::KeyRef < T >::fn:new@451714cb062197f6",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(1), &mut index)?; assert_eq!(index.first, events[1]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(0), &mut index), Err(varlit::Error::DanglingReference { block_id: 91 }))); Ok(()) }
+    ),
+    contract!("core/references.rs::references::MatrixRef < T >::fn:new@cf976335217a0d1f",
+        valid { let (_d, path) = ref_grid_fixture()?; let file = varlit::VarlitFile::open(RefGrid::spec(), &path)?; let mut out = ref_cells(); let page = file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::column(1, 0..4)), None, &mut out)?; assert_eq!(out[..page.filled].iter().map(|cell| cell.value).collect::<Vec<_>>(), vec![1, 11, 21, 31]); Ok(()) },
+        invalid { let (_d, path) = ref_grid_fixture()?; let file = varlit::VarlitFile::open(RefGrid::spec(), &path)?; let mut out = ref_cells(); assert!(file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::column(2, 0..4)), None, &mut out).is_err()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::MatrixRef < T >::fn:region@842e78e33c7c4223",
+        valid { let region = varlit::MatrixRegion::new(0..2, 0..1); assert_eq!(varlit::MatrixRef::<RefCell>::new(region).region(), region); Ok(()) },
+        invalid { let region = varlit::MatrixRegion::new(2..2, 0..1); assert!(varlit::MatrixRef::<RefCell>::new(region).region().is_empty()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRange < T >::fn:first@be466b6b02849104",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert_eq!(varlit::RecordRange::new(events[1], events[3])?.first(), events[1]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert_ne!(varlit::RecordRange::new(events[1], events[3])?.first(), events[3]); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRange < T >::fn:last@077fed8e865990fa",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert_eq!(varlit::RecordRange::new(events[1], events[3])?.last(), events[3]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert!(<varlit::RecordRange<RefEvent> as varlit::VarlitEmpty>::empty().last().is_null()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRange < T >::fn:new@295c4cf89dbf29c0",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let range = varlit::RecordRange::new(events[2], events[4])?; assert_eq!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out))?, vec![2, 3, 4]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert!(matches!(varlit::RecordRange::new(events[2], varlit::RecordRef::null()), Err(varlit::Error::InvalidReference(_)))); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRange < T >::fn:single@102392611cfde5fd",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let range = varlit::RecordRange::single(events[3]); assert_eq!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out))?, vec![3]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let range = varlit::RecordRange::single(varlit::RecordRef::<RefEvent>::from_parts(note.offset(), note.sequence())); assert!(matches!(ref_range_steps(|from, payload, out| file.read_record_range(&range, from, payload, out)), Err(varlit::Error::ReferenceTypeMismatch { expected: 92, found: 93 }))); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRef < T >::fn:from_append@8d36b72bc9bac02d",
+        valid { let directory = private_tempdir::private_tempdir()?; let path = directory.path().join("append.varlit"); let mut writer = RefStore::create_writer(&path)?; let info = writer.push_ref_event(&RefEvent { step: 8 })?; let reference = varlit::RecordRef::<RefEvent>::from_append(&info); writer.sync()?; let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); writer.inner().read_record_ref(&reference, &mut Vec::new(), &mut out)?; assert_eq!(out.step, 8); Ok(()) },
+        invalid { let directory = private_tempdir::private_tempdir()?; let path = directory.path().join("append.varlit"); let mut writer = RefStore::create_writer(&path)?; let info = writer.push_ref_note(&RefNote { step: 8 })?; let reference = varlit::RecordRef::<RefEvent>::from_append(&info); writer.sync()?; let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); assert!(matches!(writer.inner().read_record_ref(&reference, &mut Vec::new(), &mut out), Err(varlit::Error::ReferenceTypeMismatch { .. }))); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRef < T >::fn:from_parts@8a731408f4b605f7",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); file.read_record_ref(&varlit::RecordRef::from_parts(events[1].offset(), events[1].sequence()), &mut Vec::new(), &mut out)?; assert_eq!(out.step, 1); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_record_ref(&varlit::RecordRef::<RefEvent>::from_parts(events[1].offset() + 1, events[1].sequence()), &mut Vec::new(), &mut out), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRef < T >::fn:is_null@ccee43feee2850e2",
+        valid { assert!(varlit::RecordRef::<RefEvent>::null().is_null()); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert!(!events[0].is_null()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRef < T >::fn:null@890cb0b03aee83bf",
+        valid { assert_eq!(varlit::RecordRef::<RefEvent>::null(), <varlit::RecordRef<RefEvent> as varlit::VarlitEmpty>::empty()); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); assert!(matches!(file.read_record_ref(&varlit::RecordRef::null(), &mut Vec::new(), &mut out), Err(varlit::Error::DanglingReference { block_id: 92 }))); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRef < T >::fn:offset@2aa8e0d8f7cb616c",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert_eq!(file.record_entry_at(events[2].offset())?.sequence(), events[2].sequence()); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert!(file.record_entry_at(varlit::RecordRef::<RefEvent>::null().offset()).is_err()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::RecordRef < T >::fn:sequence@739beb713448b0ea",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert!(events.windows(2).all(|pair| pair[0].sequence() < pair[1].sequence())); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert_ne!(events[2].sequence(), file.record_entry_at(events[3].offset())?.sequence()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::struct:KeyRef@972fdf3c7c3ee6c0",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let mut got = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(file.get_keyed::<RefIndex>(&1, &mut got)?); assert_eq!(got.peer, varlit::KeyRef::new(2)); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut index = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(file.read_key_ref(&varlit::KeyRef::<RefIndex>::new(5), &mut index).is_err()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::struct:MatrixRef@a9f303e0a07a9ca3",
+        valid { let a = varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::row(1, 0..2)); assert_eq!(a, a.clone()); assert!(format!("{a:?}").contains("MatrixRef")); Ok(()) },
+        invalid { let (_d, path) = ref_grid_fixture()?; let file = RefGrid::spec().open_reader(&path)?; let mut out = ref_cells(); assert!(file.read_matrix_ref(&varlit::MatrixRef::<RefCell>::new(varlit::MatrixRegion::row(9, 0..2)), None, &mut out).is_err()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::struct:RecordRange@f69ffa42b4fd0f58",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let mut got = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(file.get_keyed::<RefIndex>(&2, &mut got)?); assert_eq!(got.events, varlit::RecordRange::new(events[1], events[3])?); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; assert!(varlit::RecordRange::new(events[4], events[0]).is_err()); Ok(()) }
+    ),
+    contract!("core/references.rs::references::struct:RecordRef@f69ffa42b4fd0f58",
+        valid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?; let mut got = <RefIndex as varlit::VarlitEmpty>::empty(); assert!(file.get_keyed::<RefIndex>(&2, &mut got)?); let first: varlit::RecordRef<RefEvent> = got.first; assert_eq!(first, events[2]); Ok(()) },
+        invalid { let (_d, path, events, note) = refs_fixture()?; let file = varlit::VarlitFile::open(RefStore::spec(), &path)?;let mut out = <RefEvent as varlit::VarlitEmpty>::empty(); assert!(file.read_record_ref(&varlit::RecordRef::<RefEvent>::from_parts(note.offset(), note.sequence()), &mut Vec::new(), &mut out).is_err()); Ok(()) }
     ),
 ];
 

@@ -1340,6 +1340,43 @@ The older `create`, `open`, and `open_readonly` helpers remain available and
 return `VarlitFile` directly. Prefer `create_writer` and `open_reader` in new
 examples when you want API intent to be obvious.
 
+### Pointing from one block at another
+
+A field can name a record of another block, a span of them, a key or a
+matrix region, typed by its target, and the reader checks it when it follows
+it:
+
+```rust
+varlit_format! {
+    pub format Run {
+        magic: b"RUNIDX01";
+        version: 1;
+        schema_hash: computed;
+        keyed_storage: in_place;
+        blocks {
+            variable Event(id = 2) { step: u64, body: Vec<u8>, }
+            variable Phase(id = 1, key = [name]) {
+                name: u64,
+                events: RecordRange<Event>,
+            }
+        }
+    }
+}
+
+let first = RecordRef::from_append(&writer.push_event(&event_a)?);
+let last = RecordRef::from_append(&writer.push_event(&event_b)?);
+writer.put_phase(&Phase { name: 1, events: RecordRange::new(first, last)? })?;
+writer.sync()?; // the phase and the events it names publish together
+
+let page = reader.inner().read_record_range(&phase.events, None, &mut payload, &mut buf)?;
+```
+
+A reference that no longer names what it was made for is refused, not read as
+something else. References and the records they name survive a crash together
+in a file whose log is a region, which is every new file of a format with a
+ring unless it declares `log_storage: linear`
+([references](api-reference.md#references-between-storage-kinds)).
+
 ## Performance Check
 
 Run the ignored smoke tests when a format change touches indexing, scanning,

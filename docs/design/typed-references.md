@@ -1,7 +1,8 @@
 # Typed references between storage kinds
 
-Status: proposal for review (issue #86). Nothing here is implemented. Written
-2026-12-17 against the 0.14 integration branch at `9d5def9`.
+Status: implemented for 0.14 (#86). Written 2026-12-17 against the 0.14
+integration branch at `9d5def9`; [As built](#as-built) lists where the
+implementation differs from the proposal below, which is left as written.
 
 How to read the evidence in this note:
 
@@ -10,6 +11,37 @@ How to read the evidence in this note:
 - *Inferred* marks a conclusion drawn from the code that was not checked
   directly.
 - No test, build or benchmark was run for this note.
+
+## As built
+
+- **No separate region check.** Step 1 of the `RecordRef` checks is not
+  implemented. A record of `T` lies only in the region `T`'s records go to,
+  so the block id check of step 3 refuses an offset in another region
+  already, with `ReferenceTypeMismatch` naming the block found there, or
+  `DanglingReference` when no record starts there (a region the file does
+  not have included).
+- **A third error.** `Error::InvalidReference(&'static str)` refuses a
+  `RecordRange` that cannot name anything, from `RecordRange::new`: ends out
+  of order, in two log regions, or one of them null. Decoding such a range
+  from a record fails with `InvalidCanonicalEncoding`, as a codec refuses
+  bytes it does not accept.
+- **A null `MatrixRef`** (the empty region) is refused with
+  `MatrixKeyOutOfBounds`, which is what a read of an empty region gives.
+- **Fewer accessors.** `RecordRef::null`, `is_null`, `offset`, `sequence`,
+  `from_append`, `from_parts`; `RecordRange::new`, `single`, `first`,
+  `last`; `KeyRef::new`, `key`; `MatrixRef::new`, `region`. The null range
+  is `VarlitEmpty::empty()`.
+- **The range walk is its own function.** `read_record_range` walks one log
+  region from the range's first record with a new `RecordMap::new_range`,
+  and stops at the last; `blocks_from` is unchanged except that its record
+  decode moved into a helper both share. Measured against `9d5def9`, paging
+  through a million records cost 239.2 against 235.0 ns per record in a
+  region file and 231.9 against 235.0 in an append-log file (median of
+  three, noise of a few percent either way).
+- **Tests**: `crates/varlit/tests/typed_references.rs` (resolving and every
+  refusal), `typed_references_crash.rs` (16 killed writers each, a region
+  file and an append-log file: every reference resolved in both, none was
+  refused), `typed_references_allocations.rs` (no allocation once warm).
 
 ## Problem
 
@@ -277,6 +309,8 @@ not against a hostile file. A file with the hash chain is checked by
 
 - `Error::ReferenceTypeMismatch { expected: u32, found: u32 }`.
 - `Error::DanglingReference { block_id: u32 }`.
+- As built, also `Error::InvalidReference(&'static str)`; see
+  [As built](#as-built).
 
 `Error` is `#[non_exhaustive]` (`error.rs:8`). Both variants go into the
 exhaustive `classify_error` (`diagnostics/diagnose.rs:584`) under
