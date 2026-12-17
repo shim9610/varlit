@@ -229,8 +229,8 @@ What to change:
   nothing, and a writer dropped without `sync` leaves none of the records
   it pushed since the last one.
 - A log-only format's new file is at least about 134 KiB (its ring), and
-  `replace_block`, native rewrite, `defragment` and layout inspection
-  refuse it; a format that needs small files or those calls declares
+  `replace_block`, native rewrite, in-place replacement (`replace_fixed`),
+  `defragment` and layout inspection refuse it; a format that needs small files or those calls declares
   `log_storage: linear;`. A spec with `schema_hash` 0 refuses to open a
   log-only region file instead of reading it as an empty append log.
 - `FormatSpec::log_storage()` of a declared spec now answers `Auto` where

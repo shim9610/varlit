@@ -151,7 +151,9 @@ format can hold one; see
 [log storage](format-author-guide.md#the-same-declarations-inline-and-derived))
 is not rewritten by these calls: `replace_block`, `replace_rewrite` ("native
 rewrite") and `defragment` refuse it with `InvalidFormatSpec`, and
-`replace_fixed` (so `replace` of a fixed block) fails before writing anything.
+`replace_fixed`, `replace` of a fixed block and
+`replace_fixed_in_place_exclusive` refuse it the same way, before reading
+anything.
 A format whose records must be replaced declares `log_storage: linear;`, and
 so keeps the append log in every new file.
 

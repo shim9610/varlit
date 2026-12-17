@@ -610,7 +610,8 @@ flowchart TD
   0.14 refuses the file. An existing file opens in the form its schema hash
   names: a file written by 0.13, or with the append log, stays an append-log
   file. Calls a region does not serve (`seek_sequence`, mmap record views,
-  `replace_block`, native rewrite, `defragment`, layout inspection, the
+  `replace_block`, native rewrite, in-place replacement (`replace_fixed`),
+  `defragment`, layout inspection, the
   stream handles) are refused on a region file; a format that needs them, or files an earlier release must read,
   declares `log_storage: linear;`.
 

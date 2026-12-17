@@ -41,7 +41,7 @@ does not hold:
   do not read it. Declare `log_storage: linear;` in a format whose new files
   an earlier release must read; the schema hash does not change. A log-only
   format's region file is also larger (at least about 134 KiB) and refuses
-  `replace_block`, native rewrite and `defragment`; see
+  `replace_block`, native rewrite, `replace_fixed` and `defragment`; see
   [known limitations](known-limitations.md#shared-log-region).
 - A new file with a matrix or keyed storage has a ring of header version 4
   and, with keyed storage, metadata version 9 (10 with a log region), which
