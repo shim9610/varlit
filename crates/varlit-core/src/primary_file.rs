@@ -583,6 +583,20 @@ impl PrimaryFile {
                     unsafe { libc::posix_fadvise(fd, at, len, libc::POSIX_FADV_WILLNEED) };
                 }
             };
+            // macOS has no `posix_fadvise`; `F_RDADVISE` starts an
+            // asynchronous read of the range into the cache. Measured on an
+            // Apple M4 Mac mini (macOS 27.2, internal SSD, 1 GB per scenario,
+            // 6 interleaved runs per variant, 2026-12-17), it is the fastest
+            // of the paths tried for cold reads. A cold matrix cell read
+            // overlaps its slot with the tile header: without the hint, 20k
+            // cold `oltp` point reads took 3.42 s instead of 2.86 s (p50 166
+            // instead of 88 us), and cold `analytics` queries took 6 to 10 %
+            // longer. Keyed (`oltp-sparse`) and `grid` cold reads did not
+            // change. Turning the kernel's own read-ahead off for the file
+            // (`F_RDAHEAD` 0), with or without the hint, did not help either.
+            // The cost is one system call on every hinted read, warm ones
+            // included: 20k warm `oltp` point reads take 0.046 s with it and
+            // 0.037 s without.
             #[cfg(target_vendor = "apple")]
             let advise = |physical: u64, len: u64| {
                 // `ra_count` is an `int`: a longer range is hinted as far as

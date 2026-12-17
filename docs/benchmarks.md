@@ -153,6 +153,17 @@ longer on macOS. The `cells` growth is write-ahead ring segments, bounded by
 `ring_growth` (default 12 % of the file; see the
 [format author guide](format-author-guide.md)).
 
+The macOS 20k cold point read rows of `oltp` and `oltp-sparse` (marked
+2026-12-17) were measured again with the cold read path chosen for issue #75,
+on the same Mac mini under macOS 27.2.1, as medians of 5 runs; the other
+macOS rows are from the 0.13.0 run. That path is the one 0.13.0 has: on
+macOS, `F_RDADVISE` before the read. Against no hint and against the kernel's
+read-ahead turned off (`F_RDAHEAD`), 6 interleaved runs each, it is the
+fastest for cold `oltp` point reads (2.86 s against 3.42 s without the hint)
+and cold `analytics` queries (6 to 10 %), and ties on `oltp-sparse` and
+`grid`; see
+[results-mac/20261217-cold-read.md](../tools/format-bench/results-mac/20261217-cold-read.md).
+
 Both runs are of the 0.13.0 library code (Linux `e7e453c`, macOS `6b57691`)
 with the harness lock file from before the dependency update (`crc32fast`
 1.5.5, `zerocopy` 0.8.63, `zstd` 0.14.3). Varlit-only A/Bs of the update
@@ -192,7 +203,7 @@ Accounts with dense ids; durable transfers, point reads, aggregates.
 | 1000 transfers (s, lower is better) | Linux 10 GB | 0.65 | 1.59 | 2.17 | 6.96 |
 | Transfer p99 (ms, lower is better) | macOS 1 GB | 8.86 | 79.77 | 14.41 | 14.53 |
 | Transfer p99 (ms, lower is better) | Linux 10 GB | 1.92 | 25.28 | 5.10 | 12.52 |
-| 20k cold point reads (s, lower is better) | macOS 1 GB | 2.81 | 1.86 | 2.80 | 10.62 |
+| 20k cold point reads (s, lower is better) | macOS 1 GB, 2026-12-17 | 2.83 | 1.47 | 2.64 | 11.03 |
 | 20k cold point reads (s, lower is better) | Linux 10 GB | 1.14 | 2.06 | 7.69 | 227.66 |
 | 20k warm point reads (s, lower is better) | macOS 1 GB | 0.045 | 0.049 | 0.812 | 5.700 |
 | 20k warm point reads (s, lower is better) | Linux 10 GB | 0.110 | 0.111 | 2.199 | 213.613 |
@@ -213,7 +224,7 @@ The same accounts with sparse 64-bit keys (Parquet not run).
 | 1000 transfers (s, lower is better) | Linux 10 GB | 1.05 | 1.31 | 8.28 | - |
 | Transfer p99 (ms, lower is better) | macOS 1 GB | 10.15 | 42.08 | 13.06 | - |
 | Transfer p99 (ms, lower is better) | Linux 10 GB | 1.96 | 17.78 | 15.45 | - |
-| 20k cold point reads (s, lower is better) | macOS 1 GB | 2.01 | 1.55 | 5.90 | - |
+| 20k cold point reads (s, lower is better) | macOS 1 GB, 2026-12-17 | 2.01 | 1.60 | 5.79 | - |
 | 20k cold point reads (s, lower is better) | Linux 10 GB | 1.81 | 1.59 | 16.51 | - |
 | 20k warm point reads (s, lower is better) | macOS 1 GB | 0.060 | 0.050 | 3.657 | - |
 | 20k warm point reads (s, lower is better) | Linux 10 GB | 0.169 | 0.089 | 8.058 | - |
