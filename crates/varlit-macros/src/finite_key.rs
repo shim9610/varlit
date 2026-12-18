@@ -366,8 +366,11 @@ impl FiniteKey {
                 pub const ALL: &'static [Self] = &[#(Self::#variants,)*];
                 pub const fn code(self) -> u16 { self as u16 }
                 pub fn from_code(code: u16) -> ::varlit::__core::Result<Self> {
-                    Self::ALL.get(usize::from(code)).copied().ok_or(
-                        ::varlit::__core::Error::InvalidCanonicalEncoding("undeclared finite key code"))
+                    match Self::ALL.get(usize::from(code)) {
+                        ::core::option::Option::Some(key) => ::core::result::Result::Ok(*key),
+                        ::core::option::Option::None => ::core::result::Result::Err(
+                            ::varlit::__core::Error::InvalidCanonicalEncoding("undeclared finite key code")),
+                    }
                 }
                 #[allow(unreachable_patterns)] // A declared domain may cover an entire scalar type.
                 pub fn from_values(values: #value_type) -> ::varlit::__core::Result<Self> {

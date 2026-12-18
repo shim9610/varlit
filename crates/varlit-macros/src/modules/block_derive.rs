@@ -271,10 +271,15 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             quote!(#name: #var.unwrap_or_default())
         } else {
             quote! {
-                #name: #var.ok_or(::varlit::__core::Error::MissingField {
-                    field: #field_name,
-                    field_id: #field_id,
-                })?
+                #name: match #var {
+                    ::core::option::Option::Some(value) => value,
+                    ::core::option::Option::None => {
+                        return ::core::result::Result::Err(::varlit::__core::Error::MissingField {
+                            field: #field_name,
+                            field_id: #field_id,
+                        });
+                    }
+                }
             }
         }
     });
@@ -707,10 +712,15 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                 quote!(#name: #var)
             } else {
                 quote! {
-                    #name: #var.ok_or(::varlit::__core::Error::MissingField {
-                        field: #field_name,
-                        field_id: #field_id,
-                    })?
+                    #name: match #var {
+                        ::core::option::Option::Some(value) => value,
+                        ::core::option::Option::None => {
+                            return ::core::result::Result::Err(::varlit::__core::Error::MissingField {
+                                field: #field_name,
+                                field_id: #field_id,
+                            });
+                        }
+                    }
                 }
             }
         });

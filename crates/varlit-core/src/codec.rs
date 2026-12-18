@@ -1,3 +1,11 @@
+// Errors on the decode and encode paths are built in `ok_or_else` closures,
+// never eagerly with `ok_or`: an eager `Error` is constructed and then dropped
+// through its out-of-line drop glue on every successful read and check.
+#![allow(
+    clippy::unnecessary_lazy_evaluations,
+    reason = "an eager Error is built and dropped on every successful decode step"
+)]
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
@@ -306,11 +314,11 @@ impl<T> BulkCodec<T> {
         if declared > data_len / self.width as u64 {
             return Err(Error::UnexpectedEof);
         }
-        let bytes = len
-            .checked_mul(self.width)
-            .ok_or(Error::ResourceArithmeticOverflow {
-                resource: self.resource,
-            })?;
+        let bytes =
+            len.checked_mul(self.width)
+                .ok_or_else(|| Error::ResourceArithmeticOverflow {
+                    resource: self.resource,
+                })?;
         Ok((len, bytes as u64, self.resource))
     }
 
@@ -947,7 +955,8 @@ pub fn read_field_header(decoder: &mut Decoder<'_>) -> Result<FieldHeader> {
             "variable field flags must be zero",
         ));
     }
-    let wire_type = WireType::from_u16(wire_type).ok_or(Error::UnknownWireType(wire_type))?;
+    let wire_type =
+        WireType::from_u16(wire_type).ok_or_else(|| Error::UnknownWireType(wire_type))?;
     let payload_len_usize: usize =
         usize::try_from(payload_len).map_err(|_| Error::LengthOverflow { value: payload_len })?;
     if payload_len_usize > decoder.remaining() {
