@@ -1016,6 +1016,15 @@ impl VarlitFile {
             _lock: None,
             log: None,
         };
+        opened.check_keyed_storage_created()?;
+        // The same bracket every writer open takes (issue #193): read the
+        // previous writer's verdict, then mark the file held by this one.
+        // Without it this writer appends with `DIRTY` clear, and a crash
+        // after its `sync` reads as a clean release to the next open, which
+        // then truncates a tail `MarkTail` was meant to keep. There is no
+        // tail to mark here — the route only accepts a file that ends at a
+        // commit point, see above — so only the verdict is taken.
+        opened.mark_writer_open()?;
         opened.open_tiles_now()?;
         // Read-only opens return at once; a writer takes over the end.
         opened.open_published_end()?;
@@ -1166,20 +1175,26 @@ impl VarlitFile {
         let base_records = index.base_records;
         let base_segment = index.base_segment;
         let index = &*scratch;
-        // No mark here: this route reaches a file that already ended at a
-        // commit point, so there is no tail. See the digest's frame check.
-        truncate_uncommitted_tail_if_needed(spec, &mut file, append_start, index, false)?;
+        // Read before the truncation for the same reason as in
+        // `open_locked_with_scratch`: the truncation would destroy the
+        // evidence it decides about. A recovery open is a writer open like
+        // any other, so a crashed predecessor's tail is marked under
+        // `MarkTail` here too rather than cut (issue #193).
+        let previous_writer_crashed = decode_liveness_flags(header_len, &header_extensions)?
+            .is_some_and(|flags| flags & LIVENESS_FLAG_DIRTY != 0);
+        let pending_mark = truncate_uncommitted_tail_if_needed(
+            spec,
+            &mut file,
+            append_start,
+            index,
+            previous_writer_crashed,
+        )?;
         let recovered_len = file.len()?;
         let derived = derive_index_state(index.entries(), false)?;
         let segment_cursor =
             SegmentCursor::rebased(derived.segment_cursor, base_records, base_segment);
         let records_preserved = index.record_count();
         let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, file.len()?)?;
-        let report = RecoveryReport {
-            original_len,
-            recovered_len,
-            records_preserved,
-        };
         let mut opened = Self {
             spec,
             path,
@@ -1221,6 +1236,25 @@ impl VarlitFile {
             poison: PoisonFlag::healthy(),
             _lock: None,
             log: None,
+        };
+        opened.check_keyed_storage_created()?;
+        opened.mark_writer_open()?;
+        // A marked tail is kept, so its records count as preserved and the
+        // recovered length is the file's length once marking committed it.
+        let report = match pending_mark {
+            Some(from) => {
+                let marked = opened.recover_marked_tail(from)?;
+                RecoveryReport {
+                    original_len,
+                    recovered_len: opened.file.len()?,
+                    records_preserved: records_preserved.saturating_add(marked),
+                }
+            }
+            None => RecoveryReport {
+                original_len,
+                recovered_len,
+                records_preserved,
+            },
         };
         opened.open_tiles_now()?;
         opened.open_published_end()?;
