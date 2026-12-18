@@ -1825,3 +1825,180 @@ fn matrix_payload_and_aux_reads_fill_the_callers_buffer() -> varlit::Result<()> 
     cleanup(&path);
     Ok(())
 }
+
+/// A matrix spec like [`matrix_spec`] with the given commits and aux
+/// regions.
+fn flag_grid_spec(
+    commits: &'static [MatrixCommitDescriptor],
+    aux: &'static [MatrixAuxDescriptor],
+) -> FormatSpec {
+    static BLOCKS: &[BlockDescriptor] = &[BlockDescriptor::new(
+        MatrixCell::ID,
+        "MatrixCell",
+        MatrixCell::VERSION,
+        BlockKind::Matrix,
+        &[],
+    )];
+    static DIMS: &[MatrixDimensionDescriptor] = &[
+        MatrixDimensionDescriptor::new("scan"),
+        MatrixDimensionDescriptor::new("ch"),
+    ];
+    static MATRIX_BLOCKS: &[MatrixBlockDescriptor] = &[MatrixBlockDescriptor::new(
+        MatrixCell::ID,
+        MatrixCell::DIMENSIONS,
+        MatrixCell::CATEGORY,
+        MatrixCell::SLOT_STRIDE,
+        [0, 0],
+    )];
+    FormatSpec::new(
+        b"MFG",
+        1,
+        Endian::Little,
+        0,
+        IndexPolicy::ScanOnOpen,
+        varlit::IntegrityPolicy::None,
+        varlit::RecoveryPolicy::Strict,
+        varlit::ManifestPolicy::None,
+        BLOCKS,
+    )
+    .with_block_identities(&[MatrixCell::IDENTITY])
+    .with_matrix_spec(DIMS, commits, MATRIX_BLOCKS)
+    .with_matrix_aux(aux)
+    .with_read_limits(ReadLimits::finite_all(u64::MAX))
+}
+
+// Issue #194: a per-channel bit set before a single flag must survive the
+// single, the next page write, and a checkpoint.
+#[test]
+fn matrix_channel_flag_set_before_a_single_survives_it_and_a_checkpoint() -> varlit::Result<()> {
+    let path = temp_path("matrix_flag_grid_generated");
+    cleanup(&path);
+    {
+        let mut writer = GeneratedMatrixFormat::create_writer_with_dims(
+            &path,
+            GeneratedMatrixFormatDims { scan: 2, ch: 2 },
+        )?;
+        writer.write_thumbnail_aux(0, &[9, 9])?;
+        writer.set_threshold_committed(1, true)?;
+        writer.set_master_grid_committed(true)?;
+        assert!(writer.is_threshold_committed(1)?);
+        assert!(writer.is_master_grid_committed()?);
+        writer.set_threshold_committed(0, true)?;
+        writer.sync()?;
+        {
+            let reader = GeneratedMatrixFormat::open_reader(&path)?;
+            assert!(reader.is_threshold_committed(0)?);
+            assert!(reader.is_threshold_committed(1)?);
+            assert!(reader.is_master_grid_committed()?);
+        }
+        writer.checkpoint()?;
+    }
+    {
+        let reader = GeneratedMatrixFormat::open_reader(&path)?;
+        assert!(reader.is_threshold_committed(0)?);
+        assert!(reader.is_threshold_committed(1)?);
+        assert!(reader.is_master_grid_committed()?);
+        assert_eq!(
+            read_bytes(|o| reader.read_thumbnail_aux_into(0, 2, o))?,
+            vec![9, 9]
+        );
+    }
+    cleanup(&path);
+    Ok(())
+}
+
+// Issue #194 with several singles: no page of per-channel bits or aux
+// bytes may share a staged range with any of them.
+#[test]
+fn matrix_flag_pages_stay_apart_from_several_singles() -> varlit::Result<()> {
+    static COMMITS: &[MatrixCommitDescriptor] = &[
+        MatrixCommitDescriptor::new("analysis", MatrixCommitKind::Cell),
+        MatrixCommitDescriptor::new("first", MatrixCommitKind::Single),
+        MatrixCommitDescriptor::new("second", MatrixCommitKind::Single),
+        MatrixCommitDescriptor::new("third", MatrixCommitKind::Single),
+        MatrixCommitDescriptor::new("threshold", MatrixCommitKind::PerChannel),
+    ];
+    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor::new("thumbnail", 16)];
+    let spec = flag_grid_spec(COMMITS, AUX);
+    let path = temp_path("matrix_flag_grid_singles");
+    cleanup(&path);
+    let singles = ["first", "second", "third"];
+    {
+        let dims = MatrixDimensions::from_pairs([("scan", 2), ("ch", 20)]);
+        let mut writer = spec.create_writer_with_dims(&path, dims)?;
+        writer.set_matrix_channel_committed("threshold", 1, true)?;
+        writer.set_matrix_channel_committed("threshold", 13, true)?;
+        writer.write_matrix_aux("thumbnail", 0, &[9, 9])?;
+        for single in singles {
+            writer.set_matrix_single_committed(single, true)?;
+            assert!(writer.is_matrix_channel_committed("threshold", 1)?);
+            assert!(writer.is_matrix_channel_committed("threshold", 13)?);
+            assert_eq!(
+                read_bytes(|o| writer.read_matrix_aux_into("thumbnail", 0, 2, o))?,
+                vec![9, 9]
+            );
+        }
+        writer.set_matrix_channel_committed("threshold", 0, true)?;
+        writer.write_matrix_aux("thumbnail", 4, &[7])?;
+        writer.sync()?;
+        writer.checkpoint()?;
+    }
+    {
+        let reader = spec.open_reader(&path)?;
+        for channel in 0..20 {
+            assert_eq!(
+                reader.is_matrix_channel_committed("threshold", channel)?,
+                matches!(channel, 0 | 1 | 13),
+                "channel {channel}"
+            );
+        }
+        for single in singles {
+            assert!(reader.is_matrix_single_committed(single)?, "{single}");
+        }
+        assert_eq!(
+            read_bytes(|o| reader.read_matrix_aux_into("thumbnail", 0, 6, o))?,
+            vec![9, 9, 0, 0, 7, 0]
+        );
+    }
+    cleanup(&path);
+    Ok(())
+}
+
+// Issue #194 with aux right after the singles and no per-channel commit.
+#[test]
+fn matrix_aux_written_before_singles_survives_them_and_a_checkpoint() -> varlit::Result<()> {
+    static COMMITS: &[MatrixCommitDescriptor] = &[
+        MatrixCommitDescriptor::new("analysis", MatrixCommitKind::Cell),
+        MatrixCommitDescriptor::new("first", MatrixCommitKind::Single),
+        MatrixCommitDescriptor::new("second", MatrixCommitKind::Single),
+    ];
+    static AUX: &[MatrixAuxDescriptor] = &[MatrixAuxDescriptor::new("thumbnail", 16)];
+    let spec = flag_grid_spec(COMMITS, AUX);
+    let path = temp_path("matrix_flag_grid_aux");
+    cleanup(&path);
+    {
+        let dims = MatrixDimensions::from_pairs([("scan", 2), ("ch", 2)]);
+        let mut writer = spec.create_writer_with_dims(&path, dims)?;
+        writer.write_matrix_aux("thumbnail", 0, &[1, 2, 3])?;
+        writer.set_matrix_single_committed("first", true)?;
+        writer.set_matrix_single_committed("second", true)?;
+        assert_eq!(
+            read_bytes(|o| writer.read_matrix_aux_into("thumbnail", 0, 3, o))?,
+            vec![1, 2, 3]
+        );
+        writer.write_matrix_aux("thumbnail", 8, &[4])?;
+        writer.sync()?;
+        writer.checkpoint()?;
+    }
+    {
+        let reader = spec.open_reader(&path)?;
+        assert!(reader.is_matrix_single_committed("first")?);
+        assert!(reader.is_matrix_single_committed("second")?);
+        assert_eq!(
+            read_bytes(|o| reader.read_matrix_aux_into("thumbnail", 0, 9, o))?,
+            vec![1, 2, 3, 0, 0, 0, 0, 0, 4]
+        );
+    }
+    cleanup(&path);
+    Ok(())
+}
