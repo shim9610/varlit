@@ -389,6 +389,15 @@ New, nothing to change in existing code (details in the
 - in a file whose log is a region, `delete` of a keyed block kept in the
   log, `push_op` and `write_metadata` are accepted instead of refused.
 
+### Behaviour fixed
+
+- A record with a `HashMap` field is no longer refused with `LimitExceeded`
+  when it fits the limit; it is accepted and refused at exactly the sizes
+  the same record with a `BTreeMap` field is. `KeyedBatch::push` of such a
+  block no longer fails once the batch holds more bytes than one record may;
+  it fails only when the batch is full, with `"keyed batch bytes"`, as for
+  any other block (#199).
+
 ### Dependencies
 
 `varlit-core` no longer depends on `windows-sys` (#76) and depends on
