@@ -117,7 +117,10 @@ fn every_confirmed_record_arrives_in_order() -> varlit::Result<()> {
             VarlitStreamWriter::open(Streamed::spec(), &source, StreamOptions::default())?;
         writer.push_info(&user(99, 4))?;
         writer.flush()?;
-        std::mem::forget(writer);
+        // A stream writer's drop syncs nothing, so the flushed record stays
+        // behind the last sync marker. Dropping it, rather than leaking it,
+        // also releases its buffers and lock.
+        drop(writer);
     }
     let mut payload = Vec::new();
     let report = VarlitFile::convert_from_stream(
