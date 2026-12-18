@@ -129,6 +129,11 @@ impl TiledMatrix {
     /// Rewrites `[at, at + len)` of the metadata area page by page: each
     /// touched [`EXTRA_PAGE`] is read, changed through `edit` (given exactly
     /// the requested range once all pages are gathered), and staged whole.
+    ///
+    /// Pages are counted from `meta`, the grid [`plan`] lays per-channel
+    /// bitmaps and aux regions on, not from the singles' start: that start
+    /// is not on the grid, and a page counted from it would cover the
+    /// singles, which are staged as their own 8-byte ranges.
     fn rewrite_extra(
         &mut self,
         store: &mut dyn TileStore,
@@ -139,7 +144,7 @@ impl TiledMatrix {
         if len == 0 {
             return Ok(());
         }
-        let base = self.meta + self.geom.extra_at();
+        let base = self.meta;
         let first = base + (at - base) / EXTRA_PAGE * EXTRA_PAGE;
         let end = base + (at + len - base).div_ceil(EXTRA_PAGE) * EXTRA_PAGE;
         // One page at a time: read, edit the part of the range it holds,

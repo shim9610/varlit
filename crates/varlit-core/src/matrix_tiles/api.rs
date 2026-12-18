@@ -8,8 +8,9 @@
 //!   of an all-zero slot is never zero. So "written" needs no session state.
 //! - A tile's commit bitmap is one unit with its own CRC32, rewritten whole.
 //! - Singles are one 8-byte unit each; per-channel bitmaps and aux regions
-//!   are laid out in [`EXTRA_PAGE`]-byte pages, each rewritten whole, so two
-//!   writes of overlapping ranges never leave overlapping units in the ring.
+//!   are laid out in [`EXTRA_PAGE`]-byte pages counted from the metadata
+//!   record's start, after the singles, each rewritten whole, so two writes
+//!   of overlapping ranges never leave overlapping units in the ring.
 
 use super::reader_lock::ReaderLock;
 use super::ring_store::RingStore;
