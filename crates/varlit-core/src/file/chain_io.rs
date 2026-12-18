@@ -607,8 +607,10 @@ impl VarlitFile {
         }
         self.with_chain_progress(|file, hash, progress| {
             let mut state = file.fold_appended(hash, progress)?;
-            // Nothing the chain covers was folded since the last head.
-            if state.pending == 0 {
+            // Nothing was folded since the last head. A record in the shared
+            // region resets the tail entry it publishes, so the head is set
+            // again for it even when the chain covers none of the records.
+            if state.pending == 0 && progress.walked_to.offset() <= state.range_start {
                 return Ok(());
             }
             file.set_log_region_head(state.running)?;
