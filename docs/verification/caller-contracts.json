@@ -144,7 +144,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:aacf3ec0b1e65dca]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:a815ba852f93123c]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -361,7 +361,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:aacf3ec0b1e65dca]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::adopt_framed_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<u64, error::Error> [body:a815ba852f93123c]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -1935,17 +1935,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:b12eabdfb94775c0]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:2238fd9df08cf171]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:cc5c16c4ecb5b81c]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:fcee690a6db789de]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:cc5c16c4ecb5b81c]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:fcee690a6db789de]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -1965,7 +1965,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:77ca37fcb5fd17f4]",
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:dad92562259f88f9]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2082,17 +2082,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:b12eabdfb94775c0]",
+            "caller": "file::<impl at crates/varlit-core/src/file/follow.rs>::frame_published_records(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<bool, error::Error> [body:2238fd9df08cf171]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:cc5c16c4ecb5b81c]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:fcee690a6db789de]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:cc5c16c4ecb5b81c]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:fcee690a6db789de]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2112,7 +2112,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:cb420a078bf41578]",
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:c895cb36452e6da5]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
