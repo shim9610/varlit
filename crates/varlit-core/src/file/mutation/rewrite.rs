@@ -269,6 +269,10 @@ impl VarlitFile {
                     self.keyed_tails.invalidate_all();
                     self.header_extensions =
                         header_extensions_for_replacement(self.spec, &self.header_extensions)?;
+                    // The new file object's published-end slots have to be
+                    // adopted, or this writer publishes none of its later
+                    // commits and readers stay at the copy's end.
+                    self.open_published_end()?;
                     self.publish_sequence(sequence);
                     return Ok(sequence);
                 };
@@ -309,6 +313,10 @@ impl VarlitFile {
                 // while a reader still prefers a warm slot claiming `N`.
                 self.header_extensions =
                     header_extensions_for_replacement(self.spec, &self.header_extensions)?;
+                // As in `rebind_replacement_generation`: take over the new
+                // file object's published end (blank after `replace_rewrite`,
+                // the copied one after `replace_fixed`) and publish its end.
+                self.open_published_end()?;
                 self.publish_sequence(sequence);
                 Ok(sequence)
             }

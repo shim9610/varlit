@@ -41,7 +41,11 @@ increment the minor version.
   the new generation stopped at that stale offset, hiding committed records.
   The new generation's published end is now written blank, which bounds no
   reader, and the writer publishes the real end when it takes the file over,
-  as before (#197).
+  as before. Also, in a `commit: transaction_marker` format, records
+  committed after `replace_fixed` stayed invisible to readers until a
+  writer reopened the file: the writer did not take over the new
+  generation's published end and published none of its later commits. It
+  now does, as after `replace_block` and `defragment` (#197).
 - Fixed: a record with a `HashMap` field was refused with `LimitExceeded`
   although it fit: the map's size pre-check counted bytes already in the
   encoder's buffer (the chunk-table room of a native push, the record header

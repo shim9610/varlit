@@ -14,17 +14,24 @@
 //! writers publish an end, so it is covered by the unit test of the shared
 //! header reset (`a_replacement_header_carries_no_published_end`).
 //!
-//! The tests capture the file's bytes at the `"replace.published"` window
-//! (after the rename, before the rebind), and write them back after the writer
+//! `replace_fixed` copies the live file byte for byte, published end included;
+//! the copy is the same length, so that end is still right. What it must not
+//! do is leave its writer unable to publish later commits, which the second
+//! test checks for every route.
+//!
+//! The first test captures the file's bytes at the `"replace.published"` window
+//! (after the rename, before the rebind), and writes them back after the writer
 //! is dropped: exactly the state a crash there leaves, without leaking the
-//! handle.
+//! handle. It needs the `__test-fault-injection` feature for the hook. The
+//! `Live` format checks record CRCs, so the file needs the `integrity` feature.
 
-#![cfg(all(feature = "__test-fault-injection", feature = "integrity"))]
+#![cfg(feature = "integrity")]
 
 #[path = "support/pages.rs"]
 mod pages;
 
 use std::path::Path;
+#[cfg(feature = "__test-fault-injection")]
 use std::sync::Mutex;
 
 use varlit::{VarlitBlock, VarlitEmpty, varlit_format};
@@ -61,18 +68,22 @@ varlit_format! {
     }
 }
 
+#[cfg(feature = "__test-fault-injection")]
 /// The file's bytes as they were at the `"replace.published"` window.
 static CAPTURED: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
+#[cfg(feature = "__test-fault-injection")]
 fn capture(point: &'static str, path: &Path) {
     if point == "replace.published" {
         *CAPTURED.lock().unwrap() = Some(std::fs::read(path).unwrap());
     }
 }
 
+#[cfg(feature = "__test-fault-injection")]
 /// Clears this thread's hook when the test leaves, pass or fail.
 struct HookGuard;
 
+#[cfg(feature = "__test-fault-injection")]
 impl HookGuard {
     fn arm() -> Self {
         CAPTURED.lock().unwrap().take();
@@ -81,6 +92,7 @@ impl HookGuard {
     }
 }
 
+#[cfg(feature = "__test-fault-injection")]
 impl Drop for HookGuard {
     fn drop(&mut self) {
         varlit::VarlitFile::set_publication_window_hook(None);
@@ -99,12 +111,14 @@ fn values(spec: varlit::FormatSpec, path: &Path) -> varlit::Result<Vec<u64>> {
     Ok(all)
 }
 
+#[cfg(feature = "__test-fault-injection")]
 #[derive(Clone, Copy, Debug)]
 enum Route {
     Defragment,
     ReplaceBlock,
 }
 
+#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn a_replacement_does_not_publish_the_end_its_handle_opened_with() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -172,6 +186,78 @@ fn a_replacement_does_not_publish_the_end_its_handle_opened_with() -> varlit::Re
             expected,
             "{route:?}: the new generation as the rename left it"
         );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Any {
+    Defragment,
+    ReplaceBlock,
+    ReplaceFixed,
+}
+
+/// After any replacement the writer goes on publishing its commits: records
+/// pushed and flushed after the rebind are visible to a new reader.
+#[test]
+fn a_replacement_keeps_publishing_later_commits() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    for route in [Any::Defragment, Any::ReplaceBlock, Any::ReplaceFixed] {
+        let spec = match route {
+            Any::Defragment => Live::spec(),
+            Any::ReplaceBlock | Any::ReplaceFixed => Plain::spec(),
+        };
+        let path = directory.path().join(format!("{route:?}-later.varlit"));
+        let mut writer = varlit::VarlitFile::create(spec, &path)?;
+        for value in 0..10 {
+            writer.push(&Reading { value })?;
+        }
+        writer.flush()?;
+        writer.close()?;
+
+        let mut writer = varlit::VarlitFile::open(spec, &path)?;
+        let mut offsets = Vec::new();
+        for value in 10..20 {
+            offsets.push(writer.push_info(&Reading { value })?.record_offset);
+        }
+        writer.flush()?;
+        writer.sync()?;
+        let mut expected: Vec<u64> = match route {
+            Any::Defragment => {
+                for offset in &offsets[..5] {
+                    writer.mark_record_dead(*offset)?;
+                }
+                writer.flush()?;
+                writer.sync()?;
+                writer.defragment()?;
+                (0..10).chain(15..20).collect()
+            }
+            Any::ReplaceBlock => {
+                writer.replace_block(0, &Reading { value: 100 })?;
+                std::iter::once(100).chain(1..20).collect()
+            }
+            Any::ReplaceFixed => {
+                writer.replace_fixed(0, &Reading { value: 100 })?;
+                std::iter::once(100).chain(1..20).collect()
+            }
+        };
+        assert_eq!(
+            values(spec, &path)?,
+            expected,
+            "{route:?}: after the rebind"
+        );
+        for value in 20..25 {
+            writer.push(&Reading { value })?;
+        }
+        writer.flush()?;
+        writer.sync()?;
+        expected.extend(20..25);
+        assert_eq!(
+            values(spec, &path)?,
+            expected,
+            "{route:?}: commits after the replacement"
+        );
+        writer.close()?;
     }
     Ok(())
 }
