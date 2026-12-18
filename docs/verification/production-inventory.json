@@ -502,7 +502,7 @@
     "crates/varlit-core/src/layout/scan.rs": "85950bf74e1a94cb",
     "crates/varlit-core/src/layout/values.rs": "aa1a61ffd58046d7",
     "crates/varlit-core/src/layout/writer.rs": "c8ca5c4df862d49d",
-    "crates/varlit-core/src/lib.rs": "0d8dbca793c9ffaa",
+    "crates/varlit-core/src/lib.rs": "028816811ce522ec",
     "crates/varlit-core/src/linked_commit.rs": "02b3fb9a2909e161",
     "crates/varlit-core/src/matrix.rs": "a3dff4e5c55ee4c6",
     "crates/varlit-core/src/matrix_bulk.rs": "56ec114b0c38ea7b",
