@@ -117,6 +117,12 @@ pub(crate) const fn container_schema_id_with_arity(
     acc
 }
 
+/// The message of the [`Error::InvalidCanonicalEncoding`] an encode returns
+/// for a value that cannot be read back because bytes follow an undelimited
+/// element (see [`VarlitEncode::__VARLIT_UNDELIMITED`]).
+pub(crate) const UNDELIMITED_NOT_LAST: &str = "a variable-kind block has no length of its own and \
+     can only be the last value of a sequence, map, array or tuple; this value puts bytes after one";
+
 pub trait VarlitEncode {
     const WIRE_TYPE: WireType;
 
@@ -144,6 +150,25 @@ pub trait VarlitEncode {
     /// zero outward so wrapping an identity-less codec in `Option`, `Vec`, an
     /// array, a map or a tuple cannot launder it into an identity.
     const SCHEMA_ID: u64 = 0;
+
+    /// Whether this value's encoding carries no end of its own, so that its
+    /// decode reads to the end of the input it is given.
+    ///
+    /// A derived `kind = "variable"` block is such a value: it is its field
+    /// records and nothing else, and its decode reads records until the input
+    /// ends. It can only be read back where nothing follows it in a bounded
+    /// region: a whole record, a variable block's field, or the last value
+    /// of a fixed block or container. A derived fixed or matrix block whose
+    /// last field is undelimited is undelimited too, and so is a container
+    /// that holds an undelimited element.
+    ///
+    /// A fixed block refuses an undelimited field that is not its last at
+    /// compile time, and a container refuses at encode, with
+    /// [`Error::InvalidCanonicalEncoding`], a value that would put bytes
+    /// after an undelimited element. The default is `false`; a hand-written
+    /// codec whose decode reads to the end of its input sets it to `true`.
+    #[doc(hidden)]
+    const __VARLIT_UNDELIMITED: bool = false;
 
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()>;
 
@@ -533,6 +558,25 @@ impl Encoder {
             limit_resource: resource,
             failure: None,
         }
+    }
+
+    /// Where the next byte will go: a mark for
+    /// [`Encoder::refuse_bytes_after_undelimited`].
+    pub(crate) fn mark(&self) -> usize {
+        self.output.len()
+    }
+
+    /// Refuses a value that wrote bytes after an undelimited element (see
+    /// [`VarlitEncode::__VARLIT_UNDELIMITED`]): `mark` is taken right after
+    /// that element, and any byte since would be read as part of it.
+    ///
+    /// An encoder that has already failed reports that failure instead, so a
+    /// limit or allocation error keeps its own variant.
+    pub(crate) fn refuse_bytes_after_undelimited(&self, mark: usize) -> Result<()> {
+        if self.failure.is_none() && self.output.len() != mark {
+            return Err(Error::InvalidCanonicalEncoding(UNDELIMITED_NOT_LAST));
+        }
+        Ok(())
     }
 
     /// Bytes appended by this encoder (excludes any pre-existing prefix).

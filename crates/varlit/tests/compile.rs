@@ -118,6 +118,9 @@ fn macro_compile_contracts() {
     tests.compile_fail("tests/ui/fail_manual_block_fingerprint_mismatch.rs");
     tests.compile_fail("tests/ui/fail_custom_codec_missing_schema_id.rs");
     tests.compile_fail("tests/ui/fail_container_codec_missing_schema_id.rs");
+    // #196: a variable-kind block reads to the end of its input, so a fixed
+    // block may hold one only as its last field.
+    tests.compile_fail("tests/ui/fail_fixed_undelimited_field.rs");
     tests.compile_fail("tests/ui/fail_keyed_contradiction.rs");
     tests.compile_fail("tests/ui/fail_keyed_contradiction_merge.rs");
 }
