@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "6ebdb658a47604cb",
+    "catalogue": "27356263590d8f3d",
     "count": 4255
   },
   "schema": 1,
@@ -418,7 +418,7 @@
     "crates/varlit-core/src/file/key_payloads.rs": "518f522d9f077884",
     "crates/varlit-core/src/file/keyed_access.rs": "eeafe821a01abd03",
     "crates/varlit-core/src/file/keyed_batch.rs": "703c6e4422eef8fa",
-    "crates/varlit-core/src/file/lifecycle.rs": "c97b03aa52acce09",
+    "crates/varlit-core/src/file/lifecycle.rs": "310fffd0a4ed380b",
     "crates/varlit-core/src/file/locks.rs": "0823d9436ce9adc2",
     "crates/varlit-core/src/file/log_region_io.rs": "d91c33da58be9bae",
     "crates/varlit-core/src/file/mapped_access.rs": "b3e9409f98779e87",
