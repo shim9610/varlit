@@ -499,14 +499,16 @@ where
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
         // Refuse impossible output before allocating one reference pair per
         // entry. Custom Nested/Seq codecs may be zero-width, so only charge
-        // the minimum guaranteed by their declared wire type here.
+        // the minimum guaranteed by their declared wire type here. Like every
+        // other check against `max_len`, this counts only the bytes this
+        // encoder appended, not a prefix it was handed (issue #199).
         if let Some(limit) = encoder.max_len {
             let per_entry =
                 minimum_wire_size(K::WIRE_TYPE) as u64 + minimum_wire_size(V::WIRE_TYPE) as u64;
             let actual = (self.len() as u64)
                 .checked_mul(per_entry)
                 .and_then(|n| n.checked_add(8))
-                .and_then(|n| n.checked_add(encoder.output.len() as u64))
+                .and_then(|n| n.checked_add(encoder.appended_len() as u64))
                 .unwrap_or(u64::MAX);
             if actual > limit {
                 return Err(Error::LimitExceeded {

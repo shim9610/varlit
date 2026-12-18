@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "ee40cf0e05192a65",
+    "catalogue": "37278b3198dfebac",
     "count": 3691
   },
   "schema": 1,
@@ -370,7 +370,7 @@
     "crates/varlit-core/src/anchor.rs": "a5cfc577ca590efe",
     "crates/varlit-core/src/chunks.rs": "4b7fdc96d6089a10",
     "crates/varlit-core/src/codec.rs": "ea9feb18ac6a8676",
-    "crates/varlit-core/src/codec/containers.rs": "7259e0772e3190a3",
+    "crates/varlit-core/src/codec/containers.rs": "0b5546d7a99e3aec",
     "crates/varlit-core/src/codec/decoder.rs": "57f872e09355ca36",
     "crates/varlit-core/src/codec/raw_fill.rs": "af9087198c42bcd2",
     "crates/varlit-core/src/codec/scalars.rs": "cc89232a4af1da00",
