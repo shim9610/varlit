@@ -53,16 +53,14 @@ impl VarlitFile {
     ) -> Result<ConvertReport> {
         // The one supported use left: reading a file to convert it.
         #[allow(deprecated)]
-        let reader = crate::VarlitStreamReader::open(
-            source_spec,
-            source,
-            crate::StreamOptions::default(),
-        )?;
+        let reader =
+            crate::VarlitStreamReader::open(source_spec, source, crate::StreamOptions::default())?;
         let source_spec = reader.spec();
         check_convert_blocks(source_spec, target_spec)?;
         let mut target = Self::create_new(target_spec, target)?;
         let snapshot = reader.confirmed_snapshot();
-        let mut scanner = NativeStreamScanner::from_snapshot_framing_only(source_spec, snapshot.clone())?;
+        let mut scanner =
+            NativeStreamScanner::from_snapshot_framing_only(source_spec, snapshot.clone())?;
         let marked = target_spec.commit_policy.is_transaction_marker();
         let mut report = ConvertReport::default();
         let (mut pending_records, mut pending_bytes) = (0u64, 0u64);
@@ -91,9 +89,7 @@ impl VarlitFile {
                     report.tombstones += 1;
                 }
                 id => {
-                    let block = source_spec
-                        .block(id)
-                        .ok_or(Error::UnregisteredBlock(id))?;
+                    let block = source_spec.block(id).ok_or(Error::UnregisteredBlock(id))?;
                     if block.version != entry.block_version {
                         return Err(Error::BlockVersionMismatch {
                             block_id: id,
@@ -143,7 +139,8 @@ impl VarlitFile {
         logical: &[u8],
     ) -> Result<AppendInfo> {
         self.check_write()?;
-        let len = u64::try_from(logical.len()).map_err(|_| Error::LengthOverflow { value: u64::MAX })?;
+        let len =
+            u64::try_from(logical.len()).map_err(|_| Error::LengthOverflow { value: u64::MAX })?;
         self.spec
             .read_limits
             .check(ReadLimitKey::LogicalPayloadLen, len)?;
@@ -169,8 +166,14 @@ impl VarlitFile {
                     requested: len,
                 })?;
             buffer.extend_from_slice(logical);
-            self.ensure_write()?
-                .write_user_record(block_id, block_version, kind, &mut buffer, room, None)
+            self.ensure_write()?.write_user_record(
+                block_id,
+                block_version,
+                kind,
+                &mut buffer,
+                room,
+                None,
+            )
         })();
         self.record_buffer = buffer;
         result
@@ -178,7 +181,9 @@ impl VarlitFile {
 }
 
 fn block_identity(spec: FormatSpec, id: u32) -> Option<&'static crate::BlockIdentity> {
-    spec.block_identities().iter().find(|identity| identity.id() == id)
+    spec.block_identities()
+        .iter()
+        .find(|identity| identity.id() == id)
 }
 
 /// The target must decode every source block's bytes as the source does.
@@ -194,7 +199,10 @@ fn check_convert_blocks(source: FormatSpec, target: FormatSpec) -> Result<()> {
                 "a target block differs from the source block in version or kind",
             ));
         }
-        let (a, b) = (block_identity(source, block.id), block_identity(target, block.id));
+        let (a, b) = (
+            block_identity(source, block.id),
+            block_identity(target, block.id),
+        );
         let same = match (a, b) {
             (Some(a), Some(b)) => {
                 a.is_keyed() == b.is_keyed()

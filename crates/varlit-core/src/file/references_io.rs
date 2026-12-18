@@ -115,9 +115,12 @@ impl VarlitFile {
                     });
                     break;
                 }
-                if let Err(error) =
-                    self.decode_page_entry(&entry, walk.buffered_record(&entry), payload, &mut out[filled])
-                {
+                if let Err(error) = self.decode_page_entry(
+                    &entry,
+                    walk.buffered_record(&entry),
+                    payload,
+                    &mut out[filled],
+                ) {
                     stored = Err(error);
                     break;
                 }
@@ -187,15 +190,15 @@ impl VarlitFile {
         if reference.is_null() {
             return Err(dangling);
         }
-        let entry = match read_record_entry_positional(self.spec, &self.snapshot, reference.offset())
-        {
-            Ok(entry) => entry,
-            // A read that failed, or memory that ran out, says nothing about
-            // the reference; anything else means no record of this file's
-            // snapshot starts there.
-            Err(error @ (Error::Io(_) | Error::AllocationFailed { .. })) => return Err(error),
-            Err(_) => return Err(dangling),
-        };
+        let entry =
+            match read_record_entry_positional(self.spec, &self.snapshot, reference.offset()) {
+                Ok(entry) => entry,
+                // A read that failed, or memory that ran out, says nothing about
+                // the reference; anything else means no record of this file's
+                // snapshot starts there.
+                Err(error @ (Error::Io(_) | Error::AllocationFailed { .. })) => return Err(error),
+                Err(_) => return Err(dangling),
+            };
         if entry.block_id != T::ID {
             return Err(Error::ReferenceTypeMismatch {
                 expected: T::ID,

@@ -607,8 +607,12 @@ impl ReadAhead {
             return snapshot.read_exact_at(offset, into);
         }
         if offset < self.start || end > self.start + self.len as u64 {
-            let len =
-                crate::width::index(snapshot.end_for(offset).saturating_sub(offset).min(READ_AHEAD as u64))?;
+            let len = crate::width::index(
+                snapshot
+                    .end_for(offset)
+                    .saturating_sub(offset)
+                    .min(READ_AHEAD as u64),
+            )?;
             if len < into.len() {
                 return Err(Error::UnexpectedEof);
             }
