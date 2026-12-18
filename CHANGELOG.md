@@ -18,6 +18,30 @@ This release has breaking API changes; see the
   their bytes, and 0.13 files are read and appended to by their old rule. The
   standalone codec uses the new rule
   ([upgrade notes](docs/api-changes.md#variable-blocks-in-positional-slots), #196).
+- Fixed: `replace_block`, `defragment` and `replace_rewrite` wrote the new
+  generation's header with the published end the writer had read when it
+  opened. A crash after the rename and before the writer republished the
+  end (or a power loss before that write reached the disk) left readers of
+  the new generation stopped at that stale offset, hiding committed records.
+  The new generation's published end is now written blank, which bounds no
+  reader, and the writer publishes the real end when it takes the file over,
+  as before. After `replace_fixed`, a writer of a `transaction_marker`
+  format no longer stops publishing: it took the new file over without its
+  published end, so records it committed afterwards stayed invisible to
+  readers until a writer opened the file again (#197).
+- Fixed: a record with a `HashMap` field was refused with `LimitExceeded`
+  although it fit: the map's size pre-check counted bytes already in the
+  encoder's buffer (the chunk-table room of a native push, the record header
+  of a stream push, a keyed value's key) against a limit that covers only
+  the record's own bytes. A `KeyedBatch` encodes after every earlier
+  operation in its buffer, so once the batch held more than one record's
+  limit, every later put of such a block was refused with room left. The
+  pre-check now counts only the record's own bytes (#199).
+- Fixed: a stream reader's `follow` allocated a 256 KiB buffer for each sync
+  marker it verified, which it does whenever the writer's published end lags
+  behind the markers. Links are now read through a buffer on the stack, and
+  a link that has to be framed again does not read the file header again
+  (#200).
 - Changed: a new file of a format that declares no `log_storage` keeps
   its log in a shared region where the format can hold one
   (`LogStorage::Auto`, the new default; `FormatSpec::log_region_by_default`),

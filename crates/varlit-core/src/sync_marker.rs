@@ -145,10 +145,16 @@ pub(crate) fn rewritten_in_place(block_id: u32) -> bool {
 ///
 /// With `in_place` the link holds records rewritten in place: it is framed
 /// again from `start` (headers and footers only) to find their payloads,
-/// which the checksum leaves out.
+/// which the checksum leaves out. `header_len` is the file header's length,
+/// read when the handle opened, so that framing does not read the header
+/// again.
+///
+/// Allocates nothing: a follow verifies a link per new marker, and a data
+/// path allocates nothing after open (issue #200).
 pub(crate) fn verify_link(
     spec: crate::FormatSpec,
     snapshot: &SnapshotFile,
+    header_len: u64,
     start: u64,
     marker_offset: u64,
     marker: SyncMarker,
@@ -158,14 +164,8 @@ pub(crate) fn verify_link(
         return Ok(false);
     }
     let mut hasher = crc32fast::Hasher::new();
-    let mut buffer = Vec::new();
-    buffer
-        .try_reserve_exact(LINK_READ)
-        .map_err(|_| Error::AllocationFailed {
-            resource: "sync marker link read",
-            requested: LINK_READ as u64,
-        })?;
-    buffer.resize(LINK_READ, 0);
+    // On the stack, not the heap (issue #200).
+    let mut buffer = [0u8; LINK_READ];
     let mut hash = |from: u64, to: u64| -> Result<()> {
         let mut at = from;
         while at < to {
@@ -181,8 +181,12 @@ pub(crate) fn verify_link(
         hash(start, marker_offset)?;
         return Ok(hasher.finalize() == marker.crc);
     }
-    let mut scanner =
-        crate::file::NativeStreamScanner::from_offset_framing_only(spec, snapshot.clone(), start)?;
+    let mut scanner = crate::file::NativeStreamScanner::at_offset_framing_only(
+        spec,
+        snapshot.clone(),
+        header_len,
+        start,
+    )?;
     let mut at = start;
     loop {
         let entry = match scanner.next_entry() {
@@ -208,8 +212,9 @@ pub(crate) fn verify_link(
     Ok(hasher.finalize() == marker.crc)
 }
 
-/// Bytes of a link read and hashed at a time.
-const LINK_READ: usize = 256 * 1024;
+/// Bytes of a link read and hashed at a time, through a buffer on the stack:
+/// the size other streamed checksums in the crate read with.
+const LINK_READ: usize = 64 * 1024;
 
 /// A forward walk over a checkpointed primary's unconfirmed tail that accepts
 /// records only up to the last verified sync marker.
@@ -286,6 +291,7 @@ impl MarkedTail {
                     Some(marker) => verify_link(
                         spec,
                         snapshot,
+                        self.header_len,
                         self.committed,
                         entry.record_offset,
                         marker,
