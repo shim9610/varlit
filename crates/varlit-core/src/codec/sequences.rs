@@ -309,9 +309,16 @@ vec_seq_codec!((String, 8));
 impl<T: crate::VarlitBlock> VarlitEncode for Vec<T> {
     const WIRE_TYPE: WireType = WireType::Seq;
     const SCHEMA_ID: u64 = container_schema_id(b"recordseq", &[<T as VarlitEncode>::SCHEMA_ID]);
+    const __VARLIT_UNDELIMITED: bool = <T as VarlitEncode>::__VARLIT_UNDELIMITED;
 
+    /// A record of an undelimited kind (a variable block) reads to the end
+    /// of its region, so a sequence of them is refused when a record after
+    /// the first writes any byte: in practice, one with two or more records.
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
         encoder.write_u64(self.len() as u64);
+        if <T as VarlitEncode>::__VARLIT_UNDELIMITED {
+            return encode_undelimited_run(self, encoder);
+        }
         T::__varlit_encode_slice(self, encoder)
     }
 }
@@ -545,11 +552,22 @@ macro_rules! tuple_codec {
             const WIRE_TYPE: WireType = WireType::Nested;
             const SCHEMA_ID: u64 =
                 container_schema_id(b"tuple", &[$(<$name as VarlitEncode>::SCHEMA_ID),+]);
+            const __VARLIT_UNDELIMITED: bool = false $(|| <$name as VarlitEncode>::__VARLIT_UNDELIMITED)+;
 
             #[allow(non_snake_case)]
             fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
                 let ($($name,)+) = self;
-                $($name.encode_varlit(encoder)?;)+
+                if !<Self as VarlitEncode>::__VARLIT_UNDELIMITED {
+                    $($name.encode_varlit(encoder)?;)+
+                    return Ok(());
+                }
+                // An undelimited element reads to the end of the tuple's
+                // region: refuse any byte written after one.
+                let mut undelimited_at = None;
+                $(
+                    $name.encode_varlit(encoder)?;
+                    note_undelimited::<$name>(encoder, &mut undelimited_at)?;
+                )+
                 Ok(())
             }
         }

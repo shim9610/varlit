@@ -160,6 +160,33 @@ struct Probe {
     value: u64,
 }
 
+/// A variable block: no length of its own, so it reads to the end of its
+/// input (#196).
+#[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+#[varlit(id = 196, version = 1, kind = "variable")]
+struct UndelimitedItem {
+    #[varlit(field_id = 1)]
+    a: u64,
+    #[varlit(field_id = 2)]
+    name: String,
+}
+
+/// A fixed block whose last field is a variable block: the one place a fixed
+/// block may hold one, and undelimited in turn.
+#[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+#[varlit(id = 197, version = 1, kind = "fixed")]
+struct UndelimitedTail {
+    tail: u32,
+    inner: UndelimitedItem,
+}
+
+fn undelimited_item(a: u64) -> UndelimitedItem {
+    UndelimitedItem {
+        a,
+        name: format!("n{a}"),
+    }
+}
+
 varlit::varlit_format! {
     struct ProbeFormat { magic: b"VCONTRACT"; version: 1; endian: little; integrity: crc32_with_header; blocks: [Probe]; }
 }
@@ -1394,7 +1421,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let bytes=(-7i64).to_le_bytes(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(d.decode_value::<i64>()?,-7); Ok(()) },
         invalid { let mut d=varlit::Decoder::new(&[0;7],varlit::Endian::Little); assert!(d.decode_value::<i64>().is_err()); Ok(()) }
     ),
-    contract!("core/codec.rs::codec::macro:tuple_codec@1c32925194107c29", generated "decode_value",
+    contract!("core/codec.rs::codec::macro:tuple_codec@e4d8a9f3ed13761b", generated "decode_value",
         valid { let bytes=varlit::encode_to_vec(&(7u64,8u64),varlit::Endian::Little)?; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(d.decode_value::<(u64,u64)>()?,(7,8)); Ok(()) },
         invalid { let bytes=7u64.to_le_bytes(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value::<(u64,ReplacingCodec)>().is_err()); Ok(()) }
     ),
@@ -1414,9 +1441,17 @@ const CONTRACTS: &[Contract] = &[
         valid { let bytes=varlit::encode_to_vec(&vec![true,false,true],varlit::Endian::Little)?; let mut out=vec![false;9]; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,[true,false,true]); Ok(()) },
         invalid { let mut bytes=varlit::encode_to_vec(&vec![true,false],varlit::Endian::Little)?; *bytes.last_mut().unwrap()=2; let mut out=Vec::<bool>::new(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@4f7d022261cc1586", generated "decode_value_into",
+    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@443f21f7ce9591dc", generated "decode_value_into",
         valid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,Probe{value:7}); Ok(()) },
         invalid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    ),
+    contract!("core/codec.rs::codec::VarlitEncode::const:__VARLIT_UNDELIMITED@b954a11692021bac",
+        valid { assert!(<UndelimitedItem as varlit::VarlitEncode>::__VARLIT_UNDELIMITED); let one = vec![undelimited_item(1)]; let bytes = varlit::encode_to_vec(&one, varlit::Endian::Little)?; assert_eq!(varlit::decode_from_slice::<Vec<UndelimitedItem>>(&bytes, varlit::Endian::Little)?, one); Ok(()) },
+        invalid { assert!(!<Probe as varlit::VarlitEncode>::__VARLIT_UNDELIMITED); let refused = varlit::encode_to_vec(&vec![undelimited_item(1), undelimited_item(2)], varlit::Endian::Little); assert!(matches!(refused, Err(varlit::Error::InvalidCanonicalEncoding(_)))); Ok(()) }
+    ),
+    contract!("macros/modules/block_derive.rs::block_derive::generator:undelimited_field_asserts@d082b6c8c61245d8", generated "encode_to_vec",
+        valid { let value = UndelimitedTail { tail: 7, inner: undelimited_item(3) }; let bytes = varlit::encode_to_vec(&value, varlit::Endian::Little)?; assert_eq!(varlit::decode_from_slice::<UndelimitedTail>(&bytes, varlit::Endian::Little)?, value); Ok(()) },
+        invalid { let two = vec![UndelimitedTail { tail: 1, inner: undelimited_item(1) }, UndelimitedTail { tail: 2, inner: undelimited_item(2) }]; let refused = varlit::encode_to_vec(&two, varlit::Endian::Little); assert!(matches!(refused, Err(varlit::Error::InvalidCanonicalEncoding(_)))); Ok(()) }
     ),
     contract!("macros/modules/block_derive.rs::block_derive::generator:seen_ident@eb2d230ef54d4dca", generated "decode_from_slice_into",
         valid { let bytes=varlit::encode_to_vec(&IntoWindowRequiredOnly{w:3},varlit::Endian::Little)?; let mut out=IntoWindow{w:9,added:vec![1,2]}; varlit::decode_from_slice_into(&bytes,varlit::Endian::Little,&mut out)?; assert_eq!(out,IntoWindow{w:3,added:Vec::new()}); Ok(()) },

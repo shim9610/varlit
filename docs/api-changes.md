@@ -1,5 +1,56 @@
 # API Changes
 
+## 0.13.3
+
+Update the Cargo dependency requirement to `0.13.3`. No documented public
+item changed and the file format is unchanged. Behaviour that changes:
+
+- `VarlitFile::open_lazy` and `open_recover` (and `open_recover_with_report`)
+  now take the liveness bit like `open`: in a `liveness: footer_flags`
+  format, `opened_after_crash()` reports an abandoned predecessor on these
+  routes too, and under `recovery: mark_tail` `open_recover` keeps a crashed
+  writer's tail marked dead instead of truncating it. Its `RecoveryReport`
+  then counts the kept records in `records_preserved`, and `recovered_len`
+  is the length after the marking commit (#193).
+- A value that would put bytes after a variable block is refused before
+  anything is written (see below, #196).
+- A record with a `HashMap` field is no longer refused with `LimitExceeded`
+  when it fits the limit; it is accepted and refused at exactly the sizes
+  the same record with a `BTreeMap` field is (#199).
+
+### A variable block is refused where it cannot be read back
+
+A derived `kind = "variable"` block is its field records and nothing else,
+with no length or terminator of its own, and its decode reads records until
+its input ends. Where something followed it, `push` and `encode_to_vec`
+succeeded and every later read failed: a `Vec` of two variable blocks read
+as `InvalidCanonicalEncoding("duplicate variable field")`, and a fixed block
+with a variable block before another field as `UnexpectedEof` (#196). Such
+values are now refused before anything is written. The wire format does
+not change: every value that read back before encodes to the same bytes.
+
+A variable block reads back where nothing follows it in a bounded region:
+
+- a whole record, or a field of a variable block (each field has its own
+  length);
+- the last field of a fixed or matrix block. A fixed or matrix block whose
+  field holding a variable block is not its last, directly or inside an
+  `Option`, `Vec`, array, map or tuple, through a type alias or not, is a
+  compile error ("holds a variable-kind block ... can only be the last
+  field"). A fixed block that ends in a variable block reads to its end in
+  turn, and follows the same rules as a variable block;
+- the only element of a `Vec<T: VarlitBlock>`, `[T; 1]`, the last element
+  of a tuple, the value of a map's only entry, or an `Option`'s value.
+
+A `Vec` or map of variable blocks therefore holds at most one element or
+entry, a map may not use one as its key, and an array of them has length 0
+or 1. The encode of a value that puts any byte after a variable block
+returns `Error::InvalidCanonicalEncoding` ("a variable-kind block has no
+length of its own ...") and nothing is written: `push` and the batch pushes
+return the error and the file is unchanged. To store several, make the
+element type `kind = "fixed"` (it reads its fields in order) or wrap each in
+a variable block field of its own.
+
 ## 0.13.2
 
 Update the Cargo dependency requirement to `0.13.2`. No public item changed
@@ -248,7 +299,7 @@ Additions supporting this:
 | `VarlitEmpty` (`T::empty()`) | A starting value for `out`; derived for every `VarlitBlock` and finite key, implemented for scalars, `String`, `Vec`, `Option`, arrays, maps and tuples up to 4. A hand-written `VarlitBlock` used as an output implements it itself |
 | `VarlitDecode::decode_varlit_into` | In-place decode hook; the default decodes a fresh value and assigns it. Derived blocks, `Vec` of fixed-width values, `Vec<u8>`, `String`, `Option`, `Vec<String>` and record sequences override it to reuse capacity |
 | `Decoder::decode_value_into`, `decode_nested_into`, `decode_from_slice_limited_into`, `decode_from_slice_accounted_into`, `decode_from_slice_into` | In-place counterparts of the value decodes, through the same checked decoder frame and budget |
-| `Vec<T: VarlitBlock>` as a block field | Whole records as one field (compound-array layout), bounded and fallible like other sequences |
+| `Vec<T: VarlitBlock>` as a block field | Whole records as one field (compound-array layout), bounded and fallible like other sequences. A `kind = "variable"` `T` has no length of its own, so such a `Vec` holds at most one element; from 0.13.3 a longer one is refused at encode ([details](#a-variable-block-is-refused-where-it-cannot-be-read-back)) |
 
 ### Lazy open and explicit scan selection
 

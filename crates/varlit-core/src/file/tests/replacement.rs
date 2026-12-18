@@ -655,3 +655,58 @@ fn fixed_replacement_double_publication_fault_reports_both_facts() -> Result<()>
 fn rewrite_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
     assert_double_publication_fault_reports_both_facts(ReplacementApi::Rewrite)
 }
+
+/// The header a replacement writes carries no published end (issue #197).
+///
+/// The handle's cached extension region holds the `VPUB` slots as they were
+/// when it opened, measured against the old file. The replacement header blanks
+/// them, so a crash before the rebind publishes the new generation's end leaves
+/// readers reading the complete new file instead of stopping at a stale offset.
+/// Covers both the transaction-marker block and the one a stream writer adds to
+/// another format, with and without the header tails region.
+#[test]
+fn a_replacement_header_carries_no_published_end() -> Result<()> {
+    use crate::published_end::{ACTIVE, Published, SLOT_LEN, SLOTS_AT, Slot, encode_slot, read};
+    let marker = test_spec().with_commit_policy(CommitPolicy::TransactionMarker(
+        crate::TransactionMarkerMode::OnFlush,
+    ));
+    #[cfg_attr(not(feature = "integrity"), allow(unused_mut))]
+    let mut cases = vec![
+        (marker, file_header_extensions(marker)?),
+        (test_spec(), stream_file_header_extensions(test_spec())?),
+    ];
+    // The header tails region needs record checksums.
+    #[cfg(feature = "integrity")]
+    {
+        let tails = marker
+            .with_integrity_policy(IntegrityPolicy::Crc32)
+            .with_index_policy(IndexPolicy::BlockOffsetChain.with_header_tails(true));
+        cases.push((tails, file_header_extensions(tails)?));
+    }
+    for (spec, blank) in cases {
+        let slots_at = blank
+            .windows(4)
+            .position(|window| window == PUBLISHED_END_MAGIC)
+            .expect("the region carries a VPUB block")
+            + 8
+            + SLOTS_AT;
+        let slots = |region: &[u8]| -> Published {
+            let mut bytes = [0u8; 2 * SLOT_LEN];
+            bytes.copy_from_slice(&region[slots_at..slots_at + 2 * SLOT_LEN]);
+            read(&bytes)
+        };
+        // What a writer's cache holds after it opened a file whose end it
+        // had published.
+        let mut cached = blank.clone();
+        cached[slots_at + SLOT_LEN..slots_at + 2 * SLOT_LEN].copy_from_slice(&encode_slot(Slot {
+            end: 1234,
+            seq: 7,
+            flags: ACTIVE,
+        }));
+        assert_eq!(slots(&cached), Published::Bounded(1234));
+        let replacement = header_extensions_for_replacement(spec, &cached)?;
+        assert_eq!(slots(&replacement), Published::Unbounded);
+        assert_eq!(replacement, blank, "only the mutable blocks are reset");
+    }
+    Ok(())
+}

@@ -609,6 +609,25 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     };
     let is_keyed = !key_fields.is_empty();
     let codec_identity_asserts = field_codec_identity_asserts(&descriptors);
+    let undelimited_field_asserts = if variable_block {
+        Vec::new()
+    } else {
+        undelimited_field_asserts(&descriptors)
+    };
+    // A variable block is its field records and nothing else, and its decode
+    // reads records until its input ends; a fixed or matrix block reads its
+    // fields in order, so it reads to its end exactly when its last field does.
+    let undelimited = if variable_block {
+        quote!(true)
+    } else if descriptors.is_empty() {
+        quote!(false)
+    } else {
+        let field_flags = descriptors.iter().map(|field| {
+            let ty = &field.ty;
+            quote!(<#ty as ::varlit::__core::VarlitEncode>::__VARLIT_UNDELIMITED)
+        });
+        quote!(#(#field_flags)||*)
+    };
     let schema_fingerprint = schema_fingerprint(
         block_id,
         version_value,
@@ -738,12 +757,15 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
 
     Ok(quote! {
         #(#codec_identity_asserts)*
+        #(#undelimited_field_asserts)*
 
         #view_items
 
         impl ::varlit::__core::VarlitEncode for #ident {
             const WIRE_TYPE: ::varlit::__core::WireType = ::varlit::__core::WireType::Nested;
             const SCHEMA_ID: u64 = <Self as ::varlit::__core::VarlitBlock>::SCHEMA_FINGERPRINT;
+            #[doc(hidden)]
+            const __VARLIT_UNDELIMITED: bool = #undelimited;
 
             fn encode_varlit(&self, encoder: &mut ::varlit::__core::Encoder) -> ::varlit::__core::Result<()> {
                 #encode_body
@@ -810,6 +832,34 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         #keyed_impl
         #replace_impl
     })
+}
+
+/// Compile-time refusal of a fixed or matrix block field whose codec reads to
+/// the end of its input (`VarlitEncode::__VARLIT_UNDELIMITED`, such as a
+/// variable block, or an `Option`, `Vec`, array, map or tuple holding one)
+/// anywhere but last: the fields are read in order, so it would read the
+/// fields after it as its own. Checked through the const rather than the
+/// spelling, so a type alias cannot hide it.
+pub(super) fn undelimited_field_asserts(fields: &[FieldDescriptor]) -> Vec<TokenStream2> {
+    let Some((_, leading)) = fields.split_last() else {
+        return Vec::new();
+    };
+    leading
+        .iter()
+        .map(|field| {
+            let ty = &field.ty;
+            let name = field.name.to_string();
+            let message = format!(
+                "varlit field `{name}` holds a variable-kind block, which has no length of its own, so it can only be the last field of a fixed or matrix block; move it last, or make this block `kind = \"variable\"`"
+            );
+            quote! {
+                const _: () = ::core::assert!(
+                    !<#ty as ::varlit::__core::VarlitEncode>::__VARLIT_UNDELIMITED,
+                    #message
+                );
+            }
+        })
+        .collect()
 }
 
 pub(super) fn option_ident(name: &Ident) -> Ident {

@@ -158,14 +158,9 @@ pub(crate) fn verify_link(
         return Ok(false);
     }
     let mut hasher = crc32fast::Hasher::new();
-    let mut buffer = Vec::new();
-    buffer
-        .try_reserve_exact(LINK_READ)
-        .map_err(|_| Error::AllocationFailed {
-            resource: "sync marker link read",
-            requested: LINK_READ as u64,
-        })?;
-    buffer.resize(LINK_READ, 0);
+    // On the stack: a follow verifies a link per new marker, and a data path
+    // allocates nothing after open (issue #200).
+    let mut buffer = [0u8; LINK_READ];
     let mut hash = |from: u64, to: u64| -> Result<()> {
         let mut at = from;
         while at < to {
@@ -208,8 +203,9 @@ pub(crate) fn verify_link(
     Ok(hasher.finalize() == marker.crc)
 }
 
-/// Bytes of a link read and hashed at a time.
-const LINK_READ: usize = 256 * 1024;
+/// Bytes of a link read and hashed at a time, through a buffer on the stack:
+/// the size other streamed checksums in the crate read with.
+const LINK_READ: usize = 64 * 1024;
 
 /// A forward walk over a checkpointed primary's unconfirmed tail that accepts
 /// records only up to the last verified sync marker.

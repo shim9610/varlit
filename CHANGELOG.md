@@ -4,6 +4,58 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## 0.13.3 - 2026-12-18
+
+- Fixed: a writer opened through `open_lazy` or `open_recover` did not set
+  the liveness bit of a `liveness: footer_flags` format. When such a writer
+  crashed after `sync`, the next open read the file as cleanly released,
+  `opened_after_crash()` returned `false`, and under `recovery: mark_tail`
+  the synced records were truncated instead of kept and marked dead. Both
+  routes also reported no crash when they opened an abandoned file, and
+  their clean close then cleared the evidence. Both now take the same
+  read-then-set step as `open`, and `open_recover` marks a crashed tail
+  under `mark_tail` and counts it in its `RecoveryReport` (#193).
+- Fixed: in a matrix format with single commit flags, setting a single
+  after a per-channel flag or an aux write hid that flag or those bytes, and
+  the next write to the same page made the loss permanent. The per-channel
+  and aux pages a write stages were counted from the start of the singles
+  instead of the grid the layout uses, so a staged page covered the
+  singles' own staged ranges. Pages are now counted from the metadata
+  record's start. The layout and the file format are unchanged (#194).
+- Fixed: a `kind = "variable"` block nested where something followed it (a
+  `Vec` or map of two or more, an array of two, a tuple element that is not
+  last, a map key, a fixed block field that is not last) was written and
+  could never be read back: reads failed with
+  `InvalidCanonicalEncoding("duplicate variable field")` or `UnexpectedEof`.
+  The wire format cannot change in a patch release, so such a value is now
+  refused: a fixed or matrix block field holding a variable block that is
+  not the last field is a compile error, and an encode that would put a
+  byte after a variable block returns `InvalidCanonicalEncoding` before
+  anything is written. Every value that read back before encodes to the
+  same bytes
+  ([upgrade notes](docs/api-changes.md#a-variable-block-is-refused-where-it-cannot-be-read-back), #196).
+- Fixed: `replace_block`, `defragment` and `replace_rewrite` wrote the new
+  generation's header with the published end the writer had read when it
+  opened. A crash after the rename and before the writer republished the
+  end (or a power loss before that write reached the disk) left readers of
+  the new generation stopped at that stale offset, hiding committed records.
+  The new generation's published end is now written blank, which bounds no
+  reader, and the writer publishes the real end when it takes the file over,
+  as before. Also, in a `commit: transaction_marker` format, records
+  committed after `replace_fixed` stayed invisible to readers until a
+  writer reopened the file: the writer did not take over the new
+  generation's published end and published none of its later commits. It
+  now does, as after `replace_block` and `defragment` (#197).
+- Fixed: a record with a `HashMap` field was refused with `LimitExceeded`
+  although it fit: the map's size pre-check counted bytes already in the
+  encoder's buffer (the chunk-table room of a native push, the record header
+  of a stream push, a keyed value's key) against a limit that covers only
+  the record's own bytes. It now counts only those (#199).
+- Fixed: a stream reader's `follow` allocated a 256 KiB buffer for each sync
+  marker it verified, which it does whenever the writer's published end lags
+  behind the markers. Links are now read through a buffer on the stack
+  (#200).
+
 ## 0.13.2 - 2026-12-11
 
 - Fixed: `merge_keyed_files`, `compact_keyed_files`, their
