@@ -63,6 +63,9 @@ fn spec(footer: bool) -> FormatSpec {
     } else {
         CommitPolicy::None
     })
+    // These trials cut the append log's own writes; a log-only format
+    // gets a log region by default since 0.14, written at `sync`.
+    .with_log_storage(LogStorage::Linear)
     .with_computed_schema_hash()
 }
 
@@ -245,6 +248,71 @@ fn kernel_failure_child() -> Result<()> {
             }
         }
     }
+    // A log region (the default for a new log-only file) writes at `sync`
+    // and grows by whole chunks: a push that needs a chunk the kernel
+    // refuses must fail with nothing appended, leave the published records
+    // and the staged ones intact, and let the same writer go on.
+    let path = dir.path().join("region.varlit");
+    let region_spec = spec(false)
+        .with_log_storage(LogStorage::Region)
+        .with_computed_schema_hash();
+    let mut writer = VarlitFile::create(region_spec, &path)?;
+    let value = |id| Record {
+        id,
+        bytes: [id as u8; 8192],
+    };
+    let mut published: Vec<Record> = Vec::new();
+    let mut region_trials = 0;
+    for cut in [0, 1, 4096, 65536] {
+        let len = fs::metadata(&path)?.len();
+        let mut staged = Vec::new();
+        let failed = {
+            let _limit = FileLimit::set(len + cut);
+            loop {
+                assert!(
+                    staged.len() < 1024,
+                    "cut={cut}: the region never needed a chunk"
+                );
+                let record = value((published.len() + staged.len()) as u64);
+                match writer.push_info(&record) {
+                    Ok(_) => staged.push(record),
+                    Err(error) => break error,
+                }
+            }
+        };
+        assert!(
+            matches!(failed, Error::Io(ref e) if e.raw_os_error() == Some(libc::EFBIG)),
+            "region cut={cut}: a refused chunk must return Io(EFBIG), got {failed:?}"
+        );
+        assert_eq!(
+            fs::metadata(&path)?.len(),
+            len,
+            "a refused chunk appended bytes"
+        );
+        let mut actual = Vec::new();
+        VarlitFile::open_readonly(region_spec, &path)?.decode_blocks_into::<Record>(&mut actual)?;
+        assert!(
+            actual == published,
+            "region cut={cut}: published records changed"
+        );
+        // The same writer publishes what it staged before the refusal,
+        // then the refused record.
+        writer.sync()?;
+        published.extend(staged);
+        let record = value(published.len() as u64);
+        writer.push_info(&record)?;
+        writer.sync()?;
+        published.push(record);
+        let mut actual = Vec::new();
+        VarlitFile::open_readonly(region_spec, &path)?.decode_blocks_into::<Record>(&mut actual)?;
+        assert!(
+            actual == published,
+            "region cut={cut}: reopen disagreed after the retry"
+        );
+        region_trials += 1;
+    }
+    assert_eq!(region_trials, 4);
+    println!("kernel short-write region trials={region_trials}");
     // Exercise the positional mutable-word write too: no write and each
     // possible short prefix must report the kernel error, then permit retry.
     for cut in 0..4 {
