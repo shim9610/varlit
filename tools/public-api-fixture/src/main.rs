@@ -700,13 +700,21 @@ mod references_fixture {
 
         let path = dir.join("plane.varlit");
         let mut writer = Plane::spec()
-            .create_writer_with_dims(&path, MatrixDimensions::from_pairs([("row", 2), ("col", 2)]))
+            .create_writer_with_dims(
+                &path,
+                MatrixDimensions::from_pairs([("row", 2), ("col", 2)]),
+            )
             .unwrap();
         for row in 0..2 {
             for col in 0..2 {
                 let key = MatrixKey::new(row, col);
                 writer
-                    .write_matrix_cell(key, &Cell { value: row * 2 + col })
+                    .write_matrix_cell(
+                        key,
+                        &Cell {
+                            value: row * 2 + col,
+                        },
+                    )
                     .unwrap();
                 writer.commit_matrix_cell::<Cell>(key).unwrap();
             }
@@ -719,7 +727,11 @@ mod references_fixture {
         writer.sync().unwrap();
         let mut views = vec![View::empty(); 1];
         let mut payload = Vec::new();
-        writer.file().blocks::<View>(&mut payload, &mut views).unwrap();
+        let listed = writer
+            .file()
+            .blocks::<View>(&mut payload, &mut views)
+            .unwrap();
+        assert_eq!(listed.filled, 1);
         let mut cells = vec![Cell::empty(); 2];
         let page = writer
             .read_matrix_ref(&views[0].cells, None, &mut cells)
