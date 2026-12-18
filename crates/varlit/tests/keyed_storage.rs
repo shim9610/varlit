@@ -36,7 +36,7 @@ fn spec() -> FormatSpec {
         .with_ring_bytes(1 << 20)
 }
 
-fn account(id: u64, len: usize, fill: u64) -> Account {
+fn row(id: u64, len: usize, fill: u64) -> Account {
     Account {
         id,
         bytes: (0..len)
@@ -45,7 +45,7 @@ fn account(id: u64, len: usize, fill: u64) -> Account {
     }
 }
 
-fn get_account(file: &VarlitFile, id: u64) -> Option<Account> {
+fn get_row(file: &VarlitFile, id: u64) -> Option<Account> {
     let mut out = Account {
         id: 0,
         bytes: Vec::new(),
@@ -70,7 +70,7 @@ fn puts_gets_and_removes_survive_reopen() -> varlit::Result<()> {
     {
         let mut file = VarlitFile::create(spec(), &path)?;
         for id in 0..500 {
-            file.put_keyed(&account(id, 40 + id as usize % 300, id))?;
+            file.put_keyed(&row(id, 40 + id as usize % 300, id))?;
         }
         file.put_keyed(&Setting {
             name: "limit".into(),
@@ -79,14 +79,14 @@ fn puts_gets_and_removes_survive_reopen() -> varlit::Result<()> {
         assert!(file.remove_keyed::<Account>(&3)?);
         assert!(!file.remove_keyed::<Account>(&3)?);
         // The writer sees its own changes before they are published.
-        assert_eq!(get_account(&file, 4), Some(account(4, 44, 4)));
-        assert_eq!(get_account(&file, 3), None);
+        assert_eq!(get_row(&file, 4), Some(row(4, 44, 4)));
+        assert_eq!(get_row(&file, 3), None);
         file.sync()?;
     }
     let file = VarlitFile::open(spec(), &path)?;
     for id in 0..500 {
-        let expected = (id != 3).then(|| account(id, 40 + id as usize % 300, id));
-        assert_eq!(get_account(&file, id), expected, "account {id}");
+        let expected = (id != 3).then(|| row(id, 40 + id as usize % 300, id));
+        assert_eq!(get_row(&file, id), expected, "account {id}");
     }
     let mut setting = Setting {
         name: String::new(),
@@ -104,15 +104,15 @@ fn unsynced_changes_are_not_published() -> varlit::Result<()> {
     let path = dir.path().join("unsynced.varlit");
     {
         let mut file = VarlitFile::create(spec(), &path)?;
-        file.put_keyed(&account(1, 10, 1))?;
+        file.put_keyed(&row(1, 10, 1))?;
         file.sync()?;
-        file.put_keyed(&account(1, 20, 2))?;
-        file.put_keyed(&account(2, 20, 2))?;
+        file.put_keyed(&row(1, 20, 2))?;
+        file.put_keyed(&row(2, 20, 2))?;
         // Dropped without a sync.
     }
     let file = VarlitFile::open_readonly(spec(), &path)?;
-    assert_eq!(get_account(&file, 1), Some(account(1, 10, 1)));
-    assert_eq!(get_account(&file, 2), None);
+    assert_eq!(get_row(&file, 1), Some(row(1, 10, 1)));
+    assert_eq!(get_row(&file, 2), None);
     Ok(())
 }
 
@@ -121,15 +121,15 @@ fn a_reader_keeps_its_generation_until_it_follows() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("reader.varlit");
     let mut writer = VarlitFile::create(spec(), &path)?;
-    writer.put_keyed(&account(1, 10, 1))?;
+    writer.put_keyed(&row(1, 10, 1))?;
     writer.sync()?;
     let mut reader = VarlitFile::open_readonly(spec(), &path)?;
-    assert_eq!(get_account(&reader, 1), Some(account(1, 10, 1)));
-    writer.put_keyed(&account(1, 30, 9))?;
+    assert_eq!(get_row(&reader, 1), Some(row(1, 10, 1)));
+    writer.put_keyed(&row(1, 30, 9))?;
     writer.sync()?;
-    assert_eq!(get_account(&reader, 1), Some(account(1, 10, 1)));
+    assert_eq!(get_row(&reader, 1), Some(row(1, 10, 1)));
     reader.follow()?;
-    assert_eq!(get_account(&reader, 1), Some(account(1, 30, 9)));
+    assert_eq!(get_row(&reader, 1), Some(row(1, 30, 9)));
     Ok(())
 }
 
@@ -148,7 +148,7 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
     for round in 0..rounds {
         for id in 0..keys {
             let len = 64 + (random(&mut state) % 2000) as usize;
-            file.put_keyed(&account(id, len, round))?;
+            file.put_keyed(&row(id, len, round))?;
         }
         file.sync()?;
         if round == 20 {
@@ -175,7 +175,7 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
         stats.live_bytes
     );
     for id in (0..keys).step_by(97) {
-        assert!(get_account(&file, id).is_some());
+        assert!(get_row(&file, id).is_some());
     }
     Ok(())
 }
@@ -186,7 +186,7 @@ fn formats_without_keyed_storage_refuse_keyed_calls() -> varlit::Result<()> {
     let path = dir.path().join("plain.varlit");
     let mut file = VarlitFile::create(Format::spec(), &path)?;
     assert!(matches!(
-        file.put_keyed(&account(1, 1, 1)),
+        file.put_keyed(&row(1, 1, 1)),
         Err(Error::InvalidFormatSpec(_))
     ));
     Ok(())
@@ -279,7 +279,7 @@ fn keyed_blocks_of_an_in_place_format_cannot_be_appended_to_the_log() -> varlit:
     let path = dir.path().join("mixed.varlit");
     let mut file = VarlitFile::create(spec(), &path)?;
     assert!(matches!(
-        file.push_info(&account(1, 1, 1)),
+        file.push_info(&row(1, 1, 1)),
         Err(Error::KeyedStorageRequiresPut { block_id: 1 })
     ));
     assert!(matches!(
@@ -471,7 +471,7 @@ fn maintenance_spec(record_footer: bool) -> FormatSpec {
 fn maintenance_file(spec: FormatSpec, path: &std::path::Path) -> varlit::Result<()> {
     let mut file = VarlitFile::create(spec, path)?;
     for id in 0..200 {
-        file.put_keyed(&account(id, 40 + id as usize % 100, id))?;
+        file.put_keyed(&row(id, 40 + id as usize % 100, id))?;
     }
     for n in 0..4 {
         file.push(&Note { n })?;
@@ -483,8 +483,8 @@ fn all_accounts_intact(spec: FormatSpec, path: &std::path::Path) -> varlit::Resu
     let file = VarlitFile::open_readonly(spec, path)?;
     for id in 0..200 {
         assert_eq!(
-            get_account(&file, id),
-            Some(account(id, 40 + id as usize % 100, id))
+            get_row(&file, id),
+            Some(row(id, 40 + id as usize % 100, id))
         );
     }
     Ok(())
@@ -590,7 +590,7 @@ fn a_batch_stores_what_the_same_puts_one_by_one_store() -> varlit::Result<()> {
                     let id = random(&mut state) % 600;
                     // Values from a few bytes to several overflow pages.
                     let len = (random(&mut state) % 9000) as usize;
-                    account(id, len, round * 1000 + id)
+                    row(id, len, round * 1000 + id)
                 })
                 .collect()
         })
@@ -621,16 +621,12 @@ fn a_batch_stores_what_the_same_puts_one_by_one_store() -> varlit::Result<()> {
     let by_one = VarlitFile::open_readonly(spec(), &one)?;
     let by_many = VarlitFile::open_readonly(spec(), &many)?;
     for id in 0..600 {
-        assert_eq!(
-            get_account(&by_many, id),
-            get_account(&by_one, id),
-            "key {id}"
-        );
+        assert_eq!(get_row(&by_many, id), get_row(&by_one, id), "key {id}");
     }
     // A key given twice in one batch keeps its later value.
     let mut file = VarlitFile::open(spec(), &many)?;
-    file.put_keyed_many(&[account(1, 10, 1), account(1, 20, 2)])?;
-    assert_eq!(get_account(&file, 1), Some(account(1, 20, 2)));
+    file.put_keyed_many(&[row(1, 10, 1), row(1, 20, 2)])?;
+    assert_eq!(get_row(&file, 1), Some(row(1, 20, 2)));
     Ok(())
 }
 
@@ -641,14 +637,14 @@ fn a_batch_with_a_block_over_the_limits_stores_nothing() -> varlit::Result<()> {
     let spec =
         spec().with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
     let mut file = VarlitFile::create(spec, &path)?;
-    file.put_keyed(&account(1, 10, 1))?;
-    let batch = [account(1, 30, 2), account(2, 30, 2), account(3, 3 << 20, 3)];
+    file.put_keyed(&row(1, 10, 1))?;
+    let batch = [row(1, 30, 2), row(2, 30, 2), row(3, 3 << 20, 3)];
     assert!(matches!(
         file.put_keyed_many(&batch),
         Err(varlit::Error::LimitExceeded { .. })
     ));
-    assert_eq!(get_account(&file, 1), Some(account(1, 10, 1)));
-    assert_eq!(get_account(&file, 2), None);
+    assert_eq!(get_row(&file, 1), Some(row(1, 10, 1)));
+    assert_eq!(get_row(&file, 2), None);
     Ok(())
 }
 
@@ -723,7 +719,7 @@ proptest::proptest! {
             match op {
                 BatchOp::Put(puts) => {
                     let blocks: Vec<Account> =
-                        puts.iter().map(|(id, len, fill)| account(*id, *len, *fill)).collect();
+                        puts.iter().map(|(id, len, fill)| row(*id, *len, *fill)).collect();
                     for block in &blocks {
                         by_one.put_keyed(block).unwrap();
                     }
@@ -754,7 +750,7 @@ proptest::proptest! {
             }
         }
         for id in 0..40 {
-            proptest::prop_assert_eq!(get_account(&by_batch, id), get_account(&by_one, id), "key {}", id);
+            proptest::prop_assert_eq!(get_row(&by_batch, id), get_row(&by_one, id), "key {}", id);
         }
         for n in 0..12 {
             let name = setting_name(n);
@@ -768,7 +764,7 @@ proptest::proptest! {
         drop(by_batch);
         let reopened = VarlitFile::open_readonly(ordered_spec(order), dir.path().join("batch")).unwrap();
         for id in 0..40 {
-            proptest::prop_assert_eq!(get_account(&reopened, id), get_account(&by_one, id), "key {}", id);
+            proptest::prop_assert_eq!(get_row(&reopened, id), get_row(&by_one, id), "key {}", id);
         }
     }
 }
@@ -781,18 +777,18 @@ fn a_key_repeated_across_chunks_keeps_its_last_value() -> varlit::Result<()> {
     let mut file = VarlitFile::create(ordered_spec(3), dir.path().join("k3"))?;
     // Chunks: [9, 5, 9] [5, 1, 9] [5].
     let batch = [
-        account(9, 10, 1),
-        account(5, 2000, 2),
-        account(9, 20, 3),
-        account(5, 30, 4),
-        account(1, 40, 5),
-        account(9, 1500, 6),
-        account(5, 50, 7),
+        row(9, 10, 1),
+        row(5, 2000, 2),
+        row(9, 20, 3),
+        row(5, 30, 4),
+        row(1, 40, 5),
+        row(9, 1500, 6),
+        row(5, 50, 7),
     ];
     file.put_keyed_many(&batch)?;
-    assert_eq!(get_account(&file, 9), Some(account(9, 1500, 6)));
-    assert_eq!(get_account(&file, 5), Some(account(5, 50, 7)));
-    assert_eq!(get_account(&file, 1), Some(account(1, 40, 5)));
+    assert_eq!(get_row(&file, 9), Some(row(9, 1500, 6)));
+    assert_eq!(get_row(&file, 5), Some(row(5, 50, 7)));
+    assert_eq!(get_row(&file, 1), Some(row(1, 40, 5)));
     assert_eq!(file.remove_keyed_many::<Account>(&[9, 5, 9, 1, 5, 2])?, 3);
     assert_eq!(file.keyed_storage_stats()?.keys, 0);
     Ok(())
@@ -806,16 +802,16 @@ fn a_bad_block_in_the_last_chunk_stores_nothing() -> varlit::Result<()> {
     let spec = ordered_spec(3)
         .with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
     let mut file = VarlitFile::create(spec, dir.path().join("limited"))?;
-    file.put_keyed(&account(1, 10, 1))?;
-    let mut batch: Vec<Account> = (0..7).map(|id| account(id, 30, 9)).collect();
-    batch.push(account(8, 3 << 20, 9));
+    file.put_keyed(&row(1, 10, 1))?;
+    let mut batch: Vec<Account> = (0..7).map(|id| row(id, 30, 9)).collect();
+    batch.push(row(8, 3 << 20, 9));
     assert!(matches!(
         file.put_keyed_many(&batch),
         Err(varlit::Error::LimitExceeded { .. })
     ));
-    assert_eq!(get_account(&file, 1), Some(account(1, 10, 1)));
+    assert_eq!(get_row(&file, 1), Some(row(1, 10, 1)));
     for id in [0, 2, 6, 8] {
-        assert_eq!(get_account(&file, id), None, "key {id}");
+        assert_eq!(get_row(&file, id), None, "key {id}");
     }
     assert_eq!(file.keyed_storage_stats()?.keys, 1);
     Ok(())
@@ -847,10 +843,10 @@ fn a_batch_order_beyond_the_most_is_refused() {
 fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let keys = 300u64;
-    let old = |id: u64| account(id, if id.is_multiple_of(5) { 2000 } else { 40 }, id);
+    let old = |id: u64| row(id, if id.is_multiple_of(5) { 2000 } else { 40 }, id);
     // 1.2 MB in all, past the 1 MiB change budget: a round ends and is
     // published part way through the batch.
-    let new = |id: u64| account(id, 4000, id + 7);
+    let new = |id: u64| row(id, 4000, id + 7);
     let spec = || {
         Format::spec()
             .with_keyed_storage(
@@ -885,7 +881,7 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
         let file = VarlitFile::open_readonly(spec(), &path)?;
         let mut new_values = 0;
         for id in 0..keys {
-            let got = get_account(&file, id);
+            let got = get_row(&file, id);
             assert!(
                 got == Some(old(id)) || got == Some(new(id)),
                 "after {after} writes, key {id}: {got:?}"
@@ -956,7 +952,7 @@ fn a_damaged_page_is_an_error_unless_the_file_is_trusted() -> varlit::Result<()>
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("pages.varlit");
     let keys = 400u64;
-    let expected = |id: u64| account(id, if id.is_multiple_of(2) { 3000 } else { 60 }, id);
+    let expected = |id: u64| row(id, if id.is_multiple_of(2) { 3000 } else { 60 }, id);
     {
         let mut file = VarlitFile::create(spec(), &path)?;
         for id in 0..keys {
@@ -972,7 +968,7 @@ fn a_damaged_page_is_an_error_unless_the_file_is_trusted() -> varlit::Result<()>
         // root included, in place.
         for _ in 0..400 {
             for id in 10_000..10_200 {
-                file.put_keyed(&account(id, 60, 0))?;
+                file.put_keyed(&row(id, 60, 0))?;
             }
             file.sync()?;
         }
@@ -1156,25 +1152,25 @@ fn a_reader_is_told_its_keyed_file_was_created_again_in_place() -> varlit::Resul
     {
         let mut file = VarlitFile::create(spec(), &path)?;
         for id in 0..200 {
-            file.put_keyed(&account(id, 64, id))?;
+            file.put_keyed(&row(id, 64, id))?;
         }
         file.sync()?;
     }
     let mut reader = VarlitFile::open_readonly(spec(), &path)?;
-    assert_eq!(get_account(&reader, 5), Some(account(5, 64, 5)));
+    assert_eq!(get_row(&reader, 5), Some(row(5, 64, 5)));
     assert!(reader.is_current()?);
     reader.follow()?;
 
     let mut file = VarlitFile::create(spec(), &path)?;
     for id in 0..200 {
-        file.put_keyed(&account(id, 64, id + 1000))?;
+        file.put_keyed(&row(id, 64, id + 1000))?;
     }
     file.sync()?;
     assert!(!reader.is_current()?);
     assert!(matches!(reader.follow(), Err(varlit::Error::FileRecreated)));
     let reader = reader.reopen_readonly()?;
     assert!(reader.is_current()?);
-    assert_eq!(get_account(&reader, 5), Some(account(5, 64, 1005)));
+    assert_eq!(get_row(&reader, 5), Some(row(5, 64, 1005)));
     Ok(())
 }
 
@@ -1193,31 +1189,30 @@ fn the_writer_refuses_a_value_its_readers_could_not_read() -> varlit::Result<()>
     let path = dir.path().join("record-limit.varlit");
     let limit = 1u64 << 20;
     let spec = record_limited_spec(limit);
-    let largest = account(5, limit as usize - 64, 5);
+    let largest = row(5, limit as usize - 64, 5);
     {
         let mut file = VarlitFile::create(spec, &path)?;
-        file.put_keyed(&account(1, 10, 1))?;
-        let refused = file.put_keyed(&account(2, 3 << 20, 2));
+        file.put_keyed(&row(1, 10, 1))?;
+        let refused = file.put_keyed(&row(2, 3 << 20, 2));
         assert!(
             matches!(refused, Err(varlit::Error::LimitExceeded { .. })),
             "{refused:?}"
         );
-        let refused =
-            file.put_keyed_many(&[account(3, 10, 3), account(4, (limit + 1) as usize, 4)]);
+        let refused = file.put_keyed_many(&[row(3, 10, 3), row(4, (limit + 1) as usize, 4)]);
         assert!(
             matches!(refused, Err(varlit::Error::LimitExceeded { .. })),
             "{refused:?}"
         );
-        assert_eq!(get_account(&file, 2), None);
-        assert_eq!(get_account(&file, 3), None);
-        assert_eq!(get_account(&file, 4), None);
+        assert_eq!(get_row(&file, 2), None);
+        assert_eq!(get_row(&file, 3), None);
+        assert_eq!(get_row(&file, 4), None);
         file.put_keyed(&largest)?;
         file.sync()?;
     }
     let reader = VarlitFile::open_readonly(spec, &path)?;
-    assert_eq!(get_account(&reader, 1), Some(account(1, 10, 1)));
-    assert_eq!(get_account(&reader, 5), Some(largest));
-    let mut out = account(0, 0, 0);
+    assert_eq!(get_row(&reader, 1), Some(row(1, 10, 1)));
+    assert_eq!(get_row(&reader, 5), Some(largest));
+    let mut out = row(0, 0, 0);
     assert_eq!(
         reader.range_keyed::<Account, _>(.., &mut out, &mut |_| Ok(true))?,
         2
@@ -1236,7 +1231,7 @@ fn keyed_storage_grows_past_a_one_mib_record_limit() -> varlit::Result<()> {
     {
         let mut file = VarlitFile::create(spec, &path)?;
         for id in 0..count {
-            file.put_keyed(&account(id, 100, id))?;
+            file.put_keyed(&row(id, 100, id))?;
         }
         file.sync()?;
         assert!(file.keyed_storage_stats()?.heap_bytes > 2 << 20);
@@ -1244,11 +1239,7 @@ fn keyed_storage_grows_past_a_one_mib_record_limit() -> varlit::Result<()> {
     let reader = VarlitFile::open_readonly(spec, &path)?;
     assert_eq!(reader.keyed_storage_stats()?.keys, count);
     for id in (0..count).step_by(97).chain([count - 1]) {
-        assert_eq!(
-            get_account(&reader, id),
-            Some(account(id, 100, id)),
-            "account {id}"
-        );
+        assert_eq!(get_row(&reader, id), Some(row(id, 100, id)), "account {id}");
     }
     Ok(())
 }
@@ -1265,7 +1256,7 @@ fn the_ring_fits_the_record_limit_or_the_spec_is_refused() -> varlit::Result<()>
         .with_keyed_storage(KeyedStorage::IN_PLACE)
         .with_resource_limits(limits);
     let mut file = VarlitFile::create(default_ring, dir.path().join("default-ring.varlit"))?;
-    file.put_keyed(&account(1, 10, 1))?;
+    file.put_keyed(&row(1, 10, 1))?;
     file.sync()?;
     let declared = default_ring.with_ring_bytes(2 << 20);
     assert!(

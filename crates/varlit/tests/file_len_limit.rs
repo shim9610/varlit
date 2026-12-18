@@ -311,16 +311,16 @@ fn keyed_storage_stops_growing_at_the_limit() -> varlit::Result<()> {
     }
     assert!(std::fs::metadata(&path)?.len() <= limit);
     let reader = bounded.open_reader(&path)?;
-    for account in [0, 1, synced] {
+    for key in [0, 1, synced] {
         let mut found = Balance {
             account: u64::MAX,
             note: Vec::new(),
         };
         assert!(
-            reader.get_keyed(&account, &mut found)?,
-            "account {account} was synced before the refusal"
+            reader.get_keyed(&key, &mut found)?,
+            "key {key} was synced before the refusal"
         );
-        assert_eq!(found.account, account);
+        assert_eq!(found.account, key);
     }
     Ok(())
 }
