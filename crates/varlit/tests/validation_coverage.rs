@@ -5684,7 +5684,7 @@ const CONTRACTS: &[Contract] = &[
     ),
     contract!("feature/varlit/hash-chain@d3256fd57c896abe",
         valid { #[cfg(feature = "hash-chain")] { let mut h = varlit::Sha256Chain::new(); h.update(b""); assert_eq!(h.finish()[0], 0xe3); } #[cfg(not(feature = "hash-chain"))] assert!(varlit::HashChain::SHA256.is_builtin()); Ok(()) },
-        invalid { let dir = private_tempdir::private_tempdir()?; let made = varlit::VarlitFile::create(ChainProbe::spec().with_hash_chain(varlit::HashChain::HMAC_SHA256), dir.path().join("h")); assert!(made.is_ok()); let mut f = made?; assert!(f.push(&ChainTick { step: 1 }).is_ok() || f.commit().is_err()); Ok(()) }
+        invalid { let dir = private_tempdir::private_tempdir()?; let made = varlit::VarlitFile::create(ChainProbe::spec().with_hash_chain(varlit::HashChain::HMAC_SHA256), dir.path().join("h")); #[cfg(feature = "hash-chain")] { let mut f = made?; assert!(f.push(&ChainTick { step: 1 }).is_ok() || f.commit().is_err()); } #[cfg(not(feature = "hash-chain"))] assert!(matches!(made, Err(varlit::Error::HashChainFeatureDisabled))); Ok(()) }
     ),
     contract!("macros/modules/block_decl.rs::block_decl::generator:parse_hash_chain_member_decl@dc8583505a537c34", generated "in_hash_chain",
         valid { assert!(<ChainTick as varlit::VarlitBlock>::IDENTITY.in_hash_chain()); Ok(()) },
