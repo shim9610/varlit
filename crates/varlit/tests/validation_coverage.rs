@@ -166,6 +166,105 @@ varlit::varlit_format! {
     struct ProbeFormat { magic: b"VCONTRACT"; version: 1; endian: little; integrity: crc32_with_header; blocks: [Probe]; }
 }
 
+/// Variable blocks in positional slots (#196). The declarations match those
+/// `tests/fixtures/positional-unframed/legacy.varlit` was written from (see
+/// its README), so the fixture reads back through this module.
+mod positional {
+    /// A variable block: no end of its own, so its decode reads to the end
+    /// of its input.
+    #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+    #[varlit(id = 60, version = 1, kind = "variable")]
+    pub struct Item {
+        #[varlit(field_id = 1)]
+        pub a: u64,
+        #[varlit(field_id = 2)]
+        pub name: String,
+    }
+
+    /// A variable block whose field is a `Vec` of variable blocks.
+    #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+    #[varlit(id = 61, version = 1, kind = "variable")]
+    pub struct Outer {
+        #[varlit(field_id = 1)]
+        pub items: Vec<Item>,
+    }
+
+    /// A fixed block whose last field is a variable block.
+    #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+    #[varlit(id = 67, version = 1, kind = "fixed")]
+    pub struct TailItem {
+        pub tail: u32,
+        pub inner: Item,
+    }
+
+    /// A variable block holding a variable block as a field: no positional
+    /// slot.
+    #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+    #[varlit(id = 68, version = 1, kind = "variable")]
+    pub struct Holder {
+        #[varlit(field_id = 1)]
+        pub item: Item,
+        #[varlit(field_id = 2)]
+        pub n: u64,
+    }
+
+    varlit::varlit_format! {
+        pub struct Legacy { magic: b"NVB3"; version: 1; endian: little; blocks: [Item, Outer, TailItem, Holder]; }
+    }
+
+    // No block puts a variable block in a positional slot.
+    varlit::varlit_format! {
+        pub struct Plain { magic: b"NVB4"; version: 1; endian: little; blocks: [Item, Holder]; }
+    }
+
+    /// Written by the unframed rule of 0.13: `Outer { items: [item(1)] }`,
+    /// `TailItem { tail: 9, inner: item(2) }`, `Holder { item: item(3), n: 4 }`.
+    pub const LEGACY_FILE: &[u8] = include_bytes!("fixtures/positional-unframed/legacy.varlit");
+
+    pub fn item(i: u64) -> Item {
+        Item {
+            a: i * 7 + 1,
+            name: format!("item-{i}"),
+        }
+    }
+
+    /// The six container-marker bytes after a format's magic.
+    pub fn marker(path: &std::path::Path, magic_len: usize) -> std::io::Result<[u8; 6]> {
+        let bytes = std::fs::read(path)?;
+        Ok(bytes[magic_len..magic_len + 6].try_into().unwrap())
+    }
+
+    /// The marker a new file of `spec` is created with.
+    pub fn created_marker(
+        spec: varlit::FormatSpec,
+        magic_len: usize,
+    ) -> Result<[u8; 6], Box<dyn std::error::Error>> {
+        let directory = super::private_tempdir::private_tempdir()?;
+        let path = directory.path().join("created.varlit");
+        varlit::VarlitFile::create(spec, &path)?;
+        Ok(marker(&path, magic_len)?)
+    }
+
+    /// The legacy fixture copied into a private directory.
+    pub fn legacy_path()
+    -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn std::error::Error>> {
+        let directory = super::private_tempdir::private_tempdir()?;
+        let path = directory.path().join("legacy.varlit");
+        std::fs::write(&path, LEGACY_FILE)?;
+        Ok((directory, path))
+    }
+
+    /// `items` in a `Vec` as the unframed rule of 0.13 wrote them: the count,
+    /// then each block's bytes with no length in front.
+    pub fn unframed_vec(items: &[Item]) -> varlit::Result<Vec<u8>> {
+        let mut bytes = (items.len() as u64).to_le_bytes().to_vec();
+        for item in items {
+            bytes.extend_from_slice(&varlit::encode_to_vec(item, varlit::Endian::Little)?);
+        }
+        Ok(bytes)
+    }
+}
+
 /// A fixed record of plain `u32` fields, declared in the host's byte order:
 /// viewed raw on a little-endian host, decoded on a big-endian one.
 #[cfg(feature = "zero-copy")]
@@ -2142,9 +2241,11 @@ const CONTRACTS: &[Contract] = &[
         valid { let bytes=(-7i64).to_le_bytes(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(d.decode_value::<i64>()?,-7); Ok(()) },
         invalid { let mut d=varlit::Decoder::new(&[0;7],varlit::Endian::Little); assert!(d.decode_value::<i64>().is_err()); Ok(()) }
     ),
-    contract!("core/codec.rs::codec::macro:tuple_codec@1c32925194107c29", generated "decode_value",
-        valid { let bytes=varlit::encode_to_vec(&(7u64,8u64),varlit::Endian::Little)?; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(d.decode_value::<(u64,u64)>()?,(7,8)); Ok(()) },
-        invalid { let bytes=7u64.to_le_bytes(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value::<(u64,ReplacingCodec)>().is_err()); Ok(()) }
+    // #196: a tuple's elements are positional, so a variable block in one is
+    // framed by its `u64` length and read back from that bounded input.
+    contract!("core/codec.rs::codec::macro:tuple_codec@4681e305feea9f85", generated "decode_value",
+        valid { let bytes=varlit::encode_to_vec(&(7u64,8u64),varlit::Endian::Little)?; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(d.decode_value::<(u64,u64)>()?,(7,8)); let value=(positional::item(1),positional::item(2)); let one=varlit::encode_to_vec(&value.0,varlit::Endian::Little)?; let bytes=varlit::encode_to_vec(&value,varlit::Endian::Little)?; assert_eq!(&bytes[..8],&(one.len() as u64).to_le_bytes()); assert_eq!(&bytes[8..8+one.len()],&one[..]); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(d.decode_value::<(positional::Item,positional::Item)>()?,value); assert_eq!(d.remaining(),0); Ok(()) },
+        invalid { let bytes=7u64.to_le_bytes(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value::<(u64,ReplacingCodec)>().is_err()); let mut bytes=varlit::encode_to_vec(&(positional::item(1),7u32),varlit::Endian::Little)?; bytes[..8].copy_from_slice(&(u64::MAX/2).to_le_bytes()); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(matches!(d.decode_value::<(positional::Item,u32)>(),Err(varlit::Error::UnexpectedEof | varlit::Error::LengthOverflow { .. }))); let unframed=positional::unframed_vec(&[positional::item(1)])?; let mut d=varlit::Decoder::new(&unframed[8..],varlit::Endian::Little); assert!(d.decode_value::<(positional::Item,u32)>().is_err()); Ok(()) }
     ),
     contract!("core/codec.rs::codec::macro:vec_seq_codec@205dbef4697c0ba6", generated "decode_value",
         valid { let value=vec![String::from("a"),String::from("bc")]; let bytes=varlit::encode_to_vec(&value,varlit::Endian::Little)?; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(d.decode_value::<Vec<String>>()?,value); Ok(()) },
@@ -2162,9 +2263,57 @@ const CONTRACTS: &[Contract] = &[
         valid { let bytes=varlit::encode_to_vec(&vec![true,false,true],varlit::Endian::Little)?; let mut out=vec![false;9]; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,[true,false,true]); Ok(()) },
         invalid { let mut bytes=varlit::encode_to_vec(&vec![true,false],varlit::Endian::Little)?; *bytes.last_mut().unwrap()=2; let mut out=Vec::<bool>::new(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
     ),
-    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@03c7e118f31c994a", generated "decode_value_into",
-        valid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,Probe{value:7}); Ok(()) },
-        invalid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    // #196: a fixed block's fields are positional; a variable-kind field is
+    // written behind its length and read back, in place too, from it.
+    contract!("macros/modules/block_derive.rs::block_derive::generator:expand_varlit_block@065f180dfb0c5bca", generated "decode_value_into",
+        valid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,Probe{value:7}); let value=positional::TailItem{tail:3,inner:positional::item(1)}; let one=varlit::encode_to_vec(&value.inner,varlit::Endian::Little)?; let bytes=varlit::encode_to_vec(&value,varlit::Endian::Little)?; let mut expected=3u32.to_le_bytes().to_vec(); expected.extend_from_slice(&(one.len() as u64).to_le_bytes()); expected.extend_from_slice(&one); assert_eq!(bytes,expected); let mut out=positional::TailItem{tail:9,inner:positional::item(40)}; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); d.decode_value_into(&mut out)?; assert_eq!(out,value); assert_eq!(d.remaining(),0); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&Probe{value:7},varlit::Endian::Little)?; let mut out=<Probe as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); let mut bytes=varlit::encode_to_vec(&positional::TailItem{tail:3,inner:positional::item(1)},varlit::Endian::Little)?; let short=(bytes.len()-12-1) as u64; bytes[4..12].copy_from_slice(&short.to_le_bytes()); let mut out=<positional::TailItem as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(d.decode_value_into(&mut out).is_err()); Ok(()) }
+    ),
+    contract!("core/codec.rs::codec::VarlitEncode::const:__VARLIT_UNDELIMITED@b954a11692021bac",
+        valid { assert!(<positional::Item as varlit::VarlitEncode>::__VARLIT_UNDELIMITED); let two=vec![positional::item(1),positional::item(2)]; let bytes=varlit::encode_to_vec(&two,varlit::Endian::Little)?; assert_eq!(varlit::decode_from_slice::<Vec<positional::Item>>(&bytes,varlit::Endian::Little)?,two); Ok(()) },
+        invalid { assert!(!<Probe as varlit::VarlitEncode>::__VARLIT_UNDELIMITED); assert!(!<positional::TailItem as varlit::VarlitEncode>::__VARLIT_UNDELIMITED); let mut expected=1u64.to_le_bytes().to_vec(); expected.extend_from_slice(&7u64.to_le_bytes()); assert_eq!(varlit::encode_to_vec(&vec![Probe{value:7}],varlit::Endian::Little)?,expected); let unframed=positional::unframed_vec(&[positional::item(1),positional::item(2)])?; assert!(varlit::decode_from_slice::<Vec<positional::Item>>(&unframed,varlit::Endian::Little).is_err()); Ok(()) }
+    ),
+    contract!("core/codec.rs::codec::VarlitDecode::const:__VARLIT_UNDELIMITED@b954a11692021bac",
+        valid { assert!(<positional::Item as varlit::VarlitDecode>::__VARLIT_UNDELIMITED); let value=Some(positional::item(4)); let bytes=varlit::encode_to_vec(&value,varlit::Endian::Little)?; assert_eq!(varlit::decode_from_slice::<Option<positional::Item>>(&bytes,varlit::Endian::Little)?,value); Ok(()) },
+        invalid { assert!(!<positional::TailItem as varlit::VarlitDecode>::__VARLIT_UNDELIMITED); assert!(!<Probe as varlit::VarlitDecode>::__VARLIT_UNDELIMITED); let mut bytes=varlit::encode_to_vec(&vec![positional::item(1)],varlit::Endian::Little)?; let len=bytes.len(); bytes[8..16].copy_from_slice(&((len-16-1) as u64).to_le_bytes()); assert!(varlit::decode_from_slice::<Vec<positional::Item>>(&bytes,varlit::Endian::Little).is_err()); Ok(()) }
+    ),
+    contract!("core/codec.rs::codec::VarlitEncode::const:__VARLIT_POSITIONAL_UNDELIMITED@cd30f364aafc8751",
+        valid { assert!(<positional::TailItem as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert!(<positional::Outer as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert!(<(positional::Item,u32) as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert!(<Vec<positional::Item> as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert_eq!(&positional::created_marker(positional::Legacy::spec(),4)?,b"VARVF1"); Ok(()) },
+        invalid { assert!(!<positional::Item as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert!(!<positional::Holder as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert!(!<Probe as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert!(!<(u64,u64) as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert_eq!(&positional::created_marker(positional::Plain::spec(),4)?,b"VARVE1"); Ok(()) }
+    ),
+    contract!("core/codec.rs::codec::fn:encode_positional@f525404e3bcf1156",
+        valid { let value=positional::item(1); let one=varlit::encode_to_vec(&value,varlit::Endian::Little)?; let mut e=varlit::Encoder::new(varlit::Endian::Little); varlit::__private::encode_positional(&value,&mut e)?; varlit::__private::encode_positional(&7u64,&mut e)?; let bytes=e.into_inner(); let mut expected=(one.len() as u64).to_le_bytes().to_vec(); expected.extend_from_slice(&one); expected.extend_from_slice(&7u64.to_le_bytes()); assert_eq!(bytes,expected); Ok(()) },
+        invalid { let mut e=varlit::Encoder::new(varlit::Endian::Little); varlit::__private::encode_positional(&positional::item(1),&mut e)?; let bytes=e.into_inner(); assert!(varlit::decode_from_slice::<positional::Item>(&bytes,varlit::Endian::Little).is_err()); let mut d=varlit::Decoder::new(&bytes[..bytes.len()-1],varlit::Endian::Little); assert!(varlit::__private::decode_positional::<positional::Item>(&mut d).is_err()); Ok(()) }
+    ),
+    contract!("core/lib.rs::__private::export:encode_positional@34ba72ee9467ae41",
+        valid { let mut e=varlit::Encoder::new(varlit::Endian::Little); varlit::__private::encode_positional(&positional::item(2),&mut e)?; let bytes=e.into_inner(); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(varlit::__private::decode_positional::<positional::Item>(&mut d)?,positional::item(2)); assert_eq!(d.remaining(),0); Ok(()) },
+        invalid { let mut e=varlit::Encoder::new(varlit::Endian::Little); varlit::__private::encode_positional(&positional::item(2),&mut e)?; let mut bytes=e.into_inner(); bytes[..8].copy_from_slice(&u64::MAX.to_le_bytes()); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(matches!(varlit::__private::decode_positional::<positional::Item>(&mut d),Err(varlit::Error::UnexpectedEof | varlit::Error::LengthOverflow { .. }))); Ok(()) }
+    ),
+    contract!("core/codec.rs::codec::fn:decode_positional@a78b4a85ea1dcc73",
+        valid { let bytes=varlit::encode_to_vec(&(positional::item(5),9u32),varlit::Endian::Little)?; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert_eq!(varlit::__private::decode_positional::<positional::Item>(&mut d)?,positional::item(5)); assert_eq!(varlit::__private::decode_positional::<u32>(&mut d)?,9); assert_eq!(d.remaining(),0); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&positional::item(5),varlit::Endian::Little)?; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(varlit::__private::decode_positional::<positional::Item>(&mut d).is_err()); let mut framed=((bytes.len()+1) as u64).to_le_bytes().to_vec(); framed.extend_from_slice(&bytes); let mut d=varlit::Decoder::new(&framed,varlit::Endian::Little); assert!(matches!(varlit::__private::decode_positional::<positional::Item>(&mut d),Err(varlit::Error::UnexpectedEof))); Ok(()) }
+    ),
+    contract!("core/lib.rs::__private::export:decode_positional@50fa9bc51afe5a79",
+        valid { let bytes=varlit::encode_to_vec(&vec![positional::item(6)],varlit::Endian::Little)?; let mut d=varlit::Decoder::new(&bytes[8..],varlit::Endian::Little); assert_eq!(varlit::__private::decode_positional::<positional::Item>(&mut d)?,positional::item(6)); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&vec![positional::item(6)],varlit::Endian::Little)?; let mut d=varlit::Decoder::new(&bytes[8..bytes.len()-1],varlit::Endian::Little); assert!(varlit::__private::decode_positional::<positional::Item>(&mut d).is_err()); Ok(()) }
+    ),
+    contract!("core/codec.rs::codec::fn:decode_positional_into@0737ebd673d81ee5",
+        valid { let bytes=varlit::encode_to_vec(&(positional::item(5),9u32),varlit::Endian::Little)?; let mut out=positional::item(77); let mut tail=0u32; let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); varlit::__private::decode_positional_into(&mut d,&mut out)?; varlit::__private::decode_positional_into(&mut d,&mut tail)?; assert_eq!((out,tail),(positional::item(5),9)); assert_eq!(d.remaining(),0); Ok(()) },
+        invalid { let mut bytes=varlit::encode_to_vec(&(positional::item(5),9u32),varlit::Endian::Little)?; bytes[..8].copy_from_slice(&u64::MAX.to_le_bytes()); let mut out=positional::item(77); let mut d=varlit::Decoder::new(&bytes,varlit::Endian::Little); assert!(matches!(varlit::__private::decode_positional_into(&mut d,&mut out),Err(varlit::Error::UnexpectedEof | varlit::Error::LengthOverflow { .. }))); Ok(()) }
+    ),
+    contract!("core/lib.rs::__private::export:decode_positional_into@c28f279299ff1ecc",
+        valid { let bytes=varlit::encode_to_vec(&vec![positional::item(6)],varlit::Endian::Little)?; let mut out=<positional::Item as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[8..],varlit::Endian::Little); varlit::__private::decode_positional_into(&mut d,&mut out)?; assert_eq!(out,positional::item(6)); Ok(()) },
+        invalid { let bytes=varlit::encode_to_vec(&vec![positional::item(6)],varlit::Endian::Little)?; let mut out=<positional::Item as varlit::VarlitEmpty>::empty(); let mut d=varlit::Decoder::new(&bytes[8..bytes.len()-1],varlit::Endian::Little); assert!(varlit::__private::decode_positional_into(&mut d,&mut out).is_err()); Ok(()) }
+    ),
+    // The thread-local rule is set only while a file of 0.13 and earlier
+    // (`VARVE` marker) is read or written, and restored after it.
+    contract!("core/codec.rs::codec::macro:thread_local@2f5af7687b425cc5", generated "open_readonly",
+        valid { let (_d, path)=positional::legacy_path()?; assert_eq!(&positional::marker(&path,4)?,b"VARVE1"); let file=varlit::VarlitFile::open_readonly(positional::Legacy::spec(),&path)?; assert_eq!(pages::all_blocks!(file, positional::Outer)?.0,[positional::Outer{items:vec![positional::item(1)]}]); assert_eq!(pages::all_blocks!(file, positional::TailItem)?.0,[positional::TailItem{tail:9,inner:positional::item(2)}]); assert_eq!(pages::all_blocks!(file, positional::Holder)?.0,[positional::Holder{item:positional::item(3),n:4}]); Ok(()) },
+        invalid { let (_d, path)=positional::legacy_path()?; let file=varlit::VarlitFile::open_readonly(positional::Legacy::spec(),&path)?; assert_eq!(pages::all_blocks!(file, positional::Outer)?.0.len(),1); let unframed=positional::unframed_vec(&[positional::item(1)])?; assert!(varlit::decode_from_slice::<Vec<positional::Item>>(&unframed,varlit::Endian::Little).is_err()); assert_ne!(varlit::encode_to_vec(&vec![positional::item(1)],varlit::Endian::Little)?,unframed); Ok(()) }
+    ),
+    contract!("macros/modules/block_derive.rs::block_derive::generator:positional_undelimited_tokens@a3f39e8eaaf1443a", generated "create",
+        valid { assert!(<positional::TailItem as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert!(<positional::Outer as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); let directory=private_tempdir::private_tempdir()?; let path=directory.path().join("framed.varlit"); let mut file=varlit::VarlitFile::create(positional::Legacy::spec(),&path)?; file.push(&positional::TailItem{tail:1,inner:positional::item(1)})?; file.sync()?; drop(file); assert_eq!(&positional::marker(&path,4)?,b"VARVF1"); let file=varlit::VarlitFile::open_readonly(positional::Legacy::spec(),&path)?; assert_eq!(pages::all_blocks!(file, positional::TailItem)?.0,[positional::TailItem{tail:1,inner:positional::item(1)}]); Ok(()) },
+        invalid { assert!(!<positional::Holder as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); assert!(!<positional::Item as varlit::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED); let directory=private_tempdir::private_tempdir()?; let path=directory.path().join("plain.varlit"); let file=varlit::VarlitFile::create(positional::Plain::spec(),&path)?; drop(file); assert_eq!(&positional::marker(&path,4)?,b"VARVE1"); Ok(()) }
     ),
     // Issue #89: the block and field settings an inline block and a derive
     // share. A refused declaration is a compile error (the trybuild cases of
@@ -4931,9 +5080,11 @@ const CONTRACTS: &[Contract] = &[
         valid { let spec = ProbeFormat::spec(); let rebuilt = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).endian(spec.endian()).integrity_policy(spec.integrity_policy()).blocks(spec.blocks()).block_identities(spec.block_identities()).build()?; assert_eq!(rebuilt.block_identities(), spec.block_identities()); assert_eq!(rebuilt.block_identity(1), Some(<Probe as varlit::VarlitBlock>::IDENTITY)); Ok(()) },
         invalid { static STRAY: &[varlit::BlockIdentity] = &[varlit::BlockIdentity::new(999, None, false, 0)]; let spec = ProbeFormat::spec(); let built = varlit::FormatSpec::builder().magic(spec.magic()).version(spec.version()).blocks(spec.blocks()).block_identities(STRAY).build(); assert!(built.is_err()); Ok(()) }
     ),
-    contract!("core/traits.rs::traits::VarlitBlock::const:IDENTITY@725188e942cd98a5",
-        valid { let identity = <Probe as varlit::VarlitBlock>::IDENTITY; assert_eq!((identity.id(), identity.is_keyed(), identity.fingerprint()), (1, false, <Probe as varlit::VarlitBlock>::SCHEMA_FINGERPRINT)); Ok(()) },
-        invalid { assert_ne!(<Probe as varlit::VarlitBlock>::IDENTITY, <OwnedEntry as varlit::VarlitBlock>::IDENTITY); assert!(<OwnedEntry as varlit::VarlitBlock>::IDENTITY.is_keyed()); Ok(()) }
+    // #196: the identity also records whether the block puts a variable block
+    // in a positional slot, which picks a new file's container marker.
+    contract!("core/traits.rs::traits::VarlitBlock::const:IDENTITY@1d98bdd6ae384ed3",
+        valid { let identity = <Probe as varlit::VarlitBlock>::IDENTITY; assert_eq!((identity.id(), identity.is_keyed(), identity.fingerprint()), (1, false, <Probe as varlit::VarlitBlock>::SCHEMA_FINGERPRINT)); let tail = <positional::TailItem as varlit::VarlitBlock>::IDENTITY; assert_eq!((tail.id(), tail.fingerprint()), (67, <positional::TailItem as varlit::VarlitBlock>::SCHEMA_FINGERPRINT)); assert_eq!(&positional::created_marker(positional::Legacy::spec(), 4)?, b"VARVF1"); Ok(()) },
+        invalid { assert_ne!(<Probe as varlit::VarlitBlock>::IDENTITY, <OwnedEntry as varlit::VarlitBlock>::IDENTITY); assert!(<OwnedEntry as varlit::VarlitBlock>::IDENTITY.is_keyed()); assert!(!<positional::Holder as varlit::VarlitBlock>::IDENTITY.is_keyed()); assert_eq!(&positional::created_marker(positional::Plain::spec(), 4)?, b"VARVE1"); Ok(()) }
     ),
     contract!("core/format.rs::format::ReadValidation::fn:new@32aefa8508c4d9ac",
         valid { assert_eq!(varlit::ReadValidation::new(true, true), varlit::ReadValidation::FULL); assert_eq!(read_policy_probe(varlit::ReadValidation::new(false, false), true, false)??, Probe { value: 127 }); Ok(()) },
