@@ -4,7 +4,7 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
-## 0.13.3 - Unreleased
+## 0.13.3 - 2026-12-18
 
 - Fixed: a writer opened through `open_lazy` or `open_recover` did not set
   the liveness bit of a `liveness: footer_flags` format. When such a writer
