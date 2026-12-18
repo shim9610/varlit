@@ -657,8 +657,9 @@ fn settled_native_follow_allocates_nothing() -> varlit::Result<()> {
     Ok(())
 }
 
-/// A stream reader's follow verifies each new sync marker's link through a
-/// buffer it made when it opened.
+/// A stream reader's follow adopts each sync through the published end the
+/// writer wrote after it, without an allocator call. A follow that has to
+/// verify markers itself is counted by the next test.
 #[test]
 fn settled_stream_follow_allocates_nothing() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -678,6 +679,53 @@ fn settled_stream_follow_allocates_nothing() -> varlit::Result<()> {
             w.sync()?;
             at += 1;
             assert!(r.follow()? > 0);
+            Ok(())
+        })?,
+    )];
+    report("stream", &cases);
+    Ok(())
+}
+
+/// A stream reader's follow verifies each sync marker past its last verified
+/// one without an allocator call, also when the writer's published end lags
+/// behind the markers (issue #200).
+///
+/// The published end is written after a sync's marker and barrier, and its
+/// write is best-effort, so a follow can find markers past it: between the
+/// two writes, or for good once one published-end write failed. The follow
+/// then verifies each new marker's link, which allocated a 256 KiB buffer per
+/// marker. The lag is reproduced by writing back the published-end block as
+/// it was after the first sync before each follow.
+#[cfg(unix)]
+#[test]
+fn a_stream_follow_behind_the_published_end_allocates_nothing() -> varlit::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("lagging");
+    let mut w = Plain::create_stream_writer(&path, StreamOptions::default())?;
+    w.push_tick(&Tick { at: 0, value: 0.0 })?;
+    w.sync()?;
+    let mut r = Plain::open_stream_reader(&path, StreamOptions::default())?;
+    let bytes = std::fs::read(&path)?;
+    let vpub_at = bytes
+        .windows(4)
+        .position(|window| window == b"VPUB")
+        .expect("a stream file carries a published end");
+    let mut saved = [0u8; 64];
+    saved.copy_from_slice(&bytes[vpub_at..vpub_at + 64]);
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    let mut at = 1u64;
+    let cases: Vec<Case> = vec![(
+        "stream follow behind the published end".into(),
+        steady(16, || {
+            w.push_tick(&Tick {
+                at,
+                value: at as f64,
+            })?;
+            w.sync()?;
+            file.write_all_at(&saved, vpub_at as u64)?;
+            at += 1;
+            assert!(r.follow()? > 0, "the follow adopts the verified record");
             Ok(())
         })?,
     )];
