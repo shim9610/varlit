@@ -750,6 +750,11 @@ pub struct VarlitFile {
     // request, so the parent sync happens once per created file and never on
     // the append path.
     pending_pathname_parent_sync: bool,
+    // The parent directory of a pathname this handle created, opened at create
+    // time so the first durability request opens nothing by name (on Windows
+    // that open allocates). `None` once the parent sync succeeds, and when the
+    // create-time open failed: the sync then opens by name and reports that.
+    pending_parent_directory: Option<File>,
     /// Whether the file's liveness block said `DIRTY` when this handle opened
     /// it — i.e. whether the previous writer died without releasing.
     ///
@@ -1114,9 +1119,6 @@ pub(crate) use publication::ReplaceDurability;
 pub(crate) use publication::replace_path_atomically;
 #[cfg(windows)]
 pub(crate) use publication::replace_path_atomically;
-#[cfg(unix)]
-pub(crate) use publication::sync_parent_directory;
-#[cfg(windows)]
 pub(crate) use publication::sync_parent_directory;
 
 #[path = "file/locks.rs"]

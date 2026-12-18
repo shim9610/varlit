@@ -1008,9 +1008,14 @@ impl VarlitFile {
         if !self.pending_pathname_parent_sync {
             return Ok(());
         }
-        match sync_parent_directory(&self.path, self.spec.device_flush) {
+        match sync_parent_directory_with(
+            &self.path,
+            self.pending_parent_directory.as_ref(),
+            self.spec.device_flush,
+        ) {
             Ok(()) => {
                 self.pending_pathname_parent_sync = false;
+                self.pending_parent_directory = None;
                 Ok(())
             }
             Err(error) => Err(crate::fallible::boxed_path_error(
