@@ -685,13 +685,22 @@ impl RingStore {
                 requested: COALESCE_BYTES as u64,
             })?;
         copy.resize(COALESCE_BYTES, 0);
+        let cache = Mutex::new(PageCache::with_pages(pages)?);
+        // On Apple platforms `std`'s mutex is a pthread mutex that boxes its
+        // lock (64 bytes) on the first `lock`, through an allocation that
+        // aborts the process when it fails. Locking once here moves that
+        // allocation to the open: otherwise the first read of a published
+        // tile does it, inside a write that must report a refused
+        // allocation as `AllocationFailed` (`fallible_publication.rs`
+        // aborted there on macOS). Elsewhere the lock allocates nothing.
+        drop(cache.lock().map_err(|_| Error::InvalidMatrixLayout)?);
         Ok(Self {
             head_at,
             ring,
             cursor: header.head,
             header,
             layers: Layers::new(ring)?,
-            cache: Mutex::new(PageCache::with_pages(pages)?),
+            cache,
             scratch: scan_buffer()?,
             copy: copy.into_boxed_slice(),
             held_at: 0,

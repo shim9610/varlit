@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "60cad1ace25c2c9f",
+    "catalogue": "c2e1a8d99f5cd9b9",
     "count": 4251
   },
   "schema": 1,
@@ -522,7 +522,7 @@
     "crates/varlit-core/src/matrix_tiles/log_region_tests.rs": "14ceba6909a547cb",
     "crates/varlit-core/src/matrix_tiles/mod.rs": "ddddba7579b3c7fb",
     "crates/varlit-core/src/matrix_tiles/reader_lock.rs": "36114c9e65832fc9",
-    "crates/varlit-core/src/matrix_tiles/ring_store.rs": "58254d22831e9699",
+    "crates/varlit-core/src/matrix_tiles/ring_store.rs": "55ba92647244249b",
     "crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs": "f4dce1d375a905ed",
     "crates/varlit-core/src/matrix_tiles/ring_store/staging.rs": "4a13b92e7ad8bf0a",
     "crates/varlit-core/src/matrix_tiles/store.rs": "a5f425fa9f406bb1",
