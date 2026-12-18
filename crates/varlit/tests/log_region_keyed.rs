@@ -92,11 +92,11 @@ fn events(file: &varlit::VarlitFile) -> varlit::Result<Vec<Event>> {
     }
 }
 
-/// The note of `account` as `file` shows it.
-fn note(file: &varlit::VarlitFile, account: u64) -> varlit::Result<Option<Vec<u8>>> {
+/// The note of `key` as `file` shows it.
+fn note(file: &varlit::VarlitFile, key: u64) -> varlit::Result<Option<Vec<u8>>> {
     let mut out = Balance::empty();
     Ok(file
-        .get_keyed::<Balance>(&account, &mut out)?
+        .get_keyed::<Balance>(&key, &mut out)?
         .then_some(out.note))
 }
 
@@ -133,12 +133,8 @@ fn log_records_and_keyed_values_round_trip_and_reopen() -> varlit::Result<()> {
             );
         }
         assert_eq!(file.record_count()? as u64, steps * 2, "{context}");
-        for account in 0..steps {
-            assert_eq!(
-                note(file, account)?,
-                Some(body(account, 40)),
-                "{context}: {account}"
-            );
+        for key in 0..steps {
+            assert_eq!(note(file, key)?, Some(body(key, 40)), "{context}: {key}");
         }
         assert_eq!(note(file, steps)?, None, "{context}");
         file.verify_all()?;

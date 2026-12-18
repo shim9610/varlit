@@ -35,7 +35,7 @@ fn spec() -> FormatSpec {
         .with_ring_bytes(1 << 20)
 }
 
-fn account(id: u64, len: usize, fill: u64) -> Account {
+fn row(id: u64, len: usize, fill: u64) -> Account {
     Account {
         id,
         bytes: (0..len)
@@ -44,8 +44,8 @@ fn account(id: u64, len: usize, fill: u64) -> Account {
     }
 }
 
-fn get_account(file: &VarlitFile, id: u64) -> Option<Account> {
-    let mut out = account(0, 0, 0);
+fn get_row(file: &VarlitFile, id: u64) -> Option<Account> {
+    let mut out = row(0, 0, 0);
     file.get_keyed::<Account>(&id, &mut out)
         .unwrap()
         .then_some(out)
@@ -67,7 +67,7 @@ fn batch<T: VarlitKeyedBlock>(spec: FormatSpec, ops: usize, bytes: usize) -> Key
 
 /// Every account the file holds, in key order, by a range scan.
 fn all_accounts(file: &VarlitFile) -> Vec<Account> {
-    let mut out = account(0, 0, 0);
+    let mut out = row(0, 0, 0);
     let mut seen = Vec::new();
     file.range_keyed::<Account, _>(.., &mut out, &mut |record| {
         seen.push(record.clone());
@@ -119,7 +119,7 @@ fn apply_one_by_one(
     for op in ops {
         match *op {
             Op::Put(id, len, fill) => {
-                let block = account(id, len, fill);
+                let block = row(id, len, fill);
                 file.put_keyed(&block).unwrap();
                 model.insert(id, block);
             }
@@ -158,7 +158,7 @@ fn apply_as_batches(
     settings.clear();
     for op in ops {
         match *op {
-            Op::Put(id, len, fill) => accounts.push(&account(id, len, fill)).unwrap(),
+            Op::Put(id, len, fill) => accounts.push(&row(id, len, fill)).unwrap(),
             Op::Remove(id) => accounts.remove(&id).unwrap(),
             Op::Setting(n, value) => settings
                 .push(&Setting {
@@ -244,29 +244,29 @@ proptest::proptest! {
 fn the_last_operation_on_a_key_counts() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut file = VarlitFile::create(spec(), dir.path().join("last"))?;
-    file.put_keyed(&account(1, 10, 1))?;
-    file.put_keyed(&account(2, 10, 2))?;
+    file.put_keyed(&row(1, 10, 1))?;
+    file.put_keyed(&row(2, 10, 2))?;
     let mut ops = batch::<Account>(spec(), 16, 64 << 10);
     // 1: put, remove -> removed. 2: remove, put -> put. 3: put, put -> the
     // later. 4: remove of a key not there.
-    ops.push(&account(1, 2000, 3))?;
+    ops.push(&row(1, 2000, 3))?;
     ops.remove(&2)?;
-    ops.push(&account(3, 10, 4))?;
+    ops.push(&row(3, 10, 4))?;
     ops.remove(&1)?;
-    ops.push(&account(2, 1500, 5))?;
+    ops.push(&row(2, 1500, 5))?;
     ops.remove(&4)?;
-    ops.push(&account(3, 20, 6))?;
+    ops.push(&row(3, 20, 6))?;
     assert_eq!(ops.len(), 7);
     file.put_keyed_batch(&mut ops)?;
-    assert_eq!(get_account(&file, 1), None);
-    assert_eq!(get_account(&file, 2), Some(account(2, 1500, 5)));
-    assert_eq!(get_account(&file, 3), Some(account(3, 20, 6)));
-    assert_eq!(get_account(&file, 4), None);
+    assert_eq!(get_row(&file, 1), None);
+    assert_eq!(get_row(&file, 2), Some(row(2, 1500, 5)));
+    assert_eq!(get_row(&file, 3), Some(row(3, 20, 6)));
+    assert_eq!(get_row(&file, 4), None);
     assert_eq!(file.keyed_storage_stats()?.keys, 2);
     // Sorted in place, the same batch applies the same again.
-    file.put_keyed(&account(1, 10, 1))?;
+    file.put_keyed(&row(1, 10, 1))?;
     file.put_keyed_batch(&mut ops)?;
-    assert_eq!(get_account(&file, 1), None);
+    assert_eq!(get_row(&file, 1), None);
     assert_eq!(ops.len(), 7);
     ops.clear();
     assert!(ops.is_empty());
@@ -283,12 +283,12 @@ fn a_full_batch_refuses_and_keeps_what_it_holds() -> varlit::Result<()> {
     let limited =
         spec().with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
     let mut ops = batch::<Account>(limited, 3, 4096);
-    ops.push(&account(1, 1000, 1))?;
-    ops.push(&account(2, 1000, 2))?;
+    ops.push(&row(1, 1000, 1))?;
+    ops.push(&row(2, 1000, 2))?;
     let (used, room) = ops.bytes_used();
     assert_eq!(room, 4096);
     assert!(matches!(
-        ops.push(&account(3, 3000, 3)),
+        ops.push(&row(3, 3000, 3)),
         Err(Error::LimitExceeded {
             resource: "keyed batch bytes",
             ..
@@ -307,7 +307,7 @@ fn a_full_batch_refuses_and_keeps_what_it_holds() -> varlit::Result<()> {
     assert_eq!((ops.len(), ops.capacity()), (3, 3));
     let mut big = batch::<Account>(limited, 4, 8 << 20);
     assert!(matches!(
-        big.push(&account(3, 3 << 20, 3)),
+        big.push(&row(3, 3 << 20, 3)),
         Err(Error::LimitExceeded { .. })
     ));
     assert_eq!(big.bytes_used().0, 0);
@@ -326,18 +326,18 @@ fn a_full_batch_refuses_and_keeps_what_it_holds() -> varlit::Result<()> {
 fn a_batch_for_another_format_stores_nothing() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut file = VarlitFile::create(spec(), dir.path().join("other"))?;
-    file.put_keyed(&account(1, 10, 1))?;
+    file.put_keyed(&row(1, 10, 1))?;
     let other =
         spec().with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
     let mut ops = batch::<Account>(other, 8, 4096);
     for id in 0..5 {
-        ops.push(&account(id, 30, 9))?;
+        ops.push(&row(id, 30, 9))?;
     }
     assert!(matches!(
         file.put_keyed_batch(&mut ops),
         Err(Error::InvalidFormatSpec(_))
     ));
-    assert_eq!(get_account(&file, 1), Some(account(1, 10, 1)));
+    assert_eq!(get_row(&file, 1), Some(row(1, 10, 1)));
     assert_eq!(file.keyed_storage_stats()?.keys, 1);
 
     varlit_format! { struct Plain {
@@ -358,7 +358,7 @@ fn a_batch_that_reshapes_the_tree_stores_what_it_holds() -> varlit::Result<()> {
     let mut file = VarlitFile::create(spec(), dir.path().join("shape"))?;
     let mut ops = batch::<Account>(spec(), 20_000, 8 << 20);
     for id in (0..20_000u64).rev() {
-        ops.push(&account(id * 3, 100 + (id as usize % 7) * 20, id))?;
+        ops.push(&row(id * 3, 100 + (id as usize % 7) * 20, id))?;
     }
     file.put_keyed_batch(&mut ops)?;
     let stats = file.keyed_storage_stats()?;
@@ -368,7 +368,7 @@ fn a_batch_that_reshapes_the_tree_stores_what_it_holds() -> varlit::Result<()> {
         if id % 10 != 0 {
             ops.remove(&(id * 3))?;
         } else {
-            ops.push(&account(id * 3 + 1, 50, id))?;
+            ops.push(&row(id * 3 + 1, 50, id))?;
         }
     }
     file.put_keyed_batch(&mut ops)?;
@@ -378,8 +378,8 @@ fn a_batch_that_reshapes_the_tree_stores_what_it_holds() -> varlit::Result<()> {
         .filter(|id| id % 10 == 0)
         .flat_map(|id| {
             [
-                account(id * 3, 100 + (id as usize % 7) * 20, id),
-                account(id * 3 + 1, 50, id),
+                row(id * 3, 100 + (id as usize % 7) * 20, id),
+                row(id * 3 + 1, 50, id),
             ]
         })
         .collect();
@@ -437,10 +437,10 @@ fn the_writer_and_the_typed_method_store_a_batch() -> varlit::Result<()> {
 fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let keys = 300u64;
-    let old = |id: u64| account(id, if id.is_multiple_of(5) { 2000 } else { 40 }, id);
+    let old = |id: u64| row(id, if id.is_multiple_of(5) { 2000 } else { 40 }, id);
     // 2 MB in all, past the 1 MiB change budget: a round ends and is
     // published part way through the batch.
-    let new = |id: u64| account(id, 8000, id + 7);
+    let new = |id: u64| row(id, 8000, id + 7);
     let spec = || {
         Format::spec()
             .with_keyed_storage(KeyedStorage::IN_PLACE.with_change_budget(1 << 20))
@@ -477,7 +477,7 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
         let file = VarlitFile::open_readonly(spec(), &path)?;
         let mut changed = 0;
         for id in 0..keys {
-            let got = get_account(&file, id);
+            let got = get_row(&file, id);
             let now = if id % 7 == 3 { None } else { Some(new(id)) };
             assert!(
                 got == Some(old(id)) || got == now,
@@ -511,12 +511,12 @@ fn a_batch_refuses_a_value_its_readers_could_not_read() -> varlit::Result<()> {
     let path = dir.path().join("record-limit");
     let limit = 1u64 << 20;
     let spec = spec().with_resource_limits(ReadLimits::STANDARD.with_max_record_payload_len(limit));
-    let largest = account(2, limit as usize - 64, 2);
+    let largest = row(2, limit as usize - 64, 2);
     {
         let mut file = VarlitFile::create(spec, &path)?;
         let mut ops = batch::<Account>(spec, 8, 4 << 20);
-        ops.push(&account(1, 10, 1))?;
-        let refused = ops.push(&account(3, 3 << 20, 3));
+        ops.push(&row(1, 10, 1))?;
+        let refused = ops.push(&row(3, 3 << 20, 3));
         assert!(
             matches!(
                 refused,
@@ -533,9 +533,9 @@ fn a_batch_refuses_a_value_its_readers_could_not_read() -> varlit::Result<()> {
         file.sync()?;
     }
     let reader = VarlitReader::open(spec, &path)?;
-    let mut out = account(0, 0, 0);
+    let mut out = row(0, 0, 0);
     assert!(reader.get_keyed::<Account>(&1, &mut out)?);
-    assert_eq!(out, account(1, 10, 1));
+    assert_eq!(out, row(1, 10, 1));
     assert!(reader.get_keyed::<Account>(&2, &mut out)?);
     assert_eq!(out, largest);
     assert!(!reader.get_keyed::<Account>(&3, &mut out)?);
@@ -551,7 +551,7 @@ fn a_batch_for_another_record_limit_stores_nothing() -> varlit::Result<()> {
     let other =
         spec().with_resource_limits(ReadLimits::STANDARD.with_max_record_payload_len(1 << 20));
     let mut ops = batch::<Account>(other, 4, 4096);
-    ops.push(&account(1, 30, 1))?;
+    ops.push(&row(1, 30, 1))?;
     assert!(matches!(
         file.put_keyed_batch(&mut ops),
         Err(Error::InvalidFormatSpec(_))

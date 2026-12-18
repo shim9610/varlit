@@ -465,8 +465,11 @@ fn format_contract_requires_computed_schema_hash() -> varlit::Result<()> {
     let value = compressible(9, 16 * 1024);
     {
         let mut file = spec.create(&path)?;
+        // The computed hash gives this new file a log region by default, so
+        // only `sync` publishes the record.
+        assert!(spec.log_region_by_default());
         file.push(&value)?;
-        file.flush()?;
+        file.sync()?;
     }
     let file = spec.open_readonly(&path)?;
     assert_eq!(
