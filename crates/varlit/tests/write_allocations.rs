@@ -484,6 +484,31 @@ fn a_new_writers_first_pushes_allocate_nothing() -> varlit::Result<()> {
     Ok(())
 }
 
+/// The first `sync` of a created file also syncs its parent directory. Opening
+/// that directory by name then would allocate: Windows converts every path to
+/// UTF-16 on the heap, and Unix does once the path outgrows std's stack buffer
+/// (384 bytes), which the nested directory below exceeds so the check runs on
+/// every platform.
+#[test]
+fn a_new_writers_first_sync_in_a_deep_directory_allocates_nothing() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut parent = directory.path().to_path_buf();
+    while parent.as_os_str().len() <= 512 {
+        parent.push("d".repeat(100));
+    }
+    std::fs::create_dir_all(&parent)?;
+    let mut file = Mixed::spec().create(parent.join("deep.varlit"))?;
+    let before = ALLOCATIONS.with(Cell::get);
+    file.push(&Tick { at: 1, value: 2 })?;
+    file.sync()?;
+    let made = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!(
+        made, 0,
+        "a new writer's first sync made {made} allocator calls"
+    );
+    Ok(())
+}
+
 /// A stream writer's push and sync, the sync marker record included, go
 /// through buffers it made when it opened.
 #[test]
