@@ -601,7 +601,11 @@ impl VarlitFile {
                 None => append_log_start_for_file(self)?,
             },
         };
-        let pending = self.snapshot.len().saturating_sub(start).saturating_add(staged);
+        let pending = self
+            .snapshot
+            .len()
+            .saturating_sub(start)
+            .saturating_add(staged);
         Ok(pending >= limit)
     }
 
@@ -733,15 +737,16 @@ impl VarlitFile {
     /// reported as [`Error::CommittedButDurabilityUnproven`]: the caller must
     /// not re-run it.
     fn publish_linked_end(&mut self, durable_before: Option<u64>, sequence: u64) -> Result<()> {
-        self.publish_linked_end_uncounted(durable_before).map_err(|source| {
-            crate::fallible::boxed_error(
-                source,
-                Error::ErrorContextAllocationFailed {
-                    context: crate::AllocationFailureContext::Committed { sequence },
-                },
-                |source| Error::CommittedButDurabilityUnproven { sequence, source },
-            )
-        })
+        self.publish_linked_end_uncounted(durable_before)
+            .map_err(|source| {
+                crate::fallible::boxed_error(
+                    source,
+                    Error::ErrorContextAllocationFailed {
+                        context: crate::AllocationFailureContext::Committed { sequence },
+                    },
+                    |source| Error::CommittedButDurabilityUnproven { sequence, source },
+                )
+            })
     }
 
     /// [`Self::publish_linked_end`] reporting a failure as it is, for a sync

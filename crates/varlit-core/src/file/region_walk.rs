@@ -138,7 +138,11 @@ impl RegionMerge {
     /// position of the next record of each own region.
     pub(crate) fn cursor(&self) -> PageCursor {
         let mut own = [0u64; MAX_REGIONS - 1];
-        for (slot, next) in own.iter_mut().zip(self.next.iter().skip(1)).take(self.regions - 1) {
+        for (slot, next) in own
+            .iter_mut()
+            .zip(self.next.iter().skip(1))
+            .take(self.regions - 1)
+        {
             *slot = position_of(*next);
         }
         PageCursor {
@@ -199,12 +203,11 @@ impl RegionMerge {
                     own => &mut self.windows[own - 1],
                 };
                 let entry = window.frame(snapshot, spec, self.next[region])?;
-                let record_end =
-                    entry
-                        .checked_physical_end()
-                        .map_err(|_| Error::ResourceArithmeticOverflow {
-                            resource: "record extent",
-                        })?;
+                let record_end = entry.checked_physical_end().map_err(|_| {
+                    Error::ResourceArithmeticOverflow {
+                        resource: "record extent",
+                    }
+                })?;
                 // A record past the end the snapshot shows is not one this
                 // handle may see: the torn-file guard of a one-stream walk.
                 if record_end > self.end[region] {

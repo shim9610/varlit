@@ -204,8 +204,7 @@ impl FileMutationPermit<'_> {
                             TOMBSTONE_BLOCK_ID | OP_BLOCK_ID | METADATA_BLOCK_ID
                         ) && prev_same_key_offset.is_none()) =>
                 {
-                    self
-                    .write_log_region_record(
+                    self.write_log_region_record(
                         block_id,
                         block_version,
                         flags,
