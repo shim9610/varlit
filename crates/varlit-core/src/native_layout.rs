@@ -11,6 +11,14 @@ use crate::{
 const CONTAINER_MARKER_V1: &[u8; 6] = b"VARVE1";
 const CONTAINER_MARKER_V2: &[u8; 6] = b"VARVE2";
 const CONTAINER_MARKER_V3: &[u8; 6] = b"VARVE3";
+/// The same three containers, in a file that writes a variable block in a
+/// positional slot behind a `u64` length (`crate::format::PositionalRule`).
+/// Releases before it refuse these markers with
+/// [`Error::UnsupportedContainer`] rather than read such a file by the
+/// unframed rule.
+const CONTAINER_MARKER_FRAMED_V1: &[u8; 6] = b"VARVF1";
+const CONTAINER_MARKER_FRAMED_V2: &[u8; 6] = b"VARVF2";
+const CONTAINER_MARKER_FRAMED_V3: &[u8; 6] = b"VARVF3";
 const FILE_HEADER_FIXED_LEN: u64 = 6 + 2 + 1 + 1 + 8;
 /// The largest extension region a reader accepts when the format declares no
 /// ceiling of its own.
@@ -111,6 +119,9 @@ pub(crate) struct DecodedRecordHeader {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DecodedFileHeader {
     pub(crate) anchors: crate::anchor::AnchorPolicy,
+    /// Whether the container marker records the unframed positional rule of
+    /// 0.13 and earlier (`VARVE*`) rather than the framed one (`VARVF*`).
+    pub(crate) legacy_positional: bool,
     pub(crate) schema_hash: u64,
     pub(crate) extensions: Vec<u8>,
     pub(crate) has_extension_len: bool,
@@ -346,7 +357,7 @@ pub(crate) fn read_native_file_header<R: Read>(
         return Err(Error::InvalidMagic);
     }
 
-    let marker = with_native_bytes(
+    let (marker, legacy_positional) = with_native_bytes(
         reader,
         native_file_header_field(spec, NativeFileHeaderField::ContainerMarker, 0),
         native_marker_from_bytes,
@@ -431,6 +442,7 @@ pub(crate) fn read_native_file_header<R: Read>(
         u64::try_from(extensions.len()).map_err(|_| Error::InvalidCompressionHeader)?;
     Ok(DecodedFileHeader {
         anchors,
+        legacy_positional,
         schema_hash,
         extensions,
         has_extension_len,

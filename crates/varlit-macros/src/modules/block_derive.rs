@@ -200,9 +200,12 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             .map(|field| (&field.name, field.field_id)),
     )?;
 
+    // A fixed block's fields are positional: a variable-kind field type is
+    // written behind its length (`encode_positional`), every other one as its
+    // own codec writes it.
     let fixed_encode = descriptors.iter().map(|field| {
         let name = &field.name;
-        quote!(::varlit::__core::VarlitEncode::encode_varlit(&self.#name, encoder)?;)
+        quote!(::varlit::__core::__private::encode_positional(&self.#name, encoder)?;)
     });
     let field_descriptors = descriptors.iter().map(|field| {
         let name = field.name.to_string();
@@ -220,7 +223,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     let fixed_decode = descriptors.iter().map(|field| {
         let name = &field.name;
         let ty = &field.ty;
-        quote!(#name: decoder.decode_value::<#ty>()?)
+        quote!(#name: ::varlit::__core::__private::decode_positional::<#ty>(decoder)?)
     });
 
     let variable_encode = descriptors.iter().map(|field| {
@@ -279,7 +282,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     // In-place decoding into an existing value (reusing what its fields own).
     let fixed_decode_into = descriptors.iter().map(|field| {
         let name = &field.name;
-        quote!(decoder.decode_value_into(&mut out.#name)?;)
+        quote!(::varlit::__core::__private::decode_positional_into(decoder, &mut out.#name)?;)
     });
     let seen_vars = descriptors.iter().map(|field| {
         let var = seen_ident(&field.name);
@@ -461,7 +464,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             .collect();
         let value_fixed_encode = value_fields.iter().map(|field| {
             let name = &field.name;
-            quote!(::varlit::__core::VarlitEncode::encode_varlit(&self.#name, encoder)?;)
+            quote!(::varlit::__core::__private::encode_positional(&self.#name, encoder)?;)
         });
         let value_variable_encode = value_fields.iter().map(|field| {
             let name = &field.name;
@@ -477,12 +480,19 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                 quote!(::core::clone::Clone::clone_from(&mut out.#name, &key.#index);)
             }
         });
-        let key_decode = key_fields
-            .iter()
-            .map(|name| quote!(decoder.decode_value_into(&mut out.#name)?;));
+        // A single key field is the whole key payload; several are the
+        // elements of a tuple, which are positional.
+        let single_key = key_fields.len() == 1;
+        let key_decode = key_fields.iter().map(|name| {
+            if single_key {
+                quote!(decoder.decode_value_into(&mut out.#name)?;)
+            } else {
+                quote!(::varlit::__core::__private::decode_positional_into(decoder, &mut out.#name)?;)
+            }
+        });
         let value_fixed_decode = value_fields.iter().map(|field| {
             let name = &field.name;
-            quote!(decoder.decode_value_into(&mut out.#name)?;)
+            quote!(::varlit::__core::__private::decode_positional_into(decoder, &mut out.#name)?;)
         });
         let value_seen = value_fields.iter().map(|field| {
             let var = seen_ident(&field.name);
@@ -607,6 +617,8 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     };
     let is_keyed = !key_fields.is_empty();
     let codec_identity_asserts = field_codec_identity_asserts(&descriptors);
+    let positional_undelimited =
+        positional_undelimited_tokens(&descriptors, variable_block, &key_fields);
     let schema_fingerprint = schema_fingerprint(
         block_id,
         version_value,
@@ -742,6 +754,10 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         impl ::varlit::__core::VarlitEncode for #ident {
             const WIRE_TYPE: ::varlit::__core::WireType = ::varlit::__core::WireType::Nested;
             const SCHEMA_ID: u64 = <Self as ::varlit::__core::VarlitBlock>::SCHEMA_FINGERPRINT;
+            #[doc(hidden)]
+            const __VARLIT_UNDELIMITED: bool = #variable_block;
+            #[doc(hidden)]
+            const __VARLIT_POSITIONAL_UNDELIMITED: bool = #positional_undelimited;
 
             fn encode_varlit(&self, encoder: &mut ::varlit::__core::Encoder) -> ::varlit::__core::Result<()> {
                 #encode_body
@@ -751,6 +767,8 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         impl ::varlit::__core::VarlitDecode for #ident {
             const WIRE_TYPE: ::varlit::__core::WireType = ::varlit::__core::WireType::Nested;
             const SCHEMA_ID: u64 = <Self as ::varlit::__core::VarlitBlock>::SCHEMA_FINGERPRINT;
+            #[doc(hidden)]
+            const __VARLIT_UNDELIMITED: bool = #variable_block;
 
             fn decode_varlit(decoder: &mut ::varlit::__core::Decoder<'_>) -> ::varlit::__core::Result<Self> {
                 #decode_body
@@ -812,6 +830,36 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         #replace_impl
     };
     Ok(rebrand_facade(tokens, facade.as_ref()))
+}
+
+/// `VarlitEncode::__VARLIT_POSITIONAL_UNDELIMITED` of a derived block:
+/// whether its bytes put a variable block in a positional slot, and so depend
+/// on the file's positional rule.
+///
+/// A variable block's fields carry their own length, so only what each field
+/// type holds counts; a fixed or matrix block's fields are positional, so a
+/// variable-kind field type counts as well. Several key fields of a keyed
+/// block are the elements of its key tuple, which are positional whatever
+/// the block's kind.
+pub(super) fn positional_undelimited_tokens(
+    fields: &[FieldDescriptor],
+    variable_block: bool,
+    key_fields: &[Ident],
+) -> TokenStream2 {
+    let terms = fields.iter().map(|field| {
+        let ty = &field.ty;
+        let positional =
+            !variable_block || (key_fields.len() > 1 && key_fields.contains(&field.name));
+        if positional {
+            quote! {
+                <#ty as ::varlit::__core::VarlitEncode>::__VARLIT_UNDELIMITED
+                    || <#ty as ::varlit::__core::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED
+            }
+        } else {
+            quote!(<#ty as ::varlit::__core::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED)
+        }
+    });
+    quote!(false #(|| #terms)*)
 }
 
 pub(super) fn option_ident(name: &Ident) -> Ident {

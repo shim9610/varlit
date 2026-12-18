@@ -361,7 +361,7 @@ impl VarlitFile {
         )?;
         published.ensure_is(&reopened)?;
         let mut file = PrimaryFile::new(reopened, None);
-        let (_, _, anchors) = read_file_header_anchored(self.spec, &mut file)?;
+        let (_, _, anchors, _) = read_file_header_anchored(self.spec, &mut file)?;
         file.set_layout(anchors.layout(append_log_start_for_file(self)?));
         Ok(file)
     }

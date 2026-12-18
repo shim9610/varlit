@@ -1605,6 +1605,7 @@ fn encode_keyed_value_after<T: VarlitKeyedBlock>(
     } else {
         (logical_limit, ReadLimitKey::LogicalPayloadLen.resource())
     };
+    let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
         limit,

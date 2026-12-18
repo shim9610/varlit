@@ -9,6 +9,15 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
+  field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
+  one field of a key of several fields) no longer runs to the end of the
+  record: it is written as a `u64` length and its bytes, in every slot. New
+  files of such a format carry the container marker `VARVF1/2/3`, which 0.13
+  refuses with `UnsupportedContainer`; other formats keep `VARVE1/2/3` and
+  their bytes, and 0.13 files are read and appended to by their old rule. The
+  standalone codec uses the new rule
+  ([upgrade notes](docs/api-changes.md#variable-blocks-in-positional-slots), #196).
 - Changed: a new file of a format that declares no `log_storage` keeps
   its log in a shared region where the format can hold one
   (`LogStorage::Auto`, the new default; `FormatSpec::log_region_by_default`),

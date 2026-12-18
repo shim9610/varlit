@@ -430,7 +430,7 @@ fn every_index_entry_can_be_rebuilt_from_its_own_record() -> Result<()> {
     assert!(resident.len() >= 64, "fixture is too small to say anything");
 
     let mut file = PrimaryFile::new(OpenOptions::new().read(true).open(&path)?, None);
-    read_primary_header(spec, &mut file)?;
+    read_primary_header(&mut spec.clone(), &mut file)?;
     let file_len = file.len()?;
     let mut accounting = ScanAccounting::default();
     let mut committed_differed = 0usize;
@@ -628,7 +628,7 @@ fn an_anchored_writer_open_keeps_the_segment_chain_exact() -> Result<()> {
     // The segment chain, walked on its own, must describe the same records as
     // a full scan.
     let mut primary = crate::primary_file::PrimaryFile::new(std::fs::File::open(&path)?, None);
-    let (header_len, _) = read_primary_header(spec, &mut primary)?;
+    let (header_len, _) = read_primary_header(&mut spec.clone(), &mut primary)?;
     let end = primary.len()?;
     let mut chained = Vec::new();
     walk_segment_chain(spec, &mut primary, header_len, &mut chained, end)?;

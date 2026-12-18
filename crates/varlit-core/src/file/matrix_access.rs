@@ -615,6 +615,7 @@ fn encode_matrix_slot<T: VarlitMatrixBlock>(
         T::SLOT_STRIDE.saturating_add(1),
         "matrix slot payload",
         encoded,
+        spec.legacy_positional(),
     ) {
         Ok(()) if encoded.len() as u64 == T::SLOT_STRIDE => Ok(()),
         Ok(()) => Err(Error::MatrixSizeMismatch {

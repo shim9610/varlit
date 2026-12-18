@@ -292,6 +292,7 @@ pub(crate) fn decode_field<F: crate::VarlitDecode>(
         .require(ReadLimitKey::MaterializedBytes)?
         .unwrap_or(u64::MAX);
     if let Some(bytes) = span.inline_bytes() {
+        let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
         return crate::codec::Decoder::decode_from_slice_limited(bytes, span.endian, limit);
     }
     // A field read whole must be small: a large one is read with
@@ -322,6 +323,7 @@ pub(crate) fn decode_field<F: crate::VarlitDecode>(
         if page.filled != len {
             return Err(Error::UnexpectedEof);
         }
+        let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
         crate::codec::Decoder::decode_from_slice_limited(
             &bytes[..len],
             span.endian,

@@ -64,7 +64,52 @@ impl FormatSpec {
             anchors: crate::AnchorPolicy::DEFAULT,
             device_flush: crate::DeviceFlush::Full,
             transaction_limit: TransactionLimit::DEFAULT,
+            positional_rule: PositionalRule::Declared,
         }
+    }
+
+    /// Whether a declared block identity puts a variable block in a
+    /// positional slot (see [`PositionalRule`]).
+    pub(crate) const fn has_positional_undelimited_blocks(&self) -> bool {
+        let mut index = 0;
+        while index < self.block_identities.len() {
+            if self.block_identities[index].has_positional_undelimited() {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    /// Whether a variable block in a positional slot is written and read
+    /// without a length, as files of 0.13 and earlier do (see
+    /// [`PositionalRule`]). The rule the file a handle opened records, or for
+    /// a new file the one its format declares.
+    #[inline]
+    pub(crate) const fn legacy_positional(&self) -> bool {
+        match self.positional_rule {
+            PositionalRule::Unframed => true,
+            PositionalRule::Framed => false,
+            PositionalRule::Declared => !self.has_positional_undelimited_blocks(),
+        }
+    }
+
+    /// This spec following the positional rule a file's container marker
+    /// records.
+    pub(crate) const fn with_legacy_positional(mut self, legacy: bool) -> Self {
+        self.positional_rule = if legacy {
+            PositionalRule::Unframed
+        } else {
+            PositionalRule::Framed
+        };
+        self
+    }
+
+    /// The spec a new file is created with: the declared positional rule
+    /// resolved, so a handle does not look it up per record.
+    pub(crate) const fn resolve_positional_rule_for_create(self) -> Self {
+        let legacy = self.legacy_positional();
+        self.with_legacy_positional(legacy)
     }
 
     /// The anchors files of this spec are created with: its policy, except
