@@ -37,6 +37,7 @@ pub(crate) const ERROR_LOCK_VIOLATION: u32 = 33;
 pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
 
 // Access rights (`winnt.h`).
+pub(crate) const GENERIC_READ: u32 = 0x8000_0000;
 pub(crate) const DELETE: u32 = 0x0001_0000;
 pub(crate) const SYNCHRONIZE: u32 = 0x0010_0000;
 pub(crate) const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
@@ -53,6 +54,10 @@ pub(crate) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 pub(crate) const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 pub(crate) const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+
+/// `CreateFileW`'s creation disposition that opens only an existing file
+/// (`fileapi.h`).
+pub(crate) const OPEN_EXISTING: u32 = 3;
 
 // `LockFileEx` flags (`minwinbase.h`).
 pub(crate) const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
@@ -192,6 +197,15 @@ const _: () = {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub(crate) fn CloseHandle(hObject: HANDLE) -> BOOL;
+    pub(crate) fn CreateFileW(
+        lpFileName: *const u16,
+        dwDesiredAccess: u32,
+        dwShareMode: u32,
+        lpSecurityAttributes: *const c_void,
+        dwCreationDisposition: u32,
+        dwFlagsAndAttributes: u32,
+        hTemplateFile: HANDLE,
+    ) -> HANDLE;
     pub(crate) fn DeviceIoControl(
         hDevice: HANDLE,
         dwIoControlCode: u32,
@@ -338,6 +352,7 @@ mod tests {
             [ERROR_LOCK_VIOLATION, ERROR_INVALID_PARAMETER, WAIT_TIMEOUT],
             [33, 87, 258]
         );
+        assert_eq!([GENERIC_READ, OPEN_EXISTING], [0x8000_0000, 3]);
         assert_eq!(INVALID_FILE_SIZE, u32::MAX);
         assert_eq!(FileDispositionInfo, 4);
     }

@@ -304,8 +304,14 @@ fn open_follow_marker(path: &Path) -> Option<File> {
     {
         use crate::win32::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        let file = options.open(path).ok()?;
+        // Every follow reopens the marker by name, so this must not allocate.
+        let file = match open_short_absolute_for_read(path, FILE_FLAG_OPEN_REPARSE_POINT) {
+            Some(opened) => opened.ok()?,
+            None => {
+                options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+                options.open(path).ok()?
+            }
+        };
         let metadata = file.metadata().ok()?;
         (metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
             .then_some(file)
@@ -315,6 +321,77 @@ fn open_follow_marker(path: &Path) -> Option<File> {
         let file = options.open(path).ok()?;
         file.metadata().ok()?.is_file().then_some(file)
     }
+}
+
+/// Opens `path` for reading as `OpenOptions::new().read(true)
+/// .custom_flags(flags).open(path)` does, without the heap buffer std converts
+/// the path into.
+///
+/// std hands `CreateFileW` an absolute path shorter than `LEGACY_MAX_PATH`
+/// (248 UTF-16 units with the terminating NUL) unchanged, so encoding such a
+/// path into a stack buffer and making the same call opens the same object
+/// with the same access, sharing and flags. `None` when std would rewrite the
+/// path first (a relative path, or a longer one, which it makes absolute and
+/// verbatim) or refuse it (an interior NUL); the caller then opens through
+/// std, which allocates as it always has.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "opens a file through CreateFileW with a stack-encoded path"
+)]
+fn open_short_absolute_for_read(path: &Path, flags: u32) -> Option<std::io::Result<File>> {
+    use crate::win32::{
+        CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ,
+        OPEN_EXISTING,
+    };
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+
+    const LEGACY_MAX_PATH: usize = 248;
+    const SEP: u16 = b'\\' as u16;
+    const ALT_SEP: u16 = b'/' as u16;
+    const COLON: u16 = b':' as u16;
+    let mut wide = [0u16; LEGACY_MAX_PATH];
+    let mut len = 0;
+    for unit in path.as_os_str().encode_wide() {
+        // Keep the units and the NUL after them below LEGACY_MAX_PATH.
+        if unit == 0 || len + 2 >= LEGACY_MAX_PATH {
+            return None;
+        }
+        wide[len] = unit;
+        len += 1;
+    }
+    // The forms std passes through as they are: a drive letter followed by
+    // `:\` or `:/`, and anything starting with two separators (UNC, `\\?\`,
+    // `\\.\`).
+    let unchanged = match &wide[..len] {
+        [drive, COLON, SEP | ALT_SEP, ..] => *drive != SEP && *drive != ALT_SEP,
+        [SEP | ALT_SEP, SEP | ALT_SEP, ..] => true,
+        _ => false,
+    };
+    if !unchanged {
+        return None;
+    }
+    // SAFETY: `wide` is NUL-terminated (`len` stops at least one unit short
+    // of its end, and the array starts zeroed) and outlives the call; the
+    // security attributes and template are null, as std passes them.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            flags,
+            std::ptr::null_mut(),
+        )
+    };
+    // INVALID_HANDLE_VALUE.
+    if handle as isize == -1 {
+        return Some(Err(std::io::Error::last_os_error()));
+    }
+    // SAFETY: a handle CreateFileW just opened, owned by nothing else.
+    Some(Ok(unsafe { File::from_raw_handle(handle.cast()) }))
 }
 
 /// The sequences a scan has seen, for refusing a duplicate once they are no
@@ -372,6 +449,35 @@ impl SequenceSet {
             }
             self.index.apply(&batch)?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod short_path_open_tests {
+    use super::*;
+    use crate::win32::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    #[test]
+    fn a_short_absolute_path_opens_without_std_and_others_defer_to_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = std::path::absolute(dir.path().join("marker.lock"))?;
+        std::fs::write(&path, b"marker")?;
+        let opened = open_short_absolute_for_read(&path, FILE_FLAG_OPEN_REPARSE_POINT)
+            .expect("a short absolute path takes the stack route")?;
+        assert_eq!(opened.metadata()?.len(), 6);
+        let missing = open_short_absolute_for_read(
+            &path.with_file_name("missing.lock"),
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+        .expect("a short absolute path takes the stack route");
+        assert_eq!(
+            missing.err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        assert!(open_short_absolute_for_read(Path::new("relative.lock"), 0).is_none());
+        let long = dir.path().join("d".repeat(250));
+        assert!(open_short_absolute_for_read(&long, 0).is_none());
         Ok(())
     }
 }
