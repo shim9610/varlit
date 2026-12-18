@@ -418,41 +418,62 @@ fn the_builder_places_a_block_through_its_identity() -> varlit::Result<()> {
     Ok(())
 }
 
+// 65 keyed block types: too many for keyed storage, unless one is in the
+// log. Built at compile time: the builder takes `'static` slices, and leaking
+// heap ones would fail the LeakSanitizer job.
+const MANY_KEYED: usize = 65;
+const KEYED_TEMPLATE: BlockDescriptor =
+    BlockDescriptor::new(1, "Keyed", 1, BlockKind::Variable, &[]);
+static MANY_KEYED_BLOCKS: [BlockDescriptor; MANY_KEYED] = {
+    let mut blocks = [KEYED_TEMPLATE; MANY_KEYED];
+    let mut index = 0;
+    while index < MANY_KEYED {
+        blocks[index] =
+            BlockDescriptor::new(index as u32 + 1, "Keyed", 1, BlockKind::Variable, &[]);
+        index += 1;
+    }
+    blocks
+};
+
+/// The identities of `MANY_KEYED_BLOCKS`, with ids up to `logged` placed in
+/// the log.
+const fn many_keyed_identities(logged: u32) -> [BlockIdentity; MANY_KEYED] {
+    const TEMPLATE: BlockIdentity = BlockIdentity::new(1, None, true, 1);
+    let mut identities = [TEMPLATE; MANY_KEYED];
+    let mut index = 0;
+    while index < MANY_KEYED {
+        let id = index as u32 + 1;
+        let identity = BlockIdentity::new(id, None, true, id as u64);
+        identities[index] = if id <= logged {
+            identity.with_keyed_placement(KeyedPlacement::Log)
+        } else {
+            identity
+        };
+        index += 1;
+    }
+    identities
+}
+static NONE_LOGGED: [BlockIdentity; MANY_KEYED] = many_keyed_identities(0);
+static ONE_LOGGED: [BlockIdentity; MANY_KEYED] = many_keyed_identities(1);
+static ALL_LOGGED: [BlockIdentity; MANY_KEYED] = many_keyed_identities(65);
+
 #[test]
 fn only_blocks_in_keyed_storage_count_toward_its_64_types() -> varlit::Result<()> {
-    // 65 keyed block types: too many for keyed storage, unless one is in
-    // the log.
-    let blocks: &'static [BlockDescriptor] = Box::leak(
-        (1..=65u32)
-            .map(|id| BlockDescriptor::new(id, "Keyed", 1, BlockKind::Variable, &[]))
-            .collect(),
-    );
-    let identities = |logged: u32| -> &'static [BlockIdentity] {
-        Box::leak(
-            (1..=65u32)
-                .map(|id| {
-                    let identity = BlockIdentity::new(id, None, true, u64::from(id));
-                    if id <= logged {
-                        identity.with_keyed_placement(KeyedPlacement::Log)
-                    } else {
-                        identity
-                    }
-                })
-                .collect(),
-        )
-    };
-    let spec = |logged: u32| {
+    let spec = |identities: &'static [BlockIdentity]| {
         FormatSpec::builder()
             .magic(b"MANYKPKP")
             .version(1)
-            .blocks(blocks)
-            .block_identities(identities(logged))
+            .blocks(&MANY_KEYED_BLOCKS)
+            .block_identities(identities)
             .keyed_storage(KeyedStorage::IN_PLACE)
             .build()
     };
-    invalid(spec(0), "keyed storage holds at most 64 keyed block types");
-    spec(1)?;
-    spec(65)?;
+    invalid(
+        spec(&NONE_LOGGED),
+        "keyed storage holds at most 64 keyed block types",
+    );
+    spec(&ONE_LOGGED)?;
+    spec(&ALL_LOGGED)?;
     Ok(())
 }
 
