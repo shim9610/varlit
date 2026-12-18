@@ -3,8 +3,20 @@
 ## 0.13.3
 
 Update the Cargo dependency requirement to `0.13.3`. No documented public
-item changed and the file format is unchanged. Calls that could already fail
-fail in more cases, and two report more:
+item changed and the file format is unchanged. Behaviour that changes:
+
+- `VarlitFile::open_lazy` and `open_recover` (and `open_recover_with_report`)
+  now take the liveness bit like `open`: in a `liveness: footer_flags`
+  format, `opened_after_crash()` reports an abandoned predecessor on these
+  routes too, and under `recovery: mark_tail` `open_recover` keeps a crashed
+  writer's tail marked dead instead of truncating it. Its `RecoveryReport`
+  then counts the kept records in `records_preserved`, and `recovered_len`
+  is the length after the marking commit (#193).
+- A value that would put bytes after a variable block is refused before
+  anything is written (see below, #196).
+- A record with a `HashMap` field is no longer refused with `LimitExceeded`
+  when it fits the limit; it is accepted and refused at exactly the sizes
+  the same record with a `BTreeMap` field is (#199).
 
 ### A variable block is refused where it cannot be read back
 
