@@ -307,6 +307,50 @@ fn an_on_flush_sync_is_a_durable_commit() -> varlit::Result<()> {
     Ok(())
 }
 
+/// A linked `on_flush` sync writes the marker before its barrier, so a
+/// barrier that fails after it leaves a committed transaction behind. The
+/// call must say so with `CommittedButDurabilityUnproven`, as
+/// `commit_durable` does: a bare `Err`, followed by `NotCommitted` from the
+/// retried sync, would tell the caller nothing committed, and re-pushing the
+/// records would commit them twice (issue #198).
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn a_sync_barrier_that_fails_after_its_linked_marker_reports_the_commit() -> varlit::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sync-barrier.vl");
+    let mut file = VarlitFile::create(LinkedOnFlush::spec(), &path)?;
+    file.push(&sample(0))?;
+    file.sync()?;
+    file.push(&sample(1))?;
+
+    VarlitFile::inject_commit_durability_failures(1);
+    let result = file.sync();
+    VarlitFile::inject_commit_durability_failures(0);
+    let sequence = match result {
+        Err(Error::CommittedButDurabilityUnproven { sequence, .. }) => sequence,
+        other => panic!(
+            "expected CommittedButDurabilityUnproven, got {:?}",
+            other.map(|outcome| outcome.info().map(|info| info.sequence))
+        ),
+    };
+
+    // The documented response is to retry `sync`: the writer is not
+    // poisoned, the retry writes no second marker, and the commit it
+    // completes is the one the error named.
+    assert_eq!(file.sync()?, varlit::CommitOutcome::NotCommitted);
+    let repeat = file
+        .commit_durable()?
+        .info()
+        .expect("a commit names its marker");
+    assert_eq!(repeat.sequence, sequence);
+    let reader = VarlitFile::open_readonly(LinkedOnFlush::spec(), &path)?;
+    assert_eq!(tags(&reader)?, [0, 1]);
+    drop(file);
+    let file = VarlitFile::open(LinkedOnFlush::spec(), &path)?;
+    assert_eq!(tags(&file)?, [0, 1]);
+    Ok(())
+}
+
 #[test]
 fn options_that_walk_history_or_rewrite_hashed_bytes_are_refused() {
     let invalid = |spec: varlit::FormatSpec| {
