@@ -105,8 +105,9 @@ impl VarlitFile {
     /// Arms `count` injected post-commit-marker durability failures.
     ///
     /// Fault-testing hook only: each armed failure makes the next
-    /// [`Self::commit_durable`] fail its `flush`/`sync_all` *after* the commit
-    /// marker has been appended. The observable contract under this fault is
+    /// [`Self::commit_durable`], or [`Self::sync`] that writes a linked
+    /// commit marker, fail its `flush`/`sync_all` *after* the commit marker
+    /// has been appended. The observable contract under this fault is
     /// that the caller receives [`Error::CommittedButDurabilityUnproven`]
     /// rather than a bare `Err`, because the marker bytes are in the file and
     /// re-running the transaction would append a second marker for work that

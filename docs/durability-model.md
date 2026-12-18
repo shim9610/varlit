@@ -57,7 +57,10 @@ one `Err`:
   *is* committed and `sequence` names the marker record. What is unproven is
   only that it survives a power loss. The correct response is to retry `sync`;
   re-running the transaction appends a second marker for work that is already
-  recorded;
+  recorded. A `sync` under `transaction_marker(on_flush, linked)`, which writes
+  the marker itself before its barrier, reports a failure after that marker
+  the same way; its retry then returns `NotCommitted`, since the commit was
+  already reported;
 - a failure of the created pathname's directory sync after the marker returns
   `Error::PublishedButParentSyncPending`, described in the next section, and
   leaves the request pending so a later `sync` retries it.
