@@ -78,7 +78,13 @@ fn model_replace(
     range: (Bound<u64>, Bound<u64>),
     puts: &BTreeMap<u64, Option<Account>>,
 ) -> ReplaceReportCounts {
-    let before: Vec<u64> = model.range(range).map(|(id, _)| *id).collect();
+    // Filtered, not `BTreeMap::range`: that panics on an empty range whose
+    // ends are equal and both excluded, which the strategy can draw.
+    let before: Vec<u64> = model
+        .keys()
+        .copied()
+        .filter(|id| range.contains(id))
+        .collect();
     let stored: Vec<u64> = puts
         .iter()
         .filter_map(|(id, value)| value.as_ref().map(|_| *id))
@@ -205,6 +211,18 @@ fn an_empty_range_changes_nothing() -> varlit::Result<()> {
     let mut ops = batch::<Account>(spec(), 8, 4096);
     #[allow(clippy::reversed_empty_ranges)]
     let report = file.replace_keyed_range::<Account, _>(30..30, &mut ops)?;
+    assert_eq!(
+        counts(report),
+        ReplaceReportCounts {
+            stored: 0,
+            replaced: 0,
+            removed: 0
+        }
+    );
+    assert_eq!(ids(&file), (0..50).collect::<Vec<_>>());
+    // Both ends excluded and equal: also empty.
+    let report = file
+        .replace_keyed_range::<Account, _>((Bound::Excluded(30), Bound::Excluded(30)), &mut ops)?;
     assert_eq!(
         counts(report),
         ReplaceReportCounts {
