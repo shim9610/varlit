@@ -822,6 +822,12 @@ impl VarlitFile {
     /// and the pathname is visible, only its directory entry's durability is
     /// unconfirmed - and leaves the request pending, so a later `sync` retries
     /// it.
+    ///
+    /// Under `transaction_marker(on_flush, linked)` a sync with uncommitted
+    /// records writes a commit marker before its barrier. A failure after
+    /// that marker is reported as [`Error::CommittedButDurabilityUnproven`],
+    /// as [`Self::commit_durable`] reports it: the transaction is committed,
+    /// and the response is to retry `sync`, not to re-run the transaction.
     pub fn sync(&mut self) -> Result<crate::CommitOutcome> {
         let _permit = self.ensure_not_poisoned()?;
         // A committed chunked cell lives in memory until its chunk is written,
@@ -863,13 +869,17 @@ impl VarlitFile {
         // A log region's records are published with the ring: its tail entry
         // joins the generation the publication below commits, with the hash
         // chain's head over them when the format declares one.
+        //
+        // From here a linked marker written above is the authoritative
+        // commit, so every failure up to the barrier is reported through
+        // `after_linked_marker`, as `commit_durable` reports its own.
         if self.mode == OpenMode::ReadWrite
             && let Err(error) = self
                 .fold_chain_into_region_tail()
                 .and_then(|()| self.stage_log_region_tail())
         {
             self.poison.poison();
-            return Err(error);
+            return Err(after_linked_marker(linked_commit, error));
         }
         // A matrix publication ends in a full barrier of this same file, which
         // makes every record appended before it durable too: one barrier, not
@@ -877,10 +887,16 @@ impl VarlitFile {
         if self.mode == OpenMode::ReadWrite && self.in_place_is_dirty() {
             if let Err(error) = self.publish_matrix_generation() {
                 self.poison.poison();
-                return Err(error);
+                return Err(after_linked_marker(linked_commit, error));
             }
         } else {
-            self.file.sync_all()?;
+            let injected = match linked_commit {
+                Some(_) => take_injected_commit_durability_failure(),
+                None => Ok(()),
+            };
+            if let Err(error) = injected.and_then(|()| self.file.sync_all().map_err(Error::Io)) {
+                return Err(after_linked_marker(linked_commit, error));
+            }
         }
         // The barrier above covers every record appended before it.
         if self.mode == OpenMode::ReadWrite && self.spec.commit_policy.linked() {
@@ -1160,6 +1176,32 @@ impl VarlitFile {
             .ensure_write()?
             .write_record_with_prev_key(block_id, block_version, flags, 0, payload, None)?
             .sequence)
+    }
+}
+
+/// A failure of a `sync` step that follows the linked marker it wrote.
+///
+/// With a marker the transaction is committed, so the failure is
+/// [`Error::CommittedButDurabilityUnproven`], as from
+/// [`VarlitFile::commit_durable`]: a bare `Err` would let the caller re-run
+/// work already recorded, since the retried `sync` finds nothing to commit.
+/// Without one it is the failure as it is.
+#[cold]
+fn after_linked_marker(linked_commit: Option<AppendInfo>, source: Error) -> Error {
+    match linked_commit {
+        Some(info) => crate::fallible::boxed_error(
+            source,
+            Error::ErrorContextAllocationFailed {
+                context: crate::AllocationFailureContext::Committed {
+                    sequence: info.sequence,
+                },
+            },
+            |source| Error::CommittedButDurabilityUnproven {
+                sequence: info.sequence,
+                source,
+            },
+        ),
+        None => source,
     }
 }
 

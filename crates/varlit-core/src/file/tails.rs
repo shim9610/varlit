@@ -618,7 +618,8 @@ fn take_injected_keyed_tail_commit_loss() -> bool {
 /// Consumes one armed post-commit-marker durability failure.
 ///
 /// Models a `flush`/`fsync` that fails *after* the commit marker has been
-/// appended, which a real filesystem will not produce on demand. Inert without
+/// appended (by `commit_durable`, or by a `sync` that writes a linked
+/// marker), which a real filesystem will not produce on demand. Inert without
 /// the `__test-fault-injection` feature.
 #[inline]
 fn take_injected_commit_durability_failure() -> Result<()> {
