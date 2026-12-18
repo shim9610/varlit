@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "c2e1a8d99f5cd9b9",
-    "count": 4251
+    "catalogue": "abd9b62cd42905e2",
+    "count": 4254
   },
   "schema": 1,
   "sources": {
@@ -397,8 +397,8 @@
     "crates/varlit-core/src/fallible.rs": "1196c6baece66eaa",
     "crates/varlit-core/src/fallible/memory_proofs.rs": "4eea1dc71b1748cf",
     "crates/varlit-core/src/fallible/proofs.rs": "ce2f7f38c0326c02",
-    "crates/varlit-core/src/file.rs": "9e7e23df3313c483",
-    "crates/varlit-core/src/file/append.rs": "2eb7b1bd956929d6",
+    "crates/varlit-core/src/file.rs": "ada509bed6f98f04",
+    "crates/varlit-core/src/file/append.rs": "736a2f5a673c7b3e",
     "crates/varlit-core/src/file/append/durability.rs": "5bbbb8303c96a1aa",
     "crates/varlit-core/src/file/append/probes.rs": "1811a6688b20bc2a",
     "crates/varlit-core/src/file/append_batch.rs": "b652343f906557ab",
@@ -418,7 +418,7 @@
     "crates/varlit-core/src/file/key_payloads.rs": "518f522d9f077884",
     "crates/varlit-core/src/file/keyed_access.rs": "eeafe821a01abd03",
     "crates/varlit-core/src/file/keyed_batch.rs": "703c6e4422eef8fa",
-    "crates/varlit-core/src/file/lifecycle.rs": "2e996bf2258a94fb",
+    "crates/varlit-core/src/file/lifecycle.rs": "c97b03aa52acce09",
     "crates/varlit-core/src/file/locks.rs": "0823d9436ce9adc2",
     "crates/varlit-core/src/file/log_region_io.rs": "d91c33da58be9bae",
     "crates/varlit-core/src/file/mapped_access.rs": "b3e9409f98779e87",
@@ -432,7 +432,7 @@
     "crates/varlit-core/src/file/mutation/replace_fixed.rs": "5fb3bcfe39161634",
     "crates/varlit-core/src/file/mutation/rewrite.rs": "6b58c54567b9b7d3",
     "crates/varlit-core/src/file/mutation_permit.rs": "e5ff0e4c7d5b0f0f",
-    "crates/varlit-core/src/file/publication.rs": "41fc0c55ea4b6b9c",
+    "crates/varlit-core/src/file/publication.rs": "2030b09cb1d71960",
     "crates/varlit-core/src/file/reader.rs": "03ee1bb76ba049fd",
     "crates/varlit-core/src/file/record_checksum.rs": "e37b2444b1fe75ef",
     "crates/varlit-core/src/file/record_chunks.rs": "1d5f159225750ed0",

@@ -130,6 +130,8 @@ impl VarlitFile {
         file.seek(SeekFrom::Start(0))?;
         let header_extensions = write_file_header(spec, &mut file)?;
         let snapshot = SnapshotFile::new(file.try_clone()?)?;
+        // Opened now so the first durability request opens nothing by name.
+        let pending_parent_directory = open_parent_directory(&path).ok();
         let mut file = Self {
             spec,
             path,
@@ -163,6 +165,7 @@ impl VarlitFile {
             keyed_scratch: std::cell::RefCell::new(keyed_access::scratch_for_spec(spec)?),
             chain: std::cell::RefCell::new(chain_io::ChainIo::for_spec(spec)?),
             pending_pathname_parent_sync: true,
+            pending_parent_directory,
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
@@ -273,6 +276,8 @@ impl VarlitFile {
         // file object; kept in the matrix's metadata record.
         let creation_nonce = fresh_matrix_creation_nonce();
         let snapshot = SnapshotFile::new(file.try_clone()?)?;
+        // Opened now so the first durability request opens nothing by name.
+        let pending_parent_directory = open_parent_directory(&path).ok();
         let mut file = Self {
             spec,
             path,
@@ -306,6 +311,7 @@ impl VarlitFile {
             keyed_scratch: std::cell::RefCell::new(keyed_access::scratch_for_spec(spec)?),
             chain: std::cell::RefCell::new(chain_io::ChainIo::for_spec(spec)?),
             pending_pathname_parent_sync: true,
+            pending_parent_directory,
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
@@ -492,6 +498,7 @@ impl VarlitFile {
             last_resident_block_id: index.last_entry()?.map(|entry| entry.block_id),
             keyed_tails: KeyedTails::new_empty(),
             pending_pathname_parent_sync: false,
+            pending_parent_directory: None,
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
@@ -693,6 +700,7 @@ impl VarlitFile {
             last_resident_block_id: index.last_entry()?.map(|entry| entry.block_id),
             keyed_tails: KeyedTails::new_empty(),
             pending_pathname_parent_sync: false,
+            pending_parent_directory: None,
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
@@ -1002,6 +1010,7 @@ impl VarlitFile {
             last_resident_block_id: None,
             keyed_tails: KeyedTails::new_empty(),
             pending_pathname_parent_sync: false,
+            pending_parent_directory: None,
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
@@ -1082,6 +1091,7 @@ impl VarlitFile {
             last_resident_block_id: None,
             keyed_tails: KeyedTails::new_empty(),
             pending_pathname_parent_sync: false,
+            pending_parent_directory: None,
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
@@ -1206,6 +1216,7 @@ impl VarlitFile {
             last_resident_block_id: index.last_entry()?.map(|entry| entry.block_id),
             keyed_tails: KeyedTails::new_empty(),
             pending_pathname_parent_sync: false,
+            pending_parent_directory: None,
             opened_after_crash: false,
             poison: PoisonFlag::healthy(),
             _lock: None,
