@@ -635,7 +635,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:be24bddd8ae03e87]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:9b481f83621177b5]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -657,7 +657,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:be24bddd8ae03e87]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:9b481f83621177b5]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -978,12 +978,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "external_merge::<impl at crates/varlit-core/src/external_merge.rs>::collect(_1: format::FormatSpec, _2: P, _3: &[P], _4: u64) -> std::result::Result<ExternalMerge<T>, error::Error> [body:929696dda7866412]",
+            "caller": "external_merge::<impl at crates/varlit-core/src/external_merge.rs>::collect(_1: format::FormatSpec, _2: P, _3: &[P], _4: u64) -> std::result::Result<ExternalMerge<T>, error::Error> [body:9208209d0d5eaa22]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
           {
-            "caller": "external_merge::<impl at crates/varlit-core/src/external_merge.rs>::collect(_1: format::FormatSpec, _2: P, _3: &[P], _4: u64) -> std::result::Result<ExternalMerge<T>, error::Error> [body:929696dda7866412]",
+            "caller": "external_merge::<impl at crates/varlit-core/src/external_merge.rs>::collect(_1: format::FormatSpec, _2: P, _3: &[P], _4: u64) -> std::result::Result<ExternalMerge<T>, error::Error> [body:9208209d0d5eaa22]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
@@ -1180,12 +1180,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "external_merge::<impl at crates/varlit-core/src/external_merge.rs>::collect(_1: format::FormatSpec, _2: P, _3: &[P], _4: u64) -> std::result::Result<ExternalMerge<T>, error::Error> [body:929696dda7866412]",
+            "caller": "external_merge::<impl at crates/varlit-core/src/external_merge.rs>::collect(_1: format::FormatSpec, _2: P, _3: &[P], _4: u64) -> std::result::Result<ExternalMerge<T>, error::Error> [body:9208209d0d5eaa22]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
           {
-            "caller": "external_merge::<impl at crates/varlit-core/src/external_merge.rs>::collect(_1: format::FormatSpec, _2: P, _3: &[P], _4: u64) -> std::result::Result<ExternalMerge<T>, error::Error> [body:929696dda7866412]",
+            "caller": "external_merge::<impl at crates/varlit-core/src/external_merge.rs>::collect(_1: format::FormatSpec, _2: P, _3: &[P], _4: u64) -> std::result::Result<ExternalMerge<T>, error::Error> [body:9208209d0d5eaa22]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
@@ -1427,7 +1427,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/containers.rs>::decode_varlit(_1: &mut Decoder<'_>) -> std::result::Result<std::collections::HashMap<K, V>, error::Error> [body:df5177af6bcc3780]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/containers.rs>::decode_varlit(_1: &mut Decoder<'_>) -> std::result::Result<std::collections::HashMap<K, V>, error::Error> [body:ea4b244c7a81b97b]",
             "target": "Decoder::preflight_hash_map_count",
             "result": "model/caller-specific"
           },
@@ -1463,6 +1463,11 @@
           },
           {
             "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_fixed_run(_1: &mut Decoder<'_>, _2: usize, _3: usize, _4: &str) -> std::result::Result<&[u8], error::Error> [body:d2afbfc16b22a3e2]",
+            "target": "Decoder::read_exact",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_positional_frame(_1: &mut Decoder<'_>) -> std::result::Result<&[u8], error::Error> [body:9c65d50fdacee1db]",
             "target": "Decoder::read_exact",
             "result": "model/caller-specific"
           },
@@ -1507,7 +1512,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/sequences.rs>::decode_varlit(_1: &mut Decoder<'_>) -> std::result::Result<Vec<T>, error::Error> [body:d75bd277a166001f]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/sequences.rs>::decode_varlit(_1: &mut Decoder<'_>) -> std::result::Result<Vec<T>, error::Error> [body:3edaaa86f9703a50]",
             "target": "Decoder::preflight_count",
             "result": "model/caller-specific"
           },
@@ -1517,7 +1522,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/sequences.rs>::decode_varlit_into(_1: &mut Vec<T>, _2: &mut Decoder<'_>) -> std::result::Result<(), error::Error> [body:4f2beee1d03e1df7]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/sequences.rs>::decode_varlit_into(_1: &mut Vec<T>, _2: &mut Decoder<'_>) -> std::result::Result<(), error::Error> [body:cda29bcb98393496]",
             "target": "Decoder::preflight_count",
             "result": "model/caller-specific"
           },
@@ -1592,12 +1597,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "collections::<impl at crates/varlit-core/src/collections.rs>::decode(_1: &mut collections::MaterializationBudget, _2: &[u8], _3: format::Endian) -> std::result::Result<T, error::Error> [body:e276e1cf5a8a96bb]",
+            "caller": "collections::<impl at crates/varlit-core/src/collections.rs>::decode(_1: &mut collections::MaterializationBudget, _2: &[u8], _3: format::Endian) -> std::result::Result<T, error::Error> [body:38ea5974f38819b6]",
             "target": "Decoder::decode_from_slice_accounted",
             "result": "model/caller-specific"
           },
           {
-            "caller": "collections::<impl at crates/varlit-core/src/collections.rs>::decode_into(_1: &mut collections::MaterializationBudget, _2: &[u8], _3: format::Endian, _4: &mut T) -> std::result::Result<(), error::Error> [body:2202b59ccd654206]",
+            "caller": "collections::<impl at crates/varlit-core/src/collections.rs>::decode_into(_1: &mut collections::MaterializationBudget, _2: &[u8], _3: format::Endian, _4: &mut T) -> std::result::Result<(), error::Error> [body:7f9350a0f8037b8e]",
             "target": "Decoder::decode_from_slice_accounted_into",
             "result": "model/caller-specific"
           },
@@ -1609,6 +1614,16 @@
           {
             "caller": "decode_fixed_array_with(_1: &mut Decoder<'_>, _2: T, _3: impl Fn([u8; W]) -> T) -> std::result::Result<[T; N], error::Error> [body:7b896140e44caf1a]",
             "target": "Decoder::preflight_count",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "decode_positional(_1: &mut Decoder<'_>) -> std::result::Result<T, error::Error> [body:d725aba14ae37c0d]",
+            "target": "Decoder::decode_nested",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "decode_positional_into(_1: &mut Decoder<'_>, _2: &mut T) -> std::result::Result<(), error::Error> [body:140b76b6d15cf191]",
+            "target": "Decoder::decode_nested_into",
             "result": "model/caller-specific"
           },
           {
@@ -1627,7 +1642,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "record_fields::<impl at crates/varlit-core/src/file/record_fields.rs>::decode_into::{closure#1}(_1: &mut {closure@crates/varlit-core/src/file/record_fields.rs}) -> std::result::Result<(), error::Error> [body:5154639684ca3653]",
+            "caller": "record_fields::<impl at crates/varlit-core/src/file/record_fields.rs>::decode_into::{closure#1}(_1: &mut {closure@crates/varlit-core/src/file/record_fields.rs}) -> std::result::Result<(), error::Error> [body:f404e100be1f300e]",
             "target": "Decoder::decode_from_slice_accounted_into",
             "result": "model/caller-specific"
           },
@@ -1659,7 +1674,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/containers.rs>::decode_varlit(_1: &mut codec::Decoder<'_>) -> std::result::Result<std::collections::HashMap<K, V>, error::Error> [body:2a0e8bcce921e904]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/containers.rs>::decode_varlit(_1: &mut codec::Decoder<'_>) -> std::result::Result<std::collections::HashMap<K, V>, error::Error> [body:56116004f1a1ea65]",
             "target": "Decoder::preflight_hash_map_count",
             "result": "model/caller-specific"
           },
@@ -1695,6 +1710,11 @@
           },
           {
             "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_fixed_run(_1: &mut codec::Decoder<'_>, _2: usize, _3: usize, _4: &str) -> std::result::Result<&[u8], error::Error> [body:ca7e9aba60f00ecf]",
+            "target": "Decoder::read_exact",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_positional_frame(_1: &mut codec::Decoder<'_>) -> std::result::Result<&[u8], error::Error> [body:8f665ac6516eb01f]",
             "target": "Decoder::read_exact",
             "result": "model/caller-specific"
           },
@@ -1739,7 +1759,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/sequences.rs>::decode_varlit(_1: &mut codec::Decoder<'_>) -> std::result::Result<Vec<T>, error::Error> [body:46a218d64b89bbd7]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/sequences.rs>::decode_varlit(_1: &mut codec::Decoder<'_>) -> std::result::Result<Vec<T>, error::Error> [body:dbeb34bf0a49e139]",
             "target": "Decoder::preflight_count",
             "result": "model/caller-specific"
           },
@@ -1749,7 +1769,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/sequences.rs>::decode_varlit_into(_1: &mut Vec<T>, _2: &mut codec::Decoder<'_>) -> std::result::Result<(), error::Error> [body:cb7c19a72e38cb76]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/sequences.rs>::decode_varlit_into(_1: &mut Vec<T>, _2: &mut codec::Decoder<'_>) -> std::result::Result<(), error::Error> [body:62757ae98dcb4e07]",
             "target": "Decoder::preflight_count",
             "result": "model/caller-specific"
           },
@@ -1824,12 +1844,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "collections::<impl at crates/varlit-core/src/collections.rs>::decode(_1: &mut collections::MaterializationBudget, _2: &[u8], _3: format::Endian) -> std::result::Result<T, error::Error> [body:08fa980a1338f3ab]",
+            "caller": "collections::<impl at crates/varlit-core/src/collections.rs>::decode(_1: &mut collections::MaterializationBudget, _2: &[u8], _3: format::Endian) -> std::result::Result<T, error::Error> [body:6dfcf7a4337eb7a7]",
             "target": "Decoder::decode_from_slice_accounted",
             "result": "model/caller-specific"
           },
           {
-            "caller": "collections::<impl at crates/varlit-core/src/collections.rs>::decode_into(_1: &mut collections::MaterializationBudget, _2: &[u8], _3: format::Endian, _4: &mut T) -> std::result::Result<(), error::Error> [body:d7a14c32da03c158]",
+            "caller": "collections::<impl at crates/varlit-core/src/collections.rs>::decode_into(_1: &mut collections::MaterializationBudget, _2: &[u8], _3: format::Endian, _4: &mut T) -> std::result::Result<(), error::Error> [body:26cc77b3d4d9a41e]",
             "target": "Decoder::decode_from_slice_accounted_into",
             "result": "model/caller-specific"
           },
@@ -1841,6 +1861,16 @@
           {
             "caller": "decode_fixed_array_with(_1: &mut codec::Decoder<'_>, _2: T, _3: impl Fn([u8; W]) -> T) -> std::result::Result<[T; N], error::Error> [body:e373ab752940088d]",
             "target": "Decoder::preflight_count",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "decode_positional(_1: &mut codec::Decoder<'_>) -> std::result::Result<T, error::Error> [body:fdeafb70700b9d52]",
+            "target": "Decoder::decode_nested",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "decode_positional_into(_1: &mut codec::Decoder<'_>, _2: &mut T) -> std::result::Result<(), error::Error> [body:b2984dfba72b6f3f]",
+            "target": "Decoder::decode_nested_into",
             "result": "model/caller-specific"
           },
           {
@@ -1864,7 +1894,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "record_fields::<impl at crates/varlit-core/src/file/record_fields.rs>::decode_into::{closure#1}(_1: &mut {closure@crates/varlit-core/src/file/record_fields.rs}) -> std::result::Result<(), error::Error> [body:2effb44e756ac4e3]",
+            "caller": "record_fields::<impl at crates/varlit-core/src/file/record_fields.rs>::decode_into::{closure#1}(_1: &mut {closure@crates/varlit-core/src/file/record_fields.rs}) -> std::result::Result<(), error::Error> [body:5aa692ffd9ff64e9]",
             "target": "Decoder::decode_from_slice_accounted_into",
             "result": "model/caller-specific"
           },

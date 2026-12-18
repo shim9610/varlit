@@ -49,7 +49,10 @@ impl VarlitFile {
     }
 
     fn create_impl(spec: FormatSpec, path: &Path, exclusive: bool) -> Result<Self> {
-        let spec = spec.resolve_entrypoint().resolve_log_storage_for_create();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_create()
+            .resolve_positional_rule_for_create();
         spec.validate()?;
         ensure_native_write_limits(spec)?;
         if spec.has_matrix_blocks() {
@@ -100,7 +103,10 @@ impl VarlitFile {
         path: &Path,
         file: PrimaryFile,
     ) -> Result<Self> {
-        let spec = spec.resolve_entrypoint().resolve_log_storage_for_create();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_create()
+            .resolve_positional_rule_for_create();
         spec.validate()?;
         ensure_native_write_limits(spec)?;
         if spec.has_matrix_blocks() {
@@ -215,7 +221,10 @@ impl VarlitFile {
         dims: MatrixDimensions,
         exclusive: bool,
     ) -> Result<Self> {
-        let spec = spec.resolve_entrypoint().resolve_log_storage_for_create();
+        let spec = spec
+            .resolve_entrypoint()
+            .resolve_log_storage_for_create()
+            .resolve_positional_rule_for_create();
         spec.validate()?;
         ensure_native_write_limits(spec)?;
         if !spec.has_matrix_blocks() {
@@ -412,7 +421,7 @@ impl VarlitFile {
     }
 
     fn open_locked_with_scratch<B: ScanBuffer>(
-        spec: FormatSpec,
+        mut spec: FormatSpec,
         path: PathBuf,
         lock: &mut WriterLock,
         scratch: &mut B,
@@ -422,7 +431,7 @@ impl VarlitFile {
             None,
         );
         lock.bind_native(file.raw(), &path)?;
-        let (header_len, header_extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, header_extensions) = read_primary_header(&mut spec, &mut file)?;
         // Logical: measured once the header has installed the anchor layout.
         check_open_file_len(spec, &file)?;
         let append_start = header_len;
@@ -594,7 +603,7 @@ impl VarlitFile {
         scratch: &mut B,
         retention: DirectoryRetention,
     ) -> Result<Self> {
-        let spec = spec
+        let mut spec = spec
             .resolve_entrypoint()
             .resolve_log_storage_for_open(path.as_ref());
         spec.validate()?;
@@ -604,7 +613,7 @@ impl VarlitFile {
             crate::primary_file::open_data_file(OpenOptions::new().read(true), &path)?,
             None,
         );
-        let (header_len, header_extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, header_extensions) = read_primary_header(&mut spec, &mut file)?;
         // A reader stops at the published end: what a writer has written but
         // not yet published (a durable commit whose barrier has not
         // returned) is not there for it.
@@ -916,7 +925,7 @@ impl VarlitFile {
     /// The digest route for a writer: no scan, no directory, and the writer
     /// lock already bound by the caller.
     fn open_writer_from_digest(
-        spec: FormatSpec,
+        mut spec: FormatSpec,
         path: &Path,
         lock: &mut WriterLock,
         source: LazyOpenSource,
@@ -926,7 +935,7 @@ impl VarlitFile {
             None,
         );
         lock.bind_native(file.raw(), path)?;
-        let (header_len, header_extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, header_extensions) = read_primary_header(&mut spec, &mut file)?;
         // Logical: measured once the header has installed the anchor layout.
         let captured_len = check_open_file_len(spec, &file)?;
         let append_start = header_len;
@@ -1032,7 +1041,7 @@ impl VarlitFile {
     }
 
     fn open_readonly_from_digest(
-        spec: FormatSpec,
+        mut spec: FormatSpec,
         path: &Path,
         source: LazyOpenSource,
     ) -> Result<Self> {
@@ -1040,7 +1049,7 @@ impl VarlitFile {
             crate::primary_file::open_data_file(OpenOptions::new().read(true), path)?,
             None,
         );
-        let (header_len, header_extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, header_extensions) = read_primary_header(&mut spec, &mut file)?;
         // A reader stops at the published end: what a writer has written but
         // not yet published (a durable commit whose barrier has not
         // returned) is not there for it.
@@ -1150,14 +1159,14 @@ impl VarlitFile {
         lock: &mut WriterLock,
         scratch: &mut B,
     ) -> Result<(Self, RecoveryReport)> {
-        let spec = spec.with_strict_read_validation();
+        let mut spec = spec.with_strict_read_validation();
         let mut file = PrimaryFile::new(
             crate::primary_file::open_data_file(OpenOptions::new().read(true).write(true), &path)?,
             None,
         );
         lock.bind_native(file.raw(), &path)?;
         let original_len = check_open_file_len(spec, &file)?;
-        let (header_len, header_extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, header_extensions) = read_primary_header(&mut spec, &mut file)?;
         let append_start = header_len;
         let until = linked_committed_end(spec, &file, append_start, &header_extensions)?;
         let mut index = load_generation_index_until(

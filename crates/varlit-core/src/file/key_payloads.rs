@@ -61,6 +61,7 @@ fn encode_logical_payload_limited<T: VarlitEncode>(
         endian,
         logical_limit,
         ReadLimitKey::LogicalPayloadLen.resource(),
+        spec.legacy_positional(),
     )
 }
 
@@ -121,6 +122,7 @@ fn encode_logical_payload_limited_after<T: VarlitEncode>(
         .read_limits
         .require(ReadLimitKey::LogicalPayloadLen)?
         .unwrap_or(u64::MAX);
+    let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
         logical_limit,
@@ -201,6 +203,7 @@ where
         })?;
     payload.extend_from_slice(&T::ID.to_le_bytes());
     payload.extend_from_slice(&[0; 8]);
+    let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
         key_limit,
@@ -257,6 +260,7 @@ where
         spec.endian,
         key_limit,
         ReadLimitKey::LogicalPayloadLen.resource(),
+        spec.legacy_positional(),
     )?;
     // the op encoder inherits whatever budget the key left over, so
     // the combined encoding can never buffer past the logical payload limit.
@@ -266,6 +270,7 @@ where
         spec.endian,
         op_limit,
         ReadLimitKey::LogicalPayloadLen.resource(),
+        spec.legacy_positional(),
     )?;
     let total_len = ENVELOPE_LEN
         .checked_add(key_payload.len() as u64)

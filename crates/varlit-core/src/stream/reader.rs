@@ -30,13 +30,13 @@ impl VarlitStreamReader {
     #[deprecated(since = "0.14.0", note = "read with the native handles (`VarlitReader::follow`, `snapshot_status`, `verify_all_with_progress`); convert stream files with `VarlitFile::convert_from_stream`")]
     pub fn open(spec: FormatSpec, path: impl AsRef<Path>, options: StreamOptions) -> Result<Self> {
         refuse_matrix_stream(spec)?;
-        let spec = stream_spec(spec, options, false)?;
+        let mut spec = stream_spec(spec, options, false)?;
         let path = std::fs::canonicalize(path.as_ref())?;
         let mut file = PrimaryFile::new(
             crate::primary_file::open_data_file(OpenOptions::new().read(true), &path)?,
             None,
         );
-        let (header_len, extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, extensions) = read_primary_header(&mut spec, &mut file)?;
         let root = RootSource {
             header_len,
             slots_at: crate::file::published_end_slots_at(header_len, &extensions)?,

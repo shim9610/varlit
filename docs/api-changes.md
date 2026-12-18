@@ -347,6 +347,25 @@ format that declares no chain hashes as before
 ([format author guide](format-author-guide.md#a-hash-chain-over-the-log-hash_chain),
 [design note](design/log-hash-chain.md#implementation)).
 
+### Variable blocks in positional slots
+
+A variable block has no end marker of its own. 0.13 wrote one in a
+positional slot (an element of `Vec<T>`, a field of a fixed block,
+`Option<T>`, `[T; N]`, a tuple, a map key or value, one field of a key of
+several fields) with nothing around it, so the next decode read it to the
+end of the record: such a value read back only when the variable block
+ended the record, and otherwise failed or came back changed (#196).
+
+| Change | Effect |
+| --- | --- |
+| Standalone codec (`encode_to_vec`, `encode_into`, `decode_from_slice` and the other `*_limited`/`*_accounted`/`*_into` forms) | A variable block in a positional slot is now `u64 length` followed by its bytes, in every slot, the last one included. Bytes such a value encoded to under 0.13 do not decode; a whole variable block and a variable block's field keep their bytes |
+| New files | A format with a variable block in a positional slot writes the container marker `VARVF1/2/3` and the framed rule. 0.13 refuses such a file at open with `UnsupportedContainer`. Every other format writes `VARVE1/2/3` and the bytes it wrote before |
+| Existing files | A `VARVE` file is read and appended to by the 0.13 rule, so what 0.13 read back from it still reads back. `convert` keeps the source file's rule |
+| `keyed_batch` | Refused with `InvalidFormatSpec` when the block holds a variable block in a positional slot and the file's rule differs from the codec's, as the batch encodes values without the file |
+| Hand-built `BlockIdentity::new` | Carries no positional information: a new file of such a spec keeps the `VARVE` rule. Use `VarlitBlock::IDENTITY` or `varlit_format!` |
+
+See [the spec](spec.md#variable-blocks-in-positional-slots).
+
 ### Other additions
 
 New, nothing to change in existing code (details in the
@@ -627,7 +646,7 @@ Additions supporting this:
 | `VarlitEmpty` (`T::empty()`) | A starting value for `out`; derived for every `VarlitBlock` and finite key, implemented for scalars, `String`, `Vec`, `Option`, arrays, maps and tuples up to 4. A hand-written `VarlitBlock` used as an output implements it itself |
 | `VarlitDecode::decode_varlit_into` | In-place decode hook; the default decodes a fresh value and assigns it. Derived blocks, `Vec` of fixed-width values, `Vec<u8>`, `String`, `Option`, `Vec<String>` and record sequences override it to reuse capacity |
 | `Decoder::decode_value_into`, `decode_nested_into`, `decode_from_slice_limited_into`, `decode_from_slice_accounted_into`, `decode_from_slice_into` | In-place counterparts of the value decodes, through the same checked decoder frame and budget |
-| `Vec<T: VarlitBlock>` as a block field | Whole records as one field (compound-array layout), bounded and fallible like other sequences |
+| `Vec<T: VarlitBlock>` as a block field | Whole records as one field (compound-array layout), bounded and fallible like other sequences. In 0.13 a `Vec` of a variable block read back only when it held at most one element; 0.14 frames each element ([variable blocks in positional slots](#variable-blocks-in-positional-slots)) |
 
 ### Lazy open and explicit scan selection
 

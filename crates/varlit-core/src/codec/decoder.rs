@@ -480,6 +480,14 @@ impl<'a> Decoder<'a> {
         self.read_exact(bytes)
     }
 
+    /// The bounded input of one length-prefixed positional slot (see
+    /// [`decode_positional`]): a `u64` length, then that many bytes.
+    #[inline]
+    fn read_positional_frame(&mut self) -> Result<&'a [u8]> {
+        let len = self.read_len()?;
+        self.read_exact(len)
+    }
+
     pub fn read_len(&mut self) -> Result<usize> {
         let value = self.read_u64()?;
         usize::try_from(value).map_err(|_| Error::LengthOverflow { value })

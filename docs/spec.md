@@ -47,7 +47,7 @@ and compile-time schema validation.
   custom segment layouts.
 - `LayoutPreset::None` lets a declared layout own byte zero. This is the first
   custom physical-layout path and is intended for append segment formats whose
-  lead-in is not `VARVE1/2/3`, such as TDMS-style `TDSm` segments.
+  lead-in is not `VARVE1/2/3` or `VARVF1/2/3`, such as TDMS-style `TDSm` segments.
 - Non-native layout descriptors can declare a file header, segment lead-in
   fields, metadata regions, raw regions, footer descriptors, field constants,
   caller-supplied fields, and finalized/backpatched offset fields.
@@ -60,6 +60,7 @@ and compile-time schema validation.
 - Record header includes block id, block version, flags, sequence, payload length, checksum, and reserved bytes.
 - The final record header word is `uncompressed_len_hint` for a compressed record of at most 64 KiB and `0` otherwise (including every chunked record, see [Chunked Records](#chunked-records)). `payload length` is always the physical stored byte length.
 - `VARVE1` is used for plain records, `VARVE2` is used for file-header extensions such as file-explicit compression, and `VARVE3` is used when `record_footer`/`transaction_marker` commit policy or block/keyed offset chains are enabled.
+- `VARVF1`, `VARVF2` and `VARVF3` have the meanings of `VARVE1/2/3` and add one rule: a variable block in a positional slot is framed (see [Variable blocks in positional slots](#variable-blocks-in-positional-slots)). A new file takes the `VARVF` family exactly when one of its declared blocks holds a variable block in a positional slot; every other format writes `VARVE` and the bytes it wrote before. A file is read and appended to by the rule its marker records, so a file written by 0.13 keeps that rule. A build that knows only `VARVE` refuses a `VARVF` file at open with `UnsupportedContainer`.
 - A `VARVE3` record has a fixed 32-byte footer after the stored payload: `b"VRF1"`, footer version, footer flags, `prev_same_block_offset`, `prev_same_key_offset`, reserved `footer_crc32`, and reserved bytes. Offset fields are `0` when absent.
 - User block ids are explicit `u32` values below `0xFFFF_FF00`; higher ids are reserved for internal records, all carrying `RECORD_FLAG_INTERNAL` (`0x8000`):
 
@@ -80,6 +81,37 @@ and compile-time schema validation.
   | `0xFFFF_FFF2` | hash chain link `VHCL` (experimental, see [Hash chain](#hash-chain)) |
 - Fixed blocks use canonical field encoding, not raw Rust memory layout.
 - Variable blocks encode fields as `field_id + wire_type + length + payload`, allowing unknown fields to be skipped.
+
+#### Variable blocks in positional slots
+
+A variable block's bytes are its field records and nothing marks where they
+end, so a decoder reads one to the end of what it is given. Where a variable
+block is the whole record, or the payload of one field of a variable block,
+that end is known. Every other place one can stand is a positional slot: an
+element of `Vec<T>`, a field of a fixed block, `Option<T>`, `[T; N]`, a tuple
+element, a `BTreeMap`/`HashMap` key or value, one field of a keyed block's
+key of several fields, and a field of a keyed block's value when the block is
+fixed.
+
+- In a `VARVF` file and in the standalone codec (`encode_to_vec`,
+  `decode_from_slice` and the rest), a variable block in a positional slot is
+  `u64 length` (in the format's endian) followed by that many bytes of the
+  block's field records, in every slot, the last one included. A length past
+  the slot is refused, and the block must use exactly the bytes it is given.
+  A slot holding anything else is unchanged.
+- In a `VARVE` file (written by 0.13, or by a format with no such slot) the
+  slot holds the block's field records alone, as 0.13 wrote them. That rule
+  reads back only a variable block that ends its record, so 0.13 could not
+  write most of these shapes back correctly.
+- A whole record and a variable block's field keep their bytes in both
+  families.
+- The `VARVE` rule holds on the thread doing the encode or decode for that
+  file, for the duration of that call. A standalone codec call that a custom
+  codec makes from inside it follows the same rule.
+- A format built by hand with `BlockIdentity::new` does not carry the
+  positional information the derive records, so a new file of it keeps the
+  `VARVE` rule. Declare such formats with `varlit_format!`, or with
+  `VarlitBlock::IDENTITY`.
 - Variable user blocks may be compressed after canonical field encoding and before record write. A format may set one global variable-block compression policy, or opt individual variable block ids into record-explicit compression with `BlockCompressionDescriptor`. Fixed blocks and internal records are not compressed.
 - `ChunkedBytes` is a value-level helper for caller-managed blobs. With
   `compression-zstd`, it stores zstd-compressed chunks with

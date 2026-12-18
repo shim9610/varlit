@@ -228,7 +228,10 @@ pub(crate) fn scalable_fault_point(point: &'static str) {
 /// changes whenever the implementation does. Do not use it directly.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::codec::{BuiltinCodec, BulkCodec, BulkField, encode_field_in_place};
+    pub use crate::codec::{
+        BuiltinCodec, BulkCodec, BulkField, decode_positional, decode_positional_into,
+        encode_field_in_place, encode_positional,
+    };
     pub use crate::conformance::RecordValidator;
     pub use crate::fallible::{try_box, try_box_uninit, try_box_with};
     pub use crate::file::{

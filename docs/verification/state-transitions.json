@@ -162,7 +162,8 @@
       "struct": "MaterializationBudget",
       "fields": [
         "limit",
-        "remaining"
+        "remaining",
+        "legacy_positional"
       ],
       "protected": [
         "limit",
@@ -213,7 +214,8 @@
       },
       "field_types": [
         "u64",
-        "u64"
+        "u64",
+        "bool"
       ]
     },
     "callback_guard": {
