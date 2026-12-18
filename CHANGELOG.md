@@ -18,6 +18,17 @@ This release has breaking API changes; see the
   their bytes, and 0.13 files are read and appended to by their old rule. The
   standalone codec uses the new rule
   ([upgrade notes](docs/api-changes.md#variable-blocks-in-positional-slots), #196).
+- Fixed: `replace_block`, `defragment` and `replace_rewrite` wrote the new
+  generation's header with the published end the writer had read when it
+  opened. A crash after the rename and before the writer republished the
+  end (or a power loss before that write reached the disk) left readers of
+  the new generation stopped at that stale offset, hiding committed records.
+  The new generation's published end is now written blank, which bounds no
+  reader, and the writer publishes the real end when it takes the file over,
+  as before. After `replace_fixed`, a writer of a `transaction_marker`
+  format no longer stops publishing: it took the new file over without its
+  published end, so records it committed afterwards stayed invisible to
+  readers until a writer opened the file again (#197).
 - Changed: a new file of a format that declares no `log_storage` keeps
   its log in a shared region where the format can hold one
   (`LogStorage::Auto`, the new default; `FormatSpec::log_region_by_default`),

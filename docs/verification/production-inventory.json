@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "6de8c4b386275b76",
-    "count": 4272
+    "catalogue": "c77e2830788f52a3",
+    "count": 4273
   },
   "schema": 1,
   "sources": {
@@ -413,7 +413,7 @@
     "crates/varlit-core/src/file/header_codec/extensions.rs": "e364610aa2cf5666",
     "crates/varlit-core/src/file/header_codec/manifest.rs": "50298a53eb505e55",
     "crates/varlit-core/src/file/header_codec/payloads.rs": "a1d8356bd0d452b2",
-    "crates/varlit-core/src/file/header_codec/slots.rs": "44920d997f7135ad",
+    "crates/varlit-core/src/file/header_codec/slots.rs": "f3c905f68938965d",
     "crates/varlit-core/src/file/header_slots.rs": "cda0b7d642378099",
     "crates/varlit-core/src/file/key_payloads.rs": "9ede9222415affe6",
     "crates/varlit-core/src/file/keyed_access.rs": "b0a7248960677a1f",
@@ -430,7 +430,7 @@
     "crates/varlit-core/src/file/mutation.rs": "4913b28795f6cb65",
     "crates/varlit-core/src/file/mutation/defragment.rs": "63c006d183a4f944",
     "crates/varlit-core/src/file/mutation/replace_fixed.rs": "5fb3bcfe39161634",
-    "crates/varlit-core/src/file/mutation/rewrite.rs": "2680e36008e5eef6",
+    "crates/varlit-core/src/file/mutation/rewrite.rs": "f7719cdf089b30c7",
     "crates/varlit-core/src/file/mutation_permit.rs": "e5ff0e4c7d5b0f0f",
     "crates/varlit-core/src/file/publication.rs": "2030b09cb1d71960",
     "crates/varlit-core/src/file/reader.rs": "03ee1bb76ba049fd",
@@ -461,7 +461,7 @@
     "crates/varlit-core/src/file/tests/batch.rs": "4a85b7414aeb60c7",
     "crates/varlit-core/src/file/tests/checkpoints.rs": "2dc21828a68c7c54",
     "crates/varlit-core/src/file/tests/digest.rs": "65ee58d6914880c9",
-    "crates/varlit-core/src/file/tests/replacement.rs": "41c75a0db784e04f",
+    "crates/varlit-core/src/file/tests/replacement.rs": "2c4bfde74066af03",
     "crates/varlit-core/src/file/tests/residency.rs": "d0a11177f14d67e6",
     "crates/varlit-core/src/file/tests/windows.rs": "125d61b50add6252",
     "crates/varlit-core/src/file/validation_tests.rs": "37ee682d90ab3e99",
