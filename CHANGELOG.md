@@ -29,6 +29,14 @@ This release has breaking API changes; see the
   format no longer stops publishing: it took the new file over without its
   published end, so records it committed afterwards stayed invisible to
   readers until a writer opened the file again (#197).
+- Fixed: a record with a `HashMap` field was refused with `LimitExceeded`
+  although it fit: the map's size pre-check counted bytes already in the
+  encoder's buffer (the chunk-table room of a native push, the record header
+  of a stream push, a keyed value's key) against a limit that covers only
+  the record's own bytes. A `KeyedBatch` encodes after every earlier
+  operation in its buffer, so once the batch held more than one record's
+  limit, every later put of such a block was refused with room left. The
+  pre-check now counts only the record's own bytes (#199).
 - Changed: a new file of a format that declares no `log_storage` keeps
   its log in a shared region where the format can hold one
   (`LogStorage::Auto`, the new default; `FormatSpec::log_region_by_default`),
