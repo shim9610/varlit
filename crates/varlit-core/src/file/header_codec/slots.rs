@@ -431,12 +431,24 @@ pub(super) fn mutable_header_block_extent(
 /// The reset is length-preserving by construction: the cold region and the one
 /// the file carries are both `encode_cold_header_tails_region`'s output for the
 /// same spec, and a file whose region is a different length was refused at open.
+///
+/// The `VPUB` published end is reset too, to two blank slots (issue #197). The
+/// handle's copy holds the slots as they were when it opened — the writer moves
+/// the end in the file, not here — so carrying it forward would name an end
+/// measured against the old file, and a crash between the rename and the
+/// rebind (or before the rebind's slot write reached the disk) would leave
+/// readers of the new generation stopped there, short of durable records. A
+/// blank block bounds no reader: the new generation is complete and committed
+/// when it is renamed into place, so reading it to its end is right, and the
+/// rebind publishes its end as soon as it takes the file over.
 pub(super) fn header_extensions_for_replacement(
     spec: FormatSpec,
     extensions: &[u8],
 ) -> Result<Vec<u8>> {
     if !spec.index_policy.header_tails {
-        return Ok(extensions.to_vec());
+        let mut out = extensions.to_vec();
+        blank_published_end_slots(&mut out)?;
+        return Ok(out);
     }
     let cold = encode_cold_header_tails_region(spec)?;
     let (offset, len) = {
@@ -454,7 +466,53 @@ pub(super) fn header_extensions_for_replacement(
     out.get_mut(offset..offset + len)
         .ok_or(Error::InvalidCompressionHeader)?
         .copy_from_slice(&cold);
+    blank_published_end_slots(&mut out)?;
     Ok(out)
+}
+
+/// Zeroes the slots of the `VPUB` block in `extensions`, in place, when it has
+/// this build's geometry and version; any other block is left as it is.
+///
+/// Walks the block framing the way [`parse_file_header_extension_blocks`]
+/// does, without collecting the blocks: the region was validated at open.
+fn blank_published_end_slots(extensions: &mut [u8]) -> Result<()> {
+    let mut offset = 0usize;
+    while offset < extensions.len() {
+        let magic: [u8; 4] = extensions
+            .get(offset..offset + 4)
+            .ok_or(Error::InvalidCompressionHeader)?
+            .try_into()
+            .map_err(|_| Error::InvalidCompressionHeader)?;
+        let (payload_at, payload_len) = if &magic == FILE_COMPRESSION_MAGIC {
+            (offset + 4, FILE_COMPRESSION_PAYLOAD_LEN)
+        } else {
+            let len: [u8; 4] = extensions
+                .get(offset + 4..offset + 8)
+                .ok_or(Error::InvalidCompressionHeader)?
+                .try_into()
+                .map_err(|_| Error::InvalidCompressionHeader)?;
+            let len = usize::try_from(u32::from_le_bytes(len))
+                .map_err(|_| Error::InvalidCompressionHeader)?;
+            (offset + 8, len)
+        };
+        let end = payload_at
+            .checked_add(payload_len)
+            .ok_or(Error::InvalidCompressionHeader)?;
+        let payload = extensions
+            .get_mut(payload_at..end)
+            .ok_or(Error::InvalidCompressionHeader)?;
+        if &magic == PUBLISHED_END_MAGIC
+            && payload_len == PUBLISHED_END_PAYLOAD_LEN
+            && payload.get(..2) == Some(&crate::published_end::VERSION.to_le_bytes()[..])
+        {
+            payload
+                .get_mut(crate::published_end::SLOTS_AT..)
+                .ok_or(Error::InvalidCompressionHeader)?
+                .fill(0);
+        }
+        offset = end;
+    }
+    Ok(())
 }
 
 /// Judge the region a file carries against the one this spec would write.

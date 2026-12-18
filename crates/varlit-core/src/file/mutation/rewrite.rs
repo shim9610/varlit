@@ -425,8 +425,10 @@ impl VarlitFile {
                 // handle's own crash verdict, which would clobber the verdict
                 // this handle already established at its open.
                 self.write_liveness_flags(LIVENESS_FLAG_DIRTY)?;
-                // The replacement's published end was reset with the other
-                // mutable blocks; this writer takes it over.
+                // The replacement's published end was reset to blank slots
+                // with the other mutable blocks (see
+                // `header_extensions_for_replacement`); this writer takes it
+                // over and publishes the new generation's end.
                 self.open_published_end()?;
                 Ok(info)
             }

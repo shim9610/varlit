@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "cb79f8ba30c5a95b",
-    "count": 3690
+    "catalogue": "ee40cf0e05192a65",
+    "count": 3691
   },
   "schema": 1,
   "sources": {
@@ -408,7 +408,7 @@
     "crates/varlit-core/src/file/header_codec/extensions.rs": "e755da10203b92dd",
     "crates/varlit-core/src/file/header_codec/manifest.rs": "cb81741218ce243f",
     "crates/varlit-core/src/file/header_codec/payloads.rs": "3c087691ef8c7325",
-    "crates/varlit-core/src/file/header_codec/slots.rs": "93be60ef341c280b",
+    "crates/varlit-core/src/file/header_codec/slots.rs": "a3a4065925b7d7df",
     "crates/varlit-core/src/file/header_slots.rs": "9d9bf42f2143300b",
     "crates/varlit-core/src/file/key_payloads.rs": "f7f9c8c2099b9539",
     "crates/varlit-core/src/file/keyed_access.rs": "30d4e188fa8b59e0",
@@ -423,7 +423,7 @@
     "crates/varlit-core/src/file/mutation.rs": "34db82a471d01d5a",
     "crates/varlit-core/src/file/mutation/defragment.rs": "5cf233e9a4d8ff52",
     "crates/varlit-core/src/file/mutation/replace_fixed.rs": "ac7e2bfcf432a3a2",
-    "crates/varlit-core/src/file/mutation/rewrite.rs": "78fde9f4891d683b",
+    "crates/varlit-core/src/file/mutation/rewrite.rs": "cd6546a74d4d9128",
     "crates/varlit-core/src/file/mutation_permit.rs": "13e66425cb333247",
     "crates/varlit-core/src/file/publication.rs": "1ffe9d67b6ce40e4",
     "crates/varlit-core/src/file/reader.rs": "0d7b04fb9065a626",
@@ -450,7 +450,7 @@
     "crates/varlit-core/src/file/tests.rs": "ac500088e4697505",
     "crates/varlit-core/src/file/tests/checkpoints.rs": "2dc21828a68c7c54",
     "crates/varlit-core/src/file/tests/digest.rs": "65ee58d6914880c9",
-    "crates/varlit-core/src/file/tests/replacement.rs": "5e34631aff06958c",
+    "crates/varlit-core/src/file/tests/replacement.rs": "08986eb1d18ecb12",
     "crates/varlit-core/src/file/tests/residency.rs": "d0a11177f14d67e6",
     "crates/varlit-core/src/file/tests/windows.rs": "94d165230b8f9038",
     "crates/varlit-core/src/file/validation_tests.rs": "b70c8465eea9e364",
