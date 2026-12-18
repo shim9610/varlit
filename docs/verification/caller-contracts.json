@@ -1442,27 +1442,27 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::note_field_id(_1: &mut Decoder<'_>, _2: u32) -> std::result::Result<(), error::Error> [body:5b08e30e5794450d]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::note_field_id(_1: &mut Decoder<'_>, _2: u32) -> std::result::Result<(), error::Error> [body:1e0873b40cb109bf]",
             "target": "Decoder::charge_materialization",
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_count(_1: &mut Decoder<'_>, _2: usize, _3: usize, _4: usize, _5: &str) -> std::result::Result<(), error::Error> [body:2027796b9c78360b]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_count(_1: &mut Decoder<'_>, _2: usize, _3: usize, _4: usize, _5: &str) -> std::result::Result<(), error::Error> [body:6d5e226b4da84bf9]",
             "target": "Decoder::charge_materialization",
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_hash_map_count(_1: &mut Decoder<'_>, _2: usize, _3: &str) -> std::result::Result<(), error::Error> [body:fd05801b94f5aa8f]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_hash_map_count(_1: &mut Decoder<'_>, _2: usize, _3: &str) -> std::result::Result<(), error::Error> [body:a240160050d3c4a3]",
             "target": "Decoder::charge_materialization",
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_map_count(_1: &mut Decoder<'_>, _2: usize, _3: &str) -> std::result::Result<(), error::Error> [body:b2d3cf3ab2308483]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_map_count(_1: &mut Decoder<'_>, _2: usize, _3: &str) -> std::result::Result<(), error::Error> [body:16742c2eaff2f5db]",
             "target": "Decoder::preflight_count",
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_fixed_run(_1: &mut Decoder<'_>, _2: usize, _3: usize, _4: &str) -> std::result::Result<&[u8], error::Error> [body:d2afbfc16b22a3e2]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_fixed_run(_1: &mut Decoder<'_>, _2: usize, _3: usize, _4: &str) -> std::result::Result<&[u8], error::Error> [body:ecabbb7222bbd8d1]",
             "target": "Decoder::read_exact",
             "result": "model/caller-specific"
           },
@@ -1689,27 +1689,27 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::note_field_id(_1: &mut codec::Decoder<'_>, _2: u32) -> std::result::Result<(), error::Error> [body:8a966c41dc26e394]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::note_field_id(_1: &mut codec::Decoder<'_>, _2: u32) -> std::result::Result<(), error::Error> [body:c8fbaaabd79feac5]",
             "target": "Decoder::charge_materialization",
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_count(_1: &mut codec::Decoder<'_>, _2: usize, _3: usize, _4: usize, _5: &str) -> std::result::Result<(), error::Error> [body:13bd40600a2d649f]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_count(_1: &mut codec::Decoder<'_>, _2: usize, _3: usize, _4: usize, _5: &str) -> std::result::Result<(), error::Error> [body:37b46adbbd66728c]",
             "target": "Decoder::charge_materialization",
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_hash_map_count(_1: &mut codec::Decoder<'_>, _2: usize, _3: &str) -> std::result::Result<(), error::Error> [body:413bb22771cc5576]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_hash_map_count(_1: &mut codec::Decoder<'_>, _2: usize, _3: &str) -> std::result::Result<(), error::Error> [body:133c04c230ed9145]",
             "target": "Decoder::charge_materialization",
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_map_count(_1: &mut codec::Decoder<'_>, _2: usize, _3: &str) -> std::result::Result<(), error::Error> [body:de540810527e2971]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::preflight_map_count(_1: &mut codec::Decoder<'_>, _2: usize, _3: &str) -> std::result::Result<(), error::Error> [body:126cdc1b0e57dc7b]",
             "target": "Decoder::preflight_count",
             "result": "model/caller-specific"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_fixed_run(_1: &mut codec::Decoder<'_>, _2: usize, _3: usize, _4: &str) -> std::result::Result<&[u8], error::Error> [body:ca7e9aba60f00ecf]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_fixed_run(_1: &mut codec::Decoder<'_>, _2: usize, _3: usize, _4: &str) -> std::result::Result<&[u8], error::Error> [body:e41aa84f0b7665c5]",
             "target": "Decoder::read_exact",
             "result": "model/caller-specific"
           },
@@ -2280,12 +2280,12 @@
       "callers": {
         "default": [
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::charge_materialization(_1: &mut Decoder<'_>, _2: u64, _3: &str) -> std::result::Result<(), error::Error> [body:17d6239d13d57662]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::charge_materialization(_1: &mut Decoder<'_>, _2: u64, _3: &str) -> std::result::Result<(), error::Error> [body:a9310f7d75adc3be]",
             "target": "decode_state::charge",
             "result": "checked"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_exact(_1: &mut Decoder<'_>, _2: usize) -> std::result::Result<&[u8], error::Error> [body:cf64f2bb2e3e3e7b]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_exact(_1: &mut Decoder<'_>, _2: usize) -> std::result::Result<&[u8], error::Error> [body:98f845eadb7f7894]",
             "target": "decode_state::read_end",
             "result": "checked"
           },
@@ -2307,12 +2307,12 @@
         ],
         "all": [
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::charge_materialization(_1: &mut codec::Decoder<'_>, _2: u64, _3: &str) -> std::result::Result<(), error::Error> [body:17d6239d13d57662]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::charge_materialization(_1: &mut codec::Decoder<'_>, _2: u64, _3: &str) -> std::result::Result<(), error::Error> [body:a9310f7d75adc3be]",
             "target": "decode_state::charge",
             "result": "checked"
           },
           {
-            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_exact(_1: &mut codec::Decoder<'_>, _2: usize) -> std::result::Result<&[u8], error::Error> [body:cf64f2bb2e3e3e7b]",
+            "caller": "codec::<impl at crates/varlit-core/src/codec/decoder.rs>::read_exact(_1: &mut codec::Decoder<'_>, _2: usize) -> std::result::Result<&[u8], error::Error> [body:98f845eadb7f7894]",
             "target": "decode_state::read_end",
             "result": "checked"
           },
