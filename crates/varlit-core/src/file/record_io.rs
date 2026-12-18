@@ -47,6 +47,17 @@ pub(crate) fn read_file_header(spec: FormatSpec, file: &mut (impl Read + Seek)) 
     Ok(read_file_header_parts(spec, file)?.0)
 }
 
+/// [`read_file_header`], with `spec` made to follow the positional rule the
+/// file's container marker records (see `crate::format::PositionalRule`).
+pub(crate) fn read_file_header_ruled(
+    spec: &mut FormatSpec,
+    file: &mut (impl Read + Seek),
+) -> Result<u64> {
+    let (header_len, _, _, legacy_positional) = read_file_header_anchored(*spec, file)?;
+    *spec = spec.with_legacy_positional(legacy_positional);
+    Ok(header_len)
+}
+
 /// The header length *and* the extension region the file carries.
 ///
 /// The two are not interchangeable with what `spec` would produce: once an
@@ -57,15 +68,17 @@ pub(crate) fn read_file_header_parts(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
 ) -> Result<(u64, Vec<u8>)> {
-    let (header_len, extensions, _) = read_file_header_anchored(spec, file)?;
+    let (header_len, extensions, _, _) = read_file_header_anchored(spec, file)?;
     Ok((header_len, extensions))
 }
 
-/// [`read_file_header_parts`] and the anchor policy the file was written with.
+/// [`read_file_header_parts`], the anchor policy the file was written with,
+/// and whether its container marker records the unframed positional rule of
+/// 0.13 and earlier.
 pub(crate) fn read_file_header_anchored(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
-) -> Result<(u64, Vec<u8>, crate::anchor::AnchorPolicy)> {
+) -> Result<(u64, Vec<u8>, crate::anchor::AnchorPolicy, bool)> {
     file.seek(SeekFrom::Start(0))?;
     let header = read_native_file_header(file, spec)?;
     let hash = header.schema_hash;
@@ -86,12 +99,22 @@ pub(crate) fn read_file_header_anchored(
     }
     if header.has_extension_len {
         validate_file_header_extensions(spec, &header.extensions)?;
-        Ok((header.header_len, header.extensions, header.anchors))
+        Ok((
+            header.header_len,
+            header.extensions,
+            header.anchors,
+            header.legacy_positional,
+        ))
     } else {
         if uses_file_explicit_compression(spec) {
             return Err(Error::InvalidCompressionHeader);
         }
-        Ok((native_file_header_len(spec, 0), Vec::new(), header.anchors))
+        Ok((
+            native_file_header_len(spec, 0),
+            Vec::new(),
+            header.anchors,
+            header.legacy_positional,
+        ))
     }
 }
 
@@ -99,13 +122,19 @@ pub(crate) fn read_file_header_anchored(
 /// records, so every later offset on the handle is logical. Anchors count
 /// from the end of the header: a matrix format, whose append log starts after
 /// its matrix region, is never anchored (`FormatSpec::effective_anchors`).
+///
+/// `spec` is made to follow the positional rule the container marker
+/// records, so the handle reads and appends to the file by its own rule
+/// whatever its format would create (see `crate::format::PositionalRule`).
 pub(crate) fn read_primary_header(
-    spec: FormatSpec,
+    spec: &mut FormatSpec,
     file: &mut crate::primary_file::PrimaryFile,
 ) -> Result<(u64, Vec<u8>)> {
     file.set_layout(None);
-    let (header_len, extensions, anchors) = read_file_header_anchored(spec, file)?;
+    let (header_len, extensions, anchors, legacy_positional) =
+        read_file_header_anchored(*spec, file)?;
     file.set_layout(anchors.layout(header_len));
+    *spec = spec.with_legacy_positional(legacy_positional);
     Ok((header_len, extensions))
 }
 

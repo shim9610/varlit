@@ -142,28 +142,47 @@ fn native_file_header_write_value(
     })
 }
 
-fn native_marker_from_bytes(bytes: &[u8]) -> Result<[u8; 6]> {
-    if bytes == CONTAINER_MARKER_V1 {
-        Ok(*CONTAINER_MARKER_V1)
-    } else if bytes == CONTAINER_MARKER_V2 {
-        Ok(*CONTAINER_MARKER_V2)
-    } else if bytes == CONTAINER_MARKER_V3 {
-        Ok(*CONTAINER_MARKER_V3)
-    } else {
-        Err(Error::UnsupportedContainer)
+/// The container a marker names, as its `VARVE` spelling, and whether it is
+/// the unframed `VARVE` family (files of 0.13 and earlier, and formats with no
+/// variable block in a positional slot) rather than the framed `VARVF` one.
+fn native_marker_from_bytes(bytes: &[u8]) -> Result<([u8; 6], bool)> {
+    let pairs = [
+        (CONTAINER_MARKER_V1, CONTAINER_MARKER_FRAMED_V1),
+        (CONTAINER_MARKER_V2, CONTAINER_MARKER_FRAMED_V2),
+        (CONTAINER_MARKER_V3, CONTAINER_MARKER_FRAMED_V3),
+    ];
+    for (unframed, framed) in pairs {
+        if bytes == unframed {
+            return Ok((*unframed, true));
+        }
+        if bytes == framed {
+            return Ok((*unframed, false));
+        }
     }
+    Err(Error::UnsupportedContainer)
 }
 
 fn native_container_marker_for_extensions(
     spec: FormatSpec,
     extension_len: u64,
 ) -> &'static [u8; 6] {
+    let legacy = spec.legacy_positional();
     if spec.spec_needs_record_footer() {
-        CONTAINER_MARKER_V3
+        if legacy {
+            CONTAINER_MARKER_V3
+        } else {
+            CONTAINER_MARKER_FRAMED_V3
+        }
     } else if extension_len == 0 {
-        CONTAINER_MARKER_V1
-    } else {
+        if legacy {
+            CONTAINER_MARKER_V1
+        } else {
+            CONTAINER_MARKER_FRAMED_V1
+        }
+    } else if legacy {
         CONTAINER_MARKER_V2
+    } else {
+        CONTAINER_MARKER_FRAMED_V2
     }
 }
 

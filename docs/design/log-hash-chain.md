@@ -254,7 +254,9 @@ internal record alone cannot either: 0.13.1 skips both, and a 0.13.1
 *writer* would then append records no link covers. The proposal is a new
 container marker (`VARVE4`: `VARVE3` framing plus a header block listing the
 features a build must know), which 0.13.1 answers with
-`UnsupportedContainer`. [One publication](one-publication.md) asks for the
+`UnsupportedContainer`. (0.14 already adds the `VARVF1/2/3` family that way,
+for the framing of variable blocks in positional slots; a chained marker
+would need its own value in both families.) [One publication](one-publication.md) asks for the
 same kind of refusal (its open question 6) and
 [keyed heaps](keyed-heaps-per-block.md) for a metadata version (its
 question 8); one mechanism should serve all three

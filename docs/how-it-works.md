@@ -91,7 +91,9 @@ declares matrix blocks, keyed storage, a hash chain or `log_storage: region`.
 Every file starts with:
 
 - user magic, such as `b"APP"`
-- Varlit container marker: `VARVE1`, `VARVE2`, or `VARVE3`
+- Varlit container marker: `VARVE1`, `VARVE2`, or `VARVE3`, or `VARVF1/2/3`
+  when a declared block holds a variable block in a positional slot (see
+  [the spec](spec.md#variable-blocks-in-positional-slots))
 - format version
 - endian byte
 - flags
@@ -125,7 +127,7 @@ newest anchor instead of from the header. The byte layout is in the
 
 The Varlit-native header is the default preset. A format can instead choose
 `preset: none;` and declare its own byte-level layout. In that mode Varlit does
-not write `VARVE1/2/3`; the declared `file_header`, segment `lead_in`,
+not write `VARVE1/2/3` or `VARVF1/2/3`; the declared `file_header`, segment `lead_in`,
 `metadata`, `raw_region`, and optional `footer` own the physical bytes.
 
 ```mermaid

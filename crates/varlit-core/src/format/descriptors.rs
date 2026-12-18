@@ -72,6 +72,11 @@ pub struct BlockIdentity {
     keyed_placement: KeyedPlacement,
     hash_chain: bool,
     own_log_region: bool,
+    /// Whether the block's bytes put a variable block in a positional slot
+    /// (`VarlitEncode::__VARLIT_POSITIONAL_UNDELIMITED`), so that a file of
+    /// the format is created with the framed positional rule. Not part of
+    /// the schema hash: the file's container marker records the rule.
+    positional_undelimited: bool,
 }
 
 impl BlockIdentity {
@@ -87,7 +92,21 @@ impl BlockIdentity {
             keyed_placement: KeyedPlacement::Format,
             hash_chain: true,
             own_log_region: false,
+            positional_undelimited: false,
         }
+    }
+
+    /// Records whether the block's bytes put a variable block in a
+    /// positional slot; [`crate::VarlitBlock::IDENTITY`] sets it from the
+    /// type.
+    pub(crate) const fn with_positional_undelimited(mut self, holds: bool) -> Self {
+        self.positional_undelimited = holds;
+        self
+    }
+
+    /// Whether the block's bytes put a variable block in a positional slot.
+    pub(crate) const fn has_positional_undelimited(&self) -> bool {
+        self.positional_undelimited
     }
 
     /// Leaves this block's records out of the format's hash chain (see

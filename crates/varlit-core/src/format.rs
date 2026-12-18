@@ -1167,6 +1167,34 @@ pub struct FormatSpec {
     /// When a writer commits on its own; see [`TransactionLimit`]. Not part
     /// of the schema hash: it decides where markers go, not how a file reads.
     pub(crate) transaction_limit: TransactionLimit,
+    /// How a variable block in a positional slot is written and read: see
+    /// [`PositionalRule`]. Not part of the schema hash: a file's container
+    /// marker records it, and a handle follows its file.
+    pub(crate) positional_rule: PositionalRule,
+}
+
+/// How a file writes and reads a variable block (a value whose bytes carry
+/// no end of their own) in a positional slot: an element of a sequence,
+/// array or tuple, a map key or value, an `Option`'s value, or a field of a
+/// fixed block (see `codec::encode_positional`).
+///
+/// Files of 0.13 and earlier wrote it without a length, which reads back
+/// only where nothing follows it. A file created since writes it behind a
+/// `u64` length when its format has a block that puts one there, and says
+/// so with its container marker (`VARVF1/2/3` in place of `VARVE1/2/3`); a
+/// format without such a block keeps the `VARVE` marker, and its files are
+/// byte for byte what they were, since the two rules write its blocks alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PositionalRule {
+    /// What a new file of the format gets: [`Self::Framed`] when a declared
+    /// block identity puts a variable block in a positional slot,
+    /// [`Self::Unframed`] otherwise.
+    Declared,
+    /// No length in front (`VARVE` marker): files of 0.13 and earlier, and
+    /// files of formats with no block that puts one there.
+    Unframed,
+    /// A `u64` length in front (`VARVF` marker).
+    Framed,
 }
 
 /// Where a format's log records go.

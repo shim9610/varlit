@@ -206,7 +206,7 @@ impl VarlitStreamWriter {
     }
 
     fn open_recovered(spec: FormatSpec, path: &Path, options: StreamOptions) -> Result<Self> {
-        let spec = stream_spec(spec, options, false)?;
+        let mut spec = stream_spec(spec, options, false)?;
         let path = std::fs::canonicalize(path)?;
         let lock = WriterLock::acquire(&path)?;
         let mut file = PrimaryFile::new(
@@ -215,7 +215,7 @@ impl VarlitStreamWriter {
         )
         .with_device_flush(spec.device_flush)
         .with_len_limit(spec.read_limits.file_len_limit());
-        let (header_len, extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, extensions) = read_primary_header(&mut spec, &mut file)?;
         let root = RootSource {
             header_len,
             slots_at: crate::file::published_end_slots_at(header_len, &extensions)?,

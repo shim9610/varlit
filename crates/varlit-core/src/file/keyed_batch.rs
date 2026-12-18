@@ -55,6 +55,10 @@ pub struct KeyedBatch<T> {
     value_resource: &'static str,
     /// Whether the entries are in key order.
     sorted: bool,
+    /// The positional rule the batch encodes by (see
+    /// `crate::format::PositionalRule`): the one a new file of the format
+    /// gets.
+    legacy_positional: bool,
     block: std::marker::PhantomData<fn(&T)>,
 }
 
@@ -118,6 +122,7 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
             value_limit,
             value_resource,
             sorted: true,
+            legacy_positional: spec.legacy_positional(),
             block: std::marker::PhantomData,
         })
     }
@@ -201,6 +206,7 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
         let start = self.bytes.len();
         let capacity = self.bytes.capacity();
         let room = (capacity - start) as u64;
+        let _rule = crate::codec::PositionalRuleScope::enter(self.legacy_positional);
         let mut encoder = crate::codec::Encoder::new_limited_appending(
             endian,
             limit.min(room),
@@ -285,6 +291,15 @@ impl<T: VarlitKeyedBlock> KeyedBatch<T> {
         {
             return Err(Error::InvalidFormatSpec(
                 "the keyed batch was made for a format with another byte order or payload limit",
+            ));
+        }
+        // Bytes that put a variable block in a positional slot differ
+        // between the two rules; any other block's bytes are the same.
+        if <T as crate::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED
+            && self.legacy_positional != spec.legacy_positional()
+        {
+            return Err(Error::InvalidFormatSpec(
+                "the keyed batch encodes variable blocks in positional slots by another rule than the file's container marker records",
             ));
         }
         Ok(())

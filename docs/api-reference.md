@@ -2508,7 +2508,7 @@ callback error rolls back the partial segment when possible. A callback panic is
 not caught: unwinding leaves the writer poisoned so it cannot be reused.
 
 This path is separate from `create_writer/open_reader`; native append-log APIs
-still write the `VARVE1/2/3` container. TDMS-style files use `preset: none` so
+still write the `VARVE1/2/3` (or `VARVF1/2/3`) container. TDMS-style files use `preset: none` so
 the first bytes can be `TDSm`.
 
 Example:

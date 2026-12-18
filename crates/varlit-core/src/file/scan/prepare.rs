@@ -93,6 +93,7 @@ pub(crate) fn prepare_stream_user_record_into<T: VarlitBlock>(
             endian,
             logical_limit,
             ReadLimitKey::LogicalPayloadLen.resource(),
+            spec.legacy_positional(),
         )?;
         let stored = prepare_user_record_payload(spec, T::ID, T::KIND, &logical)?;
         return prepare_stream_record_into(
@@ -118,6 +119,7 @@ pub(crate) fn prepare_stream_user_record_into<T: VarlitBlock>(
             requested: RECORD_HEADER_LEN,
         })?;
     out.resize(start + crate::width::small(RECORD_HEADER_LEN), 0);
+    let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
         logical_limit,
@@ -190,6 +192,7 @@ pub(crate) fn prepare_stream_user_record<T: VarlitBlock>(
         endian,
         logical_limit,
         ReadLimitKey::LogicalPayloadLen.resource(),
+        spec.legacy_positional(),
     )?;
     let stored = prepare_user_record_payload(spec, T::ID, T::KIND, &logical)?;
     prepare_stream_record(

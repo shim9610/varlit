@@ -67,7 +67,8 @@ pub trait VarlitBlock: VarlitEncode + VarlitDecode {
     )
     .with_keyed_placement(Self::KEYED_PLACEMENT)
     .with_hash_chain_member(Self::HASH_CHAIN)
-    .with_own_log_region(Self::OWN_LOG_REGION);
+    .with_own_log_region(Self::OWN_LOG_REGION)
+    .with_positional_undelimited(<Self as crate::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED);
     const FIELDS: &'static [FieldDescriptor] = &[];
 
     /// Typed dispatch used only by the explicit file-check utility.

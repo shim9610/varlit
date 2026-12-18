@@ -136,12 +136,14 @@ where
 {
     const WIRE_TYPE: WireType = WireType::Nested;
     const SCHEMA_ID: u64 = container_schema_id(b"option", &[T::SCHEMA_ID]);
+    const __VARLIT_POSITIONAL_UNDELIMITED: bool =
+        T::__VARLIT_UNDELIMITED || T::__VARLIT_POSITIONAL_UNDELIMITED;
 
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
         match self {
             Some(value) => {
                 true.encode_varlit(encoder)?;
-                value.encode_varlit(encoder)?;
+                encode_positional(value, encoder)?;
             }
             None => {
                 false.encode_varlit(encoder)?;
@@ -171,7 +173,7 @@ where
     #[inline]
     fn decode_varlit(decoder: &mut Decoder<'_>) -> Result<Self> {
         if decoder.decode_value::<bool>()? {
-            Ok(Some(decoder.decode_value::<T>()?))
+            Ok(Some(decode_positional::<T>(decoder)?))
         } else {
             Ok(None)
         }
@@ -180,8 +182,8 @@ where
     fn decode_varlit_into(out: &mut Self, decoder: &mut Decoder<'_>) -> Result<()> {
         if decoder.decode_value::<bool>()? {
             match out {
-                Some(inner) => decoder.decode_value_into(inner)?,
-                None => *out = Some(decoder.decode_value::<T>()?),
+                Some(inner) => decode_positional_into(decoder, inner)?,
+                None => *out = Some(decode_positional::<T>(decoder)?),
             }
         } else {
             *out = None;
@@ -196,6 +198,8 @@ where
 {
     const WIRE_TYPE: WireType = WireType::Seq;
     const SCHEMA_ID: u64 = container_schema_id_with_arity(b"array", N as u64, &[T::SCHEMA_ID]);
+    const __VARLIT_POSITIONAL_UNDELIMITED: bool =
+        T::__VARLIT_UNDELIMITED || T::__VARLIT_POSITIONAL_UNDELIMITED;
 
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
         T::__varlit_encode_slice(self, encoder)
@@ -234,7 +238,7 @@ where
 {
     let mut slots: [Option<T>; N] = [const { None }; N];
     for slot in &mut slots {
-        *slot = Some(decoder.decode_value::<T>()?);
+        *slot = Some(decode_positional::<T>(decoder)?);
     }
     Ok(slots.map(|value| value.expect("every array slot was filled by the loop above")))
 }
@@ -321,7 +325,7 @@ where
             requested: allocation_request::<T>(N),
         })?;
     for _ in 0..N {
-        values.push(decoder.decode_value::<T>()?);
+        values.push(decode_positional::<T>(decoder)?);
     }
     values.try_into().map_err(|_| Error::UnexpectedEof)
 }
@@ -356,12 +360,16 @@ where
 {
     const WIRE_TYPE: WireType = WireType::Nested;
     const SCHEMA_ID: u64 = container_schema_id(b"btreemap", &[K::SCHEMA_ID, V::SCHEMA_ID]);
+    const __VARLIT_POSITIONAL_UNDELIMITED: bool = K::__VARLIT_UNDELIMITED
+        || K::__VARLIT_POSITIONAL_UNDELIMITED
+        || V::__VARLIT_UNDELIMITED
+        || V::__VARLIT_POSITIONAL_UNDELIMITED;
 
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
         encoder.write_u64(self.len() as u64);
         for (key, value) in self {
-            key.encode_varlit(encoder)?;
-            value.encode_varlit(encoder)?;
+            encode_positional(key, encoder)?;
+            encode_positional(value, encoder)?;
         }
         Ok(())
     }
@@ -400,10 +408,10 @@ where
             return Ok(values);
         }
 
-        let mut pending_key = decoder.decode_value::<K>()?;
+        let mut pending_key = decode_positional::<K>(decoder)?;
         for _ in 1..len {
-            let pending_value = decoder.decode_value::<V>()?;
-            let next_key = decoder.decode_value::<K>()?;
+            let pending_value = decode_positional::<V>(decoder)?;
+            let next_key = decode_positional::<K>(decoder)?;
             match pending_key.cmp(&next_key) {
                 Ordering::Less => {}
                 Ordering::Equal => {
@@ -421,7 +429,7 @@ where
             pending_key = next_key;
         }
 
-        let pending_value = decoder.decode_value::<V>()?;
+        let pending_value = decode_positional::<V>(decoder)?;
         if values.insert(pending_key, pending_value).is_some() {
             return Err(Error::InvalidCanonicalEncoding("duplicate BTreeMap key"));
         }
@@ -436,6 +444,10 @@ where
 {
     const WIRE_TYPE: WireType = WireType::Nested;
     const SCHEMA_ID: u64 = container_schema_id(b"hashmap", &[K::SCHEMA_ID, V::SCHEMA_ID]);
+    const __VARLIT_POSITIONAL_UNDELIMITED: bool = K::__VARLIT_UNDELIMITED
+        || K::__VARLIT_POSITIONAL_UNDELIMITED
+        || V::__VARLIT_UNDELIMITED
+        || V::__VARLIT_POSITIONAL_UNDELIMITED;
 
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
         // Refuse impossible output before allocating one reference pair per
@@ -468,8 +480,8 @@ where
         entries.sort_unstable_by_key(|(key, _)| *key);
         encoder.write_u64(entries.len() as u64);
         for (key, value) in entries {
-            key.encode_varlit(encoder)?;
-            value.encode_varlit(encoder)?;
+            encode_positional(key, encoder)?;
+            encode_positional(value, encoder)?;
         }
         Ok(())
     }
@@ -519,10 +531,10 @@ where
             return Ok(values);
         }
 
-        let mut pending_key = decoder.decode_value::<K>()?;
+        let mut pending_key = decode_positional::<K>(decoder)?;
         for _ in 1..len {
-            let pending_value = decoder.decode_value::<V>()?;
-            let next_key = decoder.decode_value::<K>()?;
+            let pending_value = decode_positional::<V>(decoder)?;
+            let next_key = decode_positional::<K>(decoder)?;
             match pending_key.cmp(&next_key) {
                 Ordering::Less => {}
                 Ordering::Equal => {
@@ -538,7 +550,7 @@ where
             pending_key = next_key;
         }
 
-        let pending_value = decoder.decode_value::<V>()?;
+        let pending_value = decode_positional::<V>(decoder)?;
         insert_hash_map_entry(&mut values, pending_key, pending_value)?;
         Ok(values)
     }

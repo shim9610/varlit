@@ -57,7 +57,12 @@ impl VarlitFile {
             crate::VarlitStreamReader::open(source_spec, source, crate::StreamOptions::default())?;
         let source_spec = reader.spec();
         check_convert_blocks(source_spec, target_spec)?;
-        let mut target = Self::create_new(target_spec, target)?;
+        // Payloads are copied as they are, so the target keeps the source's
+        // positional rule (`crate::format::PositionalRule`) and its marker.
+        let mut target = Self::create_new(
+            target_spec.with_legacy_positional(source_spec.legacy_positional()),
+            target,
+        )?;
         let snapshot = reader.confirmed_snapshot();
         let mut scanner =
             NativeStreamScanner::from_snapshot_framing_only(source_spec, snapshot.clone())?;

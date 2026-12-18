@@ -327,9 +327,9 @@ pub(crate) fn stream_io_counters() -> (u64, u64, u64) {
 }
 
 impl NativeStreamScanner {
-    pub(crate) fn from_snapshot(spec: FormatSpec, snapshot: SnapshotFile) -> Result<Self> {
+    pub(crate) fn from_snapshot(mut spec: FormatSpec, snapshot: SnapshotFile) -> Result<Self> {
         let mut file = snapshot.reader();
-        let header_len = read_file_header(spec, &mut file)?;
+        let header_len = read_file_header_ruled(&mut spec, &mut file)?;
         let mut accounting = ScanAccounting::default();
         accounting.advance(spec, header_len)?;
         #[cfg(test)]

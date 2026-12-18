@@ -309,7 +309,11 @@ vec_seq_codec!((String, 8));
 impl<T: crate::VarlitBlock> VarlitEncode for Vec<T> {
     const WIRE_TYPE: WireType = WireType::Seq;
     const SCHEMA_ID: u64 = container_schema_id(b"recordseq", &[<T as VarlitEncode>::SCHEMA_ID]);
+    const __VARLIT_POSITIONAL_UNDELIMITED: bool = <T as VarlitEncode>::__VARLIT_UNDELIMITED
+        || <T as VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED;
 
+    /// Each record is written as [`encode_positional`] writes it, so a record
+    /// of a variable kind carries its length.
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
         encoder.write_u64(self.len() as u64);
         T::__varlit_encode_slice(self, encoder)
@@ -353,7 +357,7 @@ impl<T: crate::VarlitBlock> VarlitDecode for Vec<T> {
                     requested: allocation_request::<T>(values.len().saturating_add(1)),
                 })?;
             }
-            values.push(decoder.decode_value::<T>()?);
+            values.push(decode_positional::<T>(decoder)?);
         }
         Ok(values)
     }
@@ -368,7 +372,7 @@ impl<T: crate::VarlitBlock> VarlitDecode for Vec<T> {
         )?;
         out.truncate(len);
         for element in out.iter_mut() {
-            decoder.decode_value_into(element)?;
+            decode_positional_into(decoder, element)?;
         }
         for _ in out.len()..len {
             if out.len() == out.capacity() {
@@ -380,7 +384,7 @@ impl<T: crate::VarlitBlock> VarlitDecode for Vec<T> {
                     requested: allocation_request::<T>(out.len().saturating_add(step)),
                 })?;
             }
-            out.push(decoder.decode_value::<T>()?);
+            out.push(decode_positional::<T>(decoder)?);
         }
         Ok(())
     }
@@ -545,11 +549,14 @@ macro_rules! tuple_codec {
             const WIRE_TYPE: WireType = WireType::Nested;
             const SCHEMA_ID: u64 =
                 container_schema_id(b"tuple", &[$(<$name as VarlitEncode>::SCHEMA_ID),+]);
+            const __VARLIT_POSITIONAL_UNDELIMITED: bool = false
+                $(|| <$name as VarlitEncode>::__VARLIT_UNDELIMITED
+                    || <$name as VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED)+;
 
             #[allow(non_snake_case)]
             fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
                 let ($($name,)+) = self;
-                $($name.encode_varlit(encoder)?;)+
+                $(encode_positional($name, encoder)?;)+
                 Ok(())
             }
         }
@@ -565,7 +572,7 @@ macro_rules! tuple_codec {
 
             #[inline(always)]
             fn decode_varlit(decoder: &mut Decoder<'_>) -> Result<Self> {
-                Ok(($(decoder.decode_value::<$name>()?,)+))
+                Ok(($(decode_positional::<$name>(decoder)?,)+))
             }
         }
     };
