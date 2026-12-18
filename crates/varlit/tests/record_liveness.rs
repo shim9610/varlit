@@ -1098,3 +1098,112 @@ fn rewritten_boundaries_preserve_exact_membership_across_small_pages() -> varlit
     }
     Ok(())
 }
+
+/// Every writer-open route takes the liveness bit and reports the crash
+/// verdict the same way (issue #193).
+///
+/// `open_lazy` and `open_recover` used to skip the step that sets `DIRTY`, so
+/// a writer opened through them wrote with the bit clear. When such a writer
+/// died after `sync`, the next open read a clean predecessor and truncated the
+/// synced tail that `mark_tail` exists to keep.
+///
+/// The crash is the state a killed process leaves: the file's bytes as they
+/// were while the writer still held it, and no lock. The bytes are copied while
+/// the writer is alive and written back after it is dropped, which is exactly
+/// that state without leaking the handle.
+#[test]
+fn every_writer_open_route_marks_the_file_held() -> varlit::Result<()> {
+    #[derive(Clone, Copy, Debug)]
+    enum Route {
+        Open,
+        Lazy,
+        Recover,
+    }
+    let spec = On::spec()
+        .with_index_policy(varlit::IndexPolicy::BlockOffsetChain.with_open_digest_on_flush(true))
+        .with_recovery_policy(varlit::RecoveryPolicy::MarkTail)
+        .with_computed_schema_hash();
+    let directory = tempfile::tempdir()?;
+    for route in [Route::Open, Route::Lazy, Route::Recover] {
+        let path = directory.path().join(format!("{route:?}.varlit"));
+        let mut writer = varlit::VarlitFile::create(spec, &path)?;
+        writer.push(&Reading { value: 0 })?;
+        writer.flush()?;
+        drop(writer);
+
+        let mut writer = match route {
+            Route::Open => varlit::VarlitFile::open(spec, &path)?,
+            Route::Lazy => varlit::VarlitFile::open_lazy(spec, &path)?,
+            Route::Recover => varlit::VarlitFile::open_recover(spec, &path)?,
+        };
+        assert!(
+            !writer.opened_after_crash(),
+            "{route:?}: the predecessor released cleanly",
+        );
+        let mut tail = Vec::new();
+        for value in 1..4 {
+            tail.push(writer.push_info(&Reading { value })?.record_offset);
+        }
+        writer.sync()?;
+        // What a crash right now leaves on disk.
+        let crashed = std::fs::read(&path)?;
+        drop(writer);
+        std::fs::write(&path, &crashed)?;
+
+        let recovered = varlit::VarlitFile::open(spec, &path)?;
+        assert!(
+            recovered.opened_after_crash(),
+            "{route:?}: a writer that never released must read as abandoned",
+        );
+        drop(recovered);
+        let file = varlit::VarlitFile::open_readonly(spec, &path)?;
+        let values: Vec<u64> = collect(crate::pages::all_blocks!(file, Reading)?)?
+            .into_iter()
+            .map(|reading| reading.value)
+            .collect();
+        assert_eq!(values, [0, 1, 2, 3], "{route:?}: the synced tail is kept");
+        for offset in &tail {
+            assert!(
+                file.record_is_dead(*offset)?,
+                "{route:?}: tail record at {offset} is marked, not cut",
+            );
+        }
+        drop(file);
+
+        // And the verdict itself: a lazy or recovery open of an abandoned file
+        // reports the crash, rather than clearing the evidence unreported.
+        std::fs::write(&path, &crashed)?;
+        let (reopened, report) = varlit::VarlitFile::open_recover_with_report(spec, &path)?;
+        assert!(
+            reopened.opened_after_crash(),
+            "{route:?}: open_recover reports an abandoned predecessor",
+        );
+        assert!(
+            report.records_preserved >= 4 && report.recovered_len > crashed.len() as u64,
+            "{route:?}: the report counts the kept tail: {report:?}",
+        );
+        drop(reopened);
+        let file = varlit::VarlitFile::open_readonly(spec, &path)?;
+        let kept = collect(crate::pages::all_blocks!(file, Reading)?)?.len();
+        assert_eq!(kept, 4, "{route:?}: open_recover marks the tail too");
+        drop(file);
+    }
+
+    // A lazy open of an abandoned file that ends at a commit point.
+    let path = directory.path().join("lazy-verdict.varlit");
+    let mut writer = varlit::VarlitFile::create(spec, &path)?;
+    writer.push(&Reading { value: 0 })?;
+    writer.flush()?;
+    let crashed = std::fs::read(&path)?;
+    drop(writer);
+    std::fs::write(&path, &crashed)?;
+    let lazy = varlit::VarlitFile::open_lazy(spec, &path)?;
+    assert!(
+        lazy.opened_after_crash(),
+        "open_lazy reports an abandoned predecessor",
+    );
+    drop(lazy);
+    let clean = varlit::VarlitFile::open_lazy(spec, &path)?;
+    assert!(!clean.opened_after_crash(), "the verdict is not sticky");
+    Ok(())
+}
