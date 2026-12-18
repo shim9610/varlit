@@ -37,6 +37,11 @@ This release has breaking API changes; see the
   operation in its buffer, so once the batch held more than one record's
   limit, every later put of such a block was refused with room left. The
   pre-check now counts only the record's own bytes (#199).
+- Fixed: a stream reader's `follow` allocated a 256 KiB buffer for each sync
+  marker it verified, which it does whenever the writer's published end lags
+  behind the markers. Links are now read through a buffer on the stack, and
+  a link that has to be framed again does not read the file header again
+  (#200).
 - Changed: a new file of a format that declares no `log_storage` keeps
   its log in a shared region where the format can hold one
   (`LogStorage::Auto`, the new default; `FormatSpec::log_region_by_default`),
