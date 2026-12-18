@@ -384,6 +384,32 @@ mod builtin {
         }
     }
 
+    mod opted_out {
+        use varlit::varlit_format;
+
+        varlit_format! {
+            pub format RegionOptOut {
+                magic: b"CHAINROO";
+                version: 1;
+                endian: little;
+                schema_hash: computed;
+                integrity: crc32_with_header;
+                keyed_storage: in_place;
+                log_storage: region;
+                hash_chain: sha256;
+                dims { cell: u32, one: u32, }
+                commit: cell_bitmap { keyspace = [cell, one]; categories = [field]; };
+                blocks {
+                    matrix Field(id = 1, dims = [cell, one], category = field, tile = [16, 1]) {
+                        rho: f64,
+                    }
+                    variable Event(id = 3) { step: u64, what: Vec<u8>, }
+                    fixed Noise(id = 4, hash_chain = off) { step: u64, }
+                }
+            }
+        }
+    }
+
     #[test]
     fn sha256_needs_no_hasher_from_the_caller() -> varlit::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -514,6 +540,56 @@ mod builtin {
         writer.sync()?;
         let report = writer.file().verify_chain(None, None)?;
         assert_eq!(report.records, 61);
+        Ok(())
+    }
+
+    /// A sync whose new records the chain does not cover still publishes
+    /// the chain's head for the new end, not an empty one: as the first
+    /// sync and after one that carried covered records.
+    #[test]
+    fn a_region_sync_of_opted_out_records_keeps_the_head() -> varlit::Result<()> {
+        use opted_out::{Event, Field, Noise, RegionOptOut};
+        let dir = tempfile::tempdir()?;
+
+        // The first sync carries only an opted-out record.
+        let first = dir.path().join("first");
+        let mut writer = RegionOptOut::spec().create_writer_with_dims(&first, dims())?;
+        writer.push(&Noise { step: 1 })?;
+        writer.put_matrix_cell(MatrixKey::new(0, 0), &Field { rho: 1.0 })?;
+        writer.sync()?;
+        let head = writer.file().chain_head()?.expect("a head after sync");
+        assert_ne!(head.digest(), &[0; 32]);
+        writer.file().verify_chain(None, None)?;
+        writer.file().verify_chain(None, Some(head))?;
+        drop(writer);
+        let reader = RegionOptOut::spec().open_reader(&first)?;
+        assert_eq!(reader.file().chain_head()?, Some(head));
+        reader.file().verify_chain(None, Some(head))?;
+        drop(reader);
+
+        // A covered sync, then one that carries only an opted-out record.
+        let after = dir.path().join("after");
+        let mut writer = RegionOptOut::spec().create_writer_with_dims(&after, dims())?;
+        writer.push(&Event {
+            step: 1,
+            what: vec![7; 40],
+        })?;
+        writer.put_matrix_cell(MatrixKey::new(0, 0), &Field { rho: 1.0 })?;
+        writer.sync()?;
+        let h1 = writer.file().chain_head()?.expect("a head after sync");
+        writer.push(&Noise { step: 2 })?;
+        writer.sync()?;
+        let h2 = writer.file().chain_head()?.expect("a head after sync");
+        assert!(h2.position() > h1.position());
+        assert_eq!(h2.digest(), h1.digest());
+        let report = writer.file().verify_chain(None, Some(h2))?;
+        assert_eq!(report.records, 1);
+        drop(writer);
+        let reader = RegionOptOut::spec().open_reader(&after)?;
+        assert_eq!(reader.file().chain_head()?, Some(h2));
+        reader.file().verify_chain(None, None)?;
+        reader.file().verify_chain(None, Some(h1))?;
+        reader.file().verify_chain(None, Some(h2))?;
         Ok(())
     }
 }
