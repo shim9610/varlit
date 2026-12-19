@@ -116,6 +116,38 @@ fn the_newest_valid_slot_decides() {
     assert_eq!(choose(None, None, false), Published::Unreadable);
 }
 
+/// A replacement leaves both slots blank, and the rebind writes one of them.
+/// That write torn (failing its checksum) beside the slot that is still blank
+/// reads as the blank block did, which bounds no reader: a torn write hides
+/// no more than the block it tore (#197 left both slots blank; reading this
+/// state as unreadable kept fresh readers at the start of the log). Whole,
+/// the written slot decides. A blank slot never decodes, so it never
+/// competes with a written one.
+#[kani::proof]
+fn a_torn_first_write_reads_as_the_blank_block() {
+    assert!(decode_slot(&[0u8; SLOT_LEN]).is_none());
+    let blank_block = choose_slots(None, None, true, true);
+    assert_eq!(blank_block, Published::Unbounded);
+    let written = any_slot();
+    let expected = if written.flags & ACTIVE != 0 {
+        Published::Bounded(written.end)
+    } else {
+        Published::Unbounded
+    };
+    if kani::any() {
+        assert_eq!(choose_slots(None, None, false, true), blank_block);
+        assert_eq!(choose_slots(Some(written), None, false, true), expected);
+    } else {
+        assert_eq!(choose_slots(None, None, true, false), blank_block);
+        assert_eq!(choose_slots(None, Some(written), true, false), expected);
+    }
+    // Neither slot blank and neither holding is damage: keep the last bound.
+    assert_eq!(
+        choose_slots(None, None, false, false),
+        Published::Unreadable
+    );
+}
+
 /// Skipping the measurement changes nothing while the file has not shrunk:
 /// whenever [`known_len`] answers, the file is at least as long as it was
 /// when measured, and the answer is what [`visible_len`] gives for it.

@@ -13,7 +13,9 @@
 //! crash fails its checksum and leaves the other slot, which names an earlier
 //! (smaller or equal) end, so a torn write can only hide, never reveal. A slot
 //! that was never written is all zeros; a block of two such slots does not
-//! bound readers, which is also what a file without the block means.
+//! bound readers, which is also what a file without the block means. A first
+//! write torn in such a block leaves one blank slot beside one that fails its
+//! checksum, and reads as the blank block did: unbounded.
 //!
 //! The checksum is FNV-1a 32 like the other in-place header blocks: it guards
 //! against torn and stale bytes, not against an adversary, and it does not
@@ -134,15 +136,37 @@ pub(crate) fn read(slots: &[u8; 2 * SLOT_LEN]) -> Published {
     let mut second = [0u8; SLOT_LEN];
     first.copy_from_slice(&slots[..SLOT_LEN]);
     second.copy_from_slice(&slots[SLOT_LEN..]);
-    choose(
+    // A slot that was never written is all zeros. Slots are written
+    // alternately, so when neither slot holds and one of them is blank, the
+    // other was torn on its first write: before that write the block was
+    // blank and bounded nothing, and a torn write must not hide more than the
+    // block it tore. A replacement leaves both slots blank (#197), so this is
+    // the state a crash during the rebind's first slot write leaves.
+    let never_written = |slot: &[u8; SLOT_LEN]| slot.iter().all(|byte| *byte == 0);
+    choose_slots(
         decode_slot(&first),
         decode_slot(&second),
-        slots.iter().all(|byte| *byte == 0),
+        never_written(&first),
+        never_written(&second),
     )
 }
 
 /// The choice [`read`] makes from the two decoded slots (`None` where the
-/// checksum failed) and whether every slot byte is zero.
+/// checksum failed) and whether each was never written (all its bytes zero).
+/// A blank slot never decodes, so with one blank slot the other decides, and
+/// with neither decoding the block reads as blank.
+pub(crate) fn choose_slots(
+    first: Option<Slot>,
+    second: Option<Slot>,
+    first_blank: bool,
+    second_blank: bool,
+) -> Published {
+    choose(first, second, first_blank || second_blank)
+}
+
+/// The choice [`read`] makes from the two decoded slots (`None` where the
+/// checksum failed) and whether a slot was never written (all its bytes
+/// zero).
 pub(crate) fn choose(first: Option<Slot>, second: Option<Slot>, blank: bool) -> Published {
     let newest = match (first, second) {
         (Some(a), Some(b)) => Some(if b.seq > a.seq { b } else { a }),
