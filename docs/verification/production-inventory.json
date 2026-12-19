@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "fd66795b2a6ba34a",
+    "catalogue": "f728f5b7b0e070da",
     "count": 4288
   },
   "schema": 1,
@@ -546,7 +546,7 @@
     "crates/varlit-core/src/publication_protocol.rs": "2e34494490cfe4e3",
     "crates/varlit-core/src/publication_protocol/proofs.rs": "6fcc1831267e97fc",
     "crates/varlit-core/src/published_end.rs": "4b9795415f7499a1",
-    "crates/varlit-core/src/published_end/proofs.rs": "48384c508e73cc73",
+    "crates/varlit-core/src/published_end/proofs.rs": "fc54a7d53b1d6d35",
     "crates/varlit-core/src/references.rs": "503c5df0386c2718",
     "crates/varlit-core/src/scalable_extent.rs": "56cc893b574db0f7",
     "crates/varlit-core/src/scalable_fault.rs": "81e77e962dbb1aec",
