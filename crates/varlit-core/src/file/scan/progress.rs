@@ -229,6 +229,13 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                         break;
                     }
                     ScanIntent::Writer if spec.commit_policy.is_transaction_marker() => break,
+                    // An append of storage the writer had not finished: no
+                    // publication names it, so the next writer cuts it off
+                    // and appends from where it began.
+                    ScanIntent::Writer | ScanIntent::Recover if tail.unfinished_storage_append => {
+                        file.inner().set_len(tail.offset)?;
+                        break;
+                    }
                     ScanIntent::Writer | ScanIntent::Recover => {
                         return Err(Error::CorruptTail {
                             offset: tail.offset,
