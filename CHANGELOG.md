@@ -50,7 +50,8 @@ This release has breaking API changes; see the
 - Fixed: in a file whose log is a region (the default for a new file of a
   format that can hold one), a crash that left zeros where a storage append
   should be (the file grew and none of its bytes reached the disk), or a
-  storage header torn so that its first four bytes did not survive, made
+  storage header torn so that its first four bytes or its length did not
+  survive, made
   every writer open and `open_recover` return `CorruptTail` under the strict
   recovery policy. Such a file appends nothing but storage records, which
   nothing published names before the append returns, so its writers now cut

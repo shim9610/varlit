@@ -930,6 +930,9 @@ fn a_damaged_area_is_refused_or_still_sound() {
                     LogDamage::Area | LogDamage::Version => assert!(at < 40, "{error:?} at {at}"),
                     LogDamage::Tail => assert!((40..chunks_at).contains(&at), "{error:?} at {at}"),
                     LogDamage::Chunks => assert!(at >= 40, "{error:?} at {at}"),
+                    // Only an open, which frames the newest record, refuses
+                    // that; the area's decoder reads no record.
+                    LogDamage::Record => panic!("{error:?} at {at} names a record"),
                 }
                 refused += 1;
             }

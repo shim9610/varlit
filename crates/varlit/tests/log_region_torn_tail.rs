@@ -60,6 +60,12 @@ fn tails() -> Vec<(&'static str, Vec<u8>)> {
     let mut prefix = vec![0u8; 32];
     // The block id and version of a storage header, the flags lost.
     prefix[..6].copy_from_slice(&[0xF3, 0xFF, 0xFF, 0xFF, 1, 0]);
+    // Block id, version, flags and sequence of a storage header; its length,
+    // checksum and size hint lost.
+    let mut first_half = vec![0u8; 32];
+    first_half[..16].copy_from_slice(&[
+        0xF3, 0xFF, 0xFF, 0xFF, 1, 0, 0x00, 0xC0, 7, 0, 0, 0, 0, 0, 0, 0,
+    ]);
     let mut suffix = vec![0u8; 32];
     suffix[16..].fill(0x11);
     vec![
@@ -68,6 +74,7 @@ fn tails() -> Vec<(&'static str, Vec<u8>)> {
         ("zero header and a whole extent", vec![0; 70_000]),
         ("three bytes", vec![0, 0, 0xAB]),
         ("leading part of a header", prefix),
+        ("first half of a storage header", first_half),
         ("trailing part of a header", suffix),
     ]
 }

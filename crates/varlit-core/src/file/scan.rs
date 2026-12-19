@@ -256,9 +256,14 @@ pub(super) fn read_record_entry_at(
             unfinished_storage_append,
         }));
     }
-    if appends_only_storage && header_is_last && !entry.is_storage_record() {
+    if appends_only_storage
+        && header_is_last
+        && (!entry.is_storage_record() || entry.payload_len == 0)
+    {
         // Decoded, but not as the storage header that is all a region file
-        // appends: the same torn header, its kept part read as another one.
+        // appends: the same torn header, its kept part read as another one,
+        // or a storage header whose length did not survive (every storage
+        // append makes an extent of a tile, page, segment or chunk).
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,

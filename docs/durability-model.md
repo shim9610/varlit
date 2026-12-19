@@ -576,7 +576,7 @@ with `CorruptTail` where the commit policy cannot tell them from a damaged one.
 A file whose log is a [region](#log-region-publication) appends nothing but
 storage records, so there the end of the file is always such an append: a
 header cut to any length, a header whose kept part decodes as something else
-when nothing follows it, and zeros from a record boundary to the end of the
+or as a storage header of no length when nothing follows it, and zeros from a record boundary to the end of the
 file (the file grew and none of the append reached the disk) are cut the same
 way (`a_torn_tail_of_a_region_file_is_cut_by_a_strict_writer`). Zeros followed
 by other bytes are not, and are refused as before.
