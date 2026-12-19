@@ -302,3 +302,63 @@ fn a_publication_cut_short_by_a_failed_write_is_whole_or_absent() -> varlit::Res
     );
     Ok(())
 }
+
+// ---- a writer killed inside the append of a region chunk ----
+
+/// A step that grows the region appends a chunk: a storage record whose
+/// header is written first and whose extent is made after it. A writer killed
+/// between the two leaves a file whose last record runs past its end. No
+/// publication names that chunk, so a reader shows the step before, and the
+/// next writer cuts the record off and goes on from the same step.
+#[test]
+fn a_chunk_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().join("base");
+    {
+        let mut writer = spec().create_writer(&base)?;
+        for at in 0..=4 {
+            step(&mut writer, at)?;
+            writer.sync()?;
+        }
+    }
+    let before = std::fs::read(&base)?;
+    // Step 5 is longer than chunk 0 and appends a chunk at the end of the
+    // file; its header is the first thing past the old end.
+    let grown = dir.path().join("grown");
+    std::fs::write(&grown, &before)?;
+    {
+        let mut writer = spec().open_writer(&grown)?;
+        step(&mut writer, 5)?;
+        writer.sync()?;
+    }
+    let after = std::fs::read(&grown)?;
+    const RECORD_HEADER: usize = 32;
+    assert!(
+        after.len() > before.len() + RECORD_HEADER,
+        "step 5 appended nothing"
+    );
+    // The file as the kill left it: everything before, and the header of
+    // the chunk record, whose extent was never made.
+    let killed = dir.path().join("killed");
+    let mut cut = before.clone();
+    cut.extend_from_slice(&after[before.len()..before.len() + RECORD_HEADER]);
+    std::fs::write(&killed, &cut)?;
+
+    let reader = spec().open_reader(&killed)?;
+    assert_eq!(one_step(reader.file(), "a reader of the cut file")?, 4);
+    drop(reader);
+
+    let mut writer = spec().open_writer(&killed)?;
+    assert_eq!(one_step(writer.file(), "the next writer")?, 4);
+    assert_eq!(
+        std::fs::metadata(&killed)?.len(),
+        before.len() as u64,
+        "the next writer cut the unfinished record off"
+    );
+    step(&mut writer, 5)?;
+    writer.sync()?;
+    drop(writer);
+    let reader = spec().open_reader(&killed)?;
+    assert_eq!(one_step(reader.file(), "after the next writer")?, 5);
+    Ok(())
+}

@@ -9,6 +9,12 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140-unreleased).
 
+- Fixed: a writer killed while it appended storage (a matrix tile or
+  overflow record, a ring segment, a keyed page or a chunk of a log region)
+  could leave a file that no open accepted: the record's header was in the
+  file and its extent was not, and readers, writers and `open_recover` all
+  returned `CorruptTail`. Such a record is never published, so readers now
+  stop before it and the next writer cuts it off (#214).
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the
