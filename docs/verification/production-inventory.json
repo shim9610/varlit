@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "f75dbe1df2e193b9",
-    "count": 4281
+    "catalogue": "c6276e8277035e0a",
+    "count": 4283
   },
   "schema": 1,
   "sources": {
@@ -545,8 +545,8 @@
     "crates/varlit-core/src/primary_file.rs": "6b25435f432ac0c5",
     "crates/varlit-core/src/publication_protocol.rs": "2e34494490cfe4e3",
     "crates/varlit-core/src/publication_protocol/proofs.rs": "6fcc1831267e97fc",
-    "crates/varlit-core/src/published_end.rs": "93032bda1ea501ba",
-    "crates/varlit-core/src/published_end/proofs.rs": "016126212cf0f3b3",
+    "crates/varlit-core/src/published_end.rs": "4b9795415f7499a1",
+    "crates/varlit-core/src/published_end/proofs.rs": "48384c508e73cc73",
     "crates/varlit-core/src/references.rs": "503c5df0386c2718",
     "crates/varlit-core/src/scalable_extent.rs": "56cc893b574db0f7",
     "crates/varlit-core/src/scalable_fault.rs": "81e77e962dbb1aec",

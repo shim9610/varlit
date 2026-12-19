@@ -1785,8 +1785,11 @@ This section pins the P0-P2 implementation contracts so worker agents can implem
   larger `seq` among those whose checksum holds. An active current slot bounds
   readers at `end` (a logical offset); an inactive one, or two zero slots, does
   not, and neither does a file without the block (written before it existed).
-  Two slots that are neither valid nor zero are unreadable: a reader keeps the
-  bound it read last, and the start of the append log on first use.
+  A zero slot beside one whose checksum fails reads as two zero slots: slots
+  are written alternately, so that is a first write torn after creation or a
+  replacement, and before it the block bounded nothing. Two slots that are
+  neither valid nor zero are unreadable: a reader keeps the bound it read
+  last, and the start of the append log on first use.
 - A reader treats the file as ending at `min(file length, max(end, append log
   start))` and frames, scans and follows only up to there.
 - The writer publishes by writing slot `seq % 2` with the next sequence:
@@ -1799,7 +1802,8 @@ This section pins the P0-P2 implementation contracts so worker agents can implem
   what the format would write. A rewrite publishes a replacement with both
   slots zero, and the rebound writer publishes it again.
 - Proofs: `published_end::proofs` (slot round trip, the visible length's
-  bounds, torn-write fallback, blank and damaged slots).
+  bounds, torn-write fallback, a torn first write beside a blank slot, blank
+  and damaged slots).
 
 ### Header-Tail Table And Liveness Block
 

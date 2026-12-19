@@ -258,3 +258,79 @@ fn a_replacement_keeps_publishing_later_commits() -> varlit::Result<()> {
     }
     Ok(())
 }
+
+/// The offset of the first `VPUB` slot in `bytes`.
+fn published_end_slots(bytes: &[u8]) -> usize {
+    let magic = bytes
+        .windows(4)
+        .position(|window| window == b"VPUB")
+        .expect("the file has a published end block");
+    // `magic[4] | len u32 | version u16 | reserved u16 | reserved u32`.
+    magic + 8 + 8
+}
+
+/// A replacement leaves both slots blank, and the writer's rebind then writes
+/// one of them. A crash that tears that first write leaves one blank slot and
+/// one that fails its checksum: the answer before the write was the blank
+/// block's, which bounds no reader, and a torn write must not hide more than
+/// that. Read as damaged instead, the block kept a fresh reader at the start
+/// of the log, and every record of the new generation was hidden until a
+/// writer opened the file again.
+#[test]
+fn a_torn_first_slot_write_after_a_replacement_hides_nothing() -> varlit::Result<()> {
+    const SLOT: usize = 24;
+    let directory = tempfile::tempdir()?;
+    for route in [Any::Defragment, Any::ReplaceBlock] {
+        let spec = match route {
+            Any::Defragment => Live::spec(),
+            _ => Plain::spec(),
+        };
+        let path = directory.path().join(format!("{route:?}-torn.varlit"));
+        let mut writer = varlit::VarlitFile::create(spec, &path)?;
+        let mut offsets = Vec::new();
+        for value in 0..10 {
+            offsets.push(writer.push_info(&Reading { value })?.record_offset);
+        }
+        writer.flush()?;
+        writer.sync()?;
+        let expected: Vec<u64> = match route {
+            Any::Defragment => {
+                writer.mark_record_dead(offsets[3])?;
+                writer.flush()?;
+                writer.sync()?;
+                writer.defragment()?;
+                (0..10).filter(|value| *value != 3).collect()
+            }
+            _ => {
+                writer.replace_block(0, &Reading { value: 100 })?;
+                std::iter::once(100).chain(1..10).collect()
+            }
+        };
+        // The file as the rebind left it: one slot written, the other blank.
+        let mut bytes = std::fs::read(&path)?;
+        writer.close()?;
+        let slots = published_end_slots(&bytes);
+        let blank = [0u8; SLOT];
+        let written = match (
+            bytes[slots..slots + SLOT] == blank,
+            bytes[slots + SLOT..slots + 2 * SLOT] == blank,
+        ) {
+            (true, false) => slots + SLOT,
+            (false, true) => slots,
+            other => panic!("{route:?}: expected one blank slot, found {other:?}"),
+        };
+        // The crash: the second half of the written slot never landed.
+        bytes[written + SLOT / 2..written + SLOT].fill(0);
+        std::fs::write(&path, &bytes)?;
+        assert_eq!(values(spec, &path)?, expected, "{route:?}: a fresh reader");
+        // The next writer republishes the end and the records stay.
+        let writer = varlit::VarlitFile::open(spec, &path)?;
+        writer.close()?;
+        assert_eq!(
+            values(spec, &path)?,
+            expected,
+            "{route:?}: after the next writer"
+        );
+    }
+    Ok(())
+}
