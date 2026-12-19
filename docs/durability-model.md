@@ -146,6 +146,12 @@ under the default `WriterLockBreakPolicy::Refuse` a marker that is present
 refuses before the probe is reached at all. An active object lock still cannot
 be displaced by recovery, because the marker is cleared only after the probe
 succeeds and a live writer's hold makes the probe fail. A
+marker that does not parse is reported as `WriterLockMalformed` and left in
+place, with one exception: under any policy other than `Refuse`, a marker
+whose bytes are a leading part of a varlit marker, optionally followed by zero
+bytes, is treated as stale. That is what a crash inside the marker write
+leaves, and the marker's own lock, held at that point, proves its writer is
+gone. A
 zero-length `.lock` file may persist as a stable filesystem identity for future
 guard acquisition; `inspect_writer_lock()` reports it as neither active nor
 stale.
@@ -490,9 +496,13 @@ record that runs past the end of the file. No publication names it: a
 publication names storage only after the append that made it returned. A
 reader stops before that record and a writer, or `open_recover`, cuts it off
 and appends from where it began, under every commit policy
-(`an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). A
-user record that runs past the end is not such an append and is still refused
-with `CorruptTail` where the commit policy cannot tell it from a damaged one.
+(`an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). The
+header is one positional write, which a kill or power loss can keep only part
+of; once at least its first four bytes reached the file, they carry the
+reserved storage block id and the append is recognised and cut the same way.
+Fewer than four bytes name no block. A user record that runs past the end, and
+such a short header, are not known to be such an append and are still refused
+with `CorruptTail` where the commit policy cannot tell them from a damaged one.
 
 The checksums detect accidental corruption, not deliberate rewriting. A ring
 header or metadata record whose checksum holds but whose fields are impossible
