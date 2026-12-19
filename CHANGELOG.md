@@ -4,6 +4,16 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## 0.13.4 - 2026-12-19
+
+- Fixed: a writer killed while it appended matrix or keyed storage (a tile
+  or overflow record, a ring segment, a keyed page) could leave a file that
+  no open accepted. The record's header was in the file and its extent was
+  not, and `open_reader`, `open_writer` and `open_recover` all returned
+  `CorruptTail`. A matrix publication larger than half the ring appends such
+  a record. The record is never published, so readers now stop before it and
+  the next writer cuts it off. The file format is unchanged (#214).
+
 ## 0.13.3 - 2026-12-18
 
 - Fixed: a writer opened through `open_lazy` or `open_recover` did not set
