@@ -178,10 +178,14 @@ pub(super) fn read_record_entry_at(
         })?;
     if remaining < RECORD_HEADER_LEN {
         accounting.advance(spec, remaining)?;
+        let mut lead = [0u8; crate::width::small(RECORD_HEADER_LEN)];
+        let lead = &mut lead[..crate::width::small(remaining)];
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(lead)?;
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,
-            unfinished_storage_append: false,
+            unfinished_storage_append: is_storage_record_header_lead(lead),
         }));
     }
     file.seek(SeekFrom::Start(offset))?;
@@ -564,6 +568,40 @@ pub(crate) fn read_stream_entry_at_file(
     }
 }
 
+/// Whether the bytes of a record header cut short at the end of the file
+/// already show an in-place storage record.
+///
+/// The header is one positional write of [`RECORD_HEADER_LEN`] bytes, and a
+/// kill or power loss can keep only its leading part. Its first four bytes are
+/// the block id, little-endian, and [`MATRIX_TILE_BLOCK_ID`] is reserved:
+/// no user record carries it, and every record that does is a storage record
+/// (`header_codec` refuses one without `RECORD_FLAG_IN_PLACE`). The version
+/// and flags that follow are checked as far as they reached the file. Fewer
+/// than four bytes name no block, so they stay ambiguous with a torn user
+/// record.
+pub(super) fn is_storage_record_header_lead(lead: &[u8]) -> bool {
+    let Some(block_id) = lead.first_chunk::<4>() else {
+        return false;
+    };
+    if u32::from_le_bytes(*block_id) != MATRIX_TILE_BLOCK_ID {
+        return false;
+    }
+    if let Some(version) = lead.get(4..6) {
+        let version = u16::from_le_bytes([version[0], version[1]]);
+        if !MATRIX_TILE_BLOCK_VERSIONS.contains(&version) {
+            return false;
+        }
+    }
+    if let Some(flags) = lead.get(6..8) {
+        let flags = u16::from_le_bytes([flags[0], flags[1]]);
+        let storage = RECORD_FLAG_INTERNAL | RECORD_FLAG_IN_PLACE;
+        if flags & storage != storage {
+            return false;
+        }
+    }
+    true
+}
+
 impl RecordIndexEntry {
     /// An in-place storage record: what `append_zeroed_matrix_record` and
     /// `append_hole_matrix_record` write, a header first and the rest of
@@ -926,3 +964,54 @@ include!("scan/anchored.rs");
 include!("scan/commit_marker.rs");
 include!("scan/checkpoint_tests.rs");
 include!("scan/progress.rs");
+
+#[cfg(test)]
+mod storage_header_lead_tests {
+    use super::*;
+
+    fn header(block_id: u32, version: u16, flags: u16) -> [u8; 8] {
+        let mut bytes = [0; 8];
+        bytes[..4].copy_from_slice(&block_id.to_le_bytes());
+        bytes[4..6].copy_from_slice(&version.to_le_bytes());
+        bytes[6..].copy_from_slice(&flags.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn a_cut_storage_header_is_recognised_from_its_block_id_on() {
+        let storage = RECORD_FLAG_INTERNAL | RECORD_FLAG_IN_PLACE;
+        let tile = header(MATRIX_TILE_BLOCK_ID, 3, storage);
+        for kept in 0..4 {
+            assert!(!is_storage_record_header_lead(&tile[..kept]), "{kept}");
+        }
+        for kept in 4..=8 {
+            assert!(is_storage_record_header_lead(&tile[..kept]), "{kept}");
+        }
+        let mut long = [0xAB; 31];
+        long[..8].copy_from_slice(&tile);
+        assert!(is_storage_record_header_lead(&long));
+
+        // A user block id ending in the same low byte, an unknown tile
+        // version and a tile id without the storage flags are not storage.
+        assert!(!is_storage_record_header_lead(&header(0xF3, 3, 0)));
+        assert!(!is_storage_record_header_lead(&header(0x0000_FFF3, 3, 0)));
+        assert!(!is_storage_record_header_lead(
+            &header(MATRIX_TILE_BLOCK_ID, 0, storage)[..6]
+        ));
+        assert!(!is_storage_record_header_lead(&header(
+            MATRIX_TILE_BLOCK_ID,
+            9,
+            storage
+        )));
+        assert!(!is_storage_record_header_lead(&header(
+            MATRIX_TILE_BLOCK_ID,
+            3,
+            RECORD_FLAG_INTERNAL
+        )));
+        assert!(!is_storage_record_header_lead(&header(
+            INDEX_BLOCK_ID,
+            1,
+            RECORD_FLAG_INTERNAL
+        )));
+    }
+}

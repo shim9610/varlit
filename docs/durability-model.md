@@ -566,9 +566,13 @@ made it returned. A reader stops before that record and a writer, or
 `open_recover`, cuts it off and appends from where it began, under every
 commit policy
 (`a_chunk_append_cut_short_by_a_kill_is_dropped_by_the_next_open`,
-`an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). A user
-record that runs past the end is not such an append and is still refused
-with `CorruptTail` where the commit policy cannot tell it from a damaged one.
+`an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). The
+header is one positional write, which a kill or power loss can keep only part
+of; once at least its first four bytes reached the file, they carry the
+reserved storage block id and the append is recognised and cut the same way.
+Fewer than four bytes name no block. A user record that runs past the end, and
+such a short header, are not known to be such an append and are still refused
+with `CorruptTail` where the commit policy cannot tell them from a damaged one.
 
 The checksums detect accidental corruption, not deliberate rewriting. A ring
 header or metadata record whose checksum holds but whose fields are impossible

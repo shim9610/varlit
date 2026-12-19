@@ -29,6 +29,12 @@ This release has breaking API changes; see the
   `WriterLockBreakPolicy` other than `Refuse`, because the marker's own lock,
   which the acquisition holds by then, proves its writer is gone. Other
   content that does not parse is still reported and kept (#219).
+- Fixed: a crash that kept only part of the header of a storage append (its
+  header is one 32-byte write) left a file whose writers and `open_recover`
+  returned `CorruptTail` under commit policies without a publish boundary,
+  such as a log-only format whose log is a region. From four header bytes on,
+  the reserved storage block id identifies the append, and it is cut off like
+  one whose extent was never made (#220).
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the
