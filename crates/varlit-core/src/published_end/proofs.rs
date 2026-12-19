@@ -124,6 +124,8 @@ fn the_newest_valid_slot_decides() {
 /// the written slot decides. A blank slot never decodes, so it never
 /// competes with a written one.
 #[kani::proof]
+// `decode_slot` runs the checksum over all 24 slot bytes.
+#[kani::unwind(25)]
 fn a_torn_first_write_reads_as_the_blank_block() {
     assert!(decode_slot(&[0u8; SLOT_LEN]).is_none());
     let blank_block = choose_slots(None, None, true, true);
