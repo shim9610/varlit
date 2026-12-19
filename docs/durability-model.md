@@ -483,6 +483,17 @@ header update did not happen is finished by that writer's recovery, after
 which readers see it. A killed process loses nothing the kernel accepted, so
 this checks partial sequences of system calls, not power loss.
 
+Storage that grows the file (a tile, overflow or keyed record, a ring
+segment) is appended as a record whose header is written first and whose
+extent is made after it, so a writer killed between the two leaves a last
+record that runs past the end of the file. No publication names it: a
+publication names storage only after the append that made it returned. A
+reader stops before that record and a writer, or `open_recover`, cuts it off
+and appends from where it began, under every commit policy
+(`an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). A
+user record that runs past the end is not such an append and is still refused
+with `CorruptTail` where the commit policy cannot tell it from a damaged one.
+
 The checksums detect accidental corruption, not deliberate rewriting. A ring
 header or metadata record whose checksum holds but whose fields are impossible
 (offsets outside the ring, unordered or saturated generations, a ring outside

@@ -26,6 +26,14 @@ impl ScanIntent {
 pub(super) struct RecoverableTail {
     pub(super) offset: u64,
     pub(super) truncate_to: u64,
+    /// The tail is the last record of the file, an in-place storage record
+    /// (a matrix tile or overflow record, a ring segment, a keyed page, a
+    /// log-region chunk) whose header is whole but whose extent runs past
+    /// the end: an append the writer had begun and not finished. Nothing
+    /// published can name it, because a publication names storage only
+    /// after the append that made it returned, so a reader stops before it
+    /// and a writer cuts it off, whatever the commit policy.
+    pub(super) unfinished_storage_append: bool,
 }
 
 #[derive(Debug)]
@@ -173,6 +181,7 @@ pub(super) fn read_record_entry_at(
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,
+            unfinished_storage_append: false,
         }));
     }
     file.seek(SeekFrom::Start(offset))?;
@@ -201,12 +210,15 @@ pub(super) fn read_record_entry_at(
         })?;
     accounting.advance(spec, record_len)?;
     if record_end > file_len {
-        let Some(truncate_to) = partial_boundary else {
+        let unfinished_storage_append = entry.is_storage_record();
+        let Some(truncate_to) = partial_boundary.or(unfinished_storage_append.then_some(offset))
+        else {
             return Err(Error::CorruptTail { offset });
         };
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to,
+            unfinished_storage_append,
         }));
     }
 
@@ -251,6 +263,7 @@ pub(super) fn read_record_entry_at(
                 return Ok(RecordRead::RecoverableTail(RecoverableTail {
                     offset,
                     truncate_to,
+                    unfinished_storage_append: false,
                 }));
             }
             return Err(Error::ChecksumMismatch { offset });
@@ -496,6 +509,15 @@ pub(crate) fn read_stream_entry_at_file(
 }
 
 impl RecordIndexEntry {
+    /// An in-place storage record: what `append_zeroed_matrix_record` and
+    /// `append_hole_matrix_record` write, a header first and the rest of
+    /// the extent after it.
+    fn is_storage_record(&self) -> bool {
+        self.block_id == MATRIX_TILE_BLOCK_ID
+            && self.flags & (RECORD_FLAG_INTERNAL | RECORD_FLAG_IN_PLACE)
+                == RECORD_FLAG_INTERNAL | RECORD_FLAG_IN_PLACE
+    }
+
     pub(super) fn read_payload_file_with_len(
         &self,
         file: &mut crate::primary_file::PrimaryFile,
