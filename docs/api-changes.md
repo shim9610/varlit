@@ -356,6 +356,12 @@ several fields) with nothing around it, so the next decode read it to the
 end of the record: such a value read back only when the variable block
 ended the record, and otherwise failed or came back changed (#196).
 
+0.13.3 refused these values instead: a fixed or matrix block field holding
+a variable block that is not the last field was a compile error, and an
+encode that would put a byte after a variable block returned
+`InvalidCanonicalEncoding`. 0.14 lifts both, since it writes and reads such
+values.
+
 | Change | Effect |
 | --- | --- |
 | Standalone codec (`encode_to_vec`, `encode_into`, `decode_from_slice` and the other `*_limited`/`*_accounted`/`*_into` forms) | A variable block in a positional slot is now `u64 length` followed by its bytes, in every slot, the last one included. Bytes such a value encoded to under 0.13 do not decode; a whole variable block and a variable block's field keep their bytes |
@@ -405,6 +411,57 @@ New, nothing to change in existing code (details in the
 on `proc-macro-crate` (see [above](#facade-path-for-the-macros)). Nothing
 in the API changes with them. The new `hash-chain` feature is the only one
 that adds a dependency.
+
+## 0.13.3
+
+Update the Cargo dependency requirement to `0.13.3`. No documented public
+item changed and the file format is unchanged. Behaviour that changes:
+
+- `VarlitFile::open_lazy` and `open_recover` (and `open_recover_with_report`)
+  now take the liveness bit like `open`: in a `liveness: footer_flags`
+  format, `opened_after_crash()` reports an abandoned predecessor on these
+  routes too, and under `recovery: mark_tail` `open_recover` keeps a crashed
+  writer's tail marked dead instead of truncating it. Its `RecoveryReport`
+  then counts the kept records in `records_preserved`, and `recovered_len`
+  is the length after the marking commit (#193).
+- A value that would put bytes after a variable block is refused before
+  anything is written (see below, #196).
+- A record with a `HashMap` field is no longer refused with `LimitExceeded`
+  when it fits the limit; it is accepted and refused at exactly the sizes
+  the same record with a `BTreeMap` field is (#199).
+
+### A variable block is refused where it cannot be read back
+
+A derived `kind = "variable"` block is its field records and nothing else,
+with no length or terminator of its own, and its decode reads records until
+its input ends. Where something followed it, `push` and `encode_to_vec`
+succeeded and every later read failed: a `Vec` of two variable blocks read
+as `InvalidCanonicalEncoding("duplicate variable field")`, and a fixed block
+with a variable block before another field as `UnexpectedEof` (#196). Such
+values are now refused before anything is written. The wire format does
+not change: every value that read back before encodes to the same bytes.
+
+A variable block reads back where nothing follows it in a bounded region:
+
+- a whole record, or a field of a variable block (each field has its own
+  length);
+- the last field of a fixed or matrix block. A fixed or matrix block whose
+  field holding a variable block is not its last, directly or inside an
+  `Option`, `Vec`, array, map or tuple, through a type alias or not, is a
+  compile error ("holds a variable-kind block ... can only be the last
+  field"). A fixed block that ends in a variable block reads to its end in
+  turn, and follows the same rules as a variable block;
+- the only element of a `Vec<T: VarlitBlock>`, `[T; 1]`, the last element
+  of a tuple, the value of a map's only entry, or an `Option`'s value.
+
+A `Vec` or map of variable blocks therefore holds at most one element or
+entry, a map may not use one as its key, and an array of them has length 0
+or 1. The encode of a value that puts any byte after a variable block
+returns `Error::InvalidCanonicalEncoding` ("a variable-kind block has no
+length of its own ...") and nothing is written: `push` and the batch pushes
+return the error and the file is unchanged. To store several, make the
+element type `kind = "fixed"` (it reads its fields in order) or wrap each in
+a variable block field of its own.
 
 ## 0.13.2
 
