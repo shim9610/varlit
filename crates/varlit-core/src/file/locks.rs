@@ -885,6 +885,8 @@ pub(super) fn marker_is_interrupted_write(file: &File) -> bool {
         return false;
     }
     let mut scan = InterruptedMarkerScan::default();
+    let mut tail = ZeroPrefixedMarkerTail::default();
+    let (mut head_alive, mut tail_alive) = (true, true);
     let mut buffer = [0u8; 512];
     let mut offset = 0u64;
     while offset < len {
@@ -895,13 +897,201 @@ pub(super) fn marker_is_interrupted_write(file: &File) -> bool {
         // `len` is at most WRITER_LOCK_MAX_LEN, so the remainder fits.
         let n = n.min(usize::try_from(len - offset).unwrap_or(usize::MAX));
         for byte in &buffer[..n] {
-            if !scan.step(*byte) {
+            head_alive = head_alive && scan.step(*byte);
+            tail_alive = tail_alive && tail.step(*byte);
+            if !head_alive && !tail_alive {
                 return false;
             }
         }
         offset += n as u64;
     }
-    scan.is_cut_short()
+    (head_alive && scan.is_cut_short()) || (tail_alive && tail.is_marker_tail())
+}
+
+/// The other half of a torn marker write: zero bytes where its beginning
+/// never reached the disk, then the rest of a marker, exactly as written.
+///
+/// Read line by line. The bytes before the first newline are the end of the
+/// line the zeros cut into, and every line after it is whole: they must be
+/// the marker's remaining lines in order, the last one being `target=` and
+/// the file ending on its newline. Nothing but this shape is accepted, so a
+/// file of other content is still reported as malformed.
+pub(super) struct ZeroPrefixedMarkerTail {
+    zeros: usize,
+    /// The bytes after the zeros and before the first newline, while they
+    /// fit: a cut line other than `target=` is at most this long.
+    head: [u8; Self::HEAD_MAX],
+    head_len: usize,
+    head_overflow: bool,
+    in_head: bool,
+    /// The whole line being read: which one it is, and how far it got.
+    line: Option<usize>,
+    line_len: usize,
+    line_digits: usize,
+    line_sign: bool,
+    /// The index of the first whole line, and of the last one completed.
+    first_line: Option<usize>,
+    last_line: Option<usize>,
+    ended_on_newline: bool,
+}
+
+impl Default for ZeroPrefixedMarkerTail {
+    fn default() -> Self {
+        Self {
+            zeros: 0,
+            head: [0; Self::HEAD_MAX],
+            head_len: 0,
+            head_overflow: false,
+            in_head: false,
+            line: None,
+            line_len: 0,
+            line_digits: 0,
+            line_sign: false,
+            first_line: None,
+            last_line: None,
+            ended_on_newline: false,
+        }
+    }
+}
+
+impl ZeroPrefixedMarkerTail {
+    const HEAD_MAX: usize = 40;
+    const LINES: [&'static [u8]; 4] = [b"varve-lock-v1", b"pid=", b"created_unix_ms=", b"target="];
+
+    pub(super) fn step(&mut self, byte: u8) -> bool {
+        if !self.in_head && self.first_line.is_none() && self.line.is_none() && self.head_len == 0 {
+            if byte == 0 {
+                self.zeros += 1;
+                return true;
+            }
+            if self.zeros == 0 {
+                return false;
+            }
+            self.in_head = true;
+        }
+        if byte == 0 {
+            return false;
+        }
+        self.ended_on_newline = byte == b'\n';
+        if self.in_head {
+            if byte == b'\n' {
+                self.in_head = false;
+                return true;
+            }
+            if self.head_len < Self::HEAD_MAX {
+                self.head[self.head_len] = byte;
+                self.head_len += 1;
+            } else {
+                self.head_overflow = true;
+            }
+            return true;
+        }
+        if byte == b'\n' {
+            let Some(index) = self.line.take() else {
+                return false;
+            };
+            if !self.line_is_whole(index) {
+                return false;
+            }
+            match self.last_line {
+                None => self.first_line = Some(index),
+                Some(previous) if previous + 1 == index => {}
+                Some(_) => return false,
+            }
+            self.last_line = Some(index);
+            self.line_len = 0;
+            self.line_digits = 0;
+            self.line_sign = false;
+            return true;
+        }
+        if self.last_line == Some(Self::LINES.len() - 1) {
+            return false;
+        }
+        let index = match self.line {
+            Some(index) => index,
+            None => {
+                let Some(index) = Self::LINES.iter().position(|line| line[0] == byte) else {
+                    return false;
+                };
+                self.line = Some(index);
+                index
+            }
+        };
+        let literal = Self::LINES[index];
+        if self.line_len < literal.len() {
+            if byte != literal[self.line_len] {
+                return false;
+            }
+            self.line_len += 1;
+            return true;
+        }
+        self.line_len += 1;
+        match index {
+            0 => false,
+            1 if byte == b'+' && self.line_digits == 0 && !self.line_sign => {
+                self.line_sign = true;
+                true
+            }
+            1 | 2 => {
+                self.line_digits += 1;
+                byte.is_ascii_digit()
+                    && self.line_digits <= InterruptedMarkerScan::MAX_DIGITS[index - 1]
+            }
+            _ => true,
+        }
+    }
+
+    fn line_is_whole(&self, index: usize) -> bool {
+        let literal = Self::LINES[index].len();
+        match index {
+            0 => self.line_len == literal,
+            1 | 2 => self.line_digits > 0,
+            _ => self.line_len > literal,
+        }
+    }
+
+    /// Whether the bytes read are zeros and then the end of a marker.
+    pub(super) fn is_marker_tail(&self) -> bool {
+        if self.zeros == 0 || !self.ended_on_newline || self.in_head || self.line.is_some() {
+            return false;
+        }
+        let cut = match (self.first_line, self.last_line) {
+            (None, None) => Self::LINES.len() - 1,
+            (Some(first), Some(last)) if last == Self::LINES.len() - 1 && first > 0 => first - 1,
+            _ => return false,
+        };
+        if cut == Self::LINES.len() - 1 {
+            // Any text without a newline ends some `target=` line.
+            return true;
+        }
+        if self.head_overflow {
+            return false;
+        }
+        let head = &self.head[..self.head_len];
+        let literal = Self::LINES[cut];
+        if cut == 0 {
+            return literal.ends_with(head);
+        }
+        let digits = head
+            .iter()
+            .rev()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        let rest = &head[..head.len() - digits];
+        if digits > InterruptedMarkerScan::MAX_DIGITS[cut - 1] {
+            return false;
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        if digits == 0 {
+            return false;
+        }
+        match rest.split_last() {
+            Some((b'+', before)) if cut == 1 => literal.ends_with(before),
+            _ => literal.ends_with(rest),
+        }
+    }
 }
 
 /// The marker grammar, one byte at a time, accepting any leading part of it
@@ -1186,6 +1376,34 @@ mod interrupted_marker_tests {
             }
         }
         assert!(classify(&[0; 120])?);
+        // The other half of a torn write: zeros where the beginning was,
+        // then the rest of the marker exactly as written.
+        for leased in ["", "+"] {
+            let marker = format!(
+                "{WRITER_LOCK_MAGIC}\npid={leased}4294967295\ncreated_unix_ms=1766000000000\ntarget=/tmp/x\u{e9}y\n"
+            );
+            let bytes = marker.as_bytes();
+            for cut in 1..bytes.len() {
+                let mut suffix = vec![0; cut];
+                suffix.extend_from_slice(&bytes[cut..]);
+                assert!(classify(&suffix)?, "suffix from {cut}");
+            }
+        }
+        for foreign in [
+            &b"\0not a varlit lock"[..],
+            b"\0\0anything\nelse\n",
+            b"\0\0pid=1\ntarget=/a\n",
+            b"\0\0+=1\ncreated_unix_ms=2\ntarget=/a\n",
+            b"\0\0x1\ncreated_unix_ms=2\ntarget=/a\n",
+            b"\0\0id=12345678901\ncreated_unix_ms=2\ntarget=/a\n",
+            b"\0\0\npid=1\ncreated_unix_ms=\ntarget=/a\n",
+            b"\0\0ms=2\ntarget=/a\nextra\n",
+            b"\0\0ms=2\ntarget=/a",
+            b"\0\0ms=2\0\ntarget=/a\n",
+            b"lock-v1\npid=1\ncreated_unix_ms=2\ntarget=/a\n",
+        ] {
+            assert!(!classify(foreign)?, "{foreign:?}");
+        }
         for foreign in [
             &b"not a varlit lock"[..],
             b"varve-lock-v2\npid=1",

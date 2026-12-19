@@ -16,6 +16,12 @@ increment the minor version.
   `transaction_marker`, an uncommitted record whose footer did not decode
   likewise failed every open with `InvalidRecordFooter`; it is now cut like
   one whose checksum fails.
+- Fixed: a lock marker whose write kept only its later part, after zero bytes
+  where its beginning was, still returned `WriterLockMalformed` from every
+  writer open. Like a marker cut short (#219), it is now stale under any
+  `WriterLockBreakPolicy` other than `Refuse`. The bytes after the zeros must
+  be the rest of a marker line for line; other content is still reported and
+  kept.
 
 ## 0.13.6 - 2026-12-19
 

@@ -149,8 +149,8 @@ succeeds and a live writer's hold makes the probe fail. A
 marker that does not parse is reported as `WriterLockMalformed` and left in
 place, with one exception: under any policy other than `Refuse`, a marker
 whose bytes are a leading part of a varlit marker, optionally followed by zero
-bytes, is treated as stale. That is what a crash inside the marker write
-leaves, and the marker's own lock, held at that point, proves its writer is
+bytes, or zero bytes followed by the rest of a varlit marker, line for line,
+is treated as stale. That is what a crash inside the marker write leaves, and the marker's own lock, held at that point, proves its writer is
 gone. A
 zero-length `.lock` file may persist as a stable filesystem identity for future
 guard acquisition; `inspect_writer_lock()` reports it as neither active nor
