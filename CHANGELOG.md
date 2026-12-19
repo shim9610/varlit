@@ -37,6 +37,16 @@ This release has breaking API changes; see the
   the reserved storage block id identifies the append, and it is cut off like
   one whose extent was never made; 0.13.6 has the same fix for matrix and
   keyed storage (#220).
+- Fixed: a crash that left zeros where appended records should be (the file
+  grew and the bytes never reached the disk) could make a file no open
+  accepted. A zeroed header passed as an empty record whose sequence
+  collided with the first, so readers, writers and `open_recover` all
+  returned `InvalidCanonicalEncoding("duplicate native record sequence")`,
+  even under `recovery: truncate_tail`. No writer produces an all-zero
+  header, so it is now a torn tail under every commit policy. Under
+  `transaction_marker`, an uncommitted record whose footer did not decode
+  likewise failed every open with `InvalidRecordFooter`; it is now cut like
+  one whose checksum fails.
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the

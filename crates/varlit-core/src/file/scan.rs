@@ -157,6 +157,18 @@ pub(super) fn note_replacement_predecessor_probe() {
     REPLACEMENT_PREDECESSOR_PROBES.with(|probes| probes.set(probes.get().saturating_add(1)));
 }
 
+/// Whether a record header decoded to all zeros: the block, version, flags,
+/// sequence, length, checksum and size hint that make up its bytes.
+fn is_unwritten_record_header(entry: &RecordIndexEntry) -> bool {
+    entry.block_id == 0
+        && entry.block_version == 0
+        && entry.flags == 0
+        && entry.sequence == 0
+        && entry.payload_len == 0
+        && entry.checksum == 0
+        && entry.uncompressed_len_hint == 0
+}
+
 pub(super) fn read_record_entry_at(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
@@ -190,6 +202,18 @@ pub(super) fn read_record_entry_at(
     }
     file.seek(SeekFrom::Start(offset))?;
     let mut entry = read_record_header(file, spec, offset)?;
+    if is_unwritten_record_header(&entry) {
+        // No writer produces this header: every block version is at least 1
+        // and every append numbers its record. It is the zeros a crash leaves
+        // where the file grew but the appended bytes never reached the disk,
+        // so it ends the walk the way a header cut short does, instead of
+        // passing as an empty record whose sequence collides with the first.
+        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+            offset,
+            truncate_to: offset,
+            unfinished_storage_append: false,
+        }));
+    }
     validate_record_entry(&spec, &entry)?;
     spec.read_limits
         .check(ReadLimitKey::RecordPayloadLen, entry.payload_len)?;
@@ -233,7 +257,28 @@ pub(super) fn read_record_entry_at(
     let footer = if spec.spec_needs_record_footer() {
         let footer_offset = payload_end;
         let footer_bytes = read_record_footer_bytes(file, footer_offset)?;
-        let footer = decode_record_footer(spec, &footer_bytes, footer_offset, entry.record_offset)?;
+        let footer =
+            match decode_record_footer(spec, &footer_bytes, footer_offset, entry.record_offset) {
+                Ok(footer) => footer,
+                // A footer that does not decode is the same evidence as a
+                // checksum that does not match - bytes that never fully
+                // reached the disk, typically a crash after the file grew and
+                // before its data did, which reads back as zeros - and it is
+                // met first. Past the latest transaction marker nothing is
+                // committed, so it is cut on exactly the terms the checksum
+                // check below cuts on; anywhere else it stays an error.
+                Err(error @ Error::InvalidRecordFooter { .. }) => {
+                    let Some(truncate_to) = checksum_boundary else {
+                        return Err(error);
+                    };
+                    return Ok(RecordRead::RecoverableTail(RecoverableTail {
+                        offset,
+                        truncate_to,
+                        unfinished_storage_append: false,
+                    }));
+                }
+                Err(error) => return Err(error),
+            };
         entry.footer_offset = Some(footer_offset);
         entry.prev_same_block_offset = footer.prev_same_block_offset;
         entry.prev_same_key_offset = footer.prev_same_key_offset;

@@ -720,6 +720,20 @@ records with the matrix and keyed changes in one `sync`, but holds no
 transaction markers: a transaction-marker format keeps the append log and
 this split.
 
+A crash between steps 1 and 2 can leave the file longer than the bytes that
+reached the disk: a filesystem may persist the new length before the data, and
+the missing bytes read back as zeros. Everything past the latest marker is
+uncommitted, so a record there whose footer does not decode is cut on the same
+terms as one whose checksum fails, on every open route
+(`a_zeroed_uncommitted_tail_does_not_block_a_transaction_open`). Zeros in the
+place of a whole record header are a torn tail under every commit policy, not
+only this one: no writer produces an all-zero header, since every block
+version is at least 1, so readers stop before it, a strict open refuses it with
+`CorruptTail` and `recovery: truncate_tail` cuts it
+(`a_zero_filled_tail_is_a_torn_tail`). A record whose header reached the disk
+and whose payload did not is still a checksum mismatch, which only this policy
+can tell from damage to a committed record.
+
 ### Transaction limit
 
 A transaction is everything appended since the last marker, and a writer
