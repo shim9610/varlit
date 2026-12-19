@@ -4,6 +4,18 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## 0.13.5 - 2026-12-19
+
+- Fixed: after `defragment` or `replace_block` on a `transaction_marker`
+  format, a crash that tore the writer's first published-end write left a
+  file whose fresh readers saw no records until a writer opened it again.
+  The replacement leaves both published-end slots blank (0.13.3, #197) and
+  the rebind writes one; a blank slot beside a damaged one was read as
+  damage, which keeps a new reader at the start of the log. It is now read
+  as the blank block, which bounds no reader. A process kill does not tear
+  this write; a torn sector on power loss can. The file format is
+  unchanged (#218).
+
 ## 0.13.4 - 2026-12-19
 
 - Fixed: a writer killed while it appended matrix or keyed storage (a tile

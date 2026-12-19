@@ -1,5 +1,14 @@
 # API Changes
 
+## 0.13.5
+
+Update the Cargo dependency requirement to `0.13.5`. No documented public
+item changed and the file format is unchanged. Behaviour that changes: a
+`transaction_marker` file whose published end has one blank slot beside one
+that fails its checksum, which a crash during the first slot write after
+`defragment` or `replace_block` leaves, now reads to its last commit; 0.13.3
+and 0.13.4 showed fresh readers no records until a writer opened it (#218).
+
 ## 0.13.4
 
 Update the Cargo dependency requirement to `0.13.4`. No documented public
