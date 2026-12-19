@@ -412,6 +412,25 @@ on `proc-macro-crate` (see [above](#facade-path-for-the-macros)). Nothing
 in the API changes with them. The new `hash-chain` feature is the only one
 that adds a dependency.
 
+## 0.13.6
+
+Update the Cargo dependency requirement to `0.13.6`. No documented public
+item changed and the file format is unchanged. Behaviour that changes: under
+a `WriterLockBreakPolicy` other than `Refuse`, a lock marker cut short while it
+was written is broken as stale instead of returning `WriterLockMalformed`
+(#219); and a writer or `open_recover` cuts off a storage append whose header
+was only partly written, from four header bytes on, instead of returning
+`CorruptTail` (#220).
+
+## 0.13.5
+
+Update the Cargo dependency requirement to `0.13.5`. No documented public
+item changed and the file format is unchanged. Behaviour that changes: a
+`transaction_marker` file whose published end has one blank slot beside one
+that fails its checksum, which a crash during the first slot write after
+`defragment` or `replace_block` leaves, now reads to its last commit; 0.13.3
+and 0.13.4 showed fresh readers no records until a writer opened it (#218).
+
 ## 0.13.4
 
 Update the Cargo dependency requirement to `0.13.4`. No documented public
