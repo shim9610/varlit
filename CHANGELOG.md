@@ -54,8 +54,10 @@ This release has breaking API changes; see the
   files of such a format carry the container marker `VARVF1/2/3`, which 0.13
   refuses with `UnsupportedContainer`; other formats keep `VARVE1/2/3` and
   their bytes, and 0.13 files are read and appended to by their old rule. The
-  standalone codec uses the new rule, and the encode refusal and compile
-  error 0.13.3 added for these values are lifted
+  standalone codec uses the new rule, and the compile error 0.13.3 added for
+  these values is lifted. Appending to a `VARVE` file keeps the 0.13.3 encode
+  refusal (`InvalidCanonicalEncoding`) for a value its rule cannot read back,
+  and a `KeyRef` to a key of a variable block is framed like the key itself
   ([upgrade notes](docs/api-changes.md#variable-blocks-in-positional-slots), #196).
 - Fixed: `replace_block`, `defragment` and `replace_rewrite` wrote the new
   generation's header with the published end the writer had read when it

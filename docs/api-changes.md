@@ -366,7 +366,7 @@ values.
 | --- | --- |
 | Standalone codec (`encode_to_vec`, `encode_into`, `decode_from_slice` and the other `*_limited`/`*_accounted`/`*_into` forms) | A variable block in a positional slot is now `u64 length` followed by its bytes, in every slot, the last one included. Bytes such a value encoded to under 0.13 do not decode; a whole variable block and a variable block's field keep their bytes |
 | New files | A format with a variable block in a positional slot writes the container marker `VARVF1/2/3` and the framed rule. 0.13 refuses such a file at open with `UnsupportedContainer`. Every other format writes `VARVE1/2/3` and the bytes it wrote before |
-| Existing files | A `VARVE` file is read and appended to by the 0.13 rule, so what 0.13 read back from it still reads back. `convert` keeps the source file's rule |
+| Existing files | A `VARVE` file is read and appended to by the 0.13 rule, so what 0.13 read back from it still reads back. A value that rule cannot read back is refused with `InvalidCanonicalEncoding`, as in 0.13.3. `convert` keeps the source file's rule |
 | `keyed_batch` | Refused with `InvalidFormatSpec` when the block holds a variable block in a positional slot and the file's rule differs from the codec's, as the batch encodes values without the file |
 | Hand-built `BlockIdentity::new` | Carries no positional information: a new file of such a spec keeps the `VARVE` rule. Use `VarlitBlock::IDENTITY` or `varlit_format!` |
 

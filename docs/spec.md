@@ -101,8 +101,9 @@ fixed.
   A slot holding anything else is unchanged.
 - In a `VARVE` file (written by 0.13, or by a format with no such slot) the
   slot holds the block's field records alone, as 0.13 wrote them. That rule
-  reads back only a variable block that ends its record, so 0.13 could not
-  write most of these shapes back correctly.
+  reads back only a variable block that ends its record, so an encode for
+  such a file refuses, with `InvalidCanonicalEncoding` and nothing written, a
+  value that puts any bytes after an unframed variable block, as 0.13.3 did.
 - A whole record and a variable block's field keep their bytes in both
   families.
 - The `VARVE` rule holds on the thread doing the encode or decode for that

@@ -339,6 +339,9 @@ impl<T: VarlitKeyedBlock> VarlitEncode for KeyRef<T> {
         T::ID,
         T::VERSION,
     );
+    const __VARLIT_UNDELIMITED: bool = <T::Key as VarlitEncode>::__VARLIT_UNDELIMITED;
+    const __VARLIT_POSITIONAL_UNDELIMITED: bool =
+        <T::Key as VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED;
 
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
         self.key.encode_varlit(encoder)
@@ -353,6 +356,7 @@ impl<T: VarlitKeyedBlock> VarlitDecode for KeyRef<T> {
         T::ID,
         T::VERSION,
     );
+    const __VARLIT_UNDELIMITED: bool = <T::Key as VarlitDecode>::__VARLIT_UNDELIMITED;
 
     fn decode_varlit(decoder: &mut Decoder<'_>) -> Result<Self> {
         Ok(Self::new(decoder.decode_value::<T::Key>()?))

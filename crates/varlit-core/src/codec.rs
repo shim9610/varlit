@@ -492,6 +492,11 @@ pub struct Encoder {
     max_len: Option<u64>,
     limit_resource: &'static str,
     failure: Option<EncoderFailure>,
+    /// Where the first undelimited value written without its length (by the
+    /// rule of a file of 0.13 and earlier, see [`encode_positional`]) ended
+    /// in the bounded region being written: that value reads to the end of
+    /// the region, so the region must end there.
+    undelimited_end: Option<usize>,
 }
 
 // Retain only the failure facts that encoding can produce. Storing the general
@@ -501,6 +506,7 @@ pub struct Encoder {
 enum EncoderFailure {
     LimitExceeded { actual: u64, limit: u64 },
     AllocationFailed { requested: u64 },
+    UndelimitedNotLast,
 }
 
 impl EncoderFailure {
@@ -515,6 +521,7 @@ impl EncoderFailure {
                 resource,
                 requested,
             },
+            Self::UndelimitedNotLast => Error::InvalidCanonicalEncoding(UNDELIMITED_NOT_LAST),
         }
     }
 }
@@ -528,6 +535,7 @@ impl Encoder {
             max_len: None,
             limit_resource: "encoded payload",
             failure: None,
+            undelimited_end: None,
         }
     }
 
@@ -539,6 +547,7 @@ impl Encoder {
             max_len: Some(max_len),
             limit_resource: resource,
             failure: None,
+            undelimited_end: None,
         }
     }
 
@@ -561,6 +570,7 @@ impl Encoder {
             max_len: Some(max_len),
             limit_resource: resource,
             failure: None,
+            undelimited_end: None,
         }
     }
 
@@ -581,6 +591,21 @@ impl Encoder {
             max_len: Some(max_len),
             limit_resource: resource,
             failure: None,
+            undelimited_end: None,
+        }
+    }
+
+    /// Ends the bounded region an undelimited value was written into
+    /// without its length: a byte written after it would be read as part of
+    /// it, so the value is refused. An encoder that has already failed
+    /// reports that failure instead, so a limit or allocation error keeps its
+    /// own variant.
+    fn close_undelimited_region(&mut self) {
+        if let Some(end) = self.undelimited_end.take()
+            && self.output.len() != end
+            && self.failure.is_none()
+        {
+            self.failure = Some(EncoderFailure::UndelimitedNotLast);
         }
     }
 
@@ -595,7 +620,8 @@ impl Encoder {
     /// when the buffer is the encoder's own and wrong when it belongs to a
     /// writer that needs it for the next record — a failed encode must not cost
     /// the writer its scratch.
-    pub(crate) fn into_buffer_and_result(self) -> (Vec<u8>, Result<()>) {
+    pub(crate) fn into_buffer_and_result(mut self) -> (Vec<u8>, Result<()>) {
+        self.close_undelimited_region();
         match self.failure {
             Some(error) => (self.output, Err(error.into_error(self.limit_resource))),
             None => (self.output, Ok(())),
@@ -610,7 +636,8 @@ impl Encoder {
         self.output
     }
 
-    pub(crate) fn try_into_inner(self) -> Result<Vec<u8>> {
+    pub(crate) fn try_into_inner(mut self) -> Result<Vec<u8>> {
+        self.close_undelimited_region();
         if let Some(error) = self.failure {
             return Err(error.into_error(self.limit_resource));
         }
@@ -827,7 +854,13 @@ fn encode_length_prefixed<T: VarlitEncode + ?Sized>(
 ) -> Result<()> {
     encoder.write_u64(0);
     let start = encoder.output.len();
-    value.encode_varlit(encoder)?;
+    // The length bounds a region of its own: an undelimited value written
+    // inside it must end it, and one written before it is followed by it.
+    let outer = encoder.undelimited_end.take();
+    let encoded = value.encode_varlit(encoder);
+    encoder.close_undelimited_region();
+    encoder.undelimited_end = outer;
+    encoded?;
     if encoder.failure.is_none() {
         let length = (encoder.output.len() - start) as u64;
         let bytes = match encoder.endian {
@@ -838,6 +871,13 @@ fn encode_length_prefixed<T: VarlitEncode + ?Sized>(
     }
     Ok(())
 }
+
+/// The message of the [`Error::InvalidCanonicalEncoding`] an encode returns,
+/// by the rule of a file of 0.13 and earlier, for a value that cannot be read
+/// back because bytes follow an undelimited value written without its length.
+pub(crate) const UNDELIMITED_NOT_LAST: &str = "a variable-kind block has no length of its own in a \
+     file of 0.13 and earlier and can only be the last value of a sequence, map, array, tuple or \
+     fixed block there; this value puts bytes after one";
 
 std::thread_local! {
     /// Set while a file of 0.13 and earlier is encoded or decoded on this
@@ -906,10 +946,30 @@ fn enter_legacy_positional_rule() -> bool {
 #[doc(hidden)]
 #[inline(always)]
 pub fn encode_positional<T: VarlitEncode + ?Sized>(value: &T, encoder: &mut Encoder) -> Result<()> {
-    if !T::__VARLIT_UNDELIMITED || legacy_positional_rule() {
+    if !T::__VARLIT_UNDELIMITED {
         return value.encode_varlit(encoder);
     }
+    if legacy_positional_rule() {
+        return encode_undelimited_legacy(value, encoder);
+    }
     encode_length_prefixed(encoder, value)
+}
+
+/// [`encode_positional`] of an undelimited value by the rule of a file of
+/// 0.13 and earlier: without its length, so it reads to the end of the
+/// region it is in. The region must therefore end with it, which the encoder
+/// checks when the region closes; 0.13.3 and later refuse the same values.
+#[cold]
+#[inline(never)]
+fn encode_undelimited_legacy<T: VarlitEncode + ?Sized>(
+    value: &T,
+    encoder: &mut Encoder,
+) -> Result<()> {
+    value.encode_varlit(encoder)?;
+    if encoder.undelimited_end.is_none() {
+        encoder.undelimited_end = Some(encoder.output.len());
+    }
+    Ok(())
 }
 
 /// Decodes a value [`encode_positional`] wrote: an undelimited codec from
