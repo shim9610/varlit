@@ -21,6 +21,12 @@ This release has breaking API changes; see the
   file whose fresh readers saw no records until a writer opened it again:
   a blank slot beside a damaged one was read as damage. It now reads as the
   blank block, which bounds no reader; 0.13.5 has the same fix (#218).
+- Fixed: a crash that kept only part of the header of a storage append (its
+  header is one 32-byte write) left a file whose writers and `open_recover`
+  returned `CorruptTail` under commit policies without a publish boundary,
+  such as a log-only format whose log is a region. From four header bytes on,
+  the reserved storage block id identifies the append, and it is cut off like
+  one whose extent was never made (#220).
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the

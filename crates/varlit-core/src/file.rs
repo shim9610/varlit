@@ -74,6 +74,8 @@ pub(crate) const INTERNAL_BLOCK_IDS: &[u32] = &[
 /// `matrix_tiles::RecordKind`); every one is appended once and then changed
 /// in place, so each carries the in-place record flag.
 pub const MATRIX_TILE_BLOCK_ID: u32 = 0xFFFF_FFF3;
+/// The record versions a [`MATRIX_TILE_BLOCK_ID`] record may carry.
+pub(crate) const MATRIX_TILE_BLOCK_VERSIONS: std::ops::RangeInclusive<u16> = 1..=8;
 
 /// A hash chain link (see `crate::chain`).
 pub const CHAIN_LINK_BLOCK_ID: u32 = crate::chain::CHAIN_LINK_BLOCK_ID;
