@@ -133,6 +133,26 @@ pub(crate) struct ScanCancelled {
     pub(crate) progress: ScanProgress,
 }
 
+/// Options that report nothing and cannot be cancelled: what an entry point
+/// without a progress parameter runs its scan with.
+pub(crate) const fn silent_scan_options() -> ScanOptions<'static> {
+    ScanOptions {
+        progress: ScanProgressOptions {
+            every_records: None,
+            every_bytes: None,
+        },
+        cancellation: None,
+    }
+}
+
+/// The public error a cancelled scan returns.
+#[cfg(not(varlit_loom))]
+pub(crate) const fn cancelled_error(cancelled: ScanCancelled) -> crate::Error {
+    crate::Error::ScanCancelled {
+        progress: cancelled.progress,
+    }
+}
+
 /// Allocation-free progress bookkeeping shared by the explicit scan entry points.
 pub(crate) struct ScanProgressDriver<'a> {
     cancellation: Option<&'a ScanCancellationToken>,
@@ -214,6 +234,11 @@ impl<'a> ScanProgressDriver<'a> {
         self.progress.phase = ScanProgressPhase::Complete;
         observer(self.progress);
         self.check_cancelled()
+    }
+
+    /// The offset the last completed record ended at.
+    pub(crate) const fn current_offset(&self) -> u64 {
+        self.progress.current_offset
     }
 
     fn notification_due(&self) -> bool {

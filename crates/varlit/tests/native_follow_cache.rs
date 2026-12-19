@@ -2,7 +2,7 @@
 //! are revalidated before publication. Certificates retain exact record starts
 //! for nonresident logging without retaining full record descriptors.
 
-#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
+#![cfg(feature = "__test-fault-injection")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

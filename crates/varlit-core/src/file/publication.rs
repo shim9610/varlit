@@ -13,10 +13,8 @@ pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "Windows file calls for atomic replacement")]
 pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
+    use crate::win32::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
 
     let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // The handle belongs to `file`, the output points to initialized writable
@@ -525,8 +523,8 @@ pub(crate) fn replace_path_atomically(
     target: &Path,
     flush: crate::DeviceFlush,
 ) -> Result<ReplaceDurability> {
+    use crate::win32::ReplaceFileW;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
     #[cfg(feature = "__test-fault-injection")]
     take_injected_replace_indeterminate(replacement, target)?;
@@ -623,47 +621,69 @@ pub(super) fn path_resolves_to_object(path: &Path, identity: &[u8]) -> bool {
         .is_some_and(|current| current == identity)
 }
 
-#[cfg(unix)]
 pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> Result<()> {
+    sync_parent_directory_with(path, None, flush)
+}
+
+/// Syncs the directory that holds `path`, through `opened` when the caller
+/// opened that directory earlier.
+///
+/// A writer that creates a file opens its parent at create time and keeps the
+/// handle until the first durability request, so that request opens nothing by
+/// name. On Windows, opening by name converts the path to UTF-16 in a heap
+/// buffer, which would make a new writer's first `sync` allocate. With `None`
+/// the directory is opened here, and an open failure is reported the same way
+/// as a sync failure.
+pub(crate) fn sync_parent_directory_with(
+    path: &Path,
+    opened: Option<&File>,
+    flush: crate::DeviceFlush,
+) -> Result<()> {
     #[cfg(test)]
     record_parent_directory_sync();
     #[cfg(test)]
     fail_parent_sync_if_requested()?;
-    // `parent()` of a single-component relative path is an empty path, not
-    // `None`, so the fallback below is unreachable without the filter and the
-    // open lands on "" — a pathname with no directory component made every
-    // `sync` report `PublishedButParentSyncPending`.
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let owned;
+    let directory = match opened {
+        Some(directory) => directory,
+        None => {
+            owned = open_parent_directory(path)?;
+            &owned
+        }
+    };
     crate::scalable_fault_point("replace.parent_sync");
     #[cfg(feature = "__test-fault-injection")]
     take_injected_parent_sync_failure()?;
-    let sync =
-        File::open(parent).and_then(|directory| crate::durability::sync_all(&directory, flush));
+    let sync = crate::durability::sync_all(directory, flush);
     crate::scalable_fault_point("replace.parent_sync");
     sync?;
     Ok(())
 }
 
+/// The directory a pathname names its entry in.
+///
+/// `parent()` of a single-component relative path is an empty path, not
+/// `None`, so the fallback below is unreachable without the filter and the
+/// open lands on "" — a pathname with no directory component made every
+/// `sync` report `PublishedButParentSyncPending`.
+fn parent_directory_path(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+#[cfg(unix)]
+pub(crate) fn open_parent_directory(path: &Path) -> std::io::Result<File> {
+    File::open(parent_directory_path(path))
+}
+
 #[cfg(windows)]
-pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> Result<()> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
+pub(crate) fn open_parent_directory(path: &Path) -> std::io::Result<File> {
+    use crate::win32::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
+    use std::os::windows::fs::OpenOptionsExt;
 
-    #[cfg(test)]
-    record_parent_directory_sync();
-    #[cfg(test)]
-    fail_parent_sync_if_requested()?;
-    // See the unix arm: an empty parent is what a bare filename yields, and it
-    // is not `None`.
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
     // FlushFileBuffers requires GENERIC_WRITE on the handle
     // (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers),
     // so the directory must be opened with write access; a read-only directory
@@ -671,19 +691,12 @@ pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> R
     // code silently promoted that refusal to `Durable`. Any open or flush
     // failure now propagates so the caller reports `ParentSyncPending`
     // instead of a false durability claim.
-    let directory = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
         .write(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(parent)?;
-    crate::scalable_fault_point("replace.parent_sync");
-    #[cfg(feature = "__test-fault-injection")]
-    take_injected_parent_sync_failure()?;
-    let sync = crate::durability::sync_all(&directory, flush);
-    crate::scalable_fault_point("replace.parent_sync");
-    sync?;
-    Ok(())
+        .open(parent_directory_path(path))
 }
 
 #[cfg(feature = "__test-fault-injection")]

@@ -39,6 +39,7 @@ impl LayoutReader {
             crate::primary_file::open_data_file(std::fs::OpenOptions::new().read(true), &path)?,
             None,
         ))?;
+        spec.read_limits.check_file_len(snapshot.len())?;
         let header = read_file_header(spec, &snapshot)?;
         let slots = scan_layout_segment_slots(spec, &snapshot, header.len, header.index_bytes)?;
         Ok(Self {

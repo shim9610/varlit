@@ -285,7 +285,7 @@ impl VarlitFile {
             block_id,
             next: self.block_tails.tail(block_id),
             visited: 0,
-            floor: append_log_start_for_file(self)?,
+            floor: self.record_log_start()?,
         })
     }
 
@@ -337,7 +337,7 @@ impl VarlitFile {
             snapshot: &self.snapshot,
             next: Some(from),
             visited: 0,
-            floor: append_log_start_for_file(self)?,
+            floor: self.record_log_start()?,
         })
     }
 
@@ -533,6 +533,23 @@ impl VarlitFile {
         }
     }
 
+    /// The directory a read of `block_id`'s records alone goes through:
+    /// the own log region of the block when the file keeps one for it (a
+    /// walk of that region, which reads no other block's records), and
+    /// [`Self::resident_directory`] otherwise.
+    pub(super) fn block_directory(
+        &self,
+        block_id: u32,
+        operation: &'static str,
+    ) -> Result<RecordList<'_>> {
+        if self.index.kept().is_none()
+            && let Some(walk) = WalkedRecords::of_own_block(self, block_id)?
+        {
+            return Ok(RecordList::Walked(walk));
+        }
+        self.resident_directory(operation)
+    }
+
     /// Reads that resolve positions through a directory **the caller supplies**.
     ///
     /// Every method on the returned view is the same read the handle offers,
@@ -710,7 +727,13 @@ impl VarlitFile {
     ///
     /// Its [`record_start`](crate::Anchor::record_start) is a record boundary
     /// a [`record_map_from`](Self::record_map_from) walk can start at.
+    ///
+    /// `None` in a file with a log region: its anchors mark storage records,
+    /// and no walk of the region's records starts at one.
     pub fn anchor(&self, k: u64) -> Result<Option<crate::Anchor>> {
+        if self.has_log_region() {
+            return Ok(None);
+        }
         let Some(layout) = self.file.anchor_layout() else {
             return Ok(None);
         };
@@ -728,6 +751,9 @@ impl VarlitFile {
     /// Sequences rise along the log, so the record an anchor names bounds
     /// every record before it.
     pub fn seek_sequence(&self, sequence: u64) -> Result<u64> {
+        // Anchors describe the file's records; a log region has no sequence
+        // marks to search.
+        self.refuse_with_log_region("seek_sequence is not supported on a file with a log region")?;
         let start = append_log_start_for_file(self)?;
         let Some(layout) = self.file.anchor_layout() else {
             return Ok(start);

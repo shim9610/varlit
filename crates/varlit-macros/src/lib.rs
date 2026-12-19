@@ -24,16 +24,36 @@ mod finite_key;
 /// | Key | Meaning |
 /// | --- | --- |
 /// | `id = <u32>` | block id, below `0xFFFF_FF00` (ids at or above that are reserved for internal records) |
-/// | `version = <u16>` | block version; defaults to `1` |
-/// | `kind = "fixed" \| "variable" \| "matrix"` | encoding shape |
-/// | `key = "<field>"` | marks the block keyed and names the key field |
+/// | `version = <u16>` | block version, non-zero; defaults to `1` |
+/// | `kind = "fixed" \| "variable" \| "matrix"` | encoding shape; defaults to `fixed` |
+/// | `key = "<field>, .."` | marks the block keyed and names the key fields |
 /// | `endian = "little" \| "big"` | per-block byte-order override; otherwise the format's byte order applies |
 /// | `durability = "immediate" \| "deferred"` | append/delete durability boundary; defaults to deferred |
 /// | `immediate_if = "path::predicate"` | pure `fn(&Self) -> bool` condition on appended values |
+/// | `hash_chain = "on" \| "off"` | whether the format's hash chain covers this block's records; defaults to `on`, and a format without `hash_chain` ignores it |
+/// | `log_region = "own" \| "shared"` | whether the block's records go into a log region of their own; defaults to `shared`. `FormatSpec::validate` refuses `own` on a keyed or matrix block, on more than seven blocks, and in a format whose log is not a region |
+/// | `crate = <path>` | path to the `varlit` facade; defaults to `::varlit` (see below) |
+///
+/// Each key may be given once. The values also have the bare spellings an
+/// inline block of `varlit_format!` uses: `kind = variable`, `key = [id]`,
+/// `endian = big`, `durability = immediate`, `immediate_if = path::predicate`.
+/// An inline block takes these same settings, with the same checks; see "The
+/// same declarations inline and derived" in `docs/format-author-guide.md`.
 ///
 /// Fields of a `variable` block take `#[varlit(field_id = <u32>)]`, which is the
-/// wire identity that lets readers skip unknown fields. `fixed` blocks are
-/// positional and take no field ids.
+/// wire identity that lets readers skip unknown fields, and
+/// `#[varlit(default)]`, which fills a field missing from a record with its
+/// `Default`. A field id is non-zero and unique in its block; a field without
+/// one takes its position, counted from 1. `fixed` blocks are positional.
+///
+/// # Facade path
+///
+/// Generated code names the facade as `::varlit::…`. A crate that depends on
+/// `varlit` under another name (`vv = { package = "varlit", … }`) or reaches it
+/// through a re-export declares the path once per block with
+/// `#[varlit(crate = vv)]` (any path: `::vv`, `crate::deps::varlit`, …). The
+/// value is a path, not a string. Alternatively, `extern crate vv as varlit;`
+/// at the crate root makes the default `::varlit` resolve.
 ///
 /// ```no_run
 /// #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
@@ -75,7 +95,7 @@ mod finite_key;
 #[proc_macro_derive(VarlitBlock, attributes(varlit))]
 pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
     match expand_varlit_block(parse_macro_input!(input as DeriveInput)) {
-        Ok(tokens) => rebrand_facade(tokens).into(),
+        Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
 }
@@ -129,11 +149,14 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// | `endian` | format byte order; a block may override it |
 /// | `schema_hash` | `computed` (derived from the declaration) or a pinned literal |
 /// | `index`, `commit`, `manifest`, `integrity`, `compression` | policies |
-/// | `keyed_storage` | keep keyed blocks once per key in an in-file B-tree, updated in place |
+/// | `keyed_storage` | keep keyed blocks once per key in an in-file B-tree, updated in place; a keyed block opts out with `keyed_storage = log` |
+/// | `log_storage` | undeclared (the default): a new file keeps its log in a shared region published through the write-ahead ring where the format can hold one (log blocks, `schema_hash: computed`, no policy a region refuses; a log-only format, with no matrix blocks or `keyed_storage`, gets a minimal ring of its own when its record limit fits in it), and in the append log otherwise; an existing file opens in the form it was written in. `linear`: every new file keeps the append log. `region`: always a region, and the format is refused where one cannot hold. A file whose log is a region keeps its log records there, and `sync` publishes them together with matrix and keyed changes; the policies and calls a region does not hold are refused (`docs/design/log-as-matrix.md`) |
+/// | `hash_chain` | `sha256`, `hmac_sha256` (both need the `hash-chain` cargo feature) or `custom(N)` with `N` from 128 to 255 (a caller-supplied `ChainHash`): fold every log record into a running hash and keep the head, so a reader can prove the log was not changed (`docs/design/log-hash-chain.md`). Needs `schema_hash: computed`, and `commit: transaction_marker` or a log region (declared, or the one a new file gets by default); a block opts out with `hash_chain = off`, and the calls that rewrite history are refused |
 /// | `device_flush` | whether durable syncs flush the drive cache (`full`, the default) or stop at the OS (`os`); runtime policy, not stored in the file |
 /// | `dims`, `commit: cell_bitmap`, `aux` | tiled-matrix declarations |
 /// | `layout { … }` | custom physical layout, for non-Varlit-native byte shapes |
-/// | `blocks { … }` | `fixed` / `variable` / `matrix` block declarations |
+/// | `blocks { … }` | `fixed` / `variable` / `matrix` block declarations, with the block and field settings of `#[derive(VarlitBlock)]` |
+/// | `crate` | path to the `varlit` facade (`crate: vv;`); defaults to `::varlit` |
 ///
 /// # What is generated
 ///
@@ -144,44 +167,46 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// `write_cell`/`commit_cell`/`cell`/`cell_status` plus a key struct such as
 /// `CellKey { scan, ch }`.
 ///
-/// Generated code refers to the facade as `::varlit::…` and rewrites that path
-/// when the dependency is renamed (`vv = { package = "varlit", … }`), so no
-/// `extern crate` alias is needed downstream.
+/// Generated code refers to the facade as `::varlit::…`. A crate that depends
+/// on `varlit` under another name (`vv = { package = "varlit", … }`) or reaches
+/// it through a re-export declares the path with the `crate: vv;` setting,
+/// which also applies to the blocks the format declares inline. The value is
+/// a path (`vv`, `::vv`, `crate::deps::varlit`), not a string. Alternatively,
+/// `extern crate vv as varlit;` at the crate root makes the default resolve.
 ///
 /// See `docs/spec.md` ("Macro Contract") for the normative grammar and
 /// `docs/format-author-guide.md` for a clause-by-clause walkthrough of it.
 #[proc_macro]
 pub fn varlit_format(input: TokenStream) -> TokenStream {
     match syn::parse::<FormatInput>(input) {
-        Ok(input) => rebrand_facade(expand_format(input)).into(),
+        Ok(input) => {
+            let facade = input.crate_path.clone();
+            rebrand_facade(expand_format(input), facade.as_ref()).into()
+        }
         Err(error) => error.to_compile_error().into(),
     }
 }
 
-/// Name under which the calling crate depends on the `varlit` facade, when it
-/// differs from the literal `varlit` .
+/// Parses the value of the `crate` setting: a path to the `varlit` facade,
+/// such as `vv`, `::vv` or `crate::deps::varlit`.
 ///
-/// Generated code references the facade as `::varlit::__core::…`, which fails
-/// with E0433 when the dependency is renamed (`vv = { package = "varlit", … }`).
-/// `proc-macro-crate` resolves the rename from the calling crate's manifest.
-/// `FoundCrate::Itself` (the facade's own integration tests, where `::varlit`
-/// resolves normally) and resolution errors both fall back to the literal
-/// `varlit` name.
-fn renamed_facade_ident() -> Option<Ident> {
-    match proc_macro_crate::crate_name("varlit") {
-        Ok(proc_macro_crate::FoundCrate::Name(name)) if name != "varlit" => {
-            Some(Ident::new(&name, proc_macro2::Span::call_site()))
-        }
-        Ok(proc_macro_crate::FoundCrate::Name(_) | proc_macro_crate::FoundCrate::Itself)
-        | Err(_) => None,
+/// Only the path form is accepted. A string (`crate = "vv"`) and paths with
+/// generic arguments are refused with a message that names the expected form.
+fn parse_facade_path(input: ParseStream<'_>) -> Result<syn::Path> {
+    const EXPECTED: &str =
+        "expected a path to the varlit facade, such as `vv`, `::vv` or `crate::deps::varlit`";
+    if input.peek(LitStr) {
+        return Err(input.error(format!("{EXPECTED}; the string form is not supported")));
     }
+    syn::Path::parse_mod_style(input).map_err(|error| syn::Error::new(error.span(), EXPECTED))
 }
 
-/// Rewrites path-leading `::varlit` segments in generated tokens to the
-/// resolved facade name. No-op in the common non-renamed case.
-fn rebrand_facade(tokens: TokenStream2) -> TokenStream2 {
-    match renamed_facade_ident() {
-        Some(facade) => rebrand_facade_tokens(tokens, &facade),
+/// Rewrites path-leading `::varlit` in generated tokens to the facade path
+/// the caller declared with `crate = …`. No-op when none was declared, so the
+/// generated code names the facade as `::varlit`.
+fn rebrand_facade(tokens: TokenStream2, facade: Option<&syn::Path>) -> TokenStream2 {
+    match facade {
+        Some(path) => rebrand_facade_tokens(tokens, &quote!(#path)),
         None => tokens,
     }
 }
@@ -233,12 +258,15 @@ fn ident_can_end_path_prefix(ident: &Ident) -> bool {
         )
 }
 
-/// Replaces every ident spelled `varlit` that begins an absolute path
-/// (`::varlit`) with `facade`, recursing into groups.
+/// Replaces every absolute path root `::varlit` with the `facade` path
+/// tokens, recursing into groups. The leading `::` goes with it, so a
+/// relative facade path (`vv`, `crate::deps::varlit`) stays relative and an
+/// absolute one (`::vv`) brings its own.
 ///
 /// Only generated code produces absolute `::varlit` paths: a user crate that
-/// renamed the dependency cannot name `::varlit` in the field types or
-/// attributes the macros embed, so the rewrite never touches user tokens.
+/// declares another facade path normally cannot name `::varlit` in the field
+/// types or attributes the macros embed, and where it can, `::varlit` is the
+/// same crate the declared path names.
 /// Idents preceded by a path prefix (`crate::varlit`, `<T as Tr>::varlit`) or
 /// with no leading `::` (`self.varlit`) are left alone.
 ///
@@ -251,7 +279,7 @@ fn ident_can_end_path_prefix(ident: &Ident) -> bool {
 ///   generated shape `IDENT: ::varlit::__core::…`. `run_is_leading` is latched
 ///   at the run's first colon (the ascription colon, which follows an ident),
 ///   so this shape must be accepted by run length rather than by the latch.
-fn rebrand_facade_tokens(tokens: TokenStream2, facade: &Ident) -> TokenStream2 {
+fn rebrand_facade_tokens(tokens: TokenStream2, facade: &TokenStream2) -> TokenStream2 {
     let mut output: Vec<TokenTree> = Vec::new();
     // Consecutive `:` puncts seen immediately before the current token, and
     // whether that colon run begins a path rather than continuing one.
@@ -276,9 +304,10 @@ fn rebrand_facade_tokens(tokens: TokenStream2, facade: &Ident) -> TokenStream2 {
             TokenTree::Ident(ident) => {
                 prev_ends_path = ident_can_end_path_prefix(&ident);
                 if colon_run >= 2 && (run_is_leading || colon_run >= 3) && ident == "varlit" {
-                    let mut renamed = facade.clone();
-                    renamed.set_span(ident.span());
-                    output.push(TokenTree::Ident(renamed));
+                    // Drop the `::` that rooted `varlit`; the facade path
+                    // carries its own root, if it has one.
+                    output.truncate(output.len() - 2);
+                    output.extend(facade.clone());
                 } else {
                     output.push(TokenTree::Ident(ident));
                 }
@@ -378,6 +407,117 @@ mod tests {
         ] {
             assert!(expand_varlit_block(syn::parse2(tokens).unwrap()).is_err());
         }
+    }
+
+    /// Issue #89: one parser reads a block setting for both macros, so each
+    /// takes the other's spelling and refuses what the other refuses.
+    #[test]
+    fn inline_blocks_and_derives_take_the_same_settings() {
+        let inline = parse_inline_test_block(quote! {
+            /// Documented.
+            variable B(id = 1, version = 2, key = "id", endian = big, durability = "immediate") {
+                #[varlit(field_id = 4)]
+                id: u64,
+                /// Documented.
+                #[varlit(field_id = 9, default)]
+                flags: u32,
+                tail: u8 = default,
+            }
+        })
+        .expect("inline block parses");
+        assert_eq!(inline.docs.len(), 1);
+        assert_eq!(inline.version, 2);
+        assert_eq!(inline.key_fields.len(), 1);
+        assert!(matches!(inline.endian, Some(EndianDecl::Big)));
+        assert_eq!(inline.durability, Some(true));
+        let ids: Vec<u32> = inline.fields.iter().map(|field| field.field_id).collect();
+        assert_eq!(ids, [4, 9, 3]);
+        assert!(!inline.fields[0].default);
+        assert!(inline.fields[1].default && inline.fields[2].default);
+        assert_eq!(inline.fields[1].docs.len(), 1);
+
+        expand_varlit_block(
+            syn::parse2(quote! {
+                #[varlit(id = 1, kind = variable, key = [id], endian = big)]
+                #[varlit(durability = immediate, immediate_if = hot)]
+                struct B { id: u64 }
+            })
+            .unwrap(),
+        )
+        .expect("bare values on a derive");
+
+        // `log_region` in both spellings, on an inline block and a derive.
+        for tokens in [
+            quote! { variable B(id = 1, log_region = own) { a: u64 } },
+            quote! { variable B(id = 1, log_region = "shared") { a: u64 } },
+        ] {
+            parse_inline_test_block(tokens.clone()).expect("log_region parses");
+        }
+        for (tokens, own) in [
+            (
+                quote! { #[varlit(id = 1, log_region = own)] struct B { a: u64 } },
+                true,
+            ),
+            (
+                quote! { #[varlit(id = 1, log_region = "own")] struct B { a: u64 } },
+                true,
+            ),
+            (
+                quote! { #[varlit(id = 1, log_region = shared)] struct B { a: u64 } },
+                false,
+            ),
+        ] {
+            let source = expand_block_derive_source(tokens);
+            assert!(
+                source.contains(&format!("const OWN_LOG_REGION : bool = {own}")),
+                "{source}"
+            );
+        }
+
+        for tokens in [
+            quote! { fixed B(id = 1, id = 2) { value: u64 } },
+            quote! { fixed B(id = 1, version = 0) { value: u64 } },
+            quote! { fixed B(id = 1, endian = middle) { value: u64 } },
+            quote! { fixed B(id = 1, endian = big, endian = big) { value: u64 } },
+            quote! { variable B(id = 1, key = [id], key = [id]) { id: u64 } },
+            quote! { variable B(id = 1) { #[varlit(field_id = 0)] value: u64 } },
+            quote! { variable B(id = 1) { #[varlit(field_id = 2)] a: u64, b: u64 } },
+            quote! { variable B(id = 1) { #[varlit(default)] a: u64 = default } },
+            quote! { variable B(id = 1) { #[varlit(skip)] a: u64 } },
+            quote! { variable B(id = 1) { #[serde(skip)] a: u64 } },
+            quote! { fixed B(id = 1) { #[varlit(default)] a: u64 } },
+            quote! { #[varlit(endian = "big")] fixed B(id = 1) { a: u64 } },
+            quote! { variable B(id = 1, log_region = private) { a: u64 } },
+            quote! { variable B(id = 1, log_region = own, log_region = own) { a: u64 } },
+            quote! { #[derive(Hash)] fixed B(id = 1) { a: u64 } },
+        ] {
+            assert!(parse_inline_test_block(tokens.clone()).is_err(), "{tokens}");
+        }
+        for tokens in [
+            quote! { #[varlit(id = 1, id = 2)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, version = 0)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, kind = stream)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, kind = "fixed", kind = "fixed")] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, endian = middle)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, key = [])] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, key = [value, value])] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, key = "value")] #[varlit(key = "value")] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, kind = variable)] struct B { #[varlit(field_id = 1, field_id = 2)] value: u64 } },
+            quote! { #[varlit(id = 1, kind = variable)] struct B { #[varlit(default, default)] value: u64 } },
+            quote! { #[varlit(id = 1, log_region = "private")] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, log_region = own, log_region = shared)] struct B { value: u64 } },
+        ] {
+            assert!(
+                expand_varlit_block(syn::parse2(tokens.clone()).unwrap()).is_err(),
+                "{tokens}"
+            );
+        }
+    }
+
+    fn expand_block_derive_source(tokens: TokenStream2) -> String {
+        expand_varlit_block(syn::parse2(tokens).expect("derive input parses"))
+            .expect("derive expands")
+            .to_string()
     }
 
     fn expand_format_source(tokens: TokenStream2) -> String {
@@ -549,6 +689,78 @@ mod tests {
         assert!(!rendered.contains("matrix_ring_bytes"));
     }
 
+    /// `max_transaction_bytes` reaches `with_transaction_limit` as a byte
+    /// count with its compile-time floor, or as `Unbounded` for `inf`; a
+    /// format without transactions refuses it, and so does a bad word.
+    #[test]
+    fn the_transaction_limit_emits_its_setter_or_is_refused() {
+        let bytes = expand_format_source(quote! {
+            pub format Limited {
+                magic: b"LIMT";
+                version: 1;
+                commit: transaction_marker(explicit);
+                max_transaction_bytes: 1_048_576;
+                blocks { fixed Item(id = 1) { id: u64 } }
+            }
+        });
+        assert!(bytes.contains(
+            ". with_transaction_limit (:: varlit :: __core :: TransactionLimit :: Bytes (1_048_576))"
+        ));
+        assert!(bytes.contains("TransactionLimit :: MIN_BYTES"));
+        let unbounded = expand_format_source(quote! {
+            pub format Whole {
+                magic: b"WHOL";
+                version: 1;
+                commit: transaction_marker(on_flush, linked);
+                max_transaction_bytes: inf;
+                blocks { fixed Item(id = 1) { id: u64 } }
+            }
+        });
+        assert!(unbounded.contains(
+            ". with_transaction_limit (:: varlit :: __core :: TransactionLimit :: Unbounded)"
+        ));
+        let plain = expand_format_source(quote! {
+            pub format Plain {
+                magic: b"PLAN";
+                version: 1;
+                commit: transaction_marker(explicit);
+                blocks { fixed Item(id = 1) { id: u64 } }
+            }
+        });
+        assert!(!plain.contains("with_transaction_limit"));
+        let refused = |tokens: TokenStream2, message: &str| {
+            let error = match syn::parse2::<FormatInput>(tokens) {
+                Ok(_) => panic!("expected {message:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(message), "{error}");
+        };
+        refused(
+            quote! {
+                pub format Footer {
+                    magic: b"FOOT";
+                    version: 1;
+                    commit: record_footer;
+                    max_transaction_bytes: 65_536;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "max_transaction_bytes limits transactions",
+        );
+        refused(
+            quote! {
+                pub format Word {
+                    magic: b"WORD";
+                    version: 1;
+                    commit: transaction_marker(explicit);
+                    max_transaction_bytes: forever;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "expected a byte count or inf",
+        );
+    }
+
     /// Ring options without a ring, and options out of range, are refused
     /// when the format is parsed.
     #[test]
@@ -569,7 +781,7 @@ mod tests {
                     blocks { fixed Item(id = 1) { id: u64 } }
                 }
             },
-            "ring_growth bounds the write-ahead ring of matrix blocks or keyed_storage",
+            "ring_growth bounds the write-ahead ring of matrix blocks, keyed_storage or a log region",
         );
         refused(
             quote! {
@@ -609,10 +821,234 @@ mod tests {
         );
     }
 
+    /// `log_storage: region` and `linear` reach the spec through its setter,
+    /// before the schema hash is computed; no declaration emits nothing, so
+    /// the spec keeps its default, `LogStorage::Auto`.
+    #[test]
+    fn a_log_region_declaration_emits_its_setter() {
+        let format = |log_storage: TokenStream2| {
+            expand_format_source(quote! {
+                pub format Logged {
+                    magic: b"LOGR";
+                    version: 1;
+                    schema_hash: computed;
+                    keyed_storage: in_place;
+                    #log_storage
+                    blocks {
+                        variable Entry(id = 1, key = [key]) { key: u64, }
+                        fixed Event(id = 2) { at: u64, }
+                    }
+                }
+            })
+        };
+        let setter = ". with_log_storage (:: varlit :: __core :: LogStorage :: Region)";
+        let declared = format(quote!(log_storage: region;));
+        assert_eq!(declared.matches(setter).count(), 1);
+        let set = declared.find(setter).expect("the setter");
+        let hashed = declared
+            .find(". with_computed_schema_hash ()")
+            .expect("the computed hash");
+        assert!(set < hashed, "the hash must cover the declaration");
+        let linear = format(quote!(log_storage: linear;));
+        let linear_setter = ". with_log_storage (:: varlit :: __core :: LogStorage :: Linear)";
+        assert_eq!(linear.matches(linear_setter).count(), 1);
+        let set = linear.find(linear_setter).expect("the setter");
+        let hashed = linear
+            .find(". with_computed_schema_hash ()")
+            .expect("the computed hash");
+        assert!(set < hashed, "the hash must cover the declaration");
+        assert!(!format(quote!()).contains("with_log_storage"));
+    }
+
+    /// A log region without a computed schema hash, of an unknown kind or
+    /// declared twice is refused when the format is parsed. A log-only
+    /// format declares one: its region brings a ring of its own, and so do
+    /// `ring_bytes` and `ring_growth` then bound something.
+    #[test]
+    fn a_log_region_declaration_is_refused_where_it_cannot_hold() {
+        let refused = |tokens: TokenStream2, message: &str| {
+            let error = match syn::parse2::<FormatInput>(tokens) {
+                Ok(_) => panic!("expected {message:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(message), "{error}");
+        };
+        syn::parse2::<FormatInput>(quote! {
+            pub format LogOnly {
+                magic: b"LOGO";
+                version: 1;
+                schema_hash: computed;
+                log_storage: region;
+                ring_bytes: 1_048_576;
+                ring_growth: 20;
+                blocks { fixed Item(id = 1) { id: u64 } }
+            }
+        })
+        .expect("a log-only format with a log region and its ring");
+        refused(
+            quote! {
+                pub format Unpinned {
+                    magic: b"UNPI";
+                    version: 1;
+                    keyed_storage: in_place;
+                    log_storage: region;
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "log_storage: region requires schema_hash: computed",
+        );
+        refused(
+            quote! {
+                pub format Unknown {
+                    magic: b"UNKN";
+                    version: 1;
+                    schema_hash: computed;
+                    keyed_storage: in_place;
+                    log_storage: heap;
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "expected linear (the append log) or region",
+        );
+        refused(
+            quote! {
+                pub format Twice {
+                    magic: b"TWIC";
+                    version: 1;
+                    schema_hash: computed;
+                    keyed_storage: in_place;
+                    log_storage: region;
+                    log_storage: linear;
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "duplicate varlit_format key",
+        );
+    }
+
+    /// `hash_chain:` reaches the spec through its setter before the schema
+    /// hash is computed, and a block's `hash_chain = off` reaches its type.
+    #[test]
+    fn a_hash_chain_declaration_emits_its_setters() {
+        let format = |chain: TokenStream2| {
+            expand_format_source(quote! {
+                pub format Chained {
+                    magic: b"CHAI";
+                    version: 1;
+                    schema_hash: computed;
+                    commit: transaction_marker(on_flush);
+                    #chain
+                    blocks {
+                        fixed Event(id = 1) { at: u64, }
+                        fixed Noise(id = 2, hash_chain = off) { at: u64, }
+                    }
+                }
+            })
+        };
+        for (decl, setter) in [
+            (
+                quote!(hash_chain: sha256;),
+                ". with_hash_chain (:: varlit :: __core :: HashChain :: SHA256)",
+            ),
+            (
+                quote!(hash_chain: hmac_sha256;),
+                ". with_hash_chain (:: varlit :: __core :: HashChain :: HMAC_SHA256)",
+            ),
+            (
+                quote!(hash_chain: custom(200);),
+                ". with_hash_chain (:: varlit :: __core :: HashChain :: custom (200))",
+            ),
+        ] {
+            let declared = format(decl);
+            let set = declared.find(setter).expect("the setter");
+            let hashed = declared
+                .find(". with_computed_schema_hash ()")
+                .expect("the computed hash");
+            assert!(set < hashed, "the hash must cover the declaration");
+            assert!(declared.contains("hash_chain = \"off\""), "{declared}");
+        }
+        assert!(!format(quote!()).contains("with_hash_chain"));
+
+        let derived = expand_block_derive_source(quote! {
+            #[varlit(id = 3, hash_chain = off)]
+            struct Quiet { at: u64 }
+        });
+        assert!(
+            derived.contains("const HASH_CHAIN : bool = false"),
+            "{derived}"
+        );
+        let derived = expand_block_derive_source(quote! {
+            #[varlit(id = 3)]
+            struct Loud { at: u64 }
+        });
+        assert!(!derived.contains("HASH_CHAIN"));
+    }
+
+    /// A hash chain without a computed schema hash, with a reserved custom
+    /// id, of an unknown function, or a block setting other than on or off
+    /// is refused when parsed.
+    #[test]
+    fn a_hash_chain_declaration_is_refused_where_it_cannot_hold() {
+        let refused = |tokens: TokenStream2, message: &str| {
+            let error = match syn::parse2::<FormatInput>(tokens) {
+                Ok(_) => panic!("expected {message:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(message), "{error}");
+        };
+        refused(
+            quote! {
+                pub format Unpinned {
+                    magic: b"UNPI";
+                    version: 1;
+                    hash_chain: sha256;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "hash_chain requires schema_hash: computed",
+        );
+        refused(
+            quote! {
+                pub format Reserved {
+                    magic: b"RESE";
+                    version: 1;
+                    schema_hash: computed;
+                    hash_chain: custom(7);
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "custom hash ids run from 128 to 255",
+        );
+        refused(
+            quote! {
+                pub format Unknown {
+                    magic: b"UNKN";
+                    version: 1;
+                    schema_hash: computed;
+                    hash_chain: md5;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "expected sha256, hmac_sha256, or custom(N)",
+        );
+        refused(
+            quote! {
+                pub format Maybe {
+                    magic: b"MAYB";
+                    version: 1;
+                    schema_hash: computed;
+                    hash_chain: sha256;
+                    blocks { fixed Item(id = 1, hash_chain = sometimes) { id: u64 } }
+                }
+            },
+            "expected on or off",
+        );
+    }
+
     /// absolute facade paths are rewritten to the renamed dependency.
     #[test]
     fn rebrand_rewrites_absolute_facade_paths() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
+        let facade = quote!(::vv);
         let tokens = quote! {
             impl ::varlit::__core::VarlitBlock for Foo {
                 const ID: u32 = <Bar as ::varlit::__core::VarlitBlock>::ID;
@@ -632,7 +1068,7 @@ mod tests {
     /// bounds, struct-literal fields) that the original fix missed.
     #[test]
     fn rebrand_rewrites_absolute_paths_after_type_ascription_colon() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
+        let facade = quote!(::vv);
         let tokens = quote! {
             const WIRE_TYPE: ::varlit::__core::WireType =
                 ::varlit::__core::WireType::Fixed;
@@ -667,7 +1103,7 @@ mod tests {
     /// strings) survive the rewrite unchanged.
     #[test]
     fn rebrand_leaves_non_facade_tokens_alone() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
+        let facade = quote!(::vv);
         let tokens = quote! {
             fn probe(value: crate::varlit::Local, other: some::varlit::Path) {
                 let _ = value.varlit;
@@ -682,7 +1118,7 @@ mod tests {
     /// the rewrite recurses into delimited groups.
     #[test]
     fn rebrand_recurses_into_groups() {
-        let facade = Ident::new("renamed_facade", proc_macro2::Span::call_site());
+        let facade = quote!(::renamed_facade);
         let tokens = quote! {
             fn body() -> ::varlit::__core::Result<()> {
                 ::core::result::Result::Ok(::varlit::__core::noop())
@@ -693,6 +1129,181 @@ mod tests {
         assert!(rebranded.contains(":: renamed_facade :: __core :: noop"));
         assert!(rebranded.contains(":: core :: result :: Result :: Ok"));
         assert!(!rebranded.contains(":: varlit"));
+    }
+
+    /// Issue #80: a relative facade path replaces `::varlit` together with its
+    /// leading `::`, so `vv`, `crate::deps::varlit` and re-export paths stay
+    /// relative in every position, including after a type-ascription colon
+    /// and inside a qualified path.
+    #[test]
+    fn rebrand_substitutes_a_relative_facade_path() {
+        let tokens = quote! {
+            const WIRE_TYPE: ::varlit::__core::WireType = ::varlit::__core::WireType::Fixed;
+            fn probe<T: ::varlit::__core::VarlitBlock>() -> u32 {
+                <T as ::varlit::__core::VarlitBlock>::ID
+            }
+        };
+        let rebranded = rebrand_facade_tokens(tokens.clone(), &quote!(vv)).to_string();
+        assert!(!rebranded.contains("varlit"), "{rebranded}");
+        assert!(
+            rebranded.contains(
+                "WIRE_TYPE : vv :: __core :: WireType = vv :: __core :: WireType :: Fixed"
+            )
+        );
+        assert!(rebranded.contains("< T : vv :: __core :: VarlitBlock >"));
+        assert!(rebranded.contains("< T as vv :: __core :: VarlitBlock > :: ID"));
+
+        let nested_tokens = rebrand_facade_tokens(tokens, &quote!(crate::deps::facade));
+        let nested = nested_tokens.to_string();
+        assert!(!nested.contains("varlit"), "{nested}");
+        assert!(nested.contains("WIRE_TYPE : crate :: deps :: facade :: __core :: WireType"));
+        assert!(nested.contains("< T as crate :: deps :: facade :: __core :: VarlitBlock >"));
+        // The rewritten stream still parses as the items it was.
+        syn::parse2::<syn::File>(nested_tokens).expect("rebranded tokens parse");
+    }
+
+    /// Issue #80: `rebrand_facade` is a no-op without a declared path and
+    /// substitutes the declared `syn::Path` otherwise.
+    #[test]
+    fn rebrand_facade_applies_only_a_declared_path() {
+        let tokens = quote!(impl ::varlit::__core::VarlitBlock for Foo {});
+        assert_eq!(
+            rebrand_facade(tokens.clone(), None).to_string(),
+            tokens.to_string()
+        );
+        let path: syn::Path = syn::parse_quote!(::vv);
+        assert_eq!(
+            rebrand_facade(tokens, Some(&path)).to_string(),
+            quote!(impl ::vv::__core::VarlitBlock for Foo {}).to_string()
+        );
+    }
+
+    /// Issue #80: the `crate` setting takes a path; a string, a literal or a
+    /// path with generic arguments is refused with the expected form named.
+    #[test]
+    fn facade_path_accepts_paths_only() {
+        let parse = |tokens: TokenStream2| syn::parse::Parser::parse2(parse_facade_path, tokens);
+        for tokens in [
+            quote!(vv),
+            quote!(::vv),
+            quote!(crate::deps::varlit),
+            quote!(self::x),
+        ] {
+            assert!(parse(tokens.clone()).is_ok(), "{tokens}");
+        }
+        for (tokens, needle) in [
+            (quote!("vv"), "string form is not supported"),
+            (quote!(1), "expected a path to the varlit facade"),
+            (quote!(vv<u8>), "unexpected token"),
+        ] {
+            let error = parse(tokens.clone()).expect_err("refused").to_string();
+            assert!(error.contains(needle), "{tokens}: {error}");
+        }
+    }
+
+    /// Issue #80: the derive accepts `crate = path` in its helper attribute,
+    /// rewrites its output with it, and refuses a second one.
+    #[test]
+    fn derive_crate_setting_rewrites_and_rejects_duplicates() {
+        let expanded = expand_varlit_block(syn::parse_quote! {
+            #[varlit(id = 1, crate = vv)]
+            struct B { value: u64 }
+        })
+        .expect("derive with crate path expands")
+        .to_string();
+        assert!(
+            expanded.contains("impl vv :: __core :: VarlitBlock for B"),
+            "{expanded}"
+        );
+        assert!(!expanded.contains(":: varlit ::"), "{expanded}");
+
+        let default = expand_varlit_block(syn::parse_quote! {
+            #[varlit(id = 1)]
+            struct B { value: u64 }
+        })
+        .unwrap()
+        .to_string();
+        assert!(default.contains("impl :: varlit :: __core :: VarlitBlock for B"));
+
+        for tokens in [
+            quote! { #[varlit(id = 1, crate = vv, crate = ww)] struct B { value: u64 } },
+            quote! { #[varlit(id = 1, crate = vv)] #[varlit(crate = vv)] struct B { value: u64 } },
+        ] {
+            let error = expand_varlit_block(syn::parse2(tokens).unwrap()).expect_err("duplicate");
+            assert!(error.to_string().contains("duplicate varlit crate path"));
+        }
+        let error = expand_varlit_block(syn::parse_quote! {
+            #[varlit(id = 1, crate = "vv")]
+            struct B { value: u64 }
+        })
+        .expect_err("string form");
+        assert!(error.to_string().contains("string form is not supported"));
+    }
+
+    /// Issue #80: `crate: path;` in `varlit_format!` is parsed next to the
+    /// header settings, forwarded to the derive of every inline block (matrix
+    /// blocks included) and refused when given twice.
+    #[test]
+    fn format_crate_setting_reaches_inline_block_derives() {
+        let input: FormatInput = syn::parse2(quote! {
+            pub format Grid {
+                crate: crate::deps::facade;
+                magic: b"GRID";
+                version: 1;
+                dims { row: u32, col: u32, }
+                commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+                blocks {
+                    matrix Cell(id = 1, dims = [row, col], category = data) { value: u64, }
+                    fixed Point(id = 2) { x: u32 }
+                }
+            }
+        })
+        .expect("format with crate path parses");
+        let path = input.crate_path.clone().expect("crate path recorded");
+        let rendered = rebrand_facade(expand_format(input), Some(&path)).to_string();
+        assert_eq!(
+            rendered
+                .matches("# [varlit (crate = crate :: deps :: facade)]")
+                .count(),
+            2,
+            "{rendered}"
+        );
+        assert!(rendered.contains(
+            "# [derive (Clone , Debug , PartialEq , crate :: deps :: facade :: VarlitBlock)]"
+        ));
+        assert!(
+            !rendered.contains("varlit :: __core"),
+            "unrewritten facade path"
+        );
+
+        let duplicate = syn::parse2::<FormatInput>(quote! {
+            pub format Twice {
+                crate: vv;
+                magic: b"TWIC";
+                crate: vv;
+                version: 1;
+                blocks { fixed Point(id = 1) { x: u32 } }
+            }
+        });
+        let error = duplicate
+            .err()
+            .expect("duplicate crate refused")
+            .to_string();
+        assert!(
+            error.contains("duplicate varlit_format key \"crate\""),
+            "{error}"
+        );
+
+        let string = syn::parse2::<FormatInput>(quote! {
+            pub format Str {
+                crate: "vv";
+                magic: b"STRS";
+                version: 1;
+                blocks { fixed Point(id = 1) { x: u32 } }
+            }
+        });
+        let error = string.err().expect("string refused").to_string();
+        assert!(error.contains("string form is not supported"), "{error}");
     }
 
     #[test]
@@ -726,6 +1337,54 @@ mod tests {
         assert!(tokens.contains("BatchAppendError"));
         assert!(tokens.contains("Borrow < Frame >"));
         assert!(tokens.contains("push_iter :: < Frame , _ >"));
+    }
+
+    #[test]
+    fn native_writer_batch_methods_skip_keyed_chains_and_name_clashes() {
+        let block = |tokens| parse_inline_test_block(tokens).expect("block should parse");
+        let api = |blocks: &[InlineBlock], keyed_offset_chain| {
+            typed_api_tokens(
+                &syn::parse_quote!(pub),
+                &format_ident!("Test"),
+                blocks,
+                None,
+                &[],
+                false,
+                keyed_offset_chain,
+            )
+            .to_string()
+        };
+
+        let frame = || block(quote! { variable Frame(id = 1) { payload: Vec<u8> } });
+        let tokens = api(&[frame()], false);
+        assert!(tokens.contains("fn push_frames <"));
+        assert!(tokens.contains("fn push_frames_in <"));
+        assert!(tokens.contains("push_iter :: < Frame , _ >"));
+        assert!(tokens.contains("push_batch :: < Frame , _ >"));
+        assert!(tokens.contains("fn lend_batch_buffer"));
+        assert!(tokens.contains("fn take_batch_buffer"));
+
+        // A keyed block keeps its batch methods unless the format chains
+        // records by key.
+        let item = block(quote! { variable Item(id = 2, key = [id]) { id: u64 } });
+        assert!(api(std::slice::from_ref(&item), false).contains("fn push_items_in <"));
+        let chained = api(&[frame(), item], true);
+        assert!(chained.contains("fn push_frames_in <"));
+        assert!(!chained.contains("fn push_items"));
+
+        // `push_frames` is the single push of a block named `Frames`, and
+        // `push_frames_in` the single push of a block named `FramesIn`.
+        let frames = block(quote! { variable Frames(id = 3) { payload: Vec<u8> } });
+        let clash = api(&[frame(), frames], false);
+        // The single push: write trait, its implementation, inherent method.
+        assert_eq!(clash.matches("fn push_frames (").count(), 3);
+        assert!(!clash.contains("fn push_frames <"));
+        assert!(!clash.contains("fn push_frames_in <"));
+        let frames_in = block(quote! { variable FramesIn(id = 4) { payload: Vec<u8> } });
+        let clash = api(&[frame(), frames_in], false);
+        assert_eq!(clash.matches("fn push_frames_in (").count(), 3);
+        assert!(!clash.contains("fn push_frames <"));
+        assert!(!clash.contains("fn push_frames_in <"));
     }
 
     #[test]
@@ -791,6 +1450,10 @@ mod tests {
         ));
     }
 }
+
+#[path = "modules/block_decl.rs"]
+mod block_decl;
+use block_decl::*;
 
 #[path = "modules/block_derive.rs"]
 mod block_derive;

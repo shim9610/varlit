@@ -4,12 +4,12 @@
 
 /// The region's checksum, and why it is not a crc32.
 ///
-/// `crc32fast` is behind the `integrity` feature, and putting the region's
-/// checksum behind it too would make [`HeaderSlotIntegrity::Rolling`] and
-/// [`HeaderSlotIntegrity::Sealed`] silently do nothing in a default build —
-/// a declared policy that is inert is exactly what "capabilities are options"
-/// forbids. So this is an FNV-1a 32 written by hand, for the same reason and
-/// by the same precedent as the liveness block's.
+/// When this region was added, crc32 was behind the `integrity` cargo feature,
+/// and a checksum behind it would have made [`HeaderSlotIntegrity::Rolling`]
+/// and [`HeaderSlotIntegrity::Sealed`] do nothing in a default build. So this
+/// is an FNV-1a 32 written by hand, like the liveness block's. Crc32 is always
+/// compiled in since 0.14, but the checksum is part of the file format and
+/// stays FNV-1a 32.
 pub(super) fn header_slots_checksum(bytes: &[u8]) -> u32 {
     header_slots_checksum_continue(2_166_136_261, bytes)
 }

@@ -78,6 +78,8 @@ pub(super) fn high_cardinality_api_tokens(
     });
 
     let stream_constructors = quote! {
+        #[deprecated(since = "0.14.0", note = "read with the native handles (`VarlitReader::follow`, `snapshot_status`, `verify_all_with_progress`); convert stream files with `VarlitFile::convert_from_stream`")]
+        #[allow(deprecated)]
         pub fn open_stream_reader<P: AsRef<::std::path::Path>>(
             path: P,
             options: ::varlit::__core::StreamOptions,
@@ -87,6 +89,8 @@ pub(super) fn high_cardinality_api_tokens(
             )
         }
 
+        #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
+        #[allow(deprecated)]
         pub fn create_stream_writer<P: AsRef<::std::path::Path>>(
             path: P,
             options: ::varlit::__core::StreamOptions,
@@ -96,6 +100,8 @@ pub(super) fn high_cardinality_api_tokens(
             )
         }
 
+        #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
+        #[allow(deprecated)]
         pub fn open_stream_writer<P: AsRef<::std::path::Path>>(
             path: P,
             options: ::varlit::__core::StreamOptions,

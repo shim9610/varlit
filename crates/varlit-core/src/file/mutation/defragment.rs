@@ -39,6 +39,9 @@ impl VarlitFile {
     /// the resident directory, so a lazily opened handle refuses by name.
     pub fn defragment(&mut self) -> Result<DefragmentReport> {
         let _permit = self.ensure_write()?;
+        self.refuse_with_hash_chain(
+            "defragment is not supported with a hash chain: it drops and moves records the chain covers",
+        )?;
         if self.spec.liveness_policy != LivenessPolicy::FooterFlags {
             return Err(Error::InvalidFormatSpec(
                 "defragment requires liveness: footer_flags — without it no record is ever dead",
@@ -56,6 +59,7 @@ impl VarlitFile {
         }
         // Keyed-storage pages are records updated in place; a copying
         // rewrite would move them out from under the heap's metadata.
+        self.refuse_with_log_region("defragment is not supported on a file with a log region")?;
         if self.spec.keyed_storage.is_some() {
             return Err(Error::InvalidFormatSpec(
                 "defragment is not supported for keyed storage",
@@ -76,7 +80,9 @@ impl VarlitFile {
         let mut segment_covered_start: Option<u64> = None;
         let mut dropped = 0usize;
         let (temp_path, temp_file) = create_rewrite_temp_file(&self.path)?;
-        let mut temp_file = temp_file.with_device_flush(self.spec.device_flush);
+        let mut temp_file = temp_file
+            .with_device_flush(self.spec.device_flush)
+            .with_len_limit(self.spec.read_limits.file_len_limit());
         let prepare_result = (|| -> Result<()> {
             if let Ok(permissions) = self.file.permissions() {
                 temp_file.raw().set_permissions(permissions)?;

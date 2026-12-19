@@ -4,7 +4,8 @@
 //! Each case runs the read once to settle the caller's own buffers (a value's
 //! vectors, a scratch buffer) and the handle's, then counts allocator calls
 //! over further identical reads.
-#![cfg(all(feature = "integrity", feature = "compression-zstd"))]
+#![cfg(feature = "compression-zstd")]
+#![allow(deprecated)] // exercises the deprecated stream handles
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -307,6 +308,14 @@ fn settled_native_reads_allocate_nothing() -> varlit::Result<()> {
     );
     cases.push(("verify_all".into(), steady(4, || r.verify_all().map(drop))?));
     cases.push((
+        "verify_all_with_progress".into(),
+        steady(4, || {
+            let mut reports = 0u64;
+            r.verify_all_with_progress(varlit::ScanOptions::default(), |_| reports += 1)
+                .map(drop)
+        })?,
+    ));
+    cases.push((
         "scan".into(),
         steady(4, || {
             for event in r.scan() {
@@ -596,7 +605,8 @@ varlit_format! {
 }
 
 /// A keyed read and a range read go through the buffer the handle reserved
-/// at open: no call allocates, whichever record size it reads.
+/// at open, a value read in parts through the caller's: no call allocates,
+/// whichever record size it reads.
 #[test]
 fn settled_keyed_reads_allocate_nothing() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -623,5 +633,169 @@ fn settled_keyed_reads_allocate_nothing() -> varlit::Result<()> {
         Ok(())
     })?;
     assert_eq!(allocations, 0, "settled keyed reads allocate nothing");
+    // A value in parts through the caller's buffer, smaller than most of
+    // the values: whole, and from an offset inside its overflow chain.
+    let mut buf = [0u8; 1000];
+    let allocations = steady(20, || {
+        for id in 0..SIZES.len() as u64 {
+            let mut seen = 0u64;
+            let len = r.read_keyed_blob_value_parts(&id, 0, &mut buf, &mut |part| {
+                seen += part.bytes.len() as u64;
+                Ok(true)
+            })?;
+            assert_eq!(len, Some(seen));
+            assert!(seen > SIZES[id as usize] as u64);
+            let mut last = 0u64;
+            r.read_keyed_blob_value_parts(&id, seen - seen / 3, &mut buf, &mut |part| {
+                last += part.bytes.len() as u64;
+                Ok(true)
+            })?;
+            assert_eq!(last, seen / 3);
+        }
+        Ok(())
+    })?;
+    assert_eq!(allocations, 0, "settled keyed part reads allocate nothing");
+    drop(r);
+    // The same through a writer's handle, staged values included.
+    let mut w = KeyedReads::open_writer(&path)?;
+    w.put_keyed_blob(&KeyedBlob {
+        id: 0,
+        bytes: vec![9; 70_000],
+    })?;
+    let allocations = steady(20, || {
+        for id in 0..SIZES.len() as u64 {
+            let mut seen = 0u64;
+            let len = w.read_keyed_blob_value_parts(&id, 0, &mut buf, &mut |part| {
+                seen += part.bytes.len() as u64;
+                Ok(true)
+            })?;
+            assert_eq!(len, Some(seen));
+        }
+        Ok(())
+    })?;
+    assert_eq!(
+        allocations, 0,
+        "a writer's keyed part reads allocate nothing"
+    );
+    Ok(())
+}
+
+/// A follow that adopts newly published records works through the buffers the
+/// handle set up on its first follow: the scan window, the per-block tails
+/// and the pending range are reused rather than built again each time.
+///
+/// The one buffer that still grows is the handle's in-memory list of record
+/// positions, which doubles until it reaches its working set and then spills
+/// to a temporary file (see known limitations). The file starts with more
+/// records than that working set holds, so the list is already spilling and
+/// what is counted is everything else a follow does.
+#[test]
+fn settled_native_follow_allocates_nothing() -> varlit::Result<()> {
+    // More rows than the 2 MiB working set of 13-byte rows holds.
+    const SPILLING: u64 = 170_000;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("follow");
+    let mut w = Plain::spec().create_writer(&path)?;
+    for at in 0..SPILLING {
+        w.push(&Tick {
+            at,
+            value: at as f64,
+        })?;
+    }
+    w.sync()?;
+    let mut r = Plain::spec().open_reader(&path)?;
+    let mut at = SPILLING;
+    let mut cases: Vec<Case> = Vec::new();
+    cases.push((
+        "push, sync and follow".into(),
+        steady(16, || {
+            w.push(&Tick {
+                at,
+                value: at as f64,
+            })?;
+            w.sync()?;
+            at += 1;
+            assert!(r.follow()? > 0);
+            Ok(())
+        })?,
+    ));
+    cases.push(("idle follow".into(), steady(8, || r.follow().map(drop))?));
+    report("follow", &cases);
+    Ok(())
+}
+
+/// A stream reader's follow adopts each sync through the published end the
+/// writer wrote after it, without an allocator call. A follow that has to
+/// verify markers itself is counted by the next test.
+#[test]
+fn settled_stream_follow_allocates_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("stream_follow");
+    let mut w = Plain::create_stream_writer(&path, StreamOptions::default())?;
+    w.push_tick(&Tick { at: 0, value: 0.0 })?;
+    w.sync()?;
+    let mut r = Plain::open_stream_reader(&path, StreamOptions::default())?;
+    let mut at = 1u64;
+    let cases: Vec<Case> = vec![(
+        "stream push, sync and follow".into(),
+        steady(16, || {
+            w.push_tick(&Tick {
+                at,
+                value: at as f64,
+            })?;
+            w.sync()?;
+            at += 1;
+            assert!(r.follow()? > 0);
+            Ok(())
+        })?,
+    )];
+    report("stream", &cases);
+    Ok(())
+}
+
+/// A stream reader's follow verifies each sync marker past its last verified
+/// one without an allocator call, also when the writer's published end lags
+/// behind the markers (issue #200).
+///
+/// The published end is written after a sync's marker and barrier, and its
+/// write is best-effort, so a follow can find markers past it: between the
+/// two writes, or for good once one published-end write failed. The follow
+/// then verifies each new marker's link, which allocated a 256 KiB buffer per
+/// marker. The lag is reproduced by writing back the published-end block as
+/// it was after the first sync before each follow.
+#[cfg(unix)]
+#[test]
+fn a_stream_follow_behind_the_published_end_allocates_nothing() -> varlit::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("lagging");
+    let mut w = Plain::create_stream_writer(&path, StreamOptions::default())?;
+    w.push_tick(&Tick { at: 0, value: 0.0 })?;
+    w.sync()?;
+    let mut r = Plain::open_stream_reader(&path, StreamOptions::default())?;
+    let bytes = std::fs::read(&path)?;
+    let vpub_at = bytes
+        .windows(4)
+        .position(|window| window == b"VPUB")
+        .expect("a stream file carries a published end");
+    let mut saved = [0u8; 64];
+    saved.copy_from_slice(&bytes[vpub_at..vpub_at + 64]);
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    let mut at = 1u64;
+    let cases: Vec<Case> = vec![(
+        "stream follow behind the published end".into(),
+        steady(16, || {
+            w.push_tick(&Tick {
+                at,
+                value: at as f64,
+            })?;
+            w.sync()?;
+            file.write_all_at(&saved, vpub_at as u64)?;
+            at += 1;
+            assert!(r.follow()? > 0, "the follow adopts the verified record");
+            Ok(())
+        })?,
+    )];
+    report("stream", &cases);
     Ok(())
 }

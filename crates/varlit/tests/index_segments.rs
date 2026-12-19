@@ -11,11 +11,6 @@
 // path degrades to the scan and produces the identical index; and the two
 // pre-existing checkpoint defects §4A.6 records are fixed.
 
-// 22 of the 30 cases here declare `integrity: crc32` and fail at create with
-// `IntegrityFeatureDisabled` without the feature. Gating them one by one left
-// every shared helper dead under `default`, so the file moves as a unit; the
-// `all-features` CI job is where it runs.
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

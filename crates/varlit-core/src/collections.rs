@@ -39,6 +39,9 @@ use crate::{
 pub(crate) struct MaterializationBudget {
     limit: u64,
     remaining: u64,
+    /// The positional rule of the file the spec was resolved against (see
+    /// `crate::format::PositionalRule`): every decode follows it.
+    legacy_positional: bool,
 }
 
 impl MaterializationBudget {
@@ -50,6 +53,7 @@ impl MaterializationBudget {
         Self {
             limit,
             remaining: limit,
+            legacy_positional: spec.legacy_positional(),
         }
     }
 
@@ -91,6 +95,7 @@ impl MaterializationBudget {
     }
 
     pub(crate) fn decode<T: VarlitDecode>(&mut self, bytes: &[u8], endian: Endian) -> Result<T> {
+        let _rule = crate::codec::PositionalRuleScope::enter(self.legacy_positional);
         Decoder::decode_from_slice_accounted(bytes, endian, &mut self.remaining)
     }
 
@@ -100,6 +105,7 @@ impl MaterializationBudget {
         endian: Endian,
         out: &mut T,
     ) -> Result<()> {
+        let _rule = crate::codec::PositionalRuleScope::enter(self.legacy_positional);
         Decoder::decode_from_slice_accounted_into(bytes, endian, &mut self.remaining, out)
     }
 
@@ -112,6 +118,7 @@ impl MaterializationBudget {
         out: &mut T,
         part: crate::codec::KeyedPart<'_, T::Key>,
     ) -> Result<()> {
+        let _rule = crate::codec::PositionalRuleScope::enter(self.legacy_positional);
         Decoder::decode_keyed_accounted_into(bytes, endian, &mut self.remaining, out, part)
     }
 }

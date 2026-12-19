@@ -25,7 +25,6 @@
 //! is outside the checksum, and the same word really is inside it when the
 //! option is off.
 
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

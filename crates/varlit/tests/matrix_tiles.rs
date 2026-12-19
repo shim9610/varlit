@@ -1,6 +1,5 @@
 //! Tiled matrix storage through the public API: what the file looks like
 //! after overwrites, damage, crashes and readers that fall behind.
-#![cfg(feature = "integrity")]
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -352,7 +351,7 @@ fn filled_grid(path: &std::path::Path, rows: u64, cols: u64) -> varlit::Result<(
             put(&mut writer, MatrixKey::new(row, col), row * 1000 + col)?;
         }
     }
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 /// A region is read row-major into the caller's buffer, page by page: each
@@ -1194,7 +1193,7 @@ fn a_sync_larger_than_the_ring_publishes_whole_and_reuses_its_overflow() -> varl
                 writer.commit_matrix_cell::<Wide>(key)?;
             }
         }
-        writer.sync()
+        writer.sync().map(|_| ())
     };
     let check = |reader: &varlit::VarlitReader, value: u8| -> varlit::Result<()> {
         let mut out = Wide::empty();
@@ -1498,7 +1497,7 @@ fn blocks_of_one_format_have_extents_of_their_own() -> varlit::Result<()> {
 /// after it. A writer killed between the two leaves a file whose last record
 /// runs past its end. No publication names that record, so a reader shows the
 /// publication before, and the next writer cuts the record off and publishes
-/// again (#214).
+/// again (#214), also when only part of the header was written (#220).
 #[test]
 fn an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varlit::Result<()> {
     const ROWS: u64 = 1024;
@@ -1509,7 +1508,7 @@ fn an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varli
                 put(writer, MatrixKey::new(row, col), round)?;
             }
         }
-        writer.sync()
+        writer.sync().map(drop)
     };
     let dir = tempfile::tempdir()?;
     let base = dir.path().join("base");
@@ -1533,28 +1532,44 @@ fn an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varli
         after.len()
     );
     // The file as the kill left it: everything before, and the header of
-    // the overflow record, whose extent was never made.
-    let killed = dir.path().join("killed");
-    let mut cut = before.clone();
-    cut.extend_from_slice(&after[before.len()..before.len() + RECORD_HEADER]);
-    std::fs::write(&killed, &cut)?;
+    // the overflow record, whose extent was never made. The header is one
+    // write, and a kill or power loss can keep only its leading part (#220):
+    // four bytes name the reserved storage block id, so from there on the
+    // record is known to be an unfinished storage append. Fewer name no
+    // block and stay ambiguous with a torn user record.
+    for kept in [1, 3, 4, 6, 8, 16, 31, RECORD_HEADER] {
+        let killed = dir.path().join(format!("killed-{kept}"));
+        let mut cut = before.clone();
+        cut.extend_from_slice(&after[before.len()..before.len() + kept]);
+        std::fs::write(&killed, &cut)?;
 
-    let reader = spec().open_reader(&killed)?;
-    assert_eq!(value(&reader, MatrixKey::new(0, 0))?, 0);
-    assert_eq!(value(&reader, MatrixKey::new(ROWS - 1, COLS - 1))?, 0);
-    drop(reader);
+        let reader = spec().open_reader(&killed)?;
+        assert_eq!(value(&reader, MatrixKey::new(0, 0))?, 0);
+        assert_eq!(value(&reader, MatrixKey::new(ROWS - 1, COLS - 1))?, 0);
+        drop(reader);
 
-    let mut writer = spec().open_writer(&killed)?;
-    assert_eq!(value(&writer, MatrixKey::new(0, 0))?, 0);
-    assert_eq!(
-        std::fs::metadata(&killed)?.len(),
-        before.len() as u64,
-        "the next writer cut the unfinished record off"
-    );
-    fill(&mut writer, 2)?;
-    drop(writer);
-    let reader = spec().open_reader(&killed)?;
-    assert_eq!(value(&reader, MatrixKey::new(0, 0))?, 2);
-    assert_eq!(value(&reader, MatrixKey::new(ROWS - 1, COLS - 1))?, 2);
+        if kept < 4 {
+            assert!(
+                matches!(
+                    spec().open_writer(&killed),
+                    Err(varlit::Error::CorruptTail { .. })
+                ),
+                "{kept} bytes name no block"
+            );
+            continue;
+        }
+        let mut writer = spec().open_writer(&killed)?;
+        assert_eq!(value(&writer, MatrixKey::new(0, 0))?, 0);
+        assert_eq!(
+            std::fs::metadata(&killed)?.len(),
+            before.len() as u64,
+            "the next writer cut the unfinished record off ({kept} header bytes)"
+        );
+        fill(&mut writer, 2)?;
+        drop(writer);
+        let reader = spec().open_reader(&killed)?;
+        assert_eq!(value(&reader, MatrixKey::new(0, 0))?, 2);
+        assert_eq!(value(&reader, MatrixKey::new(ROWS - 1, COLS - 1))?, 2);
+    }
     Ok(())
 }

@@ -341,7 +341,7 @@ fn mmap_rejects_entries_outside_snapshot() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "integrity", feature = "zero-copy"))]
+#[cfg(feature = "zero-copy")]
 #[test]
 fn mapped_record_reads_verify_crc_before_exposing_bytes() -> varlit::Result<()> {
     use std::io::{Seek, SeekFrom, Write};

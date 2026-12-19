@@ -39,7 +39,6 @@ pub(super) fn checksum_record_file(
     )
 }
 
-#[cfg(feature = "integrity")]
 pub(super) fn crc32_record_file(
     file: &mut (impl Read + Seek),
     payload_offset: u64,
@@ -60,7 +59,6 @@ pub(super) fn crc32_record_file(
     }
 }
 
-#[cfg(feature = "integrity")]
 #[inline(never)]
 pub(super) fn crc32_record_file_buffered<const BUFFER: usize>(
     file: &mut (impl Read + Seek),
@@ -89,17 +87,6 @@ pub(super) fn crc32_record_file_buffered<const BUFFER: usize>(
     }
     hasher.update(footer);
     Ok(hasher.finalize())
-}
-
-#[cfg(not(feature = "integrity"))]
-pub(super) fn crc32_record_file(
-    _file: &mut (impl Read + Seek),
-    _payload_offset: u64,
-    _payload_len: u64,
-    _header: &[u8],
-    _footer: &[u8],
-) -> Result<u32> {
-    Err(Error::IntegrityFeatureDisabled)
 }
 
 /// How much of a record footer the checksum covers.
@@ -141,26 +128,14 @@ pub(super) fn checksum_record_bytes(
     }
 }
 
-#[cfg(feature = "integrity")]
 pub(super) fn crc32_bytes(payload: &[u8]) -> Result<u32> {
     Ok(crc32fast::hash(payload))
 }
 
-#[cfg(not(feature = "integrity"))]
-pub(super) fn crc32_bytes(_payload: &[u8]) -> Result<u32> {
-    Err(Error::IntegrityFeatureDisabled)
-}
-
-#[cfg(feature = "integrity")]
 pub(super) fn crc32_record_bytes(header: &[u8], payload: &[u8], footer: &[u8]) -> Result<u32> {
     let mut hasher = crc32fast::Hasher::new();
     hasher.update(header);
     hasher.update(payload);
     hasher.update(footer);
     Ok(hasher.finalize())
-}
-
-#[cfg(not(feature = "integrity"))]
-pub(super) fn crc32_record_bytes(_header: &[u8], _payload: &[u8], _footer: &[u8]) -> Result<u32> {
-    Err(Error::IntegrityFeatureDisabled)
 }

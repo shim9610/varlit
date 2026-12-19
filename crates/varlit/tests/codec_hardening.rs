@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 use varlit::CompressionLevel;
 use varlit::{
     ChunkedBytes, Decoder, Encoder, Endian, Error, FieldHeader, VarlitBlock, VarlitDecode,
@@ -757,11 +757,10 @@ fn chunked_bytes_declares_a_stable_non_zero_schema_identity() {
 
 /// The identity change must not disturb the bytes: a chunked payload still
 /// roundtrips through the ordinary codec entry points.
-/// Requires both features: `from_zstd_chunks` needs the zstd encoder and the
-/// chunk framing carries an integrity digest, so without them the constructor
-/// returns `CompressionFeatureDisabled` / `IntegrityFeatureDisabled` rather
+/// Requires `compression-zstd`: `from_zstd_chunks` needs the zstd encoder, so
+/// without it the constructor returns `CompressionFeatureDisabled` rather
 /// than exercising the codec. The identity assertions above stay ungated.
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 #[test]
 fn chunked_bytes_roundtrips_through_the_codec() -> varlit::Result<()> {
     let payload: Vec<u8> = (0..1024u32).map(|index| (index % 251) as u8).collect();
@@ -793,7 +792,7 @@ struct ChunkedVariable {
     blob: ChunkedBytes,
 }
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 #[test]
 fn chunked_bytes_is_usable_as_a_derived_variable_field() -> varlit::Result<()> {
     let payload: Vec<u8> = (0..600u32).map(|index| (index % 97) as u8).collect();

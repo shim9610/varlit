@@ -27,6 +27,10 @@
 //!   also check that the step's new objects are there, its removed ones
 //!   are gone, and 32 random objects exist exactly while they live.
 //!
+//! - Where a candidate also appends log records, followers count them in
+//!   every snapshot and compare the count with the step cell 0 shows
+//!   (`log_ahead`, `log_behind` out of `log_checked`).
+//!
 //! How fields and particle lists are stored, grouped and published is each
 //! adapter's choice (`candidates`).
 use crate::common::*;
@@ -55,6 +59,13 @@ pub fn cells() -> usize {
     } else {
         1 << 21
     }
+}
+/// Log records a `log...` candidate appends per step (`FB_SIM_LOG_EVENTS`).
+pub fn log_events() -> u64 {
+    std::env::var("FB_SIM_LOG_EVENTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64)
 }
 pub fn steps() -> u64 {
     std::env::var("FB_STEPS")
@@ -238,6 +249,10 @@ pub trait SimWriter {
     }
     /// One step: atomic and durable.
     fn publish(&mut self) -> Result<()>;
+    /// Puts what is published in place now (`FB_CHECKPOINT_EVERY`).
+    fn checkpoint(&mut self) -> Result<()> {
+        Err("explicit checkpoints are not supported by this adapter".into())
+    }
     /// Stores object `key` (`FB_OBJECTS`), replacing the one there is.
     fn put_object(&mut self, _key: u64, _data: &[u8]) -> Result<()> {
         Err("objects are not supported by this adapter".into())
@@ -245,6 +260,11 @@ pub trait SimWriter {
     /// Removes object `key`.
     fn remove_object(&mut self, _key: u64) -> Result<()> {
         Err("objects are not supported by this adapter".into())
+    }
+    /// The engine's storage counters, where it has them (see
+    /// [`crate::common::vl_stats`]).
+    fn stats(&self) -> Option<serde_json::Value> {
+        None
     }
 }
 pub trait SimReader {
@@ -257,6 +277,14 @@ pub trait SimReader {
     /// Reads object `key` into `out`; `false` when there is none.
     fn read_object(&mut self, _key: u64, _out: &mut Vec<u8>) -> Result<bool> {
         Err("objects are not supported by this adapter".into())
+    }
+    /// How many log records the current snapshot shows, where the
+    /// candidate writes log records; `None` otherwise. A step publishes
+    /// [`log_events`] of them, so a snapshot at step `b` must show
+    /// exactly `b` times as many: more or fewer is a view in which the log
+    /// and the ring disagree.
+    fn log_records(&mut self) -> Result<Option<u64>> {
+        Ok(None)
     }
 }
 
@@ -312,8 +340,13 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     let mut m = Metrics::default();
     m.set("candidate", cand.as_str());
     m.set("cells", cells() as u64);
+    // A cell: its field and, on average, 40 particles.
+    m.set(
+        "logical_bytes",
+        (cells() * (FIELD + PARTICLE * MAX_PARTICLES as usize / 2)) as u64,
+    );
 
-    let t = Timer::start();
+    let ph = Phase::start();
     let mut w = create(engine, &cand, &p)?;
     let (mut field, mut list) = ([0u8; FIELD], Vec::new());
     for id in 0..cells() as u32 {
@@ -334,7 +367,9 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     }
     let deaths = keys.map(|_| obj_deaths()).unwrap_or_default();
     w.loaded()?;
-    m.set("init_s", t.secs());
+    let init_s = ph.end(&mut m, "load", cells() as u64);
+    m.set("init_s", init_s);
+    set_stats(&mut m, "load", w.stats());
     let init_bytes = dir_bytes(dir);
     m.set("init_bytes", init_bytes);
 
@@ -367,6 +402,14 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
 
     let mut pubs = Vec::new();
     let mut stages = Vec::new();
+    let mut checkpoints = Vec::new();
+    // FB_CHECKPOINT_EVERY=K: an explicit checkpoint after every K-th step.
+    let every: u64 = std::env::var("FB_CHECKPOINT_EVERY")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(0);
+    let ph = Phase::start();
     let start = std::time::Instant::now();
     let mut write = || -> Result<()> {
         let (mut field, mut list) = ([0u8; FIELD], Vec::new());
@@ -397,6 +440,13 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
             let t = Timer::start();
             w.publish()?;
             pubs.push(t.secs() * 1e3);
+            if every > 0 && s % every == 0 {
+                let t = Timer::start();
+                w.checkpoint()?;
+                checkpoints.push(t.secs() * 1e3);
+            } else {
+                checkpoints.push(0.0);
+            }
         }
         Ok(())
     };
@@ -410,15 +460,36 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
             return Err("follower failed".into());
         }
     }
+    ph.end_timed(&mut m, "write", steps(), wall);
+    set_stats(&mut m, "end", w.stats());
     drop(w);
     m.set("write_s", wall);
-    // FB_STEP_LOG=<file>: every step's staging and publish time, in order.
+    // FB_STEP_LOG=<file>: every step's staging, publish and explicit
+    // checkpoint time, in order.
     if let Some(log) = std::env::var_os("FB_STEP_LOG") {
         let mut text = String::new();
-        for (stage, publish) in stages.iter().zip(&pubs) {
-            text.push_str(&format!("{stage:.3} {publish:.3}\n"));
+        for ((stage, publish), checkpoint) in stages.iter().zip(&pubs).zip(&checkpoints) {
+            text.push_str(&format!("{stage:.3} {publish:.3} {checkpoint:.3}\n"));
         }
         std::fs::write(log, text)?;
+    }
+    // Whole steps: staging, publish and the explicit checkpoint after it.
+    let mut whole: Vec<f64> = stages
+        .iter()
+        .zip(&pubs)
+        .zip(&checkpoints)
+        .map(|((stage, publish), checkpoint)| stage + publish + checkpoint)
+        .collect();
+    whole.sort_by(f64::total_cmp);
+    m.set("step_p50_ms", percentile(&whole, 0.5));
+    m.set("step_p99_ms", percentile(&whole, 0.99));
+    if every > 0 {
+        m.set("checkpoint_sum_s", checkpoints.iter().sum::<f64>() / 1e3);
+        checkpoints.sort_by(f64::total_cmp);
+        m.set(
+            "checkpoint_max_ms",
+            checkpoints.last().copied().unwrap_or(0.0),
+        );
     }
     m.set("steps_per_s", steps() as f64 / wall);
     pubs.sort_by(f64::total_cmp);
@@ -440,9 +511,12 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     let (mut p50, mut p99, mut torn, mut obs, mut corrupt, mut retries) =
         (0f64, 0f64, 0u64, 0u64, 0u64, 0u64);
     let mut first_err = None::<String>;
+    let (mut log_checked, mut log_ahead, mut log_behind) = (0u64, 0u64, 0u64);
+    let mut reports = Vec::new();
     for i in 0..readers() {
         let f = dir.join(format!("sim-{i}.json"));
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f)?)?;
+        reports.push(v.clone());
         let mut l: Vec<f64> = v["lags"]
             .as_array()
             .unwrap()
@@ -456,6 +530,12 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
         obs += v["observations"].as_u64().unwrap();
         corrupt += v["corrupt"].as_u64().unwrap_or(0);
         retries += v["retries"].as_u64().unwrap_or(0);
+        log_checked += v["log_checked"].as_u64().unwrap_or(0);
+        log_ahead += v["log_ahead"].as_u64().unwrap_or(0);
+        log_behind += v["log_behind"].as_u64().unwrap_or(0);
+        if let Some(t) = v["first_log"].as_str() {
+            eprintln!("first log/ring disagreement (follower {i}): {t}");
+        }
         if first_err.is_none() {
             first_err = v["first_error"].as_str().map(str::to_owned);
         }
@@ -474,6 +554,10 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     m.set("corrupt", corrupt);
     m.set("retries", retries);
     m.set("observations", obs);
+    m.set("log_checked", log_checked);
+    m.set("log_ahead", log_ahead);
+    m.set("log_behind", log_behind);
+    follower_reads(&mut m, &reports);
     m.set("writer_peak_rss_mb", peak_rss_mb());
     let bytes = dir_bytes(dir);
     m.set("bytes", bytes);
@@ -496,9 +580,12 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     let mut lags = Vec::new();
     let (mut field, mut list, mut want) = ([0u8; FIELD], Vec::new(), Vec::new());
     let mut rng = splitmix(idx as u64 + 7);
+    let mut meter = ReadMeter::default();
     let keys = objects();
     let deaths = keys.map(|_| obj_deaths()).unwrap_or_default();
     let (mut object, mut object_want) = (Vec::new(), Vec::new());
+    let (mut log_ahead, mut log_behind, mut log_checked) = (0u64, 0u64, 0u64);
+    let mut first_log: Option<String> = None;
     // A cell's field and particle list versions, or why it could not be read.
     enum Got {
         Cell(u64, u64, u64),
@@ -551,6 +638,32 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                 continue;
             }
         };
+        // The log records this snapshot shows, against the step its ring
+        // generation is at: every snapshot, also one at a step already seen,
+        // since the log can run ahead of the ring.
+        match r.log_records() {
+            Ok(Some(seen)) => {
+                let want = log_events() * b;
+                log_checked += 1;
+                log_ahead += u64::from(seen > want);
+                log_behind += u64::from(seen < want);
+                if seen != want {
+                    first_log.get_or_insert_with(|| {
+                        format!("step {b}: {seen} log records, {want} expected")
+                    });
+                }
+            }
+            Ok(None) => {}
+            Err(e) if e.to_string() == RETRY => {
+                retries += 1;
+                let _ = r.end();
+                continue 'poll;
+            }
+            Err(e) => {
+                corrupt += 1;
+                first_err.get_or_insert_with(|| format!("log: {e}"));
+            }
+        }
         if b == last {
             r.end()?;
             std::thread::sleep(POLL);
@@ -558,6 +671,8 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
         }
         let now = mono_ns();
         let mut bad = false;
+        let mut reads = 0u64;
+        meter.begin();
         let randoms: Vec<u32> = (0..64)
             .map(|_| {
                 rng = splitmix(rng);
@@ -565,6 +680,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
             })
             .collect();
         for (i, id) in step_cells(b).into_iter().chain(randoms).enumerate() {
+            reads += 1;
             match cell(&mut r, id, &mut corrupt, &mut first_err) {
                 // The step's own cells are at the step; any other cell is at
                 // some step up to it, its field and particles at the same one.
@@ -596,6 +712,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                 rng % obj_born_by(b)
             }));
             for o in picks {
+                reads += 1;
                 match r.read_object(obj_key(o, keys), &mut object) {
                     Ok(found) => {
                         if found != obj_alive(o, b) {
@@ -641,6 +758,7 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
                 }
             }
         }
+        meter.end(reads);
         r.end()?;
         torn += u64::from(bad);
         obs += 1;
@@ -650,6 +768,9 @@ pub fn follower_main(engine: &str, dir: &Path, idx: usize) -> Result<()> {
     let out = serde_json::json!({
         "lags": lags, "torn": torn, "observations": obs, "corrupt": corrupt,
         "retries": retries, "first_error": first_err, "first_torn": first_torn,
+        "read_meter": meter.json(),
+        "log_checked": log_checked, "log_ahead": log_ahead,
+        "log_behind": log_behind, "first_log": first_log,
     });
     std::fs::write(dir.join(format!("sim-{idx}.json")), out.to_string())?;
     Ok(())

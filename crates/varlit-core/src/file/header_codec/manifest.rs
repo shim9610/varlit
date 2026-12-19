@@ -300,6 +300,8 @@ pub(super) fn commit_policy_byte(policy: CommitPolicy) -> u8 {
         CommitPolicy::TransactionMarker(crate::TransactionMarkerMode::Explicit) => 4,
         CommitPolicy::TransactionMarker(crate::TransactionMarkerMode::OnFlushSingleBarrier) => 5,
         CommitPolicy::TransactionMarker(crate::TransactionMarkerMode::ExplicitSingleBarrier) => 6,
+        CommitPolicy::TransactionMarker(crate::TransactionMarkerMode::OnFlushLinked) => 7,
+        CommitPolicy::TransactionMarker(crate::TransactionMarkerMode::ExplicitLinked) => 8,
     }
 }
 
@@ -318,6 +320,12 @@ pub(super) fn commit_policy_from_byte(value: u8) -> Result<CommitPolicy> {
         )),
         6 => Ok(CommitPolicy::TransactionMarker(
             crate::TransactionMarkerMode::ExplicitSingleBarrier,
+        )),
+        7 => Ok(CommitPolicy::TransactionMarker(
+            crate::TransactionMarkerMode::OnFlushLinked,
+        )),
+        8 => Ok(CommitPolicy::TransactionMarker(
+            crate::TransactionMarkerMode::ExplicitLinked,
         )),
         _ => Err(Error::InvalidSchemaManifest),
     }

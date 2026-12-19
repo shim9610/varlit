@@ -39,9 +39,51 @@ impl TileSource for FileTiles<'_> {
     }
 }
 
+#[cfg(feature = "__test-fault-injection")]
+std::thread_local! {
+    /// In-place writes of the storage engines that succeed before the next
+    /// one fails: `None` when none is armed.
+    static TILE_WRITE_FAILURE_AFTER: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Arms (`Some(writes)`) or disarms an injected failure of the in-place
+/// write that follows `writes` successful ones on this thread.
+#[cfg(feature = "__test-fault-injection")]
+pub(super) fn arm_tile_write_failure(after: Option<u64>) {
+    TILE_WRITE_FAILURE_AFTER.with(|armed| armed.set(after));
+}
+
+/// Fails this in-place write when an injected failure is due. Inert without
+/// the `__test-fault-injection` feature.
+#[inline]
+fn take_injected_tile_write_failure() -> Result<()> {
+    #[cfg(feature = "__test-fault-injection")]
+    {
+        let fail = TILE_WRITE_FAILURE_AFTER.with(|armed| match armed.get() {
+            Some(0) => {
+                armed.set(None);
+                true
+            }
+            Some(left) => {
+                armed.set(Some(left - 1));
+                false
+            }
+            None => false,
+        });
+        if fail {
+            return Err(Error::Io(std::io::Error::other(
+                "injected in-place write failure",
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl TileStore for FileTiles<'_> {
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
         self.file.check_write()?;
+        take_injected_tile_write_failure()?;
         self.file.file.overwrite_matrix_bytes(offset, bytes)
     }
 
@@ -149,16 +191,57 @@ impl VarlitFile {
     pub(super) fn open_tiles_now(&mut self) -> Result<()> {
         self.check_keyed_storage_created()?;
         if !self.spec.has_matrix_blocks() {
-            return self.ensure_keyed_writer_own_ring();
+            // Without a matrix a log region is published through keyed
+            // storage's ring: that opens now, and the region is read as
+            // its generation shows it.
+            if self.log_region_in_keyed_meta() {
+                self.open_keyed_now()?;
+                return self.attach_log_region();
+            }
+            // A writable handle opens keyed storage's writer now, replaying
+            // the ring, so that its reads show what the ring published: a
+            // publication whose barrier passed and whose ring header a crash
+            // lost is adopted before the first read, not at the first write
+            // (a reader's view of the file would show the one before, and a
+            // value read through it and written back would undo the
+            // adopted one).
+            if self.mode == OpenMode::ReadWrite && self.spec.keyed_storage.is_some() {
+                self.open_keyed_now()?;
+            }
+            return Ok(());
         }
         if self.mode == OpenMode::ReadWrite {
             self.ensure_tiles_writer()?;
             // Keyed storage on the matrix's ring is opened with it: a
             // writer's keyed reads go through the ring it shares.
-            self.ensure_keyed_writer_on_matrix()
+            self.ensure_keyed_writer_on_matrix()?;
         } else {
-            self.tiles_read().map(drop)
+            self.tiles_read().map(drop)?;
         }
+        // A log region is read as the matrix's generation shows it.
+        self.attach_log_region()
+    }
+
+    /// Writes zeros over the free space of each write-ahead ring this
+    /// writable handle opened a writer of, once its open has checked
+    /// everything else, so that an open it refuses leaves the file as it
+    /// was (issue #121). A ring whose writer opens later is cleared before
+    /// its first frame instead. Does nothing on a read-only handle.
+    pub(super) fn clear_ring_free_space(&mut self) -> Result<()> {
+        if self.mode != OpenMode::ReadWrite {
+            return Ok(());
+        }
+        if self.tiles.get().is_some_and(TiledMatrix::is_writer)
+            && let Some(mut tiles) = self.tiles.take()
+        {
+            let result = match tiles.ring_mut() {
+                Ok(ring) => ring.clear_free_space(&mut FileTiles::new(self)),
+                Err(error) => Err(error),
+            };
+            let _ = self.tiles.set(tiles);
+            result?;
+        }
+        self.clear_keyed_ring_free_space()
     }
 
     /// Opens the matrix as its writer, replaying the ring, when this is a

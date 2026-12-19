@@ -15,7 +15,6 @@
 
 // Shared fixtures require integrity. Compression success cases additionally
 // require their backend; the integrity-only job checks the missing-backend error.
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

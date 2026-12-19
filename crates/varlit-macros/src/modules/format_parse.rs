@@ -21,6 +21,17 @@ pub(super) struct FormatInput {
     pub(super) ring_bytes: Option<LitInt>,
     /// `ring_growth: P`: the percent of the file the ring may grow to.
     pub(super) ring_growth: Option<LitInt>,
+    /// `max_transaction_bytes: N | inf`: when a writer commits on its own.
+    pub(super) transaction_limit: Option<TransactionLimitDecl>,
+    /// `log_storage: region`: the log goes into a shared region published
+    /// through the ring.
+    pub(super) log_region: Option<Ident>,
+    /// `log_storage: linear`: every new file keeps the append log. With
+    /// neither declaration the spec keeps its default, `LogStorage::Auto`.
+    pub(super) log_linear: Option<Ident>,
+    /// `hash_chain: sha256 | hmac_sha256 | custom(N)`: the format's
+    /// tamper-evidence chain, with the key's span.
+    pub(super) hash_chain: Option<(HashChainDecl, Ident)>,
     /// `device_flush: full|os`: `true` for `os`.
     pub(super) device_flush_os: bool,
     pub(super) recovery: RecoveryChoice,
@@ -36,6 +47,9 @@ pub(super) struct FormatInput {
     pub(super) layout_file_header: Option<LayoutFileHeader>,
     pub(super) layout_segments: Vec<LayoutSegment>,
     pub(super) typed_api: bool,
+    /// `crate: path;`: where generated code finds the `varlit` facade;
+    /// `None` keeps the default `::varlit`.
+    pub(super) crate_path: Option<syn::Path>,
 }
 
 /// The options of `keyed_storage: in_place(...)`.
@@ -114,6 +128,14 @@ pub(super) enum CommitChoice {
     TransactionMarkerExplicit,
     TransactionMarkerOnFlushSingleBarrier,
     TransactionMarkerExplicitSingleBarrier,
+    TransactionMarkerOnFlushLinked,
+    TransactionMarkerExplicitLinked,
+}
+
+/// `max_transaction_bytes: N` or `max_transaction_bytes: inf`.
+pub(super) enum TransactionLimitDecl {
+    Bytes(LitInt),
+    Unbounded(Ident),
 }
 
 pub(super) enum ParsedCommitChoice {
@@ -284,14 +306,28 @@ pub(super) enum InlineBlockKind {
 }
 
 pub(super) struct InlineBlock {
+    /// The doc comments written in front of the block.
+    pub(super) docs: Vec<syn::Attribute>,
     pub(super) kind: InlineBlockKind,
     pub(super) name: Ident,
     pub(super) id: u32,
     pub(super) version: u16,
     pub(super) key_fields: Vec<Ident>,
     pub(super) finite_key: Option<finite_key::FiniteKey>,
-    pub(super) durability: Option<LitStr>,
-    pub(super) immediate_if: Option<LitStr>,
+    /// `endian = little|big`: the block's byte order, over the format's.
+    pub(super) endian: Option<EndianDecl>,
+    /// `durability = immediate|deferred`: `true` for `immediate`.
+    pub(super) durability: Option<bool>,
+    pub(super) immediate_if: Option<syn::Path>,
+    /// `keyed_storage = in_place|log`: where this keyed block's records
+    /// live, over the format's `keyed_storage`.
+    pub(super) keyed_placement: Option<(KeyedPlacementDecl, Ident)>,
+    /// `hash_chain = on|off`: whether a format's hash chain covers this
+    /// block's records; `None` leaves it covered.
+    pub(super) hash_chain: Option<bool>,
+    /// `log_region = own|shared`: whether this block's records go into a
+    /// log region of their own; `None` shares the format's.
+    pub(super) own_log_region: Option<bool>,
     pub(super) fields: Vec<InlineField>,
 }
 
@@ -321,6 +357,8 @@ pub(super) struct MatrixBlockMeta {
 }
 
 pub(super) struct InlineField {
+    /// The doc comments written in front of the field.
+    pub(super) docs: Vec<syn::Attribute>,
     pub(super) name: Ident,
     pub(super) ty: Type,
     pub(super) field_id: u32,
@@ -331,3 +369,38 @@ include!("format_parse/format_input.rs");
 include!("format_parse/settings.rs");
 include!("format_parse/blocks.rs");
 include!("format_parse/validation.rs");
+
+/// The hash function a format's `hash_chain:` names.
+pub(super) enum HashChainDecl {
+    Sha256,
+    HmacSha256,
+    Custom(LitInt),
+}
+
+/// `sha256`, `hmac_sha256` or `custom(N)` with `N` from 128 to 255.
+pub(super) fn parse_hash_chain_decl(input: ParseStream<'_>) -> Result<HashChainDecl> {
+    let name: Ident = input.parse()?;
+    match name.to_string().as_str() {
+        "sha256" => Ok(HashChainDecl::Sha256),
+        "hmac_sha256" => Ok(HashChainDecl::HmacSha256),
+        "custom" => {
+            let inner;
+            syn::parenthesized!(inner in input);
+            let id: LitInt = inner.parse()?;
+            let value = id
+                .base10_parse::<u8>()
+                .map_err(|_| syn::Error::new_spanned(&id, "custom hash ids run from 128 to 255"))?;
+            if value < 128 {
+                return Err(syn::Error::new_spanned(
+                    &id,
+                    "custom hash ids run from 128 to 255; lower ids are reserved for built-in functions",
+                ));
+            }
+            Ok(HashChainDecl::Custom(id))
+        }
+        _ => Err(syn::Error::new_spanned(
+            name,
+            "expected sha256, hmac_sha256, or custom(N)",
+        )),
+    }
+}

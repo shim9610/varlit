@@ -6,7 +6,7 @@
 //! the API offers. Usage:
 //!
 //! ```text
-//! cargo run --release -p varlit --features integrity --example mixed_load_bench -- <GiB> [dir]
+//! cargo run --release -p varlit --example mixed_load_bench -- <GiB> [dir]
 //! ```
 //!
 //! The stream per batch:

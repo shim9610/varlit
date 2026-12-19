@@ -1,4 +1,3 @@
-#![cfg(feature = "integrity")]
 #[path = "support/matrix_model.rs"]
 mod model;
 #[test]

@@ -1,3 +1,11 @@
+// Errors on the decode and encode paths are built in `ok_or_else` closures,
+// never eagerly with `ok_or`: an eager `Error` is constructed and then dropped
+// through its out-of-line drop glue on every successful read and check.
+#![allow(
+    clippy::unnecessary_lazy_evaluations,
+    reason = "an eager Error is built and dropped on every successful decode step"
+)]
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
@@ -117,11 +125,21 @@ pub(crate) const fn container_schema_id_with_arity(
     acc
 }
 
-/// The message of the [`Error::InvalidCanonicalEncoding`] an encode returns
-/// for a value that cannot be read back because bytes follow an undelimited
-/// element (see [`VarlitEncode::__VARLIT_UNDELIMITED`]).
-pub(crate) const UNDELIMITED_NOT_LAST: &str = "a variable-kind block has no length of its own and \
-     can only be the last value of a sequence, map, array or tuple; this value puts bytes after one";
+/// Identity of a reference codec (`crate::references`): a container over
+/// the codecs it emits, then the target block's id and version. The target's
+/// schema fingerprint is left out, so a block may refer to its own type.
+pub(crate) const fn reference_schema_id(
+    tag: &[u8],
+    emitted: &[u64],
+    block_id: u32,
+    block_version: u16,
+) -> u64 {
+    let acc = container_schema_id(tag, emitted);
+    if acc == 0 {
+        return 0;
+    }
+    schema_id_u64(schema_id_u64(acc, block_id as u64), block_version as u64)
+}
 
 pub trait VarlitEncode {
     const WIRE_TYPE: WireType;
@@ -151,28 +169,29 @@ pub trait VarlitEncode {
     /// array, a map or a tuple cannot launder it into an identity.
     const SCHEMA_ID: u64 = 0;
 
-    /// Whether this value's encoding carries no end of its own, so that its
+    /// Whether this codec's bytes carry no end of their own, so that its
     /// decode reads to the end of the input it is given.
     ///
-    /// A derived `kind = "variable"` block is such a value: it is its field
-    /// records and nothing else, and its decode reads records until the input
-    /// ends. It can only be read back where nothing follows it in a bounded
-    /// region: a whole record, a variable block's field, or the last value
-    /// of a fixed block or container. A derived fixed or matrix block whose
-    /// last field is undelimited is undelimited too, and so is a container
-    /// that holds an undelimited element.
-    ///
-    /// A fixed block refuses an undelimited field that is not its last at
-    /// compile time, and a container refuses at encode, with
-    /// [`Error::InvalidCanonicalEncoding`], a value that would put bytes
-    /// after an undelimited element. The default is `false`; a hand-written
-    /// codec whose decode reads to the end of its input sets it to `true`.
+    /// A derived `kind = "variable"` block is such a codec: it is its field
+    /// records and nothing else. Where one sits in a positional slot (an
+    /// element of a sequence, array or tuple, a map key or value, an
+    /// `Option`'s value, a field of a fixed block), the slot carries a `u64`
+    /// length before it ([`encode_positional`]); a whole record and a
+    /// variable block's field carry a length already. The default is `false`.
     #[doc(hidden)]
     const __VARLIT_UNDELIMITED: bool = false;
 
+    /// Whether this codec puts an undelimited value
+    /// ([`Self::__VARLIT_UNDELIMITED`]) in a positional slot anywhere in its
+    /// bytes, so that they depend on the file's positional rule: files of
+    /// 0.13 and earlier wrote such a value without its length. Containers and
+    /// derived blocks fold it over what they hold; the default is `false`.
+    #[doc(hidden)]
+    const __VARLIT_POSITIONAL_UNDELIMITED: bool = false;
+
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()>;
 
-    /// Encode consecutive values exactly as repeated [`Self::encode_varlit`]
+    /// Encode consecutive values exactly as repeated [`encode_positional`]
     /// calls would. Fixed-width built-in scalars override this with one limit
     /// check and one fallible reservation; other codecs keep the default.
     #[doc(hidden)]
@@ -181,7 +200,7 @@ pub trait VarlitEncode {
         Self: Sized,
     {
         for value in values {
-            value.encode_varlit(encoder)?;
+            encode_positional(value, encoder)?;
         }
         Ok(())
     }
@@ -295,11 +314,11 @@ impl<T> BulkCodec<T> {
         if declared > data_len / self.width as u64 {
             return Err(Error::UnexpectedEof);
         }
-        let bytes = len
-            .checked_mul(self.width)
-            .ok_or(Error::ResourceArithmeticOverflow {
-                resource: self.resource,
-            })?;
+        let bytes =
+            len.checked_mul(self.width)
+                .ok_or_else(|| Error::ResourceArithmeticOverflow {
+                    resource: self.resource,
+                })?;
         Ok((len, bytes as u64, self.resource))
     }
 
@@ -424,6 +443,11 @@ pub trait VarlitDecode: Sized {
     /// encode and the decode identity of every field, so an asymmetric manual
     /// codec cannot pass itself off as its own mirror image.
     const SCHEMA_ID: u64 = 0;
+
+    /// The decode side of [`VarlitEncode::__VARLIT_UNDELIMITED`]: a
+    /// positional slot reads this codec through [`decode_positional`].
+    #[doc(hidden)]
+    const __VARLIT_UNDELIMITED: bool = false;
 
     fn decode_varlit(decoder: &mut Decoder<'_>) -> Result<Self>;
 
@@ -560,25 +584,6 @@ impl Encoder {
         }
     }
 
-    /// Where the next byte will go: a mark for
-    /// [`Encoder::refuse_bytes_after_undelimited`].
-    pub(crate) fn mark(&self) -> usize {
-        self.output.len()
-    }
-
-    /// Refuses a value that wrote bytes after an undelimited element (see
-    /// [`VarlitEncode::__VARLIT_UNDELIMITED`]): `mark` is taken right after
-    /// that element, and any byte since would be read as part of it.
-    ///
-    /// An encoder that has already failed reports that failure instead, so a
-    /// limit or allocation error keeps its own variant.
-    pub(crate) fn refuse_bytes_after_undelimited(&self, mark: usize) -> Result<()> {
-        if self.failure.is_none() && self.output.len() != mark {
-            return Err(Error::InvalidCanonicalEncoding(UNDELIMITED_NOT_LAST));
-        }
-        Ok(())
-    }
-
     /// Bytes appended by this encoder (excludes any pre-existing prefix).
     fn appended_len(&self) -> usize {
         self.output.len() - self.base
@@ -625,7 +630,7 @@ impl Encoder {
             return encode_to_vec(value, self.endian);
         };
         let remaining = max_len.saturating_sub(self.appended_len() as u64);
-        encode_to_vec_limited(value, self.endian, remaining, self.limit_resource)
+        encode_to_vec_limited(value, self.endian, remaining, self.limit_resource, false)
     }
 
     pub fn write_all(&mut self, bytes: &[u8]) {
@@ -808,6 +813,18 @@ pub fn encode_field_in_place<T: VarlitEncode + ?Sized>(
     encoder.write_u32(field_id);
     encoder.write_u16(T::WIRE_TYPE as u16);
     encoder.write_u16(0);
+    encode_length_prefixed(encoder, value)
+}
+
+/// Writes `value` behind a `u64` length: the length is written as zero, the
+/// value is encoded in place after it, then the length is patched. No buffer
+/// of its own; on a limit or allocation failure the encoder records it and
+/// the length is left unpatched.
+#[inline]
+fn encode_length_prefixed<T: VarlitEncode + ?Sized>(
+    encoder: &mut Encoder,
+    value: &T,
+) -> Result<()> {
     encoder.write_u64(0);
     let start = encoder.output.len();
     value.encode_varlit(encoder)?;
@@ -822,6 +839,112 @@ pub fn encode_field_in_place<T: VarlitEncode + ?Sized>(
     Ok(())
 }
 
+std::thread_local! {
+    /// Set while a file of 0.13 and earlier is encoded or decoded on this
+    /// thread (see `PositionalRuleScope`). Only [`encode_positional`] and
+    /// [`decode_positional`] read it, and only for an undelimited codec, so
+    /// no other encode or decode path carries or checks the rule.
+    static LEGACY_POSITIONAL_RULE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether undelimited values in positional slots are read and written
+/// without their length, by the rule of a file of 0.13 and earlier.
+#[inline]
+fn legacy_positional_rule() -> bool {
+    LEGACY_POSITIONAL_RULE.with(std::cell::Cell::get)
+}
+
+/// While alive, undelimited values in positional slots are read and
+/// written by the rule of a file of 0.13 and earlier when `legacy` was set
+/// (its container marker is `VARVE`, see `crate::format::PositionalRule`),
+/// and as before otherwise. The previous rule is restored when it drops, a
+/// panic included, so scopes nest. Entering with `legacy` unset touches
+/// nothing.
+#[must_use]
+pub(crate) struct PositionalRuleScope(Option<bool>);
+
+impl PositionalRuleScope {
+    #[inline(always)]
+    pub(crate) fn enter(legacy: bool) -> Self {
+        if legacy {
+            Self(Some(enter_legacy_positional_rule()))
+        } else {
+            Self(None)
+        }
+    }
+}
+
+impl Drop for PositionalRuleScope {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let Some(previous) = self.0 {
+            LEGACY_POSITIONAL_RULE.with(|rule| rule.set(previous));
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn enter_legacy_positional_rule() -> bool {
+    LEGACY_POSITIONAL_RULE.with(|rule| rule.replace(true))
+}
+
+/// Encodes `value` in a positional slot: an element of a sequence, array or
+/// tuple, a map key or value, an `Option`'s value, or a field of a fixed
+/// block, where whatever follows is the next value.
+///
+/// A codec with an end of its own (every built-in one, and a fixed block of
+/// them) is written as [`VarlitEncode::encode_varlit`] writes it. An
+/// undelimited one ([`VarlitEncode::__VARLIT_UNDELIMITED`], a derived
+/// variable block), whose decode reads to the end of its input, is written
+/// behind a `u64` length, the framing a variable block's field already has,
+/// so the slot is read back on a bounded input ([`decode_positional`]). The
+/// choice is a constant of `T`: other codecs pay nothing for it.
+///
+/// Inside a `PositionalRuleScope` for a file of 0.13 and earlier it is
+/// written without the length, as those files do.
+#[doc(hidden)]
+#[inline(always)]
+pub fn encode_positional<T: VarlitEncode + ?Sized>(value: &T, encoder: &mut Encoder) -> Result<()> {
+    if !T::__VARLIT_UNDELIMITED || legacy_positional_rule() {
+        return value.encode_varlit(encoder);
+    }
+    encode_length_prefixed(encoder, value)
+}
+
+/// Decodes a value [`encode_positional`] wrote: an undelimited codec from
+/// the bounded input its `u64` length names, through
+/// [`Decoder::decode_nested`], and any other codec as
+/// [`Decoder::decode_value`] does.
+///
+/// Inside a `PositionalRuleScope` for a file of 0.13 and earlier an
+/// undelimited codec is read with no length in front, to the end of its
+/// input, as those files were read.
+#[doc(hidden)]
+#[inline(always)]
+pub fn decode_positional<T: VarlitDecode>(decoder: &mut Decoder<'_>) -> Result<T> {
+    if !T::__VARLIT_UNDELIMITED || legacy_positional_rule() {
+        return decoder.decode_value::<T>();
+    }
+    let bytes = decoder.read_positional_frame()?;
+    decoder.decode_nested::<T>(bytes)
+}
+
+/// [`decode_positional`] into an existing value; see
+/// [`Decoder::decode_value_into`].
+#[doc(hidden)]
+#[inline(always)]
+pub fn decode_positional_into<T: VarlitDecode>(
+    decoder: &mut Decoder<'_>,
+    out: &mut T,
+) -> Result<()> {
+    if !T::__VARLIT_UNDELIMITED || legacy_positional_rule() {
+        return decoder.decode_value_into(out);
+    }
+    let bytes = decoder.read_positional_frame()?;
+    decoder.decode_nested_into(bytes, out)
+}
+
 pub fn read_field_header(decoder: &mut Decoder<'_>) -> Result<FieldHeader> {
     let field_id = decoder.read_u32()?;
     let wire_type = decoder.read_u16()?;
@@ -832,7 +955,8 @@ pub fn read_field_header(decoder: &mut Decoder<'_>) -> Result<FieldHeader> {
             "variable field flags must be zero",
         ));
     }
-    let wire_type = WireType::from_u16(wire_type).ok_or(Error::UnknownWireType(wire_type))?;
+    let wire_type =
+        WireType::from_u16(wire_type).ok_or_else(|| Error::UnknownWireType(wire_type))?;
     let payload_len_usize: usize =
         usize::try_from(payload_len).map_err(|_| Error::LengthOverflow { value: payload_len })?;
     if payload_len_usize > decoder.remaining() {
@@ -852,12 +976,17 @@ pub fn encode_to_vec<T: VarlitEncode>(value: &T, endian: Endian) -> Result<Vec<u
     encoder.try_into_inner()
 }
 
+/// Encodes `value` limited to `max_len` bytes, by the positional rule of
+/// a file of 0.13 and earlier when `legacy_positional` is set (see
+/// [`encode_positional`]).
 pub(crate) fn encode_to_vec_limited<T: VarlitEncode>(
     value: &T,
     endian: Endian,
     max_len: u64,
     resource: &'static str,
+    legacy_positional: bool,
 ) -> Result<Vec<u8>> {
+    let _rule = PositionalRuleScope::enter(legacy_positional);
     let mut encoder = Encoder::new_limited(endian, max_len, resource);
     value.encode_varlit(&mut encoder)?;
     encoder.try_into_inner()
@@ -872,7 +1001,9 @@ pub(crate) fn encode_into_limited<T: VarlitEncode>(
     max_len: u64,
     resource: &'static str,
     buffer: &mut Vec<u8>,
+    legacy_positional: bool,
 ) -> Result<()> {
+    let _rule = PositionalRuleScope::enter(legacy_positional);
     let mut encoder =
         Encoder::new_limited_with_buffer(endian, max_len, resource, std::mem::take(buffer));
     let encoded = value.encode_varlit(&mut encoder);

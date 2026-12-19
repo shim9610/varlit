@@ -19,6 +19,7 @@ impl RingStore {
         wal::scan_commits(
             store,
             ring,
+            header.rule,
             header.tail,
             header.checkpointed + 1,
             header.published,
@@ -130,6 +131,7 @@ impl RingStore {
         wal::scan_commits(
             store,
             ring,
+            header.rule,
             header.tail,
             header.checkpointed + 1,
             header.published,
@@ -250,6 +252,7 @@ impl RingStore {
                 wal::scan(
                     store,
                     ring,
+                    header.rule,
                     header.tail,
                     header.checkpointed + 1,
                     target,
@@ -280,8 +283,8 @@ impl RingStore {
         Ok(())
     }
 
-    /// Puts every published generation in place and empties the ring.
-    #[cfg(test)]
+    /// Puts every published generation in place and empties the ring
+    /// ([`crate::VarlitFile::checkpoint`]).
     pub(crate) fn checkpoint_all(&mut self, store: &mut dyn TileStore) -> Result<()> {
         self.checkpoint(store, u64::MAX)
     }
@@ -291,12 +294,9 @@ impl RingStore {
     /// Nothing is written in place, so a reader's snapshot stays readable
     /// across a writer reopen; frames of a publication that never committed
     /// are simply overwritten by the next one. The frames of a publication
-    /// rejected here are made unreadable first ([`Self::retire_rejected`]).
-    ///
-    /// Returns whether a publication was rejected: the caller then clears
-    /// the free ring space and pays the barrier
-    /// ([`Self::clear_free_space`]).
-    fn recover(&mut self, store: &mut dyn TileStore) -> Result<bool> {
+    /// rejected here are made unreadable first, with a barrier
+    /// ([`Self::retire_rejected`]).
+    fn recover(&mut self, store: &mut dyn TileStore) -> Result<()> {
         let header = self.header;
         let mut end = self.adopt_published(store, u64::MAX)?;
         // The newest publication the header does not confirm may have been
@@ -326,15 +326,13 @@ impl RingStore {
         if let Some((generation, until)) = rejected {
             self.retire_rejected(store, found.head, until, generation)?;
         }
-        Ok(rejected.is_some())
+        Ok(())
     }
 
     /// Makes the frames of `generation`, a publication this recovery
     /// rejected, unreadable: the frames from ring offset `from`, where the
     /// publication before it ends, up to `until`, where its commit frame
-    /// ends. The caller pays the barrier before the engine is handed out
-    /// ([`Self::clear_free_space`], which also writes zeros over the rest
-    /// of every one of these frames).
+    /// ends. Pays one barrier, and returns only once it is passed.
     ///
     /// Why: the publication was rejected because bytes it wrote in place do
     /// not match the checks its frames record. Its frames are whole, and
@@ -345,13 +343,20 @@ impl RingStore {
     /// it would adopt the rejected publication, the ranges it staged
     /// through the ring included, though no writer published it.
     ///
-    /// How: the first four bytes of each of its frames, the frame magic,
-    /// are zeroed. A scan ends at a frame without the magic as it ends at
-    /// ring space never written, so no scan reaches the commit frame, and
-    /// nothing of the format changes: readers of every version see the ring
-    /// end after the publication before. Every frame is retired, not only
-    /// the first, so that no later frame of the rejected publication can
-    /// follow frames a later writer leaves where the first ones were.
+    /// How: the check each of its frames stores in its last four bytes is
+    /// written over with its bitwise complement. A frame keeps its magic and
+    /// header, and a scan that reaches it reads it whole and finds that its
+    /// bytes no longer match its check, as for a torn frame, so it ends
+    /// there; nothing of the format changes, and readers of every version see
+    /// the ring end after the publication before. The complement is fixed by
+    /// what the frame holds: its own bytes never match it again, whatever a
+    /// later writer writes around them. Zeroing the magic, as earlier builds
+    /// did, is not enough: a later writer that writes a frame of the same
+    /// shape at the same place, and whose write a crash cuts after its
+    /// header, restores the magic over the rejected frame's bytes, and
+    /// brings the publication back. Every frame is retired, not only the
+    /// first, so that no later frame of the rejected publication can follow
+    /// frames a later writer leaves where the first ones were.
     ///
     /// Crash safety. The writes here are pending together until the
     /// barrier, and a crash keeps any of them, each whole or cut short:
@@ -361,10 +366,16 @@ impl RingStore {
     ///   only an open writer writes in place), so the next recovery reads
     ///   the same bytes against the same checks and rejects the publication
     ///   again;
-    /// - any one, in whole or in part: the magic has no zero byte, so a
-    ///   frame whose magic was written over in any part is not a frame, the
-    ///   scan ends there or before, and the publication cannot be adopted
-    ///   whatever is written in place later.
+    /// - any one, in whole or in part: every byte of the complement differs
+    ///   from the byte it replaces, so a frame whose check was written over
+    ///   in any part never matches its check again, whatever is written in
+    ///   place later. Under a chained rule no frame of the publication can
+    ///   be read past that frame: a frame of the generation follows only the
+    ///   stored check of the frame before it, which only that frame's
+    ///   writer computed over what it held. Under the rule of header
+    ///   versions 1 and 2, whose frames are not chained, later frames of the
+    ///   publication can still follow a frame another writer leaves in its
+    ///   place (issue #111, `docs/known-limitations.md`).
     ///
     /// Order. The engine is handed to its owner only after the barrier, and
     /// in-place writes are made through it, so none can reach the disk
@@ -410,175 +421,84 @@ impl RingStore {
             if &header[..magic] != wal::FRAME_MAGIC || found != generation {
                 return Err(bad());
             }
-            store.write_at(header_at, &ZEROS[..magic])?;
-            at = ring
-                .after_retired(at, flags & FRAME_WRAP != 0, len)
-                .ok_or_else(bad)?;
+            let wrap = flags & FRAME_WRAP != 0;
+            let check_at = ring.check_at(at, wrap, len).ok_or_else(bad)?;
+            let mut check = [0u8; 4];
+            store.read_at(check_at, &mut check)?;
+            store.write_at(check_at, &check.map(|byte| !byte))?;
+            at = ring.after_retired(at, wrap, len).ok_or_else(bad)?;
             if at == until {
                 break;
             }
         }
-        Ok(())
-    }
-
-    /// The ring offsets no kept frame takes, as runs `[from, to)`: all of
-    /// the ring but the frames from the header's tail up to its head.
-    fn free_runs(&self) -> [(u64, u64); 2] {
-        let (tail, head, area) = (self.header.tail, self.header.head, self.ring.area());
-        if tail == head {
-            [(0, area), (0, 0)]
-        } else if tail < head {
-            [(head, area), (0, tail)]
-        } else {
-            [(head, tail), (0, 0)]
-        }
-    }
-
-    /// Whether the free ring space holds a frame header of a generation
-    /// after the newest published one: what a writer leaves that staged
-    /// frames and never published them (it crashed, or was dropped with
-    /// changes staged), and what a recovery leaves that could not adopt a
-    /// generation whose frames are still there.
-    ///
-    /// Why it matters: the next publication has that generation number. A
-    /// scan accepts any frame of the expected generation at the offset it
-    /// has reached, so frames this writer writes and stale ones after them
-    /// would be read as one publication no writer made (a first frame from
-    /// this writer, then the commit frame an earlier writer left). Frames
-    /// of generations up to the published one cannot be taken so: past the
-    /// newest commit a scan expects a later generation.
-    ///
-    /// Every byte of the free space is read, through the scan buffer, and
-    /// the frame magic is looked for at every offset, not only where this
-    /// recovery's scan stopped: the frame an earlier writer lost may have
-    /// had any length, and its later frames lie wherever that put them.
-    /// Nothing is written.
-    fn finds_leftover_frames(&mut self, store: &dyn TileSource) -> Result<bool> {
-        let ring = self.ring;
-        let published = self.header.published;
-        let magic = wal::FRAME_MAGIC.len();
-        for (from, to) in self.free_runs() {
-            let mut pos = from;
-            while pos < to {
-                // One stretch of one segment: contiguous in the file.
-                let end = ring.seg_end(pos).min(to);
-                let n = crate::width::bounded(end - pos, self.scratch.len());
-                let chunk = &mut self.scratch[..n];
-                store.read_at(ring.at(pos), chunk)?;
-                let mut searched = 0usize;
-                while let Some(found) = chunk[searched..]
-                    .windows(magic)
-                    .position(|window| window == wal::FRAME_MAGIC)
-                {
-                    let index = searched + found;
-                    searched = index + 1;
-                    let at = pos + index as u64;
-                    // Too close to the end of its segment for a frame: a
-                    // scan goes on to the next segment from there.
-                    if ring.seg_end(at) - at < FRAME_MIN {
-                        continue;
-                    }
-                    let mut generation = [0u8; 8];
-                    if index + 16 <= n {
-                        generation.copy_from_slice(&chunk[index + 8..index + 16]);
-                    } else {
-                        store.read_at(ring.at(at) + 8, &mut generation)?;
-                    }
-                    if u64::from_le_bytes(generation) > published {
-                        return Ok(true);
-                    }
-                }
-                // A magic cut by the end of the chunk is whole in the next.
-                pos += if (n as u64) < end - pos && n >= magic {
-                    (n - (magic - 1)) as u64
-                } else {
-                    n as u64
-                };
-            }
-        }
-        Ok(false)
-    }
-
-    /// Checks again what this recovery adopted, with every read counted: a
-    /// scan ends at a read that fails as at the end of the frames, so a
-    /// read that failed once would have this recovery take publications the
-    /// ring holds whole for stale frames. Before any of them is written
-    /// over, the scan must end where it did, with no read failed.
-    fn confirm_recovery(&mut self, store: &dyn TileSource) -> Result<()> {
-        let header = self.header;
-        let mut watched = Watched {
-            file: store,
-            failed: std::cell::Cell::new(false),
-        };
-        let end = wal::scan_commits(
-            &mut watched,
-            self.ring,
-            header.tail,
-            header.checkpointed + 1,
-            u64::MAX,
-            &mut self.scratch,
-            &mut |_, _| Ok(()),
-        )?;
-        let head = if end.published > header.checkpointed {
-            end.head
-        } else {
-            header.tail
-        };
-        if watched.failed.get() {
-            return Err(Error::Io(std::io::ErrorKind::Other.into()));
-        }
-        if end.published.max(header.checkpointed) != header.published || head != header.head {
-            return Err(Error::InvalidMatrixLayout);
-        }
-        Ok(())
-    }
-
-    /// Writes zeros over all of the free ring space that is not zero and
-    /// pays one barrier, so that no frame, and no part of one, that an
-    /// earlier writer left can be read together with what this writer
-    /// writes. Called before the engine is handed out, when the recovery
-    /// rejected a publication or [`Self::finds_leftover_frames`] found a
-    /// frame of a generation never published.
-    ///
-    /// Why all of it, and not the magic of each stale frame: the ranges
-    /// frames carry often end in their own CRC32 (cells, pages), and two
-    /// frames with entries of the same lengths at the same places then
-    /// have the same frame CRC32 whatever those ranges hold. A stale
-    /// frame whose magic alone is gone comes back whole when a later
-    /// writer's frame of the same shape is written over it and cut short
-    /// after its header, and a stale body lies where a later frame's
-    /// missing part would be. Over zeros a frame cut short is torn.
-    ///
-    /// Crash safety. The writes here are pending together until the
-    /// barrier, with the ring header the recovery may have written and the
-    /// magics [`Self::retire_rejected`] zeroed. A crash keeps any of them,
-    /// each whole or cut short. Each only replaces bytes of the free space
-    /// with zeros: no frame is made by it, the frames kept from the
-    /// header's tail to its head are not touched, and a stale frame is
-    /// whole as before or no longer checks out. Nothing else was written
-    /// (this open has not returned, and only an open writer stages or
-    /// writes in place), so the next recovery finds a subset of the stale
-    /// frames this one found, adopts what this one adopted, rejects what it
-    /// rejected, and clears the rest before its writer writes anything.
-    ///
-    /// A reader never comes here and writes nothing.
-    fn clear_free_space(&mut self, store: &mut dyn TileStore) -> Result<()> {
-        self.confirm_recovery(&*store)?;
-        let ring = self.ring;
-        for (from, to) in self.free_runs() {
-            let mut pos = from;
-            while pos < to {
-                let end = ring.seg_end(pos).min(to);
-                let n = crate::width::bounded(end - pos, self.scratch.len().min(ZEROS.len()));
-                let chunk = &mut self.scratch[..n];
-                store.read_at(ring.at(pos), chunk)?;
-                if *chunk != ZEROS[..n] {
-                    store.write_at(ring.at(pos), &ZEROS[..n])?;
-                }
-                pos += n as u64;
-            }
-        }
         self.barrier(store)
+    }
+
+    /// Writes zeros over the ring's free space, from where the newest
+    /// publication ends to the oldest frame kept, and pays one barrier, once
+    /// per open: later calls do nothing. The owner calls it at the end of a
+    /// writer's open; the first frame placed calls it otherwise, so it is
+    /// done before this writer writes anything into the ring (issue #121).
+    ///
+    /// Why: a publication a crash cut short leaves frames, or pieces of
+    /// them, past the newest publication. The recovery shows the
+    /// publication before and leaves them there. Without this, a later
+    /// writer that stages ranges of the same lengths at the same places
+    /// writes a frame header byte for byte the one the crash lost (or a
+    /// body piece the same as the lost one, when it writes the same bytes
+    /// again), and if its own crash keeps that piece and loses the rest,
+    /// the earlier frame is whole again: the next recovery adopts a
+    /// publication no `sync` published. A frame's check binds its pieces to
+    /// each other, not to who wrote them, so no check can tell these apart;
+    /// only bytes that are no longer there can.
+    ///
+    /// Safe: nothing past the newest publication and before the tail is
+    /// read again. The frames there are of generations the header records
+    /// as reclaimed, which a writer writes over anyway, or of the torn or
+    /// rejected publication, which never happened.
+    ///
+    /// Crash safety: until the barrier, a crash keeps any of these writes,
+    /// whole or in part. This writer has published nothing and written no
+    /// frame yet, so the next open recovers the same publication (anything
+    /// this writer wrote in place belongs to none) and clears again. After the
+    /// barrier the space holds zeros and nothing a later writer writes
+    /// completes a frame from before this open.
+    ///
+    /// Cost: one write of the free space (at most the ring) and one
+    /// barrier per writer open; nothing per publication, and readers do
+    /// not do it.
+    pub(crate) fn clear_free_space(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        if !self.unclean {
+            return Ok(());
+        }
+        let ring = self.ring;
+        let mut left = ring.area() - ring.used(self.header.tail, self.cursor);
+        let mut at = self.cursor;
+        // Each pass ends at the end of a segment or of the free space, so
+        // the walk passes each segment at most twice.
+        let mut steps = 2 * wal::MAX_SEGMENTS + 2;
+        while left > 0 {
+            steps -= 1;
+            if steps == 0 {
+                return Err(Error::InvalidMatrixLayout);
+            }
+            let in_segment = (ring.seg_end(at) - at).min(left);
+            let mut done = 0;
+            while done < in_segment {
+                let n = crate::width::bounded(in_segment - done, ZEROS.len());
+                store.write_at(ring.at(at + done), &ZEROS[..n])?;
+                done += n as u64;
+            }
+            left -= in_segment;
+            at = if at + in_segment == ring.seg_end(at) {
+                ring.next_start(at)
+            } else {
+                at + in_segment
+            };
+        }
+        self.barrier(store)?;
+        self.unclean = false;
+        Ok(())
     }
 
     /// Scans the ring from the header's tail into this writer's overlay,
@@ -590,6 +510,7 @@ impl RingStore {
         wal::scan(
             store,
             self.ring,
+            header.rule,
             header.tail,
             header.checkpointed + 1,
             max_gen,
@@ -633,6 +554,7 @@ impl RingStore {
         wal::scan(
             store,
             self.ring,
+            self.header.rule,
             start,
             generation,
             generation,
@@ -727,6 +649,8 @@ impl RingStore {
             settling.stage = Settle::Written;
         }
         header.seq = self.header.seq + 1;
+        // A ring keeps the rule it was created with.
+        debug_assert_eq!(header.rule, self.header.rule);
         store.write_at(self.ring.slot_for(header.seq), &header.encode())?;
         self.header = header;
         Ok(())

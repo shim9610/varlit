@@ -541,7 +541,20 @@ impl VarlitFile {
     }
 
     fn write_commit_marker(&mut self) -> Result<AppendInfo> {
+        self.write_commit_marker_for(false)
+    }
+
+    /// [`Self::write_commit_marker`] for a commit that is (`durable`) or is
+    /// not about to take a storage barrier. Only a linked marker records the
+    /// difference.
+    fn write_commit_marker_for(&mut self, durable: bool) -> Result<AppendInfo> {
         self.check_write()?;
+        // A chained format links what this marker commits first, so the
+        // link is committed with the records it covers.
+        self.link_chain_before_commit()?;
+        if self.spec.commit_policy.linked() {
+            return self.write_linked_marker(durable);
+        }
         if self.spec.commit_policy.single_barrier() {
             // The marker names what it commits. A handle's first record
             // establishes its anchor, so do that before reading the scope.
@@ -567,6 +580,75 @@ impl VarlitFile {
             COMMIT_PAYLOAD_MAGIC,
             None,
         )
+    }
+
+    /// Appends a linked commit marker closing the link from the previous
+    /// marker (or the published end) to here. Links of at most
+    /// [`crate::LINKED_COMMIT_BOUND`] bytes carry their CRC, read back from
+    /// the snapshot with a stack buffer; a longer one carries none, which only
+    /// a durable commit that also makes its published end durable may leave
+    /// past the published end (see `commit_durable`).
+    fn write_linked_marker(&mut self, durable: bool) -> Result<AppendInfo> {
+        self.check_write()?;
+        // Positional reads of the link must see every byte appended to it.
+        self.file.flush()?;
+        let start = self.linked_link_start()?;
+        let marker_offset = self.snapshot.len();
+        let len = marker_offset
+            .checked_sub(start)
+            .ok_or(Error::InvalidCanonicalEncoding(
+                "linked commit marker precedes its link",
+            ))?;
+        let (mut flags, crc) = if len <= crate::LINKED_COMMIT_BOUND {
+            // Kept as the link was appended; read back only when this handle
+            // did not see every byte of it (its first commit after open).
+            let crc = match self.file.link_crc(start, marker_offset) {
+                Some(crc) => crc,
+                None => crate::linked_commit::link_crc(&self.snapshot, start, marker_offset)?,
+            };
+            (crate::linked_commit::CHECKED, crc)
+        } else {
+            (0, 0)
+        };
+        if durable {
+            flags |= crate::linked_commit::DURABLE;
+        }
+        let payload = crate::linked_commit::LinkedMarker {
+            flags,
+            start,
+            len,
+            crc,
+        }
+        .encode();
+        let info = self.ensure_write()?.write_record_with_prev_key(
+            COMMIT_BLOCK_ID,
+            1,
+            RECORD_FLAG_INTERNAL,
+            0,
+            &payload,
+            None,
+        )?;
+        debug_assert_eq!(info.record_offset, marker_offset);
+        self.file
+            .begin_link(marker_offset + linked_marker_record_len(self.spec));
+        Ok(info)
+    }
+
+    /// Where the next linked commit's link starts: the end of the newest
+    /// marker, else the published end, else the start of the append log.
+    /// A marker's length is fixed, so no read is needed.
+    fn linked_link_start(&self) -> Result<u64> {
+        if let Some(offset) = self.block_tails.tail(COMMIT_BLOCK_ID) {
+            return offset
+                .checked_add(linked_marker_record_len(self.spec))
+                .ok_or(Error::ResourceArithmeticOverflow {
+                    resource: "linked commit marker end",
+                });
+        }
+        match self.file.published_end() {
+            Some(end) => Ok(end),
+            None => append_log_start_for_file(self),
+        }
     }
 
     fn has_uncommitted_since_last_commit(&self) -> bool {

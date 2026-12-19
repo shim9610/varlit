@@ -85,9 +85,7 @@ impl VarlitFile {
         let mut walk = RecordMap::new_page(
             self,
             &mut unused,
-            Some(PageCursor {
-                offset: covered_start,
-            }),
+            Some(PageCursor::at(covered_start)),
             crate::file::ReadAhead::new()?,
         )?;
         let payload = encode_segment_payload(
@@ -272,7 +270,13 @@ impl VarlitFile {
     /// written leaves readers at the previous end until the next publication
     /// or writer open moves it; they never see more than was published.
     pub(super) fn publish_visible_end(&mut self) {
-        if self.mode == OpenMode::ReadWrite && self.spec.commit_policy.is_transaction_marker() {
+        // A linked commit publishes only after a barrier, in
+        // `publish_linked_end`: a published end it did not make durable is one
+        // a writer open could not bound its check by.
+        if self.mode == OpenMode::ReadWrite
+            && self.spec.commit_policy.is_transaction_marker()
+            && !self.spec.commit_policy.linked()
+        {
             let end = self.snapshot.len();
             let _ = self.file.publish_end(end);
         }

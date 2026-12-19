@@ -30,6 +30,16 @@ impl VarlitReader {
     }
 
     /// See [`VarlitFile::is_current`].
+    /// See [`VarlitFile::snapshot_status`].
+    pub fn snapshot_status(&mut self) -> Result<crate::SnapshotStatus> {
+        self.file.snapshot_status()
+    }
+
+    /// See [`VarlitFile::committed_len`].
+    pub fn committed_len(&self) -> u64 {
+        self.file.committed_len()
+    }
+
     pub fn is_current(&self) -> Result<bool> {
         self.file.is_current()
     }
@@ -88,6 +98,58 @@ impl VarlitReader {
         self.file.get_keyed(key, out)
     }
 
+    /// See [`VarlitFile::read_record_ref`].
+    pub fn read_record_ref<T: VarlitBlock>(
+        &self,
+        reference: &crate::RecordRef<T>,
+        scratch: &mut Vec<u8>,
+        out: &mut T,
+    ) -> Result<()> {
+        self.file.read_record_ref(reference, scratch, out)
+    }
+
+    /// See [`VarlitFile::read_record_range`].
+    pub fn read_record_range<T: VarlitBlock>(
+        &self,
+        range: &crate::RecordRange<T>,
+        from: Option<PageCursor>,
+        payload: &mut Vec<u8>,
+        out: &mut [T],
+    ) -> Result<Page> {
+        self.file.read_record_range(range, from, payload, out)
+    }
+
+    /// See [`VarlitFile::read_key_ref`].
+    pub fn read_key_ref<T: VarlitKeyedBlock>(
+        &self,
+        reference: &crate::KeyRef<T>,
+        out: &mut T,
+    ) -> Result<()> {
+        self.file.read_key_ref(reference, out)
+    }
+
+    /// See [`VarlitFile::read_matrix_ref`].
+    pub fn read_matrix_ref<T: VarlitMatrixBlock>(
+        &self,
+        reference: &crate::MatrixRef<T>,
+        from: Option<MatrixCursor>,
+        out: &mut [T],
+    ) -> Result<MatrixPage> {
+        self.file.read_matrix_ref(reference, from, out)
+    }
+
+    /// See [`VarlitFile::read_keyed_value_parts`].
+    pub fn read_keyed_value_parts<T: VarlitKeyedBlock>(
+        &self,
+        key: &T::Key,
+        offset: u64,
+        buf: &mut [u8],
+        visit: &mut dyn FnMut(crate::KeyedValuePart<'_>) -> Result<bool>,
+    ) -> Result<Option<u64>> {
+        self.file
+            .read_keyed_value_parts::<T>(key, offset, buf, visit)
+    }
+
     /// See [`VarlitFile::range_keyed`].
     pub fn range_keyed<T, R>(
         &self,
@@ -105,6 +167,11 @@ impl VarlitReader {
     /// See [`VarlitFile::keyed_storage_stats`].
     pub fn keyed_storage_stats(&self) -> Result<crate::KeyedStorageStats> {
         self.file.keyed_storage_stats()
+    }
+
+    /// See [`VarlitFile::storage_stats`].
+    pub fn storage_stats(&self) -> Result<crate::StorageStats> {
+        self.file.storage_stats()
     }
 
     /// Reads a block out of the editable header region.
@@ -254,6 +321,18 @@ impl VarlitReader {
     /// Verifies every record's stored checksum. See [`VarlitFile::verify_all`].
     pub fn verify_all(&self) -> Result<usize> {
         self.file.verify_all()
+    }
+
+    /// See [`VarlitFile::verify_all_with_progress`].
+    pub fn verify_all_with_progress<F>(
+        &self,
+        scan: crate::ScanOptions<'_>,
+        observer: F,
+    ) -> Result<usize>
+    where
+        F: FnMut(crate::ScanProgress),
+    {
+        self.file.verify_all_with_progress(scan, observer)
     }
 
     /// See [`VarlitFile::index_entries`].

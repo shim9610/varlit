@@ -1,7 +1,9 @@
 //! Keyed storage arithmetic: the binary search over a page's entries, the
 //! separator a split puts between two keys, the varints in cells, how much
 //! of a record its leaf cell keeps, and the page format's checks on bytes
-//! read from disk. I/O, the ring and checksums are outside these harnesses.
+//! read from disk, and the page identity a descent checks. I/O, the ring
+//! and checksums are outside these harnesses.
+use super::identity::{self, UNCHECKED};
 use super::node::{self, read_varint, search_entries, separator_len, write_varint};
 use super::tree::{
     MAX_LOCAL, MIN_LOCAL, OVERFLOW_DATA, chain_pages, local_len, scan_fuel, take_leaf,
@@ -351,3 +353,61 @@ const _: () = assert!(
     MAX_ENTRIES == 8,
     "one harness per entry count up to MAX_ENTRIES"
 );
+
+/// For every link a tree page may carry and every bound its parent gives,
+/// the identity check passes exactly when the page was taken (its birth)
+/// in some generation, no later than it was written and no later than its
+/// parent was written, and then gives the page's own `written` as its
+/// children's bound. Storage without identities checks nothing and bounds
+/// nothing.
+#[kani::proof]
+fn a_tree_page_passes_only_when_taken_no_later_than_its_parent_was_written() {
+    let link: [u8; 16] = kani::any();
+    let bound: u64 = kani::any();
+    let written = identity::written(&link);
+    let birth = identity::stamp(&link);
+    match identity::check_tree(&link, bound, true) {
+        Ok(children) => {
+            assert!(birth >= 1 && birth <= written && birth <= bound);
+            assert_eq!(children, written);
+        }
+        Err(_) => assert!(birth == 0 || birth > written || birth > bound),
+    }
+    assert_eq!(identity::check_tree(&link, bound, false), Ok(UNCHECKED));
+    // A page's bound for the cells it holds: its written generation, or
+    // none when it carries no identity.
+    let held = identity::bound(&link);
+    assert!(held == written || (written == 0 && held == UNCHECKED));
+}
+
+/// For every link and bound, an overflow page passes exactly when its
+/// stamp is no later than the bound; a page without an identity bounds
+/// nothing, so every stamp passes it.
+#[kani::proof]
+fn an_overflow_page_passes_only_when_stamped_no_later_than_its_cell() {
+    let link: [u8; 16] = kani::any();
+    let bound: u64 = kani::any();
+    assert_eq!(
+        identity::check_stamp(&link, bound).is_ok(),
+        identity::stamp(&link) <= bound
+    );
+    assert!(identity::check_stamp(&link, UNCHECKED).is_ok());
+}
+
+/// Every pair of stamps the writer gives satisfies the check: a child
+/// taken in generation `birth` and named by a parent written in a
+/// generation no earlier passes, and the stamps written round-trip.
+#[kani::proof]
+fn what_the_writer_stamps_passes_the_check() {
+    let birth: u64 = kani::any();
+    let written: u64 = kani::any();
+    let parent: u64 = kani::any();
+    kani::assume(birth >= 1 && birth <= written && birth <= parent);
+    let mut link = [0u8; 16];
+    identity::set_link(&mut link, written, birth);
+    assert_eq!(identity::check_tree(&link, parent, true), Ok(written));
+    let later: u64 = kani::any();
+    kani::assume(later >= written);
+    identity::set_written(&mut link, later);
+    assert_eq!(identity::check_tree(&link, parent, true), Ok(later));
+}

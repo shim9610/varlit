@@ -10,8 +10,6 @@
 //! appended, in file order, into a buffer that holds only that, and that an
 //! offset this handle cannot vouch for is refused rather than walked.
 
-#![cfg(feature = "integrity")]
-
 use varlit::{VarlitBlock, VarlitEmpty, VarlitFile, varlit_format};
 
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]

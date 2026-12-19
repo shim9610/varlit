@@ -62,6 +62,7 @@ impl VarlitStreamWriter {
         self.writer_permit(context)
     }
 
+    #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
     pub fn create(
         spec: FormatSpec,
         path: impl AsRef<Path>,
@@ -115,7 +116,8 @@ impl VarlitStreamWriter {
             )?,
             None,
         )
-        .with_device_flush(spec.device_flush);
+        .with_device_flush(spec.device_flush)
+        .with_len_limit(spec.read_limits.file_len_limit());
         // Bind the authoritative object lock onto the freshly created file. The
         // acquire-time probe cannot lock a file that did not exist yet, so
         // without this a hard-link alias opened after creation would win a
@@ -197,21 +199,23 @@ impl VarlitStreamWriter {
     /// end is synced and published before the first append. A file with no
     /// published end (one written before the block existed, or last written by
     /// a native writer) is framed from its header to find it.
+    #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
     pub fn open(spec: FormatSpec, path: impl AsRef<Path>, options: StreamOptions) -> Result<Self> {
         refuse_matrix_stream(spec)?;
         Self::open_recovered(spec, path.as_ref(), options)
     }
 
     fn open_recovered(spec: FormatSpec, path: &Path, options: StreamOptions) -> Result<Self> {
-        let spec = stream_spec(spec, options, false)?;
+        let mut spec = stream_spec(spec, options, false)?;
         let path = std::fs::canonicalize(path)?;
         let lock = WriterLock::acquire(&path)?;
         let mut file = PrimaryFile::new(
             crate::primary_file::open_data_file(OpenOptions::new().read(true).write(true), &path)?,
             None,
         )
-        .with_device_flush(spec.device_flush);
-        let (header_len, extensions) = read_primary_header(spec, &mut file)?;
+        .with_device_flush(spec.device_flush)
+        .with_len_limit(spec.read_limits.file_len_limit());
+        let (header_len, extensions) = read_primary_header(&mut spec, &mut file)?;
         let root = RootSource {
             header_len,
             slots_at: crate::file::published_end_slots_at(header_len, &extensions)?,
@@ -222,6 +226,7 @@ impl VarlitStreamWriter {
         // Logical: an anchored file's anchors are not part of the log.
         let header = SnapshotFile::from_file_with_len(file.try_clone()?, header_len)?;
         let (published, len) = root.read(&header, || Ok(file.len()?))?;
+        spec.read_limits.check_file_len(len)?;
         let physical = header.with_len(len)?;
         let mut position = StreamPosition::initial(spec);
         let start = match published {
@@ -232,7 +237,7 @@ impl VarlitStreamWriter {
                 position.check_record_limit(spec)?;
                 // Durable: a record before it that does not frame is damage,
                 // not a torn tail.
-                let reached = frame_until(spec, &physical, from, end, &mut position)?;
+                let reached = frame_until(spec, &physical, header_len, from, end, &mut position)?;
                 if reached != end {
                     return Err(Error::CorruptTail { offset: reached });
                 }
@@ -242,10 +247,10 @@ impl VarlitStreamWriter {
                 scan_root(spec, &physical, header_len, takeover, &mut position)?
             }
         };
-        let mut tail = crate::sync_marker::MarkedTail::new(start);
+        let mut tail = crate::sync_marker::MarkedTail::new(header_len, start);
         tail.advance(spec, &physical)?;
         let kept = tail.committed();
-        let reached = frame_until(spec, &physical, start, kept, &mut position)?;
+        let reached = frame_until(spec, &physical, header_len, start, kept, &mut position)?;
         if reached != kept {
             return Err(Error::CorruptTail { offset: reached });
         }
@@ -715,11 +720,22 @@ impl VarlitStreamWriter {
         }
         let payload = chain.payload(offset)?;
         let sequence = self.next_sequence()?;
-        let record =
-            crate::file::prepare_stream_sync_record(self.spec, &payload, sequence, offset)?;
-        let info = self
-            .ensure_writable()?
-            .append_prepared(crate::sync_marker::SYNC_BLOCK_ID, record)?;
+        // Framed in the staging buffer, which belongs to the writer: taken
+        // out here and put back on every path, as a push does.
+        let mut bytes = std::mem::take(&mut self.staging);
+        bytes.clear();
+        let result = (|| -> Result<AppendInfo> {
+            let parts = crate::file::prepare_stream_sync_record_into(
+                self.spec, &payload, sequence, offset, &mut bytes,
+            )?;
+            self.ensure_writable()?.append_prepared_chunk(
+                &bytes,
+                &[(crate::sync_marker::SYNC_BLOCK_ID, parts.info)],
+            )?;
+            Ok(parts.info)
+        })();
+        self.staging = bytes;
+        let info = result?;
         self.sync_chain = Some(crate::sync_marker::SyncChain::new(self.snapshot.len()));
         Ok(Some(info))
     }

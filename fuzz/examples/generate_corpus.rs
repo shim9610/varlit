@@ -250,6 +250,14 @@ fn generate_damage(corpus: &Path) -> varlit::Result<()> {
         [2u8 | 2 << 3, 0x56, 0x52, 0x45, 0x43],
     )?;
     fs::write(published.join("cut"), [2u8 | 3 << 3, 0x90])?;
+
+    // A file with a shared log region: one input per kind of damage, and
+    // the committed fixture as a whole file with mutations of it.
+    let region = corpus.join("log_region_damage");
+    fs::create_dir_all(&region)?;
+    for (name, input) in varlit_fuzz::log_region::seeds()? {
+        fs::write(region.join(name), input)?;
+    }
     Ok(())
 }
 

@@ -125,14 +125,7 @@ fn replacement_policy_spec() -> FormatSpec {
     let spec = replace_test_spec()
         .with_index_policy(IndexPolicy::new(true, true, true, false))
         .with_commit_policy(CommitPolicy::RecordFooter);
-    #[cfg(feature = "integrity")]
-    {
-        spec.with_integrity_policy(IntegrityPolicy::Crc32WithHeader)
-    }
-    #[cfg(not(feature = "integrity"))]
-    {
-        spec
-    }
+    spec.with_integrity_policy(IntegrityPolicy::Crc32WithHeader)
 }
 
 #[test]
@@ -670,19 +663,15 @@ fn a_replacement_header_carries_no_published_end() -> Result<()> {
     let marker = test_spec().with_commit_policy(CommitPolicy::TransactionMarker(
         crate::TransactionMarkerMode::OnFlush,
     ));
-    #[cfg_attr(not(feature = "integrity"), allow(unused_mut))]
-    let mut cases = vec![
+    // The header tails region needs record checksums.
+    let tails = marker
+        .with_integrity_policy(IntegrityPolicy::Crc32)
+        .with_index_policy(IndexPolicy::BlockOffsetChain.with_header_tails(true));
+    let cases = vec![
         (marker, file_header_extensions(marker)?),
         (test_spec(), stream_file_header_extensions(test_spec())?),
+        (tails, file_header_extensions(tails)?),
     ];
-    // The header tails region needs record checksums.
-    #[cfg(feature = "integrity")]
-    {
-        let tails = marker
-            .with_integrity_policy(IntegrityPolicy::Crc32)
-            .with_index_policy(IndexPolicy::BlockOffsetChain.with_header_tails(true));
-        cases.push((tails, file_header_extensions(tails)?));
-    }
     for (spec, blank) in cases {
         let slots_at = blank
             .windows(4)

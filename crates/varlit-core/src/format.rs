@@ -271,24 +271,16 @@ pub type ResourceLimits = ReadLimits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadLimitKey {
-    /// **Deliberately never constructed outside tests.**
+    /// The longest file a handle opens or writes, in bytes of the append log
+    /// (anchors are not counted).
     ///
-    /// A file-length ceiling bounded nothing: it refused a whole file for its
-    /// size while every allocation the reader actually makes is bounded by
-    /// `Records`, `IndexBytes`, `ScanBytes`, `RecordPayloadLen` and
-    /// `LogicalPayloadLen` — each of which has a check that consults it. All
-    /// twenty-two enforcement sites (twenty-one native, one layout) were
-    /// removed, and neither `ensure_native_write_limits` nor
-    /// `ensure_layout_open_limits` requires it to be declared any more.
-    ///
-    /// The variant and `ReadLimits::max_file_len` stay so that
-    /// `limits { file_len: .. }` keeps parsing in every format already written.
-    /// The value is inert. `no_file_length_ceiling_is_enforced` in
-    /// `tests/enforcement_gates.rs` is what keeps it that way.
-    #[allow(
-        dead_code,
-        reason = "kept so existing `file_len:` declarations parse; inert"
-    )]
+    /// It bounds no allocation: those are bounded by `Records`, `IndexBytes`,
+    /// `ScanBytes`, `RecordPayloadLen` and `LogicalPayloadLen`. So, unlike
+    /// them, it is not required to be declared, and it is never read through
+    /// `ReadLimits::require`: an undeclared one is no limit. A declared one is
+    /// enforced through `ReadLimits::check_file_len` at every open and follow
+    /// and before every append, so a writer does not leave a file its own
+    /// limits refuse.
     FileLen,
     Records,
     IndexBytes,
@@ -733,6 +725,90 @@ pub struct IndexPolicy {
 
 include!("format/index_policy.rs");
 
+/// The most bytes a linked commit leaves between the durable end and a
+/// published end that is not yet durable; see [`CommitPolicy::linked`]. A
+/// writer open checks at most this many bytes past the published end.
+pub const LINKED_COMMIT_BOUND: u64 = 4 << 20;
+
+/// How many bytes one transaction may hold before the writer commits it on
+/// its own: see [`FormatSpec::with_transaction_limit`].
+///
+/// A writer appends records before they are committed, so a crash leaves
+/// the uncommitted ones in the file, and the next writer open cuts them
+/// off. Cutting a file back costs the filesystem time in proportion to
+/// what it frees, and some opens read the newest transaction again. A
+/// limit bounds both. Past it the writer writes a commit marker before the
+/// next record, as [`crate::VarlitFile::commit`] would, so the transaction
+/// is committed in pieces; the commit that closes it reports how many
+/// ([`CommitOutcome::Split`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TransactionLimit {
+    /// Commit on its own once a transaction holds this many bytes.
+    Bytes(u64),
+    /// No limit: every transaction stays whole however large it grows, and
+    /// a crash in one leaves all of it for the next open to cut.
+    Unbounded,
+}
+
+impl TransactionLimit {
+    /// The limit a format gets unless it declares one: as many bytes as a
+    /// linked commit checks, so every link carries its CRC.
+    pub const DEFAULT: Self = Self::Bytes(LINKED_COMMIT_BOUND);
+    /// The smallest limit a format may declare.
+    pub const MIN_BYTES: u64 = 4096;
+
+    /// The limit in bytes, `None` when unbounded.
+    pub const fn bytes(self) -> Option<u64> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Unbounded => None,
+        }
+    }
+}
+
+/// What a call that may commit did: [`crate::VarlitFile::commit`],
+/// [`crate::VarlitFile::commit_durable`], [`crate::VarlitFile::flush`] and
+/// [`crate::VarlitFile::sync`]. Failures are the call's `Err`, as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommitOutcome {
+    /// The transaction was committed whole by this call; `info` is its
+    /// marker (or the newest one, when nothing was written since).
+    Committed(crate::AppendInfo),
+    /// The transaction passed the format's [`TransactionLimit`], so the
+    /// writer committed `auto_commits` pieces of it on its own before this
+    /// call committed the rest. A crash before this call would have kept
+    /// those pieces.
+    Split {
+        last: crate::AppendInfo,
+        auto_commits: u64,
+    },
+    /// Nothing was committed: the call made what was written durable or
+    /// visible without a commit marker (a `sync` or `flush` under an explicit
+    /// commit policy, or a policy without markers). Pieces the writer has
+    /// committed on its own are reported by the next commit.
+    NotCommitted,
+}
+
+impl CommitOutcome {
+    /// The marker this call committed, if it committed.
+    pub const fn info(&self) -> Option<crate::AppendInfo> {
+        match self {
+            Self::Committed(info) | Self::Split { last: info, .. } => Some(*info),
+            Self::NotCommitted => None,
+        }
+    }
+
+    /// Pieces the writer committed on its own before this call.
+    pub const fn auto_commits(&self) -> u64 {
+        match self {
+            Self::Split { auto_commits, .. } => *auto_commits,
+            Self::Committed(_) | Self::NotCommitted => 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TransactionMarkerMode {
@@ -744,6 +820,10 @@ pub enum TransactionMarkerMode {
     /// [`Self::Explicit`] with a single-barrier durable commit; see
     /// [`CommitPolicy::single_barrier`].
     ExplicitSingleBarrier,
+    /// [`Self::OnFlush`] with linked commits; see [`CommitPolicy::linked`].
+    OnFlushLinked,
+    /// [`Self::Explicit`] with linked commits; see [`CommitPolicy::linked`].
+    ExplicitLinked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -756,14 +836,16 @@ pub enum CommitPolicy {
 
 impl CommitPolicy {
     pub const fn requires_record_footer(self) -> bool {
-        !matches!(self, Self::None)
+        !matches!(self, Self::None) && !self.linked()
     }
 
     pub const fn marker_on_flush(self) -> bool {
         matches!(
             self,
             Self::TransactionMarker(
-                TransactionMarkerMode::OnFlush | TransactionMarkerMode::OnFlushSingleBarrier
+                TransactionMarkerMode::OnFlush
+                    | TransactionMarkerMode::OnFlushSingleBarrier
+                    | TransactionMarkerMode::OnFlushLinked
             )
         )
     }
@@ -787,6 +869,33 @@ impl CommitPolicy {
             Self::TransactionMarker(
                 TransactionMarkerMode::OnFlushSingleBarrier
                     | TransactionMarkerMode::ExplicitSingleBarrier
+            )
+        )
+    }
+
+    /// Whether commits are linked: each marker carries the CRC of every byte
+    /// since the previous marker, as a stream sync marker does, so records
+    /// need no footer and an open checks a bounded window instead of the
+    /// newest transaction.
+    ///
+    /// A durable commit takes one storage barrier, then publishes its end. A
+    /// durable commit that leaves more than [`LINKED_COMMIT_BOUND`] bytes past
+    /// the previous durable end takes a second barrier so that its published
+    /// end is durable before it returns. A non-durable commit (`commit`,
+    /// `flush`) writes its marker and publishes nothing: readers see it after
+    /// the next durable commit. A writer open therefore checks at most
+    /// [`LINKED_COMMIT_BOUND`] bytes past the published end, and a reader open
+    /// checks nothing, whatever the size of the file or of any transaction.
+    ///
+    /// The mode requires anchors and refuses the options that would walk
+    /// history or rewrite hashed bytes: segments, open digests, header tails,
+    /// `mark_tail` recovery, matrix blocks, keyed storage and in-place
+    /// replacement. See `docs/design/linked-commits.md`.
+    pub const fn linked(self) -> bool {
+        matches!(
+            self,
+            Self::TransactionMarker(
+                TransactionMarkerMode::OnFlushLinked | TransactionMarkerMode::ExplicitLinked
             )
         )
     }
@@ -1035,6 +1144,18 @@ pub struct FormatSpec {
     /// Not stored in the file: a writer applies its own.
     pub(crate) ring_growth_percent: u8,
     pub(crate) keyed_storage: Option<KeyedStorage>,
+    /// Whether `keyed_storage` is there only to host the write-ahead ring of
+    /// a log region in a format with neither matrix blocks nor declared keyed
+    /// storage (a log-only format). Set when a create or an open resolves
+    /// such a format to a region; such keyed storage holds no keyed block,
+    /// is not folded into the schema hash, and
+    /// [`FormatSpec::keyed_storage`] does not report it.
+    pub(crate) ring_host: bool,
+    /// Where log records go: see [`LogStorage`].
+    pub(crate) log_storage: LogStorage,
+    /// The hash chain over log records, when declared: see
+    /// [`crate::HashChain`].
+    pub(crate) hash_chain: Option<crate::HashChain>,
     pub(crate) block_identities: &'static [BlockIdentity],
     pub(crate) layout: LayoutSpec,
     pub(crate) read_limits: ReadLimits,
@@ -1043,6 +1164,71 @@ pub struct FormatSpec {
     /// how it is read and appended to. See [`crate::AnchorPolicy`].
     pub(crate) anchors: crate::AnchorPolicy,
     pub(crate) device_flush: crate::DeviceFlush,
+    /// When a writer commits on its own; see [`TransactionLimit`]. Not part
+    /// of the schema hash: it decides where markers go, not how a file reads.
+    pub(crate) transaction_limit: TransactionLimit,
+    /// How a variable block in a positional slot is written and read: see
+    /// [`PositionalRule`]. Not part of the schema hash: a file's container
+    /// marker records it, and a handle follows its file.
+    pub(crate) positional_rule: PositionalRule,
+}
+
+/// How a file writes and reads a variable block (a value whose bytes carry
+/// no end of their own) in a positional slot: an element of a sequence,
+/// array or tuple, a map key or value, an `Option`'s value, or a field of a
+/// fixed block (see `codec::encode_positional`).
+///
+/// Files of 0.13 and earlier wrote it without a length, which reads back
+/// only where nothing follows it. A file created since writes it behind a
+/// `u64` length when its format has a block that puts one there, and says
+/// so with its container marker (`VARVF1/2/3` in place of `VARVE1/2/3`); a
+/// format without such a block keeps the `VARVE` marker, and its files are
+/// byte for byte what they were, since the two rules write its blocks alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PositionalRule {
+    /// What a new file of the format gets: [`Self::Framed`] when a declared
+    /// block identity puts a variable block in a positional slot,
+    /// [`Self::Unframed`] otherwise.
+    Declared,
+    /// No length in front (`VARVE` marker): files of 0.13 and earlier, and
+    /// files of formats with no block that puts one there.
+    Unframed,
+    /// A `u64` length in front (`VARVF` marker).
+    Framed,
+}
+
+/// Where a format's log records go.
+///
+/// [`LogStorage::Region`] is part of the schema hash. A file whose log is a
+/// region keeps its log records in one region shared by every log block,
+/// published through the format's write-ahead ring: the matrix's, keyed
+/// storage's in a format without matrix blocks, or, in a format with
+/// neither (a log-only format), a minimal ring the region brings
+/// ([`FormatSpec::MIN_RING_BYTES`] unless the format declares `ring_bytes`).
+/// [`FormatSpec::validate`] refuses an explicit `Region` with the policies a
+/// region does not hold (`docs/design/log-as-matrix.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LogStorage {
+    /// The default. A new file gets a log region where the format can hold
+    /// one ([`FormatSpec::log_region_by_default`]): log blocks, a computed
+    /// schema hash and no policy a region refuses.
+    /// Otherwise, and for a file written with the append log, records go to
+    /// the append log. An existing file opens in the form it was written in,
+    /// told by the schema hash it carries, so files written before this
+    /// default keep opening. A handle's own spec ([`crate::VarlitFile::spec`])
+    /// names the form it resolved to, never `Auto`.
+    #[default]
+    Auto,
+    /// Records are appended to the log at the end of the file, in every
+    /// new file of the format.
+    Linear,
+    /// Records go into one region of the file shared by every log block,
+    /// in file order, and become visible when the write-ahead ring
+    /// publishes the region's end. The format must pin its schema hash; a
+    /// format without matrix blocks or keyed storage gets a minimal ring
+    /// for the region.
+    Region,
 }
 
 /// How a format stores its keyed blocks when it declares bounded keyed
@@ -1058,6 +1244,10 @@ pub struct KeyedStorage {
     /// it; `None` for the default (64 MiB). A `sync` that changes more is
     /// several publications, each atomic. 1 MiB to 1 TiB.
     pub(crate) change_budget: Option<u64>,
+    /// Entries of the order a batch put or remove is sorted through: see
+    /// [`Self::with_batch_order`]. Not stored in the file: a writer applies
+    /// its own.
+    pub(crate) batch_order: u32,
 }
 
 impl KeyedStorage {
@@ -1066,7 +1256,15 @@ impl KeyedStorage {
     pub const IN_PLACE: Self = Self {
         free_space_permille: 50,
         change_budget: None,
+        batch_order: Self::DEFAULT_BATCH_ORDER,
     };
+
+    /// The entries of a batch's order by default: 16 384, which a writer
+    /// reserves as 256 KiB when it opens.
+    pub const DEFAULT_BATCH_ORDER: u32 = 16_384;
+
+    /// The most entries a batch's order may hold: 1 048 576 (16 MiB).
+    pub const MAX_BATCH_ORDER: u32 = 1 << 20;
 
     /// Allows `percent` (1 to 5) of free space before compaction.
     pub const fn with_free_space_percent(mut self, percent: u16) -> Self {
@@ -1078,6 +1276,25 @@ impl KeyedStorage {
     pub const fn with_change_budget(mut self, bytes: u64) -> Self {
         self.change_budget = Some(bytes);
         self
+    }
+
+    /// Sorts a batch put or remove ([`VarlitFile::put_keyed_many`],
+    /// [`VarlitFile::remove_keyed_many`]) by key `entries` keys at a time
+    /// (0 to [`Self::MAX_BATCH_ORDER`]; default
+    /// [`Self::DEFAULT_BATCH_ORDER`]): keys stored near each other are then
+    /// stored one after another, through the same pages, rather than in the
+    /// order given. The writer reserves 16 bytes per entry when it opens and
+    /// allocates nothing more for a batch; 0 stores a batch in the order
+    /// given and reserves nothing. Not stored in the file.
+    pub const fn with_batch_order(mut self, entries: u32) -> Self {
+        self.batch_order = entries;
+        self
+    }
+
+    /// Entries of the order a batch is sorted through, as
+    /// [`Self::with_batch_order`] set it.
+    pub const fn batch_order(self) -> u32 {
+        self.batch_order
     }
 
     /// Free space allowed in the heap before the writer compacts, in percent
@@ -1110,6 +1327,11 @@ impl KeyedStorage {
                 "keyed storage change budget must be 1 MiB to 1 TiB",
             ));
         }
+        if self.batch_order > Self::MAX_BATCH_ORDER {
+            return Err(Error::InvalidFormatSpec(
+                "keyed storage batch order must be at most 1 048 576 entries",
+            ));
+        }
         Ok(())
     }
 }
@@ -1134,6 +1356,52 @@ pub struct KeyedStorageStats {
     /// leaf.
     pub leaf_pages: u64,
     pub index_pages: u64,
+    /// Pages on the path from the root to a leaf in the tallest block
+    /// type's tree (1: the root is a leaf); 0 when no key was ever stored.
+    pub height: u64,
+    /// Tree lookups this handle ran since it opened: a reader's point
+    /// lookups; a writer's lookups and the descents its puts and deletes
+    /// make.
+    pub lookups: u64,
+    /// Whole tree pages those lookups and changes visited since the handle
+    /// opened, found in memory (a reader's page cache, a writer's page
+    /// buffers) and read from the file. Pages visited per lookup is
+    /// `(page_hits + page_loads) / lookups`.
+    pub page_hits: u64,
+    pub page_loads: u64,
+}
+
+/// Cumulative work counters of a handle's matrix and keyed storage engines,
+/// since the handle opened (see
+/// [`VarlitFile::storage_stats`](crate::VarlitFile::storage_stats)). Writer
+/// counters are zero on a reader and reader counters zero on a writer; an
+/// engine the handle has not opened yet counts nothing. Meant for
+/// measurement, not for decisions: what each counts may change with the
+/// implementation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StorageStats {
+    /// Write-ahead ring of the writer: ordering barriers (`sync_data`
+    /// class calls) paid, checkpoints run, frames written, positional
+    /// writes that copied ring contents to their place, and segments the
+    /// ring grew by. A writer's open counts a barrier of its own, for the
+    /// ring space it clears.
+    pub barriers: u64,
+    pub checkpoints: u64,
+    pub frames: u64,
+    pub in_place_writes: u64,
+    pub segments: u64,
+    /// Keyed storage writer: leaf splits, full leaves that moved cells to a
+    /// neighbour instead, merges of underfull pages, rounds published
+    /// because the change budget was spent, and checkpoints the keyed
+    /// storage ran itself.
+    pub keyed_splits: u64,
+    pub keyed_shifts: u64,
+    pub keyed_merges: u64,
+    pub keyed_rounds: u64,
+    pub keyed_checkpoints: u64,
+    /// Matrix reader: tiles located for cell reads.
+    pub tile_reads: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1167,6 +1435,7 @@ pub struct FormatSpecBuilder {
     read_limits: ReadLimits,
     anchors: crate::AnchorPolicy,
     device_flush: crate::DeviceFlush,
+    transaction_limit: TransactionLimit,
 }
 
 // The implementation is split by concern across these files, included here
@@ -1177,6 +1446,7 @@ include!("format/spec_getters.rs");
 include!("format/spec_entrypoints.rs");
 include!("format/spec_schema.rs");
 include!("format/spec_validation.rs");
+include!("format/spec_log_storage.rs");
 
 include!("format/builder.rs");
 

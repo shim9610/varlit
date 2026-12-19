@@ -26,6 +26,31 @@ impl ScanTails {
         }
     }
 
+    /// Empties the table and keeps what it allocated.
+    fn clear(&mut self) {
+        match self {
+            Self::Current(map) => map.clear(),
+            Self::WithCommitHistory(map) => map.clear(),
+        }
+    }
+
+    /// Makes room for `blocks` tails, so a scan of a schema with that many
+    /// block identities never grows the table.
+    fn reserve(&mut self, blocks: usize) -> Result<()> {
+        let failed = |_| Error::AllocationFailed {
+            resource: "scan block tails",
+            requested: (blocks as u64).saturating_mul(128),
+        };
+        match self {
+            Self::Current(map) => map
+                .try_reserve(blocks.saturating_sub(map.len()))
+                .map_err(failed),
+            Self::WithCommitHistory(map) => map
+                .try_reserve(blocks.saturating_sub(map.len()))
+                .map_err(failed),
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Current(map) => map.len(),
@@ -108,6 +133,29 @@ impl ScanTails {
 }
 
 impl ScannedIndex {
+    /// Takes over an earlier scan's tail table, emptied, in place of this
+    /// one's empty table: a table only allocates once.
+    fn reuse_tails(&mut self, mut tails: ScanTails) {
+        if std::mem::discriminant(&tails) == std::mem::discriminant(&self.newest) {
+            tails.clear();
+            self.newest = tails;
+        }
+    }
+
+    /// [`Self::reuse_tails`] from a finished scan.
+    pub(super) fn reuse_tails_of(&mut self, finished: ScannedIndex) {
+        self.reuse_tails(finished.newest);
+    }
+
+    /// Makes room for one tail per block identity the schema and the format
+    /// itself use.
+    pub(super) fn reserve_tails(&mut self, spec: &FormatSpec) -> Result<()> {
+        // The schema's blocks plus the format's own (index checkpoint,
+        // commit marker, segment, digest and the rest).
+        self.newest
+            .reserve(spec.block_residency.len().saturating_add(8))
+    }
+
     /// Records one record's contribution to the parts that outlive filtering.
     ///
     /// `physical_end` is where this record ends, which both call sites already
@@ -350,7 +398,24 @@ pub(super) fn load_generation_index<B: ScanBuffer>(
     intent: ScanIntent,
     out: &mut B,
 ) -> Result<ScannedIndex> {
-    let end = file.len()?;
+    load_generation_index_until(spec, file, header_len, intent, out, None)
+}
+
+/// [`load_generation_index`] ending at `until` instead of the file's
+/// length when it is given: a linked-commit writer's committed end, which it
+/// finds before it loads anything (see `linked_commit::committed_end`).
+pub(super) fn load_generation_index_until<B: ScanBuffer>(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    header_len: u64,
+    intent: ScanIntent,
+    out: &mut B,
+    until: Option<u64>,
+) -> Result<ScannedIndex> {
+    let end = match until {
+        Some(end) => end,
+        None => file.len()?,
+    };
     let scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
     if !spec.commit_policy.single_barrier() {
         return Ok(scanned);

@@ -46,6 +46,20 @@ class FeatureDiscoveryTests(unittest.TestCase):
         })
         self.assertEqual(len(cases["singletons"]), 2)
 
+    def test_deprecated_no_op_feature_gets_no_job_and_gates_no_code(self):
+        cases = gate.feature_matrix({
+            "varlit": {"features": {"default": [], "integrity": [], "mmap": ["varlit-core/mmap"]}},
+            "varlit-core": {"features": {"integrity": [], "mmap": []}},
+        })
+        self.assertEqual([entry["name"] for entry in cases["singletons"]], ["varlit-mmap"])
+        self.assertEqual(cases["interactions"], [])
+        self.assertEqual(gate.gated_on_no_op_feature(gate.ROOT), [])
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "crates/app/src/lib.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text('#[cfg(feature = "integrity")]\nfn gated() {}\n')
+            self.assertEqual(gate.gated_on_no_op_feature(Path(directory)), ["crates/app/src/lib.rs: integrity"])
+
     def test_matrix_arguments_cannot_inject_shell_commands(self):
         for name in ["a b", "a;exit", "$(id)", "a\nb"]:
             with self.subTest(name=name), self.assertRaises(ValueError):

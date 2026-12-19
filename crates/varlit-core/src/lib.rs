@@ -15,6 +15,7 @@ mod test_pages;
 
 mod adapter;
 mod anchor;
+mod chain;
 mod chunks;
 mod codec;
 mod collections;
@@ -39,6 +40,7 @@ mod sealed {
 mod format;
 mod immediate;
 mod keyed_heap;
+mod linked_commit;
 mod scratch_index;
 
 #[cfg(feature = "experimental-matrix-reuse")]
@@ -59,6 +61,7 @@ pub mod scalable_fault;
 mod packed_rows;
 mod publication_protocol;
 mod published_end;
+mod references;
 mod scan_control;
 mod snapshot;
 mod spill_file;
@@ -66,8 +69,11 @@ mod spill_rows;
 
 mod stream;
 mod sync_marker;
+mod temp_file;
 mod traits;
 mod width;
+#[cfg(any(windows, test))]
+mod win32;
 mod writer_permit;
 
 /// Test-only window onto the crate's mechanical-enforcement types.
@@ -122,39 +128,48 @@ pub use diagnostics::{
     FormatSelfTestReport, SelfTestStepReport, SelfTestStepStatus, classify_error, diagnose_file,
     diagnose_spec, error_hint,
 };
+pub use references::{KeyRef, MatrixRef, RecordRange, RecordRef};
 
 pub use anchor::{Anchor, AnchorLayout, AnchorPolicy};
+pub use chain::{
+    CHAIN_DIGEST_LEN, CHAIN_FUNCTION_CUSTOM_FIRST, CHAIN_FUNCTION_HMAC_SHA256,
+    CHAIN_FUNCTION_SHA256, ChainHash, ChainHead, ChainMismatchKind, ChainReport, HashChain,
+};
+#[cfg(feature = "hash-chain")]
+pub use chain::{HmacSha256Chain, Sha256Chain};
 pub use durability::DeviceFlush;
 pub use error::{AllocationFailureContext, Error, Result};
 pub use fallible::TryClone;
 #[cfg(feature = "zero-copy")]
 pub use file::RawView;
 pub use file::{
-    AppendInfo, BlockChain, BlockEvent, DefragmentReport, DirectoryRead, FieldSpan,
-    FileMatrixDurabilityBarrier, KeyedChain, KeyedMergeEstimate, LazyOpenSource,
-    MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page, PageCursor, RecordCursor,
-    RecordDirectory, RecordIndexEntry, RecordMap, RecordPage, RecoveryReport,
-    ReplacePublicationFailure, ReplacementInfo, SchemaBlockDescriptor, SchemaFieldDescriptor,
-    SchemaManifest, VarlitFile, VarlitReader, VarlitView, VarlitWriter, WriterLockBreakPolicy,
-    WriterLockInfo, classify_replace_publication_error, clear_stale_writer_lock,
-    compact_keyed_files, compact_keyed_files_with_key_limit, estimate_keyed_merge,
-    merge_keyed_files, merge_keyed_files_with_key_limit,
+    AppendInfo, BlockChain, BlockEvent, ConvertReport, DefragmentReport, DirectoryRead, FieldSpan,
+    FileMatrixDurabilityBarrier, KeyedBatch, KeyedBatchEntry, KeyedChain, KeyedMergeEstimate,
+    KeyedValuePart, LazyOpenSource, MatrixDurabilityBarrier, MatrixNumeric, OpenMode, Page,
+    PageCursor, RecordCursor, RecordDirectory, RecordIndexEntry, RecordMap, RecordPage,
+    RecoveryReport, ReplacePublicationFailure, ReplaceReport, ReplacementInfo,
+    SchemaBlockDescriptor, SchemaFieldDescriptor, SchemaManifest, VarlitFile, VarlitReader,
+    VarlitView, VarlitWriter, WriterLockBreakPolicy, WriterLockInfo,
+    classify_replace_publication_error, clear_stale_writer_lock, compact_keyed_files,
+    compact_keyed_files_with_key_limit, estimate_keyed_merge, merge_keyed_files,
+    merge_keyed_files_with_key_limit,
 };
 #[cfg(feature = "mmap")]
 pub use file::{MmapMatrix, MmapPayloadWindow, MmapPayloads};
 pub use format::{
     BlockCompressionDescriptor, BlockDescriptor, BlockIdentity, BlockKind,
-    BlockResidencyDescriptor, CommitPolicy, CompressionAlgorithm, CompressionHeaderMode,
-    CompressionLevel, CompressionPolicy, Endian, FieldDescriptor, FieldPresence,
-    FileHeaderDescriptor, FooterDescriptor, FormatSpec, FormatSpecBuilder, GrowingMatrixDimension,
-    HeaderSlotIntegrity, HeaderSlots, IndexPolicy, IntegrityPolicy, IntegrityVerification,
-    KeyedStorage, KeyedStorageStats, LayoutAnchor, LayoutBytesSource, LayoutFieldDescriptor,
-    LayoutFieldSource, LayoutFieldType, LayoutFinalize, LayoutPartDescriptor, LayoutPartKind,
-    LayoutPreset, LayoutSpec, LeadInDescriptor, LivenessPolicy, MATRIX_MAX_TILE_BYTES,
-    MATRIX_MAX_TILE_CELLS, ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor,
-    MatrixCommitDescriptor, MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor,
-    RawRegionDescriptor, ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits,
-    SegmentDescriptor, SegmentRepeat, TransactionMarkerMode, VariableCompression,
+    BlockResidencyDescriptor, CommitOutcome, CommitPolicy, CompressionAlgorithm,
+    CompressionHeaderMode, CompressionLevel, CompressionPolicy, Endian, FieldDescriptor,
+    FieldPresence, FileHeaderDescriptor, FooterDescriptor, FormatSpec, FormatSpecBuilder,
+    GrowingMatrixDimension, HeaderSlotIntegrity, HeaderSlots, IndexPolicy, IntegrityPolicy,
+    IntegrityVerification, KeyedPlacement, KeyedStorage, KeyedStorageStats, LINKED_COMMIT_BOUND,
+    LayoutAnchor, LayoutBytesSource, LayoutFieldDescriptor, LayoutFieldSource, LayoutFieldType,
+    LayoutFinalize, LayoutPartDescriptor, LayoutPartKind, LayoutPreset, LayoutSpec,
+    LeadInDescriptor, LivenessPolicy, LogStorage, MATRIX_MAX_TILE_BYTES, MATRIX_MAX_TILE_CELLS,
+    ManifestPolicy, MatrixAuxDescriptor, MatrixBlockDescriptor, MatrixCommitDescriptor,
+    MatrixCommitKind, MatrixDimensionDescriptor, MetadataDescriptor, RawRegionDescriptor,
+    ReadLimit, ReadLimits, ReadValidation, RecoveryPolicy, ResourceLimits, SegmentDescriptor,
+    SegmentRepeat, StorageStats, TransactionLimit, TransactionMarkerMode, VariableCompression,
 };
 /// Introspection of a format's resolved physical layout. Unstable: these
 /// types follow the implementation and may change in any release.
@@ -213,14 +228,18 @@ pub(crate) fn scalable_fault_point(point: &'static str) {
 /// changes whenever the implementation does. Do not use it directly.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::codec::{BuiltinCodec, BulkCodec, BulkField, encode_field_in_place};
+    pub use crate::codec::{
+        BuiltinCodec, BulkCodec, BulkField, decode_positional, decode_positional_into,
+        encode_field_in_place, encode_positional,
+    };
     pub use crate::conformance::RecordValidator;
     pub use crate::fallible::{try_box, try_box_uninit, try_box_with};
     pub use crate::file::{
-        COMMIT_BLOCK_ID, CREATION_NONCE_BLOCK_ID, FIELD_INLINE, FieldsCodec, INDEX_BLOCK_ID,
-        MANIFEST_BLOCK_ID, MATRIX_CHUNK_BLOCK_ID, MATRIX_TILE_BLOCK_ID, METADATA_BLOCK_ID,
-        OP_BLOCK_ID, OPEN_DIGEST_BLOCK_ID, RECORD_MUTABLE_FLAG_DEAD, RecordField, RecordFields,
-        SEGMENT_BLOCK_ID, TOMBSTONE_BLOCK_ID, view_set, view_wire_mismatch,
+        CHAIN_LINK_BLOCK_ID, COMMIT_BLOCK_ID, CREATION_NONCE_BLOCK_ID, FIELD_INLINE, FieldsCodec,
+        INDEX_BLOCK_ID, MANIFEST_BLOCK_ID, MATRIX_CHUNK_BLOCK_ID, MATRIX_TILE_BLOCK_ID,
+        METADATA_BLOCK_ID, OP_BLOCK_ID, OPEN_DIGEST_BLOCK_ID, RECORD_MUTABLE_FLAG_DEAD,
+        RecordField, RecordFields, SEGMENT_BLOCK_ID, TOMBSTONE_BLOCK_ID, view_set,
+        view_wire_mismatch,
     };
     // Generated `VarlitView` impls name the walk type; generated matrix blocks
     // compute their default tile.

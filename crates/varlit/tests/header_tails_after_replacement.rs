@@ -36,8 +36,6 @@
 //! here the capability survives and the region goes out of use, which costs one
 //! scanning open and is repaired by the next commit. Both facts are asserted.
 
-#![cfg(feature = "integrity")]
-
 use varlit::{FormatSpec, LazyOpenSource, VarlitBlock, VarlitFile, VarlitWriter, varlit_format};
 
 #[derive(Clone, Debug, PartialEq, VarlitBlock)]

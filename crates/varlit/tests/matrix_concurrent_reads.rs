@@ -179,7 +179,6 @@ fn owned_writer_fixture(
 fn owned_writer_integrities() -> &'static [varlit::IntegrityPolicy] {
     &[
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ]
 }
@@ -354,17 +353,10 @@ fn every_matrix_read_entry_point_takes_a_shared_borrow() -> varlit::Result<()> {
 /// Each thread owns a reader and verifies every cell at interleaved offsets.
 #[test]
 fn independent_readers_read_every_cell_correctly() -> varlit::Result<()> {
-    // `Crc32` is only constructible into a working spec when the `integrity`
-    // feature is on; without it every checksummed read fails closed with
-    // `IntegrityFeatureDisabled`, so the default-feature run covers `None` only.
-    let policies: &[varlit::IntegrityPolicy] = if cfg!(feature = "integrity") {
-        &[
-            varlit::IntegrityPolicy::None,
-            varlit::IntegrityPolicy::Crc32,
-        ]
-    } else {
-        &[varlit::IntegrityPolicy::None]
-    };
+    let policies: &[varlit::IntegrityPolicy] = &[
+        varlit::IntegrityPolicy::None,
+        varlit::IntegrityPolicy::Crc32,
+    ];
     for &integrity in policies {
         let fixture = TempMatrix::new("concurrent-cells");
         let spec = populated(&fixture, integrity)?;

@@ -162,12 +162,6 @@ impl ChunkedBytes {
                 provided: 0,
             });
         }
-        #[cfg(not(feature = "integrity"))]
-        {
-            let _ = (max_window_bytes, &mut visit);
-            Err(Error::IntegrityFeatureDisabled)
-        }
-        #[cfg(feature = "integrity")]
         {
             let mut decoder =
                 crate::compression_buffers::StreamDecompressor::new(max_window_bytes)?;
@@ -660,17 +654,11 @@ fn parse_entry(encoded: &[u8], offset: usize) -> Result<ChunkEntry> {
     })
 }
 
-#[cfg(feature = "integrity")]
 fn crc32_bytes(bytes: &[u8]) -> Result<u32> {
     Ok(crc32fast::hash(bytes))
 }
 
-#[cfg(not(feature = "integrity"))]
-fn crc32_bytes(_bytes: &[u8]) -> Result<u32> {
-    Err(Error::IntegrityFeatureDisabled)
-}
-
-#[cfg(all(test, feature = "compression-zstd", feature = "integrity"))]
+#[cfg(all(test, feature = "compression-zstd"))]
 mod oom_tests {
     use super::*;
     #[test]

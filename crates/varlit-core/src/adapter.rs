@@ -918,7 +918,7 @@ impl AdapterTailStatus {
 #[derive(Clone, Debug)]
 pub struct AdapterInputFile {
     path: PathBuf,
-    temporary: Option<Arc<tempfile::NamedTempFile>>,
+    temporary: Option<Arc<crate::temp_file::TempPath>>,
 }
 
 impl AdapterInputFile {
@@ -931,16 +931,16 @@ impl AdapterInputFile {
 
     pub fn from_bytes(extension: &str, bytes: &[u8]) -> Result<Self> {
         let extension = normalize_adapter_extension(extension)?;
-        let suffix = format!(".{extension}");
-        let mut temporary = tempfile::Builder::new()
-            .prefix("varlit-adapter-input-")
-            .suffix(&suffix)
-            .tempfile()?;
-        temporary.as_file_mut().write_all(bytes)?;
-        let path = temporary.path().to_path_buf();
+        // The guard exists before any byte is written, so a failed write or
+        // allocation below still removes the file.
+        let (mut file, temporary) =
+            crate::temp_file::named(crate::temp_file::ADAPTER_INPUT_PREFIX, extension)?;
+        let temporary = crate::fallible::try_arc(temporary)?;
+        file.write_all(bytes)?;
+        drop(file);
         Ok(Self {
-            path,
-            temporary: Some(crate::fallible::try_arc(temporary)?),
+            path: temporary.path().to_path_buf(),
+            temporary: Some(temporary),
         })
     }
 

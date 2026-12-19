@@ -1,3 +1,5 @@
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use varlit::{varlit_format, StreamOptions, VarlitKeyedBlock};
 
 varlit_format! {

@@ -47,6 +47,32 @@ pub(super) fn rewrite_buffer_bytes(spec: FormatSpec) -> usize {
 #[must_use = "reserve before appending the authoritative record"]
 pub struct ReservedIndexSlot(());
 
+/// The rows reserved for one write of several records: what
+/// [`ReservedIndexSlot`] is for one record. Each record of the write is
+/// reserved before the write and installed after it, in order.
+#[derive(Debug)]
+#[must_use = "reserve before appending the authoritative records"]
+pub(crate) struct ReservedIndexRows {
+    /// Records reserved and not yet installed.
+    records: usize,
+    /// Of those, the ones that take a row of a retained directory.
+    rows: usize,
+}
+
+impl ReservedIndexRows {
+    pub(crate) const fn none() -> Self {
+        Self {
+            records: 0,
+            rows: 0,
+        }
+    }
+
+    /// Records reserved and not yet installed.
+    pub(crate) const fn records(&self) -> usize {
+        self.records
+    }
+}
+
 #[derive(Debug)]
 pub struct ResidentIndex {
     slots: SpillRows<RESIDENT_ROW_BYTES>,
@@ -312,6 +338,12 @@ impl ResidentIndex {
         if self.retained {
             self.slots.reserve_one()?;
         }
+        self.reserve_boundary(self.snapshot.len());
+        Ok(ReservedIndexSlot(()))
+    }
+    /// Reserves the boundary proof's row for a record about to start at
+    /// `offset`, the end of the file.
+    fn reserve_boundary(&mut self, offset: u64) {
         if !self.boundary_cache_unavailable
             && self.boundary_proof.is_none()
             && self
@@ -320,21 +352,70 @@ impl ResidentIndex {
                 .iter()
                 .any(|block| !block.resident)
         {
-            self.boundary_proof = Some(BoundaryProof::new(
-                self.snapshot.len(),
-                self.boundary_allowance,
-            ));
+            self.boundary_proof = Some(BoundaryProof::new(offset, self.boundary_allowance));
         }
         if let Some(proof) = &mut self.boundary_proof {
             // This certificate is an optional cache, not a condition for
             // logging. A refused cache allocation/spill must not refuse data.
             proof.rows.truncate(proof.verified_rows);
-            if proof.rows.push(self.snapshot.len().to_le_bytes()).is_err() {
+            if proof.rows.push(offset.to_le_bytes()).is_err() {
                 self.boundary_proof = None;
                 self.boundary_cache_unavailable = true;
             }
         }
-        Ok(ReservedIndexSlot(()))
+    }
+    /// [`Self::reserve`] for one more record of a write of several: the
+    /// record will be installed after those `reserved` already counts.
+    /// `false` when the directory's buffer cannot hold one more row without
+    /// a spill; the caller writes and installs what it reserved, then
+    /// reserves again from an empty `reserved`.
+    ///
+    /// `resident` says whether the record takes a directory row. The
+    /// boundary proof's rows are not reserved here: they are an optional
+    /// cache whose refusal is never an error, so
+    /// [`Self::install_row_boundary`] takes them record by record after the
+    /// write.
+    pub(crate) fn reserve_row(
+        &mut self,
+        reserved: &mut ReservedIndexRows,
+        resident: bool,
+        charge: impl FnOnce() -> Result<u64>,
+    ) -> Result<bool> {
+        charge()?;
+        if self.retained {
+            let ahead = if resident { reserved.rows } else { 0 };
+            if !self.slots.reserve_after(ahead)? {
+                return Ok(false);
+            }
+        }
+        reserved.records += 1;
+        if resident {
+            reserved.rows += 1;
+        }
+        Ok(true)
+    }
+    /// What [`Self::reserve`] and [`Self::install_verified_boundary`] do to
+    /// the boundary proof for one record, for a record of a write of several
+    /// that has already reached the file at `offset..end`.
+    pub(crate) fn install_row_boundary(&mut self, offset: u64, end: u64) {
+        self.reserve_boundary(offset);
+        self.install_verified_boundary(offset, end);
+    }
+    /// [`Self::install`] for the oldest record `reserved` still counts.
+    /// `resident` is what it was when the record was reserved.
+    pub(crate) fn install_row(
+        &mut self,
+        reserved: &mut ReservedIndexRows,
+        resident: bool,
+        entry: &RecordIndexEntry,
+    ) {
+        assert!(reserved.records != 0, "a row is installed once reserved");
+        reserved.records -= 1;
+        if !resident {
+            return;
+        }
+        reserved.rows -= 1;
+        self.install(ReservedIndexSlot(()), entry);
     }
     pub(crate) fn install_verified_boundary(&mut self, offset: u64, end: u64) {
         if let Some(proof) = &mut self.boundary_proof {

@@ -396,13 +396,23 @@ impl RingReader {
     /// Opens the newest published snapshot of the ring at `ring`
     /// (payload offset, length).
     pub(crate) fn open(source: &dyn TileSource, ring: (u64, u64)) -> Result<Self> {
+        Self::open_with_cache_pages(source, ring, index::DEFAULT_CACHE_PAGES)
+    }
+
+    /// [`Self::open`] with a page cache of `pages` pages (at least
+    /// [`index::MIN_CACHE_PAGES`]).
+    pub(crate) fn open_with_cache_pages(
+        source: &dyn TileSource,
+        ring: (u64, u64),
+        pages: usize,
+    ) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, source)?;
         let mut reader = Self {
             ring,
             snapshot: 0,
             scanned_head: 0,
             layers: Layers::new(ring)?,
-            cache: PageCache::with_pages(index::DEFAULT_CACHE_PAGES)?,
+            cache: PageCache::with_pages(pages)?,
             scratch: scan_buffer()?,
             seen: RingHeader::default(),
             trimmed: 0,
@@ -459,6 +469,7 @@ impl RingReader {
             let end = wal::scan(
                 &mut src,
                 self.ring,
+                header.rule,
                 header.tail,
                 header.checkpointed + 1,
                 header.published,
@@ -516,6 +527,7 @@ impl RingReader {
         let end = wal::scan(
             &mut src,
             self.ring,
+            header.rule,
             self.scanned_head,
             self.snapshot + 1,
             header.published,
@@ -648,6 +660,8 @@ pub(crate) struct TileReader {
     /// A chunk offset read without validation, cached once the pass that
     /// read it settles: `(block, chunk, base)`.
     pending_chunk: Option<(usize, u64, u64)>,
+    /// Tiles located for reads, for the storage statistics.
+    pub(crate) tile_reads: u64,
 }
 
 impl TileReader {
@@ -680,6 +694,7 @@ impl TileReader {
             fresh,
             chunk_bases: chunk_bases.into_boxed_slice(),
             pending_chunk: None,
+            tile_reads: 0,
         })
     }
 
@@ -738,6 +753,7 @@ impl TileReader {
         block: usize,
         coord: TileCoord,
     ) -> Result<Option<u64>> {
+        self.tile_reads += 1;
         match TileReader::locate(&self.geom, self.meta, block, coord)? {
             Located::At(offset) => Ok(Some(offset)),
             Located::Chunk { chunk, at, index } => {
@@ -768,6 +784,7 @@ impl TileReader {
         coord: TileCoord,
         oldest: &mut u64,
     ) -> Result<Option<u64>> {
+        self.tile_reads += 1;
         match TileReader::locate(&self.geom, self.meta, block, coord)? {
             Located::At(offset) => Ok(Some(offset)),
             Located::Chunk { chunk, at, index } => {

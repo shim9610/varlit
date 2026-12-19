@@ -2,7 +2,8 @@
 
 Most block fields can use built-in codecs: scalars, `bool`, `String`,
 `Vec<u8>`, selected typed vectors, fixed arrays, tuples, `Option`, `BTreeMap`,
-and `HashMap`. Add a custom codec when a field type has its own stable wire
+`HashMap`, and the typed references `RecordRef`, `RecordRange`, `KeyRef` and
+`MatrixRef`. Add a custom codec when a field type has its own stable wire
 meaning.
 
 ## Implement Encode And Decode
@@ -96,7 +97,10 @@ same: `ChunkedBytes` folds the `chunked_bytes` tag, its container-format version
 and `Vec<u8>`'s identity, and `PackedBitmap` folds the `packed_bitmap` tag with
 the `u64` bit length and `Vec<u8>` payload it emits. Both are const expressions
 over compile-time constants, so they are stable across builds and platforms, and
-both work as ordinary derived variable fields.
+both work as ordinary derived variable fields. The reference types
+(`RecordRef`, `RecordRange`, `KeyRef`, `MatrixRef`) fold a tag, the identities
+of what they emit, and their target block's id and version
+([references](api-reference.md#references-between-storage-kinds)).
 
 Note the version component in `ChunkedBytes`: folding the container-format
 version into the identity means bumping that version changes the identity rather
@@ -357,6 +361,13 @@ if let Some(point) = unsafe { mmap.raw_fixed_or_decode::<RawPoint>(index, &mut s
     let x = point.x;
 }
 ```
+
+`mmap_payloads`, `mmap_payload_window` and `mmap_payload_range` refuse a file
+whose log is a shared region with `InvalidFormatSpec`: a record of the region
+is not one run of the file's bytes. A new file gets such a region by default
+where its format can hold one, so a format whose records are read through raw
+views declares `log_storage: linear;`
+([log storage](format-author-guide.md#the-same-declarations-inline-and-derived)).
 
 The mapping constructor requires backing-file immutability for the mapping's
 entire lifetime. The raw view has an additional representation contract for the

@@ -27,7 +27,7 @@
 //! granularity is varlit's decision, not a declaration's — so the fixture is
 //! built rather than declared, exactly as `index_segments.rs` builds its own.
 
-#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
+#![cfg(feature = "__test-fault-injection")]
 
 use varlit::{
     Error, FormatSpec, LazyOpenSource, VarlitBlock, VarlitEmpty, VarlitFile, varlit_format,

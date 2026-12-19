@@ -6,8 +6,8 @@
 #[cfg(windows)]
 #[test]
 fn windows_sharing_violation_preserves_generation_and_allows_retry() -> Result<()> {
+    use crate::win32::{FILE_SHARE_READ, FILE_SHARE_WRITE};
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("sharing.varlit");
@@ -131,10 +131,8 @@ fn windows_concurrent_replacefilew_keeps_whole_generations_and_old_handle() -> R
 #[cfg(windows)]
 #[test]
 fn windows_replacefilew_rejects_retained_replacement_handle() -> Result<()> {
+    use crate::win32::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
 
     let directory = tempfile::tempdir()?;
     let target = directory.path().join("target.bin");

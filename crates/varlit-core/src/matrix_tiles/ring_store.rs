@@ -19,7 +19,7 @@ use super::store::{TileSource, TileStore};
 use super::view::{Layers, MAX_INDEXES, OverlayEntry, scan_buffer};
 use super::wal::{
     self, ENTRY_HEADER, FRAME_COMMIT, FRAME_HEADER, FRAME_MIN, FRAME_WRAP, FRAMES_AT, FramePlan,
-    INDEX_FRAME_LEN, MIN_RING, Ring, RingHeader, ScanEvent, frame_header,
+    INDEX_FRAME_LEN, MIN_RING, Ring, RingHeader, RunStep, ScanEvent, frame_header,
 };
 use crate::{Error, Result};
 
@@ -32,6 +32,39 @@ pub(crate) const COALESCE_BYTES: usize = 64 * 1024;
 /// Direct writes one publication records as checks; past them it pays the
 /// barrier before its commit frame instead.
 const MAX_CHECKS: usize = 256;
+
+/// Runs of adjacent direct writes one generation keeps growing at a time.
+/// A region appended to needs one: when its writes stop being adjacent (the
+/// next region record, whose framing lies between), the earlier run is
+/// complete. The first user is one shared log region; four leaves room for
+/// a few regions appended to in turn. A run past this bound takes the place
+/// of the one extended least recently, which stays in the publication as a
+/// check of the bytes it had and grows no more: the bound limits how many
+/// runs grow, never what is written. An open run is an index and a CRC
+/// state, 24 bytes on a 64-bit host, held inline in the store.
+const MAX_OPEN_RUNS: usize = 4;
+
+/// The most bytes one publication puts under running checks. Past it the
+/// publication pays the barrier before its commit frame instead, as it does
+/// for any direct write it cannot check: nothing is refused.
+///
+/// A recovery that finds the newest publication unconfirmed reads every
+/// checked byte back, 4 KiB at a time, before the writer opens. This bound
+/// is what that read costs at most for runs: 32 MiB is a third of a second
+/// at 100 MiB/s, the sequential speed of a slow disk, and about 8,000 reads.
+/// A publication that writes more than this spends longer writing its
+/// bytes than the barrier it then pays. The single direct writes of a
+/// publication (keyed pages) are not counted: they are at most
+/// [`MAX_CHECKS`] writes.
+pub(crate) const RUN_READ_BACK_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// A run of adjacent direct writes still growing: which entry of
+/// [`RingStore::checks`] names its start and its length so far, and the
+/// CRC32 state of the bytes written to it so far.
+struct OpenRun {
+    check: usize,
+    hasher: crc32fast::Hasher,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WriterStats {
@@ -74,6 +107,8 @@ const OVERFLOW_MAGIC: &[u8; 4] = b"VOVF";
 const MAX_REGIONS: usize = 64;
 /// Regions are whole multiples of this, and at least this long.
 const REGION_UNIT: u64 = 1 << 20;
+/// The bytes of the list's head, staged when a new region becomes it.
+const HEAD_BYTES: u64 = 8;
 
 fn encode_overflow_header(next: u64, len: u64, carved: u64) -> [u8; 40] {
     let mut out = [0u8; 40];
@@ -225,8 +260,19 @@ impl Space {
             self.reused += 1;
             return Ok(region.at + OVERFLOW_HEADER);
         }
-        let least = OVERFLOW_HEADER + taken;
-        let limit = store.record_limit() / REGION_UNIT * REGION_UNIT;
+        // A new region becomes the head of the list, and the head is staged
+        // next, into the region being filled: it keeps room for those
+        // bytes, or staging the head would append another region, whose
+        // head would append another, without end.
+        let least = OVERFLOW_HEADER + taken + HEAD_BYTES;
+        // Whole units when the record limit holds one; below that, as much
+        // of the limit as a region can use.
+        let record_limit = store.record_limit();
+        let limit = if record_limit >= REGION_UNIT {
+            record_limit / REGION_UNIT * REGION_UNIT
+        } else {
+            record_limit / 8 * 8
+        };
         let capacity = least
             .max(self.streamed)
             .next_multiple_of(REGION_UNIT)
@@ -284,8 +330,9 @@ struct OpenFrame {
     /// Contiguous ring bytes it may take.
     reserved: u64,
     count: u32,
-    /// Checksum of everything after the header so far.
-    hasher: crc32fast::Hasher,
+    /// Sum of everything after the header so far, as the ring's frame rule
+    /// sums a frame's body.
+    sum: wal::BodySum,
 }
 
 /// Ranges written in place go out through one buffer: adjacent ones become
@@ -388,28 +435,6 @@ impl TileSource for Buffered<'_> {
     }
 }
 
-/// A source that notes whether a read of it failed.
-struct Watched<'a> {
-    file: &'a dyn TileSource,
-    failed: std::cell::Cell<bool>,
-}
-
-impl TileSource for Watched<'_> {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        let read = self.file.read_at(offset, buf);
-        if read.is_err() {
-            self.failed.set(true);
-        }
-        read
-    }
-    fn len(&self) -> Result<u64> {
-        self.file.len()
-    }
-    fn will_need(&self, offset: u64, len: u64) {
-        self.file.will_need(offset, len);
-    }
-}
-
 /// What a staged range holds: bytes from the caller.
 #[derive(Clone, Copy)]
 enum Src<'a> {
@@ -475,9 +500,34 @@ pub(crate) struct RingStore {
     pub(crate) stats: WriterStats,
     /// The share of the file, in percent, the ring may grow to.
     growth_percent: u64,
+    /// The entries of `checks` that are runs still growing, the one
+    /// extended last first and the free places last. Such a check's CRC is
+    /// not in `checks` until the run is sealed: when the generation is
+    /// published, or when another run takes its place here.
+    runs: [Option<OpenRun>; MAX_OPEN_RUNS],
+    /// Bytes the open generation wrote as pieces of runs: past
+    /// [`RUN_READ_BACK_LIMIT`] it pays the barrier instead of recording
+    /// checks a recovery would read back.
+    run_bytes: u64,
+    /// What the open generation's next frame follows in a ring of chained
+    /// frames ([`wal::FrameRule::Chained`], [`wal::FrameRule::Digested`]):
+    /// the stored CRC32 of the frame it wrote last, `None` before its first
+    /// frame and in a ring without the chain.
+    link: Option<u32>,
+    /// This writer's session number: what the first frame of each
+    /// generation it writes holds in a ring of chained frames, so that
+    /// frames another writer left never follow on from this writer's.
+    session: u32,
+    /// Whether the ring's free space may still hold frames from before this
+    /// writer opened: set by an open, cleared by
+    /// [`Self::clear_free_space`] (issue #121).
+    unclean: bool,
     /// A fixed most of segments instead (tests).
     #[cfg(test)]
     fixed_max: Option<usize>,
+    /// Another bound in place of [`RUN_READ_BACK_LIMIT`] (tests).
+    #[cfg(test)]
+    fixed_read_back: Option<u64>,
 }
 
 /// A checkpoint that finishes on later barriers instead of its own two: its
@@ -509,11 +559,46 @@ enum Settle {
     Written,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Whether a writer's open clears the ring's free space, as every open
+    /// of this build does. Tests of the defences behind it (the chain, the
+    /// digest, retiring a rejected publication) turn it off on their thread
+    /// to open a writer as a build before issue #121 was fixed did: such a
+    /// writer leaves the free space as it finds it, and those defences still
+    /// guard the files it writes.
+    static CLEARS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Until the guard is dropped, writers opened on this thread leave the
+/// ring's free space as they find it; see [`CLEARS`].
+#[cfg(test)]
+pub(crate) fn opens_without_clearing() -> impl Drop {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CLEARS.with(|clears| clears.set(self.0));
+        }
+    }
+    Restore(CLEARS.with(|clears| clears.replace(false)))
+}
+
 impl RingStore {
     /// Appends a ring of `ring_len` bytes (at least [`MIN_RING`]) and returns
     /// the engine over it. The owner records the ring's place and keeps the
     /// overflow list head at `head_at`, zero for now.
     pub(crate) fn create(store: &mut dyn TileStore, ring_len: u64, head_at: u64) -> Result<Self> {
+        Self::create_with_cache_pages(store, ring_len, head_at, index::DEFAULT_CACHE_PAGES)
+    }
+
+    /// [`Self::create`] with a page cache of `pages` pages (at least
+    /// [`index::MIN_CACHE_PAGES`]).
+    pub(crate) fn create_with_cache_pages(
+        store: &mut dyn TileStore,
+        ring_len: u64,
+        head_at: u64,
+        pages: usize,
+    ) -> Result<Self> {
         let ring_len = ring_len.max(MIN_RING).next_multiple_of(8);
         // A longer ring would be refused when the file is opened again.
         if ring_len > wal::MAX_RING_BYTES {
@@ -523,8 +608,11 @@ impl RingStore {
                 limit: wal::MAX_RING_BYTES,
             });
         }
+        // A new ring chains the frames of each generation and checks each
+        // frame over a digest of its body.
         let header = RingHeader {
             seq: 1,
+            rule: wal::FrameRule::Digested,
             ..RingHeader::default()
         };
         let mut slots = [0u8; 2 * crate::width::small(wal::HEADER_SLOT)];
@@ -532,7 +620,7 @@ impl RingStore {
             .copy_from_slice(&header.encode());
         let base = store.append_zeroed(RecordKind::Ring, &slots, ring_len)?;
         let ring = Ring::single(base, ring_len);
-        Self::with_parts(store, head_at, ring, header)
+        Self::with_parts(store, head_at, ring, header, pages)
     }
     /// Opens the engine over the ring at `ring` (payload offset, length).
     /// Publications the ring still holds are adopted as an overlay, not
@@ -544,16 +632,26 @@ impl RingStore {
     /// only if the bytes it wrote in place match the checks its frames
     /// record. One that does not is rejected for good: its frames are made
     /// unreadable and a barrier is paid before this returns, so nothing the
-    /// writer does afterwards can make a later recovery adopt it.
+    /// writer does afterwards can make a later recovery adopt it. An open
+    /// that rejects nothing writes no frame.
     ///
-    /// Frames of a generation after the newest adopted one, left in the
-    /// free ring space by a writer that never published them, are cleared
-    /// the same way before this returns: the free space is zeroed and one
-    /// barrier paid, so that no frame this writer writes can be read
-    /// together with one of them (`clear_free_space`). An open that finds
-    /// neither writes no frame and pays no barrier; it reads the free ring
-    /// space once to know.
+    /// The ring's free space may still hold frames a crashed publication
+    /// left. The owner clears it with [`Self::clear_free_space`] once its
+    /// own open has checked everything else, so that an open it refuses
+    /// leaves the file as it was; the first frame this writer places clears
+    /// it otherwise (issue #121).
     pub(crate) fn open(store: &mut dyn TileStore, ring: (u64, u64), head_at: u64) -> Result<Self> {
+        Self::open_with_cache_pages(store, ring, head_at, index::DEFAULT_CACHE_PAGES)
+    }
+
+    /// [`Self::open`] with a page cache of `pages` pages (at least
+    /// [`index::MIN_CACHE_PAGES`]).
+    pub(crate) fn open_with_cache_pages(
+        store: &mut dyn TileStore,
+        ring: (u64, u64),
+        head_at: u64,
+        pages: usize,
+    ) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, store)?;
         let header = ring.read_header(store)?;
         // The header names offsets only in segments the table held before
@@ -562,11 +660,13 @@ impl RingStore {
         if !header.fits(ring.area()) {
             return Err(Error::InvalidMatrixLayout);
         }
-        let mut engine = Self::with_parts(store, head_at, ring, header)?;
-        let rejected = engine.recover(store)?;
-        if rejected || engine.finds_leftover_frames(&*store)? {
-            engine.clear_free_space(store)?;
-        }
+        let mut engine = Self::with_parts(store, head_at, ring, header, pages)?;
+        engine.recover(store)?;
+        #[cfg(test)]
+        let clears = CLEARS.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let clears = true;
+        engine.unclean = clears;
         engine.adopt_overflow(store)?;
         Ok(engine)
     }
@@ -576,6 +676,7 @@ impl RingStore {
         head_at: u64,
         ring: Ring,
         header: RingHeader,
+        pages: usize,
     ) -> Result<Self> {
         let mut copy = Vec::new();
         copy.try_reserve_exact(COALESCE_BYTES)
@@ -584,13 +685,22 @@ impl RingStore {
                 requested: COALESCE_BYTES as u64,
             })?;
         copy.resize(COALESCE_BYTES, 0);
+        let cache = Mutex::new(PageCache::with_pages(pages)?);
+        // On Apple platforms `std`'s mutex is a pthread mutex that boxes its
+        // lock (64 bytes) on the first `lock`, through an allocation that
+        // aborts the process when it fails. Locking once here moves that
+        // allocation to the open: otherwise the first read of a published
+        // tile does it, inside a write that must report a refused
+        // allocation as `AllocationFailed` (`fallible_publication.rs`
+        // aborted there on macOS). Elsewhere the lock allocates nothing.
+        drop(cache.lock().map_err(|_| Error::InvalidMatrixLayout)?);
         Ok(Self {
             head_at,
             ring,
             cursor: header.head,
             header,
             layers: Layers::new(ring)?,
-            cache: Mutex::new(PageCache::with_pages(index::DEFAULT_CACHE_PAGES)?),
+            cache,
             scratch: scan_buffer()?,
             copy: copy.into_boxed_slice(),
             held_at: 0,
@@ -607,8 +717,15 @@ impl RingStore {
             settling: None,
             stats: WriterStats::default(),
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
+            runs: [const { None }; MAX_OPEN_RUNS],
+            run_bytes: 0,
+            link: None,
+            session: Self::new_session(),
+            unclean: false,
             #[cfg(test)]
             fixed_max: None,
+            #[cfg(test)]
+            fixed_read_back: None,
         })
     }
 
@@ -670,7 +787,9 @@ impl RingStore {
         // data and index pages alike, is durable before it is written, or
         // checked: bytes written straight into space the file held are named
         // with their CRCs in a frame before the commit frame, and a recovery
-        // that finds this publication unconfirmed verifies them.
+        // that finds this publication unconfirmed verifies them. A run of
+        // adjacent writes is one such check, of all its bytes.
+        self.seal_runs();
         if !self.appended && self.checked > 0 && !self.write_checks(store)? {
             self.appended = true;
         }
@@ -679,15 +798,20 @@ impl RingStore {
             self.appended = false;
         }
         self.checked = 0;
+        self.run_bytes = 0;
         if let Some(building) = self.building.take() {
-            let frame = wal::index_frame(
+            let at = self.place(store, INDEX_FRAME_LEN)?;
+            // Its place may have called for a wrap marker, which the frame
+            // then follows: what it is bound to is known only now.
+            let (frame, crc) = wal::index_frame(
                 FRAME_COMMIT,
                 generation,
                 self.space.requires,
                 &building.root,
+                self.bound(),
             );
-            let at = self.place(store, INDEX_FRAME_LEN)?;
             store.write_at(self.ring.at(at), &frame)?;
+            self.link = self.header.rule.link(crc);
             self.stats.frames += 1;
             self.cursor = at + INDEX_FRAME_LEN;
             if self.cursor == self.ring.area() {
@@ -700,6 +824,9 @@ impl RingStore {
             }
             self.close_frame(store, true)?;
         }
+        // The generation's frames are all written: the next frame is the
+        // first of another generation.
+        self.link = None;
         self.barrier(store)?;
         let mut header = self.header;
         header.published = generation;
@@ -716,6 +843,8 @@ impl RingStore {
     /// Finds ring room for a frame of `len` bytes at the cursor, writing a
     /// wrap marker or checkpointing as needed. Returns its ring offset.
     fn place(&mut self, store: &mut dyn TileStore, len: u64) -> Result<u64> {
+        // No frame of this writer lands before the free space is cleared.
+        self.clear_free_space(store)?;
         for _ in 0..5 {
             let plan = self.ring.plan_frame(self.kept_tail(), self.cursor, len);
             // Room at the cursor and at the start is counted from the tail a
@@ -740,7 +869,9 @@ impl RingStore {
                     self.write_header(store, header)?;
                     self.cursor = 0;
                 }
-                FramePlan::Grow if self.may_grow() => self.grow(store)?,
+                FramePlan::Grow if self.may_grow() && Self::grow_fits(&self.ring, &*store) => {
+                    self.grow(store)?;
+                }
                 FramePlan::Grow | FramePlan::Checkpoint => self.checkpoint(store, len)?,
                 FramePlan::TooLarge => break,
             }
@@ -752,11 +883,44 @@ impl RingStore {
         })
     }
 
+    /// Makes this ring one whose frames follow `rule`, as a ring created
+    /// by a build of that rule is. Everything published is put in place
+    /// first, so the ring keeps no frame sealed by the rule before. Only
+    /// with nothing staged (tests).
+    #[cfg(test)]
+    pub(crate) fn set_frame_rule(
+        &mut self,
+        store: &mut dyn TileStore,
+        rule: wal::FrameRule,
+    ) -> Result<()> {
+        self.checkpoint(store, u64::MAX)?;
+        self.settle(store)?;
+        self.header.rule = rule;
+        self.write_header(store, self.header)?;
+        store.sync()
+    }
+
     /// Lets the ring grow to a fixed `max_segments` segments (at most
     /// [`wal::MAX_SEGMENTS`]) instead of a share of the file.
     #[cfg(test)]
     pub(crate) fn set_max_segments(&mut self, max_segments: usize) {
         self.fixed_max = Some(max_segments.clamp(1, wal::MAX_SEGMENTS));
+    }
+
+    /// Bounds the bytes a publication puts under running checks by `limit`
+    /// instead of [`RUN_READ_BACK_LIMIT`].
+    #[cfg(test)]
+    pub(crate) fn set_run_read_back_limit(&mut self, limit: u64) {
+        self.fixed_read_back = Some(limit);
+    }
+
+    /// The most bytes the open generation puts under running checks.
+    fn run_read_back_limit(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(fixed) = self.fixed_read_back {
+            return fixed;
+        }
+        RUN_READ_BACK_LIMIT
     }
 
     /// Lets the ring grow to `percent` of what the file holds.
@@ -791,14 +955,27 @@ impl RingStore {
         self.ring.count < self.max_segments() && overlay.len() < overlay.capacity() / 4 * 3
     }
 
+    /// The payload of the record a new segment is appended in: its stamp,
+    /// its area, and room to start the area on a page boundary.
+    fn segment_room(ring: &Ring) -> u64 {
+        wal::SEGMENT_STAMP + ring.seg_area() + (PAGE_ALIGN - 1)
+    }
+
+    /// Whether the record a new segment needs is within the store's record
+    /// limit. A ring whose segments would not fit does not grow: what does
+    /// not fit in it streams into overflow space, as a ring at its most
+    /// segments does.
+    fn grow_fits(ring: &Ring, store: &dyn TileStore) -> bool {
+        Self::segment_room(ring) <= store.record_limit()
+    }
+
     /// Appends a segment after the last one. It is made durable before the
     /// table names it, so an entry that checks out always names a segment
     /// the file holds; the entry itself becomes durable with the barrier
     /// before the commit frame of the first publication that writes in the
     /// segment (an appended record calls for one).
     fn grow(&mut self, store: &mut dyn TileStore) -> Result<()> {
-        let area = self.ring.seg_area();
-        let room = wal::SEGMENT_STAMP + area + (PAGE_ALIGN - 1);
+        let room = Self::segment_room(&self.ring);
         let (payload, _) = self.append_hole_record(store, RecordKind::Ring, room)?;
         let at = (payload + wal::SEGMENT_STAMP).next_multiple_of(PAGE_ALIGN);
         let index = self.ring.count;
@@ -818,12 +995,33 @@ impl RingStore {
             let mut marker = [0u8; crate::width::small(FRAME_MIN)];
             marker[..crate::width::small(FRAME_HEADER)]
                 .copy_from_slice(&frame_header(FRAME_WRAP, generation, FRAME_MIN, 0, 0));
-            let crc = crc32fast::hash(&marker[..crate::width::small(FRAME_MIN) - 4]);
-            marker[crate::width::small(FRAME_MIN) - 4..].copy_from_slice(&crc.to_le_bytes());
+            let crc = self.bound().seal(&mut marker);
             store.write_at(self.ring.at(self.cursor), &marker)?;
+            self.link = self.header.rule.link(crc);
         }
         self.cursor = self.ring.next_start(self.cursor);
         Ok(())
+    }
+
+    /// What the next frame of the open generation is bound to: nothing in a
+    /// ring without the chain, this writer's session when it is the first
+    /// frame of the generation, else the frame written before it.
+    fn bound(&self) -> wal::Bound {
+        wal::Bound::next(self.header.rule, self.link, self.session)
+    }
+
+    /// A session number for a writer: the upper half of a number no other
+    /// writer open is expected to draw.
+    fn new_session() -> u32 {
+        #[allow(clippy::cast_possible_truncation, reason = "the upper half fits")]
+        let session = (super::fresh::new_session() >> 32) as u32;
+        session
+    }
+
+    /// Gives this writer the session number `session` (tests).
+    #[cfg(test)]
+    pub(crate) fn set_session(&mut self, session: u32) {
+        self.session = session;
     }
 }
 

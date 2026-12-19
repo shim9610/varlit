@@ -6,7 +6,6 @@
 //! answer `MatrixNotCommitted` for a cell that a fresh open of the same file
 //! reads back; this pins that the followed handle answers like the fresh one.
 
-#![cfg(feature = "integrity")]
 use varlit::{
     BlockDescriptor, BlockKind, Endian, FormatSpec, IndexPolicy, IntegrityPolicy,
     MatrixBlockDescriptor, MatrixCommitDescriptor, MatrixCommitKind, MatrixDimensionDescriptor,

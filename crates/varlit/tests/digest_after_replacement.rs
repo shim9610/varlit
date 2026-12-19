@@ -24,7 +24,6 @@
 //! `InvalidCanonicalEncoding("duplicate native record sequence")` — the file
 //! stops opening, so this is data loss, not a degraded index.
 
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

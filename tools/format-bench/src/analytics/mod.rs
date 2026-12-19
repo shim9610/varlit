@@ -27,13 +27,15 @@ pub const NCAT: usize = 32;
 pub const NREG: usize = 8;
 pub const Q2: usize = 20;
 pub const BATCH: usize = 65_536;
+/// Bytes of logical data per row, as `FB_DATA_GB` sizes the table.
+pub const ROW_BYTES: usize = 67;
 pub const TS0: i64 = 1_700_000_000_000;
 
 pub fn rows() -> usize {
     if std::env::var_os("FB_SMALL").is_some() {
         4 << 20
     } else if let Some(gb) = data_gb() {
-        (gb * 1e9 / 67.0) as usize / BATCH * BATCH
+        (gb * 1e9 / ROW_BYTES as f64) as usize / BATCH * BATCH
     } else {
         200_000_000
     }
@@ -155,6 +157,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     let mut m = Metrics::default();
     m.set("candidate", cand.as_str());
     m.set("rows", rows() as u64);
+    m.set("logical_bytes", (rows() * ROW_BYTES) as u64);
 
     let mut w: Box<dyn Writer> = match engine {
         "varlit" => vl::create(&p, &cand)?,
@@ -167,6 +170,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     // Oracle accumulated while generating (generation is not timed).
     let mut q1 = [0.0; NCAT];
     let mut write_s = 0.0;
+    let ph = Phase::start();
     let mut first_ts = 0;
     for b in batches() {
         if first_ts == 0 {
@@ -185,6 +189,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
     w.finish()?;
     write_s += t.secs();
     drop(w);
+    let write_s = ph.end_timed(&mut m, "write", rows() as u64, write_s);
     m.set("write_s", write_s);
     m.set("bytes", dir_bytes(dir));
     m.set("writer_peak_rss_mb", peak_rss_mb());
@@ -228,6 +233,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
         _ => pq::open(&p, &cand)?,
     };
     m.set("cold_open_ms", t.secs() * 1e3);
+    let ph = Phase::start();
     let t = Timer::start();
     let got = r.q1()?;
     let q1_s = t.secs();
@@ -250,6 +256,7 @@ pub fn run(engine: &str, dir: &Path) -> Result<Metrics> {
         }
     }
     m.set("query_s", q1_s + q2_s);
+    ph.end_timed(&mut m, "query", 1 + Q2 as u64, q1_s + q2_s);
     m.set("reader_peak_rss_mb", peak_rss_mb());
     m.set("verified", true);
     Ok(m)

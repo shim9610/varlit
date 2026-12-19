@@ -1,3 +1,5 @@
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use super::*;
 use std::fs;
 // The owning form exists for these tests and the in-crate probe; every
@@ -218,7 +220,7 @@ fn anchors_carry_the_stream_state_before_their_spanning_record() -> Result<()> {
     }
     writer.sync()?;
     let mut file = PrimaryFile::new(std::fs::File::open(&path)?, None);
-    let header_len = read_primary_header(spec, &mut file)?.0;
+    let header_len = read_primary_header(&mut spec.clone(), &mut file)?.0;
     let mut bytes = [0u8; 4096];
     let mut seen = 0;
     for k in 1.. {
@@ -274,12 +276,12 @@ fn writer_state(writer: &VarlitStreamWriter) -> WriterState {
 /// The state a walk framing every record from the header reaches at `end`.
 fn framed_state(spec: FormatSpec, path: &Path, end: u64) -> Result<WriterState> {
     let mut file = PrimaryFile::new(fs::File::open(path)?, None);
-    let header_len = read_primary_header(spec, &mut file)?.0;
+    let header_len = read_primary_header(&mut spec.clone(), &mut file)?.0;
     let len = file.len()?;
     let physical = SnapshotFile::from_file_with_len(file, len)?;
     let mut position = StreamPosition::initial(spec);
     assert_eq!(
-        frame_until(spec, &physical, header_len, end, &mut position)?,
+        frame_until(spec, &physical, header_len, header_len, end, &mut position)?,
         end
     );
     Ok((
@@ -291,7 +293,7 @@ fn framed_state(spec: FormatSpec, path: &Path, end: u64) -> Result<WriterState> 
 
 fn published_slots_at(spec: FormatSpec, path: &Path) -> Result<u64> {
     let mut file = PrimaryFile::new(fs::File::open(path)?, None);
-    let (header_len, extensions) = read_primary_header(spec, &mut file)?;
+    let (header_len, extensions) = read_primary_header(&mut spec.clone(), &mut file)?;
     Ok(
         crate::file::published_end_slots_at(header_len, &extensions)?
             .expect("a stream file carries the published end"),
@@ -501,7 +503,7 @@ fn each_sync_publishes_its_end_and_a_native_writer_withdraws_it() -> Result<()> 
     let spec = spec(IndexPolicy::ScanOnOpen, CommitPolicy::None);
     let published = |path: &Path| -> Result<Published> {
         let mut file = PrimaryFile::new(std::fs::File::open(path)?, None);
-        let (header_len, extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, extensions) = read_primary_header(&mut spec.clone(), &mut file)?;
         let slots_at = crate::file::published_end_slots_at(header_len, &extensions)?
             .expect("a stream file carries the published end");
         let mut slots = [0u8; 2 * SLOT_LEN];
@@ -554,7 +556,6 @@ fn stream_writer_matches_resident_native_bytes() -> Result<()> {
             IntegrityPolicy::None,
         ),
     ];
-    #[cfg(feature = "integrity")]
     policies.push((
         IndexPolicy::BlockOffsetChain,
         CommitPolicy::RecordFooter,
@@ -1004,7 +1005,7 @@ fn non_increasing_sequences_are_streaming_unsupported() -> Result<()> {
     drop(file);
 
     let mut file = PrimaryFile::new(std::fs::File::open(&path)?, None);
-    read_primary_header(spec, &mut file)?;
+    read_primary_header(&mut spec.clone(), &mut file)?;
     let mut scanner = NativeStreamScanner::from_snapshot(spec, SnapshotFile::from_file(file)?)?;
     assert!(scanner.next_entry()?.is_some());
     assert!(matches!(

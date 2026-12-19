@@ -4,6 +4,55 @@ Varlit migrations are explicit. Normal typed reads reject block version
 mismatches; migration code names both the source and target block types and
 performs semantic conversion in Rust.
 
+## Upgrading from 0.13.2 to 0.14
+
+0.14 is not released yet; this describes its integration branch. Once it is,
+set the requirement to `varlit = "0.14"`. The
+[0.14 upgrade notes](api-changes.md#0140-unreleased) list every API change.
+What most code meets:
+
+- `commit`, `commit_durable`, `flush` and `sync` return
+  `Result<CommitOutcome>`. `writer.sync()?;` compiles as before; a function
+  that ended with `writer.sync()` as its `Result<()>` needs `.map(|_| ())`.
+- A transaction-marker writer commits a transaction larger than 4 MiB in
+  pieces (`CommitOutcome::Split`). Declare `max_transaction_bytes: inf;` to
+  keep transactions all or nothing.
+- A crate that renames the `varlit` dependency, or reaches it through a
+  re-export, adds `crate = vv` to each derive, `crate: vv;` to each
+  `varlit_format!`, or `extern crate vv as varlit;` at its root.
+- Drop the `integrity` feature and the match arms for
+  `Error::IntegrityFeatureDisabled`; both are deprecated and integrity
+  checking is always compiled in.
+- A block setting given twice, and `version = 0` on a derived block, are
+  compile errors.
+- A declared `file_len` limit is enforced, and `ReadLimits::UNTRUSTED`
+  refuses files over 16 GiB.
+- The stream handles are deprecated; see the files below.
+
+Files: 0.14 opens and continues files written by 0.13.x in the form they
+were written: an append log stays an append log, and a write-ahead ring and
+keyed storage keep their versions. Those older rings and keyed pages keep
+the checks of their version; copy a file's contents into a new file to get
+the newer ones (chained ring frames, keyed page identities). The reverse
+does not hold:
+
+- A new file of a format that declares no `log_storage` and can hold a
+  shared log region gets one (`LogStorage::Auto`), and releases before 0.14
+  do not read it. Declare `log_storage: linear;` in a format whose new files
+  an earlier release must read; the schema hash does not change. A log-only
+  format's region file is also larger (at least about 134 KiB) and refuses
+  `replace_block`, native rewrite, `replace_fixed` and `defragment`; see
+  [known limitations](known-limitations.md#shared-log-region).
+- A new file with a matrix or keyed storage has a ring of header version 4
+  and, with keyed storage, metadata version 9 (10 with a log region), which
+  0.13.x refuses whatever its log storage.
+- Stream files: convert each once with `VarlitFile::convert_from_stream`
+  into a format that declares the same blocks with
+  `transaction_marker(..., linked)`, then read and write it with the native
+  handles ([converting a stream file](api-reference.md#converting-a-stream-file-into-a-native-file)).
+  Until then, allow the `deprecated` lint where a stream handle is opened;
+  the handles are planned for removal in the release after 0.14.
+
 ## Upgrading from 0.12.1 to 0.13.0
 
 Set the Cargo dependency requirement to `varlit = "0.13.0"`. Cargo treats
@@ -180,8 +229,8 @@ the `.vki` sidecar, the generated `create_indexed_writer`,
 `DiskIndexError::PageReclaimed` and `DiskIndexOptions::max_tail_records`.
 Updating keyed records grew its files without bound, and it could never
 reclaim superseded versions. The replacement design is
-[bounded keyed storage](design/bounded-keyed-storage.md); it is not
-implemented.
+[bounded keyed storage](design/bounded-keyed-storage.md), available as
+`keyed_storage: in_place` ([keyed storage](api-reference.md#keyed-storage)).
 
 There is no automatic conversion. For each file written through an indexed
 writer:
@@ -504,14 +553,25 @@ small, medium, and large data before integrating.
 
 0.13 cannot open a matrix file written by 0.12.x, and ships no converter. A
 file can be converted by reading it with 0.12.1 and writing a new file with
-0.13: an application program that depends on both versions at once, under
+a later release (0.14 or later, see below): an application program that depends on both versions at once, under
 different names, and copies what the format declares.
 
 ```toml
 [dependencies]
+varlit = { git = "https://github.com/shim9610/varlit", tag = "<0.14 or later tag>" }
 varlit_012 = { package = "varlit", version = "=0.12.1" }
-varlit = { git = "https://github.com/shim9610/varlit", tag = "<0.13 tag>" }
 ```
+
+The order of the two lines matters, and so does the new side's version. The
+0.12.1 macros (and the 0.13.0 ones) find the facade by reading the program's
+`Cargo.toml` for the dependency whose package is `varlit`. Both lines name that
+package, and the one listed last is the one they find, so `varlit_012` goes
+last. With 0.13.0 on the new side, both macro sets read the same answer, so
+one of them names the wrong crate whichever order is used.
+From 0.14 the macros read no manifest and name `::varlit` (or the path given
+with `crate`), so the two sides no longer compete. This combination, 0.12.1
+listed last and the 0.14 macros, was checked by building a program that
+declares a format and a derived block with each version.
 
 Each version's derive macros implement only that version's traits, so every
 block type is declared twice, once per crate, with the same ids, versions and

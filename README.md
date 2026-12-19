@@ -10,15 +10,19 @@ optional compression or memory mapping.
 
 ```toml
 [dependencies]
-varlit = { version = "0.13.4", features = ["integrity"] }
+varlit = { version = "0.13.4" }
 ```
 
 0.13.0 changes the API and the matrix and stream file layouts: upgrading
 from 0.12.1 is covered by the
 [migration guide](https://github.com/shim9610/varlit/blob/main/docs/migration-guide.md#upgrading-from-0121-to-0130).
+The unreleased 0.14 changes the API again (commits return `CommitOutcome`,
+the stream handles are deprecated) and keeps the log of a new file in a shared
+region that earlier releases do not read; see the
+[0.14 upgrade notes](https://github.com/shim9610/varlit/blob/main/docs/api-changes.md#0140-unreleased).
 
 Start with the [quickstart](https://github.com/shim9610/varlit/blob/main/docs/quickstart.md), which writes grouped samples
-through the stream API. See [API changes](https://github.com/shim9610/varlit/blob/main/docs/api-changes.md) when upgrading.
+through the native writer. See [API changes](https://github.com/shim9610/varlit/blob/main/docs/api-changes.md) when upgrading.
 How Varlit compares with SQLite, HDF5 and Parquet, and why it is measured that
 way, is on the [benchmarks](https://github.com/shim9610/varlit/blob/main/docs/benchmarks.md) page.
 
@@ -33,10 +37,12 @@ examples below are complete programs; CI runs them
 ### Append and follow a stream
 
 Records are appended in batches; `sync()` makes them durable and visible, and a
-reader in another thread or process follows only what each sync published.
+reader in another thread or process follows only what each sync published. The
+format commits with linked transaction markers, which keep opens bounded however
+large the file grows.
 
 ```rust
-use varlit::{BatchOptions, StreamOptions, VarlitEmpty, varlit_format};
+use varlit::{VarlitEmpty, varlit_format};
 
 varlit_format! {
     pub format Capture {
@@ -45,6 +51,7 @@ varlit_format! {
         endian: little;
         schema_hash: computed;
         integrity: crc32_with_header;
+        commit: transaction_marker(on_flush, linked);
         blocks {
             variable Frame(id = 1) {
                 first_sample: u64,
@@ -56,34 +63,31 @@ varlit_format! {
 
 fn main() -> varlit::Result<()> {
     let path = "capture.varlit";
-    let mut writer = Capture::create_stream_writer(path, StreamOptions::default())?;
+    let mut writer = Capture::create_writer(path)?;
     let frame = |n: u64| Frame { first_sample: n * 1024, samples: vec![7; 1024] };
+    let mut buffer = vec![0u8; 1 << 20]; // stages each batch, reused
 
     // Append a batch of frames; sync() makes them durable and visible.
-    writer.push_frames((0..4).map(frame), BatchOptions::default())
+    writer.push_frames_in((0..4).map(frame), &mut buffer)
         .map_err(|failure| failure.source)?;
     writer.sync()?;
 
     // A reader in another thread or process sees what was synced.
-    let mut reader = Capture::open_stream_reader(path, StreamOptions::default())?;
-    let mut frames = reader.frames_cursor()?;
-    let mut out = Frame::empty(); // decoded into, reused for every record
-    let mut seen = 0;
-    while frames.next_into(&mut out)? {
-        seen += 1;
-    }
-    assert_eq!(seen, 4);
+    let mut reader = Capture::open_reader(path)?;
+    let mut payload = Vec::new();
+    let mut page: Vec<Frame> = (0..16).map(|_| Frame::empty()).collect(); // decoded into, reused
+    let read = reader.frames_page(&mut payload, &mut page)?;
+    assert_eq!(read.filled, 4);
 
-    // More data later: the reader follows only what the next sync published.
-    writer.push_frames((4..6).map(frame), BatchOptions::default())
+    // More data later: the reader follows only what the next sync published,
+    // and reads on from where its last page ended.
+    writer.push_frames_in((4..6).map(frame), &mut buffer)
         .map_err(|failure| failure.source)?;
     writer.sync()?;
-    reader.follow_blocks(&mut frames)?;
-    while frames.next_into(&mut out)? {
-        seen += 1;
-    }
-    assert_eq!(seen, 6);
-    assert_eq!(out.first_sample, 5 * 1024);
+    reader.follow()?;
+    let read = reader.frames_page_from(read.resume, &mut payload, &mut page)?;
+    assert_eq!(read.filled, 2);
+    assert_eq!(page[1].first_sample, 5 * 1024);
     Ok(())
 }
 ```
@@ -191,7 +195,7 @@ fn main() -> varlit::Result<()> {
 
 | Workload | Start with | Layout choice |
 | --- | --- | --- |
-| Append/follow logging | Stream reader/writer | Pack related samples into a block; buffer several blocks per publication |
+| Append/follow logging | Native reader/writer with `commit: transaction_marker(on_flush, linked)` | Pack related samples into a block; buffer several blocks per publication |
 | Keyed block lookup | Native reader/writer with `keyed_storage: in_place` | One record per key, updated in place, so the file follows the live data rather than the number of updates; `put_*` / `get_*` / `remove_*` / `range_*`. Without it, keyed blocks are appended and lookup is resident |
 | Direct grid/cell access | Matrix blocks | Choose dimensions, cell size and tile shape; cells are overwritten in place through a write-ahead ring |
 | Small files, direct native record access | Native reader/writer | Open may scan all records and spill directory rows |
@@ -211,15 +215,17 @@ the selected policy; [the durability model](https://github.com/shim9610/varlit/b
 
 | Cargo feature | Use |
 | --- | --- |
-| `integrity` | Stored CRC creation and verification |
 | `compression-zstd` | Zstandard compression and decoding |
+| `hash-chain` | SHA-256 and HMAC-SHA-256 for the experimental log hash chain |
 | `mmap` | Mapped byte views with stable backing-file requirements |
 | `zero-copy` | Typed raw views; includes `mmap` |
 | `experimental-matrix-reuse` | Explicit opt-in experimental matrix page reuse |
 | `__test-fault-injection` | Failure hooks for development and qualification |
+| `integrity` | Deprecated and empty: CRC creation and verification are always compiled in |
 
-Default features are empty. Stream APIs and finite keys are available without
-extra feature flags. The experimental page-reuse format has its own
+Default features are empty. Finite keys, and the stream APIs (deprecated in
+0.14), are available without extra feature flags; a hash chain over a custom
+`ChainHash` needs no feature. The experimental page-reuse format has its own
 compatibility rules.
 
 Read validation can select CRC and additional structure checks independently.
@@ -240,7 +246,7 @@ allocation and durability depend on the actual filesystem. See
 | [Quickstart](https://github.com/shim9610/varlit/blob/main/docs/quickstart.md) | Grouped append and reading published data |
 | [How it works](https://github.com/shim9610/varlit/blob/main/docs/how-it-works.md) | Blocks, generated APIs and storage model |
 | [API reference](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md) | Public operations, errors and resource policies |
-| [Scalable I/O](https://github.com/shim9610/varlit/blob/main/docs/scalable-io.md) | Stream handles: batching, follow and bounded caches |
+| [Scalable I/O](https://github.com/shim9610/varlit/blob/main/docs/scalable-io.md) | Stream handles (deprecated in 0.14): batching, follow and bounded caches |
 | [Format author guide](https://github.com/shim9610/varlit/blob/main/docs/format-author-guide.md) | Schema, compression and matrix declarations |
 | [Custom codecs](https://github.com/shim9610/varlit/blob/main/docs/custom-codec-guide.md) | Codec identity and allocation accounting |
 | [Durability](https://github.com/shim9610/varlit/blob/main/docs/durability-model.md) / [recovery](https://github.com/shim9610/varlit/blob/main/docs/recovery-model.md) | Publication, failure results and repair |
@@ -263,7 +269,7 @@ runners vary, so treat those numbers as comparisons, not absolute figures.
 [`tools/storage-bench`](https://github.com/shim9610/varlit/blob/main/tools/storage-bench/README.md) keeps the older storage
 workload definitions.
 
-CI covers native Linux, Windows and macOS (Intel and Apple Silicon), 32-bit x86 Linux, s390x
+CI covers native Linux, Windows and macOS (Intel and Apple Silicon), 32-bit x86 Linux and Windows, s390x
 big-endian Linux under QEMU, feature interactions, external API consumers,
 package archives, CodeQL, Kani, Verus, Loom, coverage and deliberate-defect
 controls. The Sanitizers workflow, part of the required gate, runs Miri (including 32-bit and

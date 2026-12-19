@@ -265,10 +265,10 @@ impl<'a> Decoder<'a> {
         let consumed = self
             .materialization_limit
             .checked_sub(self.materialization_remaining)
-            .ok_or(Error::ResourceArithmeticOverflow { resource })?;
+            .ok_or_else(|| Error::ResourceArithmeticOverflow { resource })?;
         let actual = consumed
             .checked_add(bytes)
-            .ok_or(Error::ResourceArithmeticOverflow { resource })?;
+            .ok_or_else(|| Error::ResourceArithmeticOverflow { resource })?;
         Err(Error::LimitExceeded {
             resource,
             actual,
@@ -412,7 +412,7 @@ impl<'a> Decoder<'a> {
     #[inline]
     pub fn read_exact(&mut self, len: usize) -> Result<&'a [u8]> {
         let end = crate::decode_state::read_end(self.position, len, self.input.len())
-            .ok_or(Error::UnexpectedEof)?;
+            .ok_or_else(|| Error::UnexpectedEof)?;
         let bytes = &self.input[self.position..end];
         self.position = end;
         Ok(bytes)
@@ -476,8 +476,16 @@ impl<'a> Decoder<'a> {
     ) -> Result<&'a [u8]> {
         let bytes = count
             .checked_mul(width)
-            .ok_or(Error::ResourceArithmeticOverflow { resource })?;
+            .ok_or_else(|| Error::ResourceArithmeticOverflow { resource })?;
         self.read_exact(bytes)
+    }
+
+    /// The bounded input of one length-prefixed positional slot (see
+    /// [`decode_positional`]): a `u64` length, then that many bytes.
+    #[inline]
+    fn read_positional_frame(&mut self) -> Result<&'a [u8]> {
+        let len = self.read_len()?;
+        self.read_exact(len)
     }
 
     pub fn read_len(&mut self) -> Result<usize> {
@@ -505,7 +513,7 @@ impl<'a> Decoder<'a> {
         let charged_entry_bytes = materialized_entry_bytes.max(1);
         let bytes = len
             .checked_mul(charged_entry_bytes)
-            .ok_or(Error::ResourceArithmeticOverflow { resource })?;
+            .ok_or_else(|| Error::ResourceArithmeticOverflow { resource })?;
         self.charge_materialization(
             u64::try_from(bytes).map_err(|_| Error::ResourceArithmeticOverflow { resource })?,
             resource,
@@ -526,7 +534,7 @@ impl<'a> Decoder<'a> {
         let entry_bytes = key_bytes.saturating_add(minimum_wire_size(V::WIRE_TYPE));
         let minimum_wire_bytes = len
             .checked_mul(entry_bytes)
-            .ok_or(Error::ResourceArithmeticOverflow { resource })?;
+            .ok_or_else(|| Error::ResourceArithmeticOverflow { resource })?;
         if minimum_wire_bytes > self.remaining() {
             return Err(Error::UnexpectedEof);
         }
@@ -564,7 +572,7 @@ impl<'a> Decoder<'a> {
             .max(1)
             .checked_mul(BTREE_ENTRY_SLOT_FACTOR)
             .and_then(|slots| slots.checked_add(BTREE_ENTRY_HEADER_BYTES))
-            .ok_or(Error::ResourceArithmeticOverflow { resource })?;
+            .ok_or_else(|| Error::ResourceArithmeticOverflow { resource })?;
         self.preflight_count(len, 0, entry_bytes, resource)
     }
 
@@ -598,7 +606,7 @@ impl<'a> Decoder<'a> {
         // allocations fit the final-count bound individually. Charge two tables
         // when the declared count can exceed the upfront reservation. Payload charges remain separate.
         let bytes =
-            hash_map_decode_reservation_bytes::<(K, V)>(len).ok_or(Error::LimitExceeded {
+            hash_map_decode_reservation_bytes::<(K, V)>(len).ok_or_else(|| Error::LimitExceeded {
                 resource,
                 actual: u64::MAX,
                 limit: self.materialization_limit,
@@ -637,7 +645,7 @@ impl<'a> Decoder<'a> {
         let bound = |count| {
             hash_table_reservation_bytes::<u32>(count)
                 .and_then(|bytes| bytes.checked_mul(2))
-                .ok_or(Error::ResourceArithmeticOverflow {
+                .ok_or_else(|| Error::ResourceArithmeticOverflow {
                     resource: "variable field ids",
                 })
         };
@@ -646,7 +654,7 @@ impl<'a> Decoder<'a> {
         let charge = bound(
             count
                 .checked_add(1)
-                .ok_or(Error::ResourceArithmeticOverflow {
+                .ok_or_else(|| Error::ResourceArithmeticOverflow {
                     resource: "variable field ids",
                 })?,
         )? - bound(count)?;

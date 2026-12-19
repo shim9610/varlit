@@ -13,6 +13,9 @@ impl VarlitFile {
         block: &T,
     ) -> Result<ReplacementInfo> {
         let _permit = self.ensure_write()?;
+        self.refuse_with_hash_chain(
+            "replace_block is not supported with a hash chain: it changes a record the chain covers",
+        )?;
         if !self.spec.layout.is_varlit_native_default() {
             return Err(Error::InvalidFormatSpec(
                 "replacement is not supported for custom physical layouts",
@@ -23,6 +26,10 @@ impl VarlitFile {
                 "replacement is not supported for matrix storage",
             ));
         }
+        // Log records never change once written; a region holds them
+        // packed, with nothing to replace in place (log-as-matrix, "Lost
+        // functions").
+        self.refuse_with_log_region("replace_block is not supported on a file with a log region")?;
         if self.spec.keyed_storage.is_some() {
             return Err(Error::InvalidFormatSpec(
                 "replace_block is not supported for keyed storage",
@@ -85,7 +92,9 @@ impl VarlitFile {
         let mut segment_start = 0usize;
         let mut segment_covered_start: Option<u64> = None;
         let (temp_path, temp_file) = create_rewrite_temp_file(&self.path)?;
-        let mut temp_file = temp_file.with_device_flush(self.spec.device_flush);
+        let mut temp_file = temp_file
+            .with_device_flush(self.spec.device_flush)
+            .with_len_limit(self.spec.read_limits.file_len_limit());
         let prepare_result = (|| -> Result<()> {
             if let Ok(permissions) = self.file.permissions() {
                 temp_file.raw().set_permissions(permissions)?;
@@ -282,6 +291,15 @@ impl VarlitFile {
     }
 
     fn ensure_in_place_replacement_allowed(&self) -> Result<()> {
+        self.refuse_with_hash_chain(
+            "in-place replacement is not supported with a hash chain: it changes records the chain covers",
+        )?;
+        // A record of a region is packed into region records with others, so
+        // it has no place of its own to patch; without this refusal the
+        // resolved position fails the generation check and reads as damage.
+        self.refuse_with_log_region(
+            "in-place replacement is not supported on a file with a log region",
+        )?;
         if self.spec.index_policy.segment_on_flush {
             return Err(Error::InvalidFormatSpec(
                 "in-place replacement is not supported for segment_on_flush formats",
@@ -368,6 +386,9 @@ impl VarlitFile {
 
     fn set_record_mutable_flags(&mut self, record_offset: u64, set: u32) -> Result<()> {
         let _permit = self.ensure_write()?;
+        self.refuse_with_hash_chain(
+            "marking records dead is not supported with a hash chain: defragment would drop records the chain covers",
+        )?;
         if self.spec.liveness_policy != LivenessPolicy::FooterFlags {
             return Err(Error::InvalidFormatSpec(
                 "marking a record requires liveness: footer_flags",

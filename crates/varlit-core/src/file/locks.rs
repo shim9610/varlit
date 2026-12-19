@@ -59,8 +59,8 @@ pub(super) fn open_lock_marker_without_following(path: &Path) -> Result<File> {
 
 #[cfg(windows)]
 pub(super) fn open_lock_marker_without_following(path: &Path) -> Result<File> {
+    use crate::win32::FILE_FLAG_OPEN_REPARSE_POINT;
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
     // Opening the reparse point itself rather than its target guarantees that
     // no write performed through this handle can reach the target, whatever
@@ -112,11 +112,11 @@ pub(crate) fn verify_dedicated_lock_marker(path: &Path, file: &File) -> Result<(
     reason = "operating-system calls for file identity, locks and process liveness"
 )]
 pub(crate) fn verify_dedicated_lock_marker(path: &Path, file: &File) -> Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
+    use crate::win32::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
         GetFileInformationByHandle,
     };
+    use std::os::windows::io::AsRawHandle;
 
     let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // The handle belongs to `file`, the output points to initialized writable
@@ -284,10 +284,22 @@ impl WriterLock {
             return Err(Error::WriterLockHeld(path.display().to_string()));
         }
         if marker_present {
-            let info = read_writer_lock_info_file(&path, &mut file)?
-                .ok_or_else(|| Error::WriterLockMalformed(path.display().to_string()))?;
-            if !should_break_writer_lock(&info, policy) {
-                return Err(Error::WriterLockBreakRefused(path.display().to_string()));
+            match read_writer_lock_info_file(&path, &mut file) {
+                Ok(Some(info)) => {
+                    if !should_break_writer_lock(&info, policy) {
+                        return Err(Error::WriterLockBreakRefused(path.display().to_string()));
+                    }
+                }
+                // A writer holds the marker's OS guard from before it writes
+                // the marker until after it clears it, and this acquisition
+                // holds that guard now. A marker cut short while it was being
+                // written therefore belongs to an acquisition that died before
+                // it finished: it never wrote a record, and no policy predicate
+                // can be read from it. Anything else that does not parse is not
+                // ours to remove and is still reported.
+                Err(Error::WriterLockMalformed(_)) if marker_is_interrupted_write(&file) => {}
+                Ok(None) => return Err(Error::WriterLockMalformed(path.display().to_string())),
+                Err(error) => return Err(error),
             }
         }
 
@@ -503,10 +515,8 @@ pub(crate) fn unlock_native_guard(file: &File) -> std::io::Result<()> {
     reason = "operating-system calls for file identity, locks and process liveness"
 )]
 pub(super) fn unlock_exclusive_range(file: &File, offset: u64) -> std::io::Result<()> {
+    use crate::win32::{HANDLE, OVERLAPPED, OVERLAPPED_0_0, UnlockFileEx};
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
-    use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0_0};
 
     let mut overlapped = OVERLAPPED::default();
     let [b0, b1, b2, b3, b4, b5, b6, b7] = offset.to_le_bytes();
@@ -534,12 +544,11 @@ pub(super) fn try_lock_exclusive_range(
     file: &File,
     offset: u64,
 ) -> std::result::Result<(), WriterGuardLockError> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, HANDLE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    use crate::win32::{
+        ERROR_LOCK_VIOLATION, HANDLE, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+        LockFileEx, OVERLAPPED, OVERLAPPED_0_0,
     };
-    use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0_0};
+    use std::os::windows::io::AsRawHandle;
 
     let mut overlapped = OVERLAPPED::default();
     let [b0, b1, b2, b3, b4, b5, b6, b7] = offset.to_le_bytes();
@@ -855,6 +864,113 @@ pub(super) fn read_writer_lock_info_file(
     parse_writer_lock_info(path, &contents).map(Some)
 }
 
+/// Whether a marker that failed to parse is a varlit marker whose write was
+/// cut short.
+///
+/// The marker is written by truncating it and then writing
+/// `MAGIC\npid=[+]N\ncreated_unix_ms=N\ntarget=PATH\n` in one write. A crash
+/// inside that write leaves a leading part of those bytes, possibly followed by
+/// zero bytes where the length reached the disk before the data did. Only that
+/// shape qualifies: foreign or edited content is not recognised, so a policy
+/// never removes a marker it did not write.
+pub(super) fn marker_is_interrupted_write(file: &File) -> bool {
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    let len = metadata.len();
+    if len == 0 || len > WRITER_LOCK_MAX_LEN {
+        return false;
+    }
+    let mut scan = InterruptedMarkerScan::default();
+    let mut buffer = [0u8; 512];
+    let mut offset = 0u64;
+    while offset < len {
+        let n = match crate::snapshot::read_at(file, &mut buffer, offset) {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => n,
+        };
+        // `len` is at most WRITER_LOCK_MAX_LEN, so the remainder fits.
+        let n = n.min(usize::try_from(len - offset).unwrap_or(usize::MAX));
+        for byte in &buffer[..n] {
+            if !scan.step(*byte) {
+                return false;
+            }
+        }
+        offset += n as u64;
+    }
+    scan.is_cut_short()
+}
+
+/// The marker grammar, one byte at a time, accepting any leading part of it
+/// followed by zero bytes.
+#[derive(Default)]
+pub(super) struct InterruptedMarkerScan {
+    field: usize,
+    position: usize,
+    digits: usize,
+    zeros: bool,
+    complete: bool,
+}
+
+impl InterruptedMarkerScan {
+    const LITERALS: [&'static [u8]; 3] = [b"varve-lock-v1\npid=", b"created_unix_ms=", b"target="];
+    const MAX_DIGITS: [usize; 2] = [10, 20];
+
+    pub(super) fn step(&mut self, byte: u8) -> bool {
+        if self.zeros || byte == 0 {
+            self.zeros = true;
+            return byte == 0;
+        }
+        if self.complete {
+            return false;
+        }
+        let literal = Self::LITERALS[self.field];
+        if self.position < literal.len() {
+            if byte != literal[self.position] {
+                return false;
+            }
+            self.position += 1;
+            return true;
+        }
+        if byte == b'\n' {
+            if self.digits == 0 {
+                return false;
+            }
+            self.field += 1;
+            self.position = 0;
+            self.digits = 0;
+            if self.field == Self::LITERALS.len() {
+                self.complete = true;
+            }
+            return true;
+        }
+        if self.field == 2 {
+            self.digits += 1;
+            return true;
+        }
+        // An optional `+` marks a leased pid; it comes before any digit.
+        if self.field == 0 && byte == b'+' && self.digits == 0 && !self.leased_sign_seen() {
+            self.position += 1;
+            return true;
+        }
+        if !byte.is_ascii_digit() || self.digits == Self::MAX_DIGITS[self.field] {
+            return false;
+        }
+        self.digits += 1;
+        true
+    }
+
+    fn leased_sign_seen(&self) -> bool {
+        self.position > Self::LITERALS[0].len()
+    }
+
+    /// A complete marker parses, so one that reaches here and failed to parse
+    /// was cut short only if it is incomplete.
+    pub(super) fn is_cut_short(&self) -> bool {
+        !self.complete
+    }
+}
+
 pub(super) fn parse_writer_lock_info(path: &Path, contents: &str) -> Result<WriterLockInfo> {
     let mut lines = contents.lines();
     if lines.next() != Some(WRITER_LOCK_MAGIC) {
@@ -943,12 +1059,9 @@ pub(super) fn absolute_target_path(path: &Path) -> Result<PathBuf> {
     reason = "operating-system calls for file identity, locks and process liveness"
 )]
 pub(super) fn process_is_absent(process_id: u32) -> bool {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    };
-    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    use crate::win32::{
+        CloseHandle, ERROR_INVALID_PARAMETER, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        SYNCHRONIZE, WAIT_OBJECT_0, WAIT_TIMEOUT, WaitForSingleObject,
     };
 
     if process_id == std::process::id() {
@@ -1037,6 +1150,52 @@ pub(super) fn lock_path(path: &Path) -> PathBuf {
     let mut lock_name: OsString = path.as_os_str().to_os_string();
     lock_name.push(".lock");
     PathBuf::from(lock_name)
+}
+
+#[cfg(test)]
+mod interrupted_marker_tests {
+    use super::*;
+
+    fn classify(bytes: &[u8]) -> Result<bool> {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(bytes)?;
+        Ok(marker_is_interrupted_write(&file))
+    }
+
+    #[test]
+    fn every_cut_of_a_written_marker_is_recognised_and_nothing_else_is() -> Result<()> {
+        assert!(InterruptedMarkerScan::LITERALS[0].starts_with(WRITER_LOCK_MAGIC.as_bytes()));
+        for leased in ["", "+"] {
+            let marker = format!(
+                "{WRITER_LOCK_MAGIC}\npid={leased}4294967295\ncreated_unix_ms=1766000000000\ntarget=/tmp/x\u{e9}y\n"
+            );
+            let bytes = marker.as_bytes();
+            assert!(parse_writer_lock_info(Path::new("m"), &marker).is_ok());
+            assert!(!classify(bytes)?, "a complete marker is not cut short");
+            for cut in 1..bytes.len() {
+                assert!(classify(&bytes[..cut])?, "cut at {cut}");
+                let mut zero_filled = bytes[..cut].to_vec();
+                zero_filled.resize(bytes.len(), 0);
+                assert!(classify(&zero_filled)?, "zero-filled cut at {cut}");
+            }
+        }
+        assert!(classify(&[0; 120])?);
+        for foreign in [
+            &b"not a varlit lock"[..],
+            b"varve-lock-v2\npid=1",
+            b"varve-lock-v1\npid=x",
+            b"varve-lock-v1\npid=\n",
+            b"varve-lock-v1\npid=1+",
+            b"varve-lock-v1\npid=++1",
+            b"varve-lock-v1\npid=12345678901",
+            b"varve-lock-v1\npid=1\ntarget=/a\n",
+            b"varve-lock-v1\0\npid=1",
+            b"varve-lock-v1\npid=1\ncreated_unix_ms=2\ntarget=/a\nextra",
+        ] {
+            assert!(!classify(foreign)?, "{foreign:?}");
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

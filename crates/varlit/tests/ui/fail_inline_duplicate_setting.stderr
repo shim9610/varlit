@@ -1,0 +1,5 @@
+error: duplicate id
+ --> tests/ui/fail_inline_duplicate_setting.rs:9:31
+  |
+9 |             fixed Bad(id = 1, id = 2) {
+  |                               ^^

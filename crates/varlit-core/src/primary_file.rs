@@ -75,6 +75,10 @@ pub(crate) struct PrimaryFile {
     published: Option<WriterPublished>,
     /// Whether syncs also flush the drive's write cache.
     flush: crate::DeviceFlush,
+    /// The longest logical length a write may give the file: a writer's
+    /// `max_file_len`. `None` for a reader, which writes nothing, and for a
+    /// format that declares no limit.
+    len_limit: Option<u64>,
 }
 
 /// A writer's published end.
@@ -179,6 +183,7 @@ impl PrimaryFile {
             bound: None,
             published: None,
             flush: crate::DeviceFlush::Full,
+            len_limit: None,
         }
     }
 
@@ -252,6 +257,15 @@ impl PrimaryFile {
             last: std::sync::atomic::AtomicU64::new(floor),
             seen: std::sync::atomic::AtomicU64::new(0),
         });
+    }
+
+    /// What the `VPUB` slots at `slots_at` publish, for an open that has to
+    /// know before it is bound by them.
+    pub(crate) fn published_at(
+        &self,
+        slots_at: u64,
+    ) -> std::io::Result<crate::published_end::Published> {
+        self.read_published(slots_at)
     }
 
     /// Reads both `VPUB` slots, retrying a read whose slots do not hold (a
@@ -355,6 +369,7 @@ impl PrimaryFile {
             }),
             published: None,
             flush: self.flush,
+            len_limit: self.len_limit,
         })
     }
 
@@ -399,6 +414,32 @@ impl PrimaryFile {
         self
     }
 
+    /// Holds every later write to `limit`, a writer's `max_file_len`.
+    pub(crate) const fn with_len_limit(mut self, limit: Option<u64>) -> Self {
+        self.len_limit = limit;
+        self
+    }
+
+    /// Refuses a write that would end at logical `end` past the limit, before
+    /// a byte of it is written: the file a writer leaves is one its own
+    /// limits open.
+    pub(crate) fn admit_end(&self, end: Option<u64>) -> Result<()> {
+        let Some(limit) = self.len_limit else {
+            return Ok(());
+        };
+        let end = end.ok_or(Error::ResourceArithmeticOverflow {
+            resource: "file length",
+        })?;
+        if end > limit {
+            return Err(Error::LimitExceeded {
+                resource: crate::format::ReadLimitKey::FileLen.resource(),
+                actual: end,
+                limit,
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn sync_all(&self) -> std::io::Result<()> {
         crate::durability::sync_all(&self.file, self.flush)
     }
@@ -430,8 +471,8 @@ impl PrimaryFile {
     pub(crate) fn mark_sparse(&self) {
         #[cfg(windows)]
         {
+            use crate::win32::{DeviceIoControl, FSCTL_SET_SPARSE};
             use std::{os::windows::io::AsRawHandle, ptr};
-            use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
 
             let mut returned = 0;
             // SAFETY: the handle is this live `File`'s for the whole call;
@@ -542,6 +583,20 @@ impl PrimaryFile {
                     unsafe { libc::posix_fadvise(fd, at, len, libc::POSIX_FADV_WILLNEED) };
                 }
             };
+            // macOS has no `posix_fadvise`; `F_RDADVISE` starts an
+            // asynchronous read of the range into the cache. Measured on an
+            // Apple M4 Mac mini (macOS 27.2, internal SSD, 1 GB per scenario,
+            // 6 interleaved runs per variant, 2026-12-17), it is the fastest
+            // of the paths tried for cold reads. A cold matrix cell read
+            // overlaps its slot with the tile header: without the hint, 20k
+            // cold `oltp` point reads took 3.42 s instead of 2.86 s (p50 166
+            // instead of 88 us), and cold `analytics` queries took 6 to 10 %
+            // longer. Keyed (`oltp-sparse`) and `grid` cold reads did not
+            // change. Turning the kernel's own read-ahead off for the file
+            // (`F_RDAHEAD` 0), with or without the hint, did not help either.
+            // The cost is one system call on every hinted read, warm ones
+            // included: 20k warm `oltp` point reads take 0.046 s with it and
+            // 0.037 s without.
             #[cfg(target_vendor = "apple")]
             let advise = |physical: u64, len: u64| {
                 // `ra_count` is an `int`: a longer range is hinted as far as
@@ -615,6 +670,7 @@ impl PrimaryFile {
         bytes: &[u8],
         anchors: &mut dyn AnchorSource,
     ) -> Result<()> {
+        self.admit_end(offset.checked_add(bytes.len() as u64))?;
         let Some(layout) = self.layout else {
             write_all_at(&self.file, offset, bytes)?;
             return Ok(());

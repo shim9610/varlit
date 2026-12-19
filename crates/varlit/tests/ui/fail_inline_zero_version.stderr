@@ -1,0 +1,5 @@
+error: block version must be non-zero
+ --> tests/ui/fail_inline_zero_version.rs:9:41
+  |
+9 |             fixed Bad(id = 1, version = 0) {
+  |                                         ^
