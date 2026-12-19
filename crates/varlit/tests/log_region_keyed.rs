@@ -1090,10 +1090,13 @@ fn diagnose_file_names_the_damaged_part_of_a_region() -> varlit::Result<()> {
             true,
         ),
         (
+            // The open frames the newest record the tail entry names and
+            // refuses an end that is not where it ends: a writer would
+            // otherwise append over its last bytes.
             "an end inside the newest record",
             add(AREA_TAIL, -40),
             "file.log_region.record_invalid",
-            true,
+            false,
         ),
         (
             "a payload byte of the second record",

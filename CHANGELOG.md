@@ -57,6 +57,26 @@ This release has breaking API changes; see the
   that tail as they cut a storage header whose extent was never made. Zeros
   followed by other bytes are still refused, and a file whose log is the
   append log keeps the earlier behaviour.
+- Fixed: on a reader of a file whose log is a region, `snapshot_status`
+  reported no records behind while `follow` went on to adopt them, and
+  returned `SnapshotExpired` once a checkpoint had passed the reader's
+  snapshot. It now reads the regions as the newest publication shows them,
+  without adopting it, and reports what `follow` adopts.
+- Fixed: opening a log-only file written with a log region under read
+  limits too tight for its write-ahead ring returned `SchemaHashMismatch`,
+  because the limits kept the open on the append log. Limits no longer
+  change the form an existing file opens in: the open is refused with
+  `InvalidFormatSpec` because the write-ahead ring is larger than the
+  record payload limit, as for a declared region. A new file under such
+  limits still gets the append log.
+- Fixed: a log region's tail entry is read in place once a checkpoint has
+  written it, where no checksum covers it, and an entry whose end, newest
+  start or newest sequence had changed while still obeying its consistency
+  rules opened: a reader saw a shorter or longer log than was published, and
+  a writer appended over the newest record. The open now frames the newest
+  record the entry names and refuses an entry that does not match it
+  (`file.log_region.record_invalid`), and `verify_all` refuses a record count
+  that does not match the records walked.
 - Fixed: a lock marker whose write kept only its later part, after zero bytes
   where its beginning was, still returned `WriterLockMalformed` from every
   writer open. Like a marker cut short (#219), it is now stale under any

@@ -469,6 +469,10 @@ fn push_log_region_refusal(report: &mut FormatDiagnostics, error: &Error) -> boo
             "file.log_region.chunks_invalid",
             "a chunk offset of the log region is damaged, or the published end is past the chunks in the file",
         ),
+        Some(LogDamage::Record) => (
+            "file.log_region.record_invalid",
+            "the newest record the tail entry names is damaged, or the tail entry's end or newest sequence is",
+        ),
         None => return false,
     };
     report.push(Diagnostic::error(classify_error(error), code, error.to_string()).with_hint(hint));

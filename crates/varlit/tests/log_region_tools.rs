@@ -515,7 +515,10 @@ fn diagnose_file_names_the_damaged_part_of_the_area() -> varlit::Result<()> {
 }
 
 /// A tail entry that is consistent in itself and does not describe the
-/// records below its end opens, since nothing in the entry says so; the
+/// records below its end. An open frames the newest record the entry names
+/// and refuses an entry whose end, newest start or newest sequence does not
+/// match it, since a writer would otherwise append over that record; a
+/// record count that does not match opens, `verify_all` refuses it, and the
 /// diagnosis walks the records and holds the entry to them.
 #[test]
 fn diagnose_file_holds_the_tail_entry_to_the_records() -> varlit::Result<()> {
@@ -525,43 +528,57 @@ fn diagnose_file_holds_the_tail_entry_to_the_records() -> varlit::Result<()> {
     let good = settled(&path)?;
     let area = area_at(&good);
     assert!(diagnose_file(spec, &path).passed());
-    for (what, at, delta, code) in [
+    for (what, at, delta, code, opens) in [
         (
             "one record more",
             TAIL_RECORDS,
             1i64,
             "file.log_region.tail_mismatch",
+            true,
         ),
         (
             "one record fewer",
             TAIL_RECORDS,
             -1,
             "file.log_region.tail_mismatch",
+            true,
         ),
         (
             "a newest record start moved",
             TAIL_NEWEST_START,
             8,
-            "file.log_region.tail_mismatch",
+            "file.log_region.record_invalid",
+            false,
         ),
         (
             "an end past the newest record",
             TAIL,
             40,
-            "file.log_region.tail_mismatch",
+            "file.log_region.record_invalid",
+            false,
         ),
         (
             "an end inside the newest record",
             TAIL,
             -40,
             "file.log_region.record_invalid",
+            false,
         ),
     ] {
         let mut bytes = good.clone();
         let value = word(&bytes, area + at).wrapping_add_signed(delta);
         bytes[area + at..area + at + 8].copy_from_slice(&value.to_le_bytes());
         std::fs::write(&path, &bytes)?;
-        assert!(spec.open_reader(&path).is_ok(), "{what}");
+        match spec.open_reader(&path) {
+            Ok(reader) => {
+                assert!(opens, "{what}");
+                assert!(reader.verify_all().is_err(), "{what}: verify_all");
+            }
+            Err(_) => {
+                assert!(!opens, "{what}");
+                assert!(spec.open_writer(&path).is_err(), "{what}: writer");
+            }
+        }
         let report = diagnose_file(spec, &path);
         assert!(!report.passed(), "{what}: {report:#?}");
         never_an_append_log(&report);

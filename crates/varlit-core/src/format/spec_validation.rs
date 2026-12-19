@@ -647,7 +647,7 @@ impl FormatSpec {
                 laid <= crate::matrix_tiles::wal::MAX_RING_BYTES && laid > limit
             }) {
                 return Err(Error::InvalidFormatSpec(
-                    "the declared write-ahead ring is larger than the record payload limit",
+                    "the write-ahead ring is larger than the record payload limit",
                 ));
             }
         }

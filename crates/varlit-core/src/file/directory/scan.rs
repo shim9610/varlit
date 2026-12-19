@@ -108,7 +108,11 @@ impl VarlitFile {
     ///
     /// Allocates nothing: the progress bookkeeping is on the stack and the
     /// records are checked in the handle's own scratch.
-    pub fn verify_all_with_progress<F>(&self, scan: crate::ScanOptions<'_>, mut observer: F) -> Result<usize>
+    pub fn verify_all_with_progress<F>(
+        &self,
+        scan: crate::ScanOptions<'_>,
+        mut observer: F,
+    ) -> Result<usize>
     where
         F: FnMut(crate::ScanProgress),
     {
@@ -128,6 +132,13 @@ impl VarlitFile {
         } else {
             self.verify_all_paged(&mut progress, &mut observer)?
         };
+        // A region's walk must find exactly the records its tail entries
+        // count: the count is read in place, where no checksum covers it.
+        if self.has_log_region() && self.log.is_some() && verified != self.index.len() {
+            return Err(Error::InvalidCanonicalEncoding(
+                "log region walk does not find the records its tail entry names",
+            ));
+        }
         progress
             .complete(&mut observer)
             .map_err(crate::scan_control::cancelled_error)?;

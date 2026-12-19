@@ -199,6 +199,16 @@ impl VarlitFile {
         tiles.read_generation(&FileTilesRead(&self.file), at, buf)
     }
 
+    /// [`Self::read_log_generation`] as the newest publication of the ring
+    /// shows the bytes, without moving this handle to it.
+    fn read_log_newest(&self, at: u64, buf: &mut [u8]) -> Result<()> {
+        if self.log_region_in_keyed_meta() {
+            return self.read_keyed_newest(at, buf);
+        }
+        let tiles = self.tiles.get().ok_or(Error::MatrixLayoutMissing)?;
+        tiles.read_newest(&FileTilesRead(&self.file), at, buf)
+    }
+
     /// Runs `op` on the ring that publishes the region, with this file as
     /// its store: the matrix writer's ring, or keyed storage's own.
     fn with_log_ring<R>(
@@ -222,6 +232,13 @@ impl VarlitFile {
     /// Each area must name the region the format puts there. Two reads
     /// per region, into buffers on the stack.
     pub(super) fn read_log_regions_now(&self) -> Result<Regions> {
+        self.read_log_regions(false)
+    }
+
+    /// The regions as the newest publication of the ring shows them
+    /// (`newest`, what [`Self::follow_log_region`] would adopt), or as this
+    /// handle's generation does.
+    fn read_log_regions(&self, newest: bool) -> Result<Regions> {
         let (area, extent) = self.log_region_place()?;
         let taken = self.log_region_taken(extent)?;
         let bounds = LogBounds {
@@ -248,7 +265,13 @@ impl VarlitFile {
         for index in 0..=own {
             let region = read_log_region(
                 region_area(area, index),
-                &mut |at, buf| self.read_log_generation(at, buf),
+                &mut |at, buf| {
+                    if newest {
+                        self.read_log_newest(at, buf)
+                    } else {
+                        self.read_log_generation(at, buf)
+                    }
+                },
                 &bounds,
             )?;
             if region.layout.own != own || region.layout.index != index {
@@ -302,6 +325,39 @@ impl VarlitFile {
         let total = regions.records()?;
         let records = crate::width::index(total)?;
         self.spec.read_limits.check(ReadLimitKey::Records, total)?;
+        // The tail entry is read in place once a checkpoint has written it
+        // there, where no checksum covers it. Its words must agree with the
+        // record they name: the newest record frames, carries the newest
+        // sequence and ends at the region's published end, or the open is
+        // refused instead of reading a shorter or longer log than was
+        // published. One header read per region.
+        for (index, region) in (0u8..).zip(regions.all()) {
+            if region.tail.records == 0 {
+                continue;
+            }
+            let at =
+                crate::matrix_tiles::log_region::region_offset(index, region.tail.newest_start);
+            let end = crate::matrix_tiles::log_region::region_offset(index, region.tail.end);
+            let entry = fault_record_entry_with::<{ crate::width::small(RECORD_HEADER_LEN) }>(
+                view.end_for(at),
+                self.spec,
+                at,
+                true,
+                |o, into| view.read_exact_at(o, into),
+            )
+            .map_err(|error| match error {
+                Error::Io(_) => error,
+                _ => Error::InvalidCanonicalEncoding(
+                    crate::matrix_tiles::log_region::NEWEST_RECORD_UNFRAMED,
+                ),
+            })?;
+            if entry.checked_physical_end()? != end || entry.sequence != region.tail.newest_sequence
+            {
+                return Err(Error::InvalidCanonicalEncoding(
+                    crate::matrix_tiles::log_region::NEWEST_RECORD_MISPLACED,
+                ));
+            }
+        }
         self.index = ResidentIndex::none_retained_counting(view.clone(), self.spec, records);
         self.snapshot = view;
         // The file's next sequence is the larger of what its storage
@@ -498,7 +554,7 @@ impl VarlitFile {
         if self.log.is_none() {
             return Ok((0, 0));
         }
-        let regions = self.read_log_regions_now()?;
+        let regions = self.read_log_regions(true)?;
         let mut bytes = 0u64;
         for (index, region) in (0u8..).zip(regions.all()) {
             let from = self.snapshot.region_end(index);

@@ -715,7 +715,18 @@ pub(crate) enum LogDamage {
     Tail,
     /// The chunk offsets, or a published end the chunks do not hold.
     Chunks,
+    /// The newest record the tail entry names, read at open: it does not
+    /// frame, or does not end at the published end with the newest sequence.
+    Record,
 }
+
+/// The open's refusal of a newest record that does not frame.
+pub(crate) const NEWEST_RECORD_UNFRAMED: &str =
+    "the newest record a log region's tail entry names does not frame";
+/// The open's refusal of a newest record that is not the one the tail entry
+/// describes.
+pub(crate) const NEWEST_RECORD_MISPLACED: &str =
+    "the newest record a log region's tail entry names does not end at its published end";
 
 /// Which part of a log region `error` refuses, `None` for an error that is
 /// not a refusal of [`read_log_region`]. Every refusal of the decoders above
@@ -748,6 +759,7 @@ pub(crate) fn damage_of(error: &Error) -> Option<LogDamage> {
             | "log region chunk does not start after the one before it"
             | "log region chunk overlaps other storage"
             | "log region end is past its chunks" => Some(LogDamage::Chunks),
+            NEWEST_RECORD_UNFRAMED | NEWEST_RECORD_MISPLACED => Some(LogDamage::Record),
             _ => None,
         },
         _ => None,

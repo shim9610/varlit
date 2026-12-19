@@ -359,6 +359,21 @@ impl VarlitFile {
         }
     }
 
+    /// [`Self::read_keyed_generation`] at the newest publication, without
+    /// adopting it.
+    pub(super) fn read_keyed_newest(&self, at: u64, buf: &mut [u8]) -> Result<()> {
+        let source = FileTilesRead(&self.file);
+        match self.keyed.get() {
+            Some(KeyedEngine::Writer(writer)) => {
+                self.keyed_writer_ring(writer)?.read(&source, at, buf)
+            }
+            Some(KeyedEngine::Reader(read)) => {
+                self.with_keyed_read(read, |_, ring| ring.read_newest(&source, at, buf))
+            }
+            None => Err(Error::InvalidCanonicalEncoding("keyed storage is not open")),
+        }
+    }
+
     /// The payload offset of the keyed storage metadata: the first record,
     /// or, in a file with a matrix, the offset the matrix's metadata keeps.
     fn keyed_meta_offset(&self) -> Result<u64> {

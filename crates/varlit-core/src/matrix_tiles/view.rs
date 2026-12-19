@@ -547,6 +547,110 @@ impl RingReader {
         Ok(true)
     }
 
+    /// Reads `buf` at `at` as the newest published generation shows it,
+    /// without adopting it: the snapshot, its layers and its scan position
+    /// stay as they are. Frames after the snapshot are scanned through the
+    /// reader's scratch and laid over a read of the snapshot, or over the
+    /// bytes in place once the ring no longer keeps what follows the
+    /// snapshot. Allocates nothing.
+    ///
+    /// The result counts only if the ring still keeps every frame laid and
+    /// the file holds nothing newer than the generation read, as for
+    /// [`Self::rebuild`] and [`Self::read`]; otherwise it is read again.
+    pub(crate) fn read_newest(
+        &mut self,
+        source: &dyn TileSource,
+        at: u64,
+        buf: &mut [u8],
+    ) -> Result<()> {
+        for _ in 0..REBUILD_ATTEMPTS {
+            let header = self.ring.read_header(source)?;
+            self.ring.load_segments(source)?;
+            if !header.fits(self.ring.area()) {
+                return Err(Error::InvalidMatrixLayout);
+            }
+            if header.published == self.snapshot {
+                return self.read(source, at, buf);
+            }
+            let incremental = header.reclaimed <= self.snapshot
+                && header.mark <= self.snapshot
+                && match self.read(source, at, buf) {
+                    Ok(()) => true,
+                    Err(Error::SnapshotExpired { .. }) => false,
+                    Err(error) => return Err(error),
+                };
+            let (from, first, keep) = if incremental {
+                (self.scanned_head, self.snapshot + 1, self.snapshot)
+            } else {
+                source.read_at(at, buf)?;
+                (header.tail, header.checkpointed + 1, header.checkpointed)
+            };
+            let len = buf.len() as u64;
+            let cache = &mut self.cache;
+            let mut src = source;
+            let scanned = wal::scan(
+                &mut src,
+                self.ring,
+                header.rule,
+                from,
+                first,
+                header.published,
+                &mut self.scratch,
+                &mut |source, event| match event {
+                    ScanEvent::Entry(generation, e) => lay_entry(
+                        *source,
+                        at,
+                        buf,
+                        e.target,
+                        OverlayEntry {
+                            generation,
+                            at: e.at,
+                            len: e.len,
+                        },
+                    ),
+                    ScanEvent::Index(generation, root) => index::for_each_overlapping(
+                        cache,
+                        Io::Read(*source),
+                        generation,
+                        root,
+                        at,
+                        len,
+                        &mut |target, bytes_at, bytes_len| {
+                            lay_entry(
+                                *source,
+                                at,
+                                buf,
+                                target,
+                                OverlayEntry {
+                                    generation,
+                                    at: bytes_at,
+                                    len: bytes_len,
+                                },
+                            )
+                        },
+                    ),
+                    ScanEvent::Committed(..) | ScanEvent::Check(..) => Ok(()),
+                },
+            );
+            let after = self.ring.read_header(source)?;
+            // Frames the writer reused while they were read: read again.
+            if after.reclaimed > keep {
+                continue;
+            }
+            let end = scanned?;
+            // A read in place may have caught a checkpoint of a generation
+            // newer than the one laid over it, part written.
+            let in_place_newer = !incremental && after.mark > header.published;
+            if end.published >= header.published && !in_place_newer {
+                return Ok(());
+            }
+        }
+        Err(Error::SnapshotExpired {
+            snapshot: self.snapshot,
+            checkpointed: self.seen.checkpointed,
+        })
+    }
+
     /// Reads `buf.len()` bytes at logical `offset` as of this snapshot.
     pub(crate) fn read(
         &mut self,

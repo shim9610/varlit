@@ -13,6 +13,20 @@ impl FormatSpec {
     /// format keeps the append log, as an explicit [`LogStorage::Linear`]
     /// does.
     pub fn log_region_by_default(&self) -> bool {
+        self.log_region_declarable()
+            // A log-only format's minimal ring is one record: a record
+            // payload limit below it keeps the append log.
+            && self
+                .with_log_storage(LogStorage::Region)
+                .with_ring_host()
+                .validate_ring_fits()
+                .is_ok()
+    }
+
+    /// The part of [`Self::log_region_by_default`] that depends on the
+    /// declared format alone, not on its limits: what an open resolves a
+    /// file's form by, since the file's ring is already there to read.
+    fn log_region_declarable(&self) -> bool {
         matches!(self.log_storage, LogStorage::Auto)
             && self.has_log_blocks()
             && self.schema_hash != 0
@@ -20,13 +34,6 @@ impl FormatSpec {
             && self
                 .with_log_storage(LogStorage::Region)
                 .validate_log_storage()
-                .is_ok()
-            // A log-only format's minimal ring is one record: a record
-            // payload limit below it keeps the append log.
-            && self
-                .with_log_storage(LogStorage::Region)
-                .with_ring_host()
-                .validate_ring_fits()
                 .is_ok()
     }
 
@@ -96,7 +103,7 @@ impl FormatSpec {
             return self.with_ring_host();
         }
         let linear = self.with_log_storage(LogStorage::Linear);
-        if !self.log_region_by_default() {
+        if !self.log_region_declarable() {
             return linear;
         }
         let region = self.with_default_log_region();

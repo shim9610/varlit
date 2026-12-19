@@ -174,11 +174,14 @@ An entry changed to point at other well-formed tiles is not detected.
 - **The tail entry in place is not checksummed.** The region's published
   end, record count and chunk offsets are changed through the ring, whose
   frames are checksummed; once a checkpoint has put them in the metadata
-  record, they are guarded by consistency rules only. A changed entry that
-  still obeys the rules opens: `record_count` answers what it says, and
-  `verify_all` walks to its end without comparing its count with it.
-  `diagnose_file` walks the records and reports the difference
-  (`file.log_region.tail_mismatch`, `file.log_region.record_invalid`)
+  record, they are guarded by consistency rules and by one read at open:
+  the open frames the newest record the entry names and refuses an end,
+  newest start or newest sequence that does not match it, so a writer never
+  appends over a published record. A changed record count that still obeys
+  the rules opens and `record_count` answers what it says; `verify_all`
+  refuses it, and `diagnose_file` walks the records and reports the
+  difference (`file.log_region.tail_mismatch`,
+  `file.log_region.record_invalid`)
   ([design](design/log-as-matrix.md#what-step-6-adds-the-checks-around-the-library)).
 - **A log region of a block's own** (`log_region = own`) is for plain log
   blocks, at most 7 per format; keyed and matrix blocks, tombstones, ops

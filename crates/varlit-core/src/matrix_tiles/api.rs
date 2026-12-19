@@ -795,6 +795,23 @@ impl TiledMatrix {
         }
     }
 
+    /// [`Self::read_generation`] as the newest publication shows the
+    /// bytes, without moving a reader to it.
+    pub(crate) fn read_newest(
+        &self,
+        source: &dyn TileSource,
+        at: u64,
+        buf: &mut [u8],
+    ) -> Result<()> {
+        match &self.engine {
+            Engine::Writer(writer) => writer.engine.read(source, at, buf),
+            Engine::Reader(reader) => {
+                let mut reader = reader.lock().map_err(|_| Error::InvalidMatrixLayout)?;
+                reader.reader.read_newest(source, at, buf)
+            }
+        }
+    }
+
     /// Where the keyed storage's metadata offset is kept in the metadata
     /// record, when the format declares keyed storage.
     pub(crate) const fn keyed_meta_field(&self) -> Option<u64> {
