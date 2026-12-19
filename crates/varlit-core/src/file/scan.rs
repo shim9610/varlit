@@ -169,6 +169,25 @@ fn is_unwritten_record_header(entry: &RecordIndexEntry) -> bool {
         && entry.uncompressed_len_hint == 0
 }
 
+/// Whether every byte of `[from, to)` is zero. Read through a buffer on the
+/// stack; only a tail that already failed to frame comes here.
+#[cold]
+fn bytes_are_zero(file: &mut (impl Read + Seek), from: u64, to: u64) -> Result<bool> {
+    let mut buf = [0u8; 4096];
+    file.seek(SeekFrom::Start(from))?;
+    let mut at = from;
+    while at < to {
+        let n = crate::width::small(to.saturating_sub(at).min(4096));
+        let chunk = &mut buf[..n];
+        file.read_exact(chunk)?;
+        if chunk.iter().any(|&byte| byte != 0) {
+            return Ok(false);
+        }
+        at = at.saturating_add(n as u64);
+    }
+    Ok(true)
+}
+
 pub(super) fn read_record_entry_at(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
@@ -188,6 +207,12 @@ pub(super) fn read_record_entry_at(
         .ok_or(Error::ResourceArithmeticOverflow {
             resource: "scan offset",
         })?;
+    // A file whose log is a region appends nothing but storage records: its
+    // log records, metadata, tombstones and ops all go to the region, and
+    // every policy that appends a record of its own is refused with it. So
+    // whatever an append left at the end of such a file was a storage append,
+    // which nothing published names.
+    let appends_only_storage = matches!(spec.log_storage(), crate::LogStorage::Region);
     if remaining < RECORD_HEADER_LEN {
         accounting.advance(spec, remaining)?;
         let mut lead = [0u8; crate::width::small(RECORD_HEADER_LEN)];
@@ -197,21 +222,47 @@ pub(super) fn read_record_entry_at(
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,
-            unfinished_storage_append: is_storage_record_header_lead(lead),
+            unfinished_storage_append: appends_only_storage || is_storage_record_header_lead(lead),
         }));
     }
     file.seek(SeekFrom::Start(offset))?;
-    let mut entry = read_record_header(file, spec, offset)?;
+    let header_is_last = remaining == RECORD_HEADER_LEN;
+    let mut entry = match read_record_header(file, spec, offset) {
+        Ok(entry) => entry,
+        // The last bytes of a region file, a header and nothing after it,
+        // that do not decode: a storage header the crash kept only part of.
+        Err(error) if appends_only_storage && header_is_last && !matches!(error, Error::Io(_)) => {
+            return Ok(RecordRead::RecoverableTail(RecoverableTail {
+                offset,
+                truncate_to: offset,
+                unfinished_storage_append: true,
+            }));
+        }
+        Err(error) => return Err(error),
+    };
     if is_unwritten_record_header(&entry) {
         // No writer produces this header: every block version is at least 1
         // and every append numbers its record. It is the zeros a crash leaves
         // where the file grew but the appended bytes never reached the disk,
         // so it ends the walk the way a header cut short does, instead of
         // passing as an empty record whose sequence collides with the first.
+        // In a region file, zeros from here to the end are a storage append
+        // none of whose bytes reached the disk.
+        let unfinished_storage_append =
+            appends_only_storage && bytes_are_zero(file, offset, file_len)?;
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,
-            unfinished_storage_append: false,
+            unfinished_storage_append,
+        }));
+    }
+    if appends_only_storage && header_is_last && !entry.is_storage_record() {
+        // Decoded, but not as the storage header that is all a region file
+        // appends: the same torn header, its kept part read as another one.
+        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+            offset,
+            truncate_to: offset,
+            unfinished_storage_append: true,
         }));
     }
     validate_record_entry(&spec, &entry)?;
@@ -238,7 +289,7 @@ pub(super) fn read_record_entry_at(
         })?;
     accounting.advance(spec, record_len)?;
     if record_end > file_len {
-        let unfinished_storage_append = entry.is_storage_record();
+        let unfinished_storage_append = entry.is_storage_record() || appends_only_storage;
         let Some(truncate_to) = partial_boundary.or(unfinished_storage_append.then_some(offset))
         else {
             return Err(Error::CorruptTail { offset });

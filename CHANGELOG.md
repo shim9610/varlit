@@ -47,6 +47,16 @@ This release has breaking API changes; see the
   `transaction_marker`, an uncommitted record whose footer did not decode
   likewise failed every open with `InvalidRecordFooter`; it is now cut like
   one whose checksum fails. 0.13.7 has the same fix.
+- Fixed: in a file whose log is a region (the default for a new file of a
+  format that can hold one), a crash that left zeros where a storage append
+  should be (the file grew and none of its bytes reached the disk), or a
+  storage header torn so that its first four bytes did not survive, made
+  every writer open and `open_recover` return `CorruptTail` under the strict
+  recovery policy. Such a file appends nothing but storage records, which
+  nothing published names before the append returns, so its writers now cut
+  that tail as they cut a storage header whose extent was never made. Zeros
+  followed by other bytes are still refused, and a file whose log is the
+  append log keeps the earlier behaviour.
 - Fixed: a lock marker whose write kept only its later part, after zero bytes
   where its beginning was, still returned `WriterLockMalformed` from every
   writer open. Like a marker cut short (#219), it is now stale under any
