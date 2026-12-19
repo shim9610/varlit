@@ -559,7 +559,8 @@ publication names it: a publication names storage only after the append that
 made it returned. A reader stops before that record and a writer, or
 `open_recover`, cuts it off and appends from where it began, under every
 commit policy
-(`a_chunk_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). A user
+(`a_chunk_append_cut_short_by_a_kill_is_dropped_by_the_next_open`,
+`an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). A user
 record that runs past the end is not such an append and is still refused
 with `CorruptTail` where the commit policy cannot tell it from a damaged one.
 
