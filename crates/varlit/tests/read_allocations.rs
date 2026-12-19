@@ -16,7 +16,13 @@ struct CountingAllocator;
 
 std::thread_local! {
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+    /// Allocator calls of at least [`LARGE`] bytes.
+    static LARGE_ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
 }
+
+/// The size from which an allocation counts as large: a read buffer, not a
+/// header field.
+const LARGE: usize = 4096;
 
 std::thread_local! {
     /// Set while a settled read is being counted with `READ_ALLOC_TRACE=1`:
@@ -25,7 +31,10 @@ std::thread_local! {
     static PRINTING: Cell<bool> = const { Cell::new(false) };
 }
 
-fn count_allocation() {
+fn count_allocation(size: usize) {
+    if size >= LARGE {
+        let _ = LARGE_ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+    }
     // While a trace is being captured and printed, its own allocations are
     // neither counted nor traced.
     if PRINTING.try_with(Cell::get).unwrap_or(true) {
@@ -48,18 +57,18 @@ fn count_allocation() {
 // SAFETY: every call is forwarded unchanged to the system allocator.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count_allocation();
+        count_allocation(layout.size());
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count_allocation();
+        count_allocation(layout.size());
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         unsafe { System.dealloc(pointer, layout) };
     }
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count_allocation();
+        count_allocation(new_size);
         unsafe { System.realloc(pointer, layout, new_size) }
     }
 }
@@ -526,6 +535,64 @@ fn settled_stream_reads_allocate_nothing() -> varlit::Result<()> {
         ALLOCATIONS.with(Cell::get) - before,
     ));
     report("stream", &cases);
+    Ok(())
+}
+
+/// A stream reader's follow verifies each sync marker past its last verified
+/// one without a read buffer of its own, also when the writer's published end
+/// lags behind the markers (issue #200).
+///
+/// The published end is written after a sync's marker and barrier, and its
+/// write is best-effort, so a follow can find markers past it: between the
+/// two writes, or for good once one published-end write failed. The follow
+/// then verifies each new marker's link, which allocated a 256 KiB buffer per
+/// marker. The lag is reproduced by writing back the published-end block as
+/// it was after the first sync before each follow.
+///
+/// Counted here are large allocations, the size of a read buffer. A 0.13
+/// follow still parses the file header each time it frames (a few small
+/// allocations), on every follow, lagging or not; that is not what this
+/// checks.
+#[cfg(unix)]
+#[test]
+fn a_stream_follow_behind_the_published_end_allocates_no_read_buffer() -> varlit::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("lagging");
+    let mut w = Plain::create_stream_writer(&path, StreamOptions::default())?;
+    w.push_tick(&Tick { at: 0, value: 0.0 })?;
+    w.sync()?;
+    let mut r = Plain::open_stream_reader(&path, StreamOptions::default())?;
+    let bytes = std::fs::read(&path)?;
+    let vpub_at = bytes
+        .windows(4)
+        .position(|window| window == b"VPUB")
+        .expect("a stream file carries a published end");
+    let saved = bytes[vpub_at..vpub_at + 64].to_vec();
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    let mut step = |at: u64| -> varlit::Result<u64> {
+        w.push_tick(&Tick {
+            at,
+            value: at as f64,
+        })?;
+        w.sync()?;
+        file.write_all_at(&saved, vpub_at as u64)?;
+        let before = LARGE_ALLOCATIONS.with(Cell::get);
+        let added = r.follow()?;
+        let allocated = LARGE_ALLOCATIONS.with(Cell::get) - before;
+        assert!(added >= 1, "the follow adopts the verified record");
+        Ok(allocated)
+    };
+    // One settling step, then count.
+    step(1)?;
+    let mut allocated = 0;
+    for at in 2..18 {
+        allocated += step(at)?;
+    }
+    report(
+        "stream follow behind the published end",
+        &[("large allocations".into(), allocated)],
+    );
     Ok(())
 }
 
