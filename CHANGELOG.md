@@ -28,13 +28,15 @@ This release has breaking API changes; see the
   that is a cut-short varlit marker is now stale under any
   `WriterLockBreakPolicy` other than `Refuse`, because the marker's own lock,
   which the acquisition holds by then, proves its writer is gone. Other
-  content that does not parse is still reported and kept (#219).
+  content that does not parse is still reported and kept; 0.13.6 has the
+  same fix (#219).
 - Fixed: a crash that kept only part of the header of a storage append (its
   header is one 32-byte write) left a file whose writers and `open_recover`
   returned `CorruptTail` under commit policies without a publish boundary,
   such as a log-only format whose log is a region. From four header bytes on,
   the reserved storage block id identifies the append, and it is cut off like
-  one whose extent was never made (#220).
+  one whose extent was never made; 0.13.6 has the same fix for matrix and
+  keyed storage (#220).
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the
@@ -706,6 +708,37 @@ This release has breaking API changes; see the
   0.25 GB, 540 ms at 10 GB, median flat), and calling `checkpoint()` every
   step cut it from 245 to 94 ms at 4 GB
   ([benchmarks](docs/benchmarks.md#scaling-study)).
+
+## 0.13.6 - 2026-12-19
+
+- Fixed: a writer killed while it wrote its lock marker (`<file>.lock`)
+  could leave a marker that did not parse, and then every writer open and
+  `clear_stale_writer_lock` returned `WriterLockMalformed` under every
+  policy, so only deleting the marker by hand recovered the file. A marker
+  that is a cut-short varlit marker (a leading part of one, optionally
+  followed by zero bytes) is now stale under any `WriterLockBreakPolicy`
+  other than `Refuse`, because the marker's own lock, which the acquisition
+  holds by then, proves its writer is gone. Other content that does not
+  parse is still reported and kept, and `Refuse` is unchanged (#219).
+- Fixed: a crash that kept only part of the header of a matrix or keyed
+  storage append (its header is one 32-byte write) left a file whose writers
+  and `open_recover` returned `CorruptTail` under commit policies without a
+  publish boundary. From four header bytes on, the reserved storage block id
+  identifies the append, and it is cut off like one whose extent was never
+  made (0.13.4, #214). Fewer than four bytes are still refused. The file
+  format is unchanged (#220).
+
+## 0.13.5 - 2026-12-19
+
+- Fixed: after `defragment` or `replace_block` on a `transaction_marker`
+  format, a crash that tore the writer's first published-end write left a
+  file whose fresh readers saw no records until a writer opened it again.
+  The replacement leaves both published-end slots blank (0.13.3, #197) and
+  the rebind writes one; a blank slot beside a damaged one was read as
+  damage, which keeps a new reader at the start of the log. It is now read
+  as the blank block, which bounds no reader. A process kill does not tear
+  this write; a torn sector on power loss can. The file format is
+  unchanged (#218).
 
 ## 0.13.4 - 2026-12-19
 
