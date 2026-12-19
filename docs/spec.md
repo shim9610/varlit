@@ -1633,7 +1633,7 @@ CRC integrity is a corruption-detection aid, not an authenticity or tamper-proof
 - Stale-lock breaking is not automatic by default. `FormatSpec::open_with_lock_policy(path, policy)` is the explicit opt-in entry point.
 - `WriterLockBreakPolicy::Refuse` preserves the default behavior and returns `WriterLockHeld`.
 - `BreakIfOlderThan` is timestamp based; `BreakIfProcessAbsent` is best-effort and conservative when process liveness cannot be determined.
-- Malformed locks are never automatically broken in 0.2.
+- Malformed locks are never automatically broken. Since 0.14.0, a marker cut short while it was written (a leading part of a varlit marker, optionally followed by zero bytes) is treated as stale by any `WriterLockBreakPolicy` other than `Refuse`; `inspect_writer_lock` still reports it as `WriterLockMalformed`.
 - Atomic rewrite/compact output uses same-directory temp files, flushes and syncs temp contents, then replaces or renames into place.
 - Reader behavior is snapshot-on-open by default: a handle fixes its snapshot
   length at open and reads positionally against it. Since 0.8.0
