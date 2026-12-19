@@ -4,6 +4,19 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## Unreleased
+
+- Fixed: a crash that left zeros where appended records should be (the file
+  grew and the bytes never reached the disk) could make a file no open
+  accepted. A zeroed header passed as an empty record whose sequence
+  collided with the first, so readers, writers and `open_recover` all
+  returned `InvalidCanonicalEncoding("duplicate native record sequence")`,
+  even under `recovery: truncate_tail`. No writer produces an all-zero
+  header, so it is now a torn tail under every commit policy. Under
+  `transaction_marker`, an uncommitted record whose footer did not decode
+  likewise failed every open with `InvalidRecordFooter`; it is now cut like
+  one whose checksum fails.
+
 ## 0.13.6 - 2026-12-19
 
 - Fixed: a writer killed while it wrote its lock marker (`<file>.lock`)
