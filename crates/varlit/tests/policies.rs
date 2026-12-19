@@ -1237,12 +1237,21 @@ fn a_marker_cut_short_by_a_crash_is_broken_by_an_explicit_policy() -> varlit::Re
     };
     assert!(marker.len() > 16);
 
-    // The kill lands inside the marker write: either only its first half
-    // reached the disk, or its length did and its bytes did not.
-    let half = marker.len() / 2;
-    let mut zero_filled = marker[..half].to_vec();
+    // The kill lands inside the marker write: either only its leading part
+    // reached the disk, or its length did and its bytes did not. The cut is
+    // inside the timestamp line. A cut inside the last line (the target
+    // path) still parses, with its pid and timestamp whole, and is judged by
+    // the policy like any marker; where half the marker falls depends on the
+    // length of the path, so the cut is not placed by halving.
+    let cut = marker
+        .windows(b"created_unix_ms=".len())
+        .position(|window| window == b"created_unix_ms=")
+        .expect("the marker has a timestamp line")
+        + b"created_unix_ms=".len()
+        + 3;
+    let mut zero_filled = marker[..cut].to_vec();
     zero_filled.resize(marker.len(), 0);
-    for torn in [&marker[..half], &zero_filled[..]] {
+    for torn in [&marker[..cut], &zero_filled[..]] {
         std::fs::write(&lock, torn)?;
         assert!(matches!(
             ContractFormat::open(&path),
