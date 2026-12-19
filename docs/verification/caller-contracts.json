@@ -199,7 +199,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::resident_index::<impl at crates/varlit-core/src/native_directory.rs>::extend_boundary_proof(_1: &mut file::resident_index::ResidentIndex, _2: u64, _3: u64) -> std::result::Result<(), error::Error> [body:9eba2718b7a10fb7]",
+            "caller": "file::resident_index::<impl at crates/varlit-core/src/native_directory.rs>::extend_boundary_proof(_1: &mut file::resident_index::ResidentIndex, _2: u64, _3: u64) -> std::result::Result<(), error::Error> [body:b96616b6c0ce7551]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -210,6 +210,11 @@
           },
           {
             "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: u64, _6: &mut impl Track) -> std::result::Result<u64, error::Error> [body:e07b822d6baa6dfa]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:15d22b4ea4266c54]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -426,7 +431,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::resident_index::<impl at crates/varlit-core/src/native_directory.rs>::extend_boundary_proof(_1: &mut file::resident_index::ResidentIndex, _2: u64, _3: u64) -> std::result::Result<(), error::Error> [body:9eba2718b7a10fb7]",
+            "caller": "file::resident_index::<impl at crates/varlit-core/src/native_directory.rs>::extend_boundary_proof(_1: &mut file::resident_index::ResidentIndex, _2: u64, _3: u64) -> std::result::Result<(), error::Error> [body:b96616b6c0ce7551]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -437,6 +442,11 @@
           },
           {
             "caller": "frame_until(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64, _5: u64, _6: &mut impl Track) -> std::result::Result<u64, error::Error> [body:e07b822d6baa6dfa]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:f0b8982ab60daa2a]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -1999,7 +2009,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:dad92562259f88f9]",
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:15d22b4ea4266c54]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2146,7 +2156,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:c895cb36452e6da5]",
+            "caller": "log_region_io::<impl at crates/varlit-core/src/file/log_region_io.rs>::attach_log_region(_1: &mut file::VarlitFile) -> std::result::Result<(), error::Error> [body:f0b8982ab60daa2a]",
             "target": "try_arc",
             "result": "model/caller-specific"
           },
@@ -2563,6 +2573,11 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::read_newest(_1: &mut RingReader, _2: &dyn store::TileSource, _3: u64, _4: &mut [u8]) -> std::result::Result<(), error::Error> [body:728b0d9d01ad9228]",
+            "target": "RingHeader::fits",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::rebuild(_1: &mut RingReader, _2: &dyn store::TileSource) -> std::result::Result<(), error::Error> [body:9a76f085782f6d9c]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
@@ -2687,6 +2702,11 @@
           {
             "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::open_with_cache_pages(_1: &dyn store::TileSource, _2: (u64, u64), _3: usize) -> std::result::Result<RingReader, error::Error> [body:85ef35a0cb361a26]",
             "target": "Ring::within",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "view::<impl at crates/varlit-core/src/matrix_tiles/view.rs>::read_newest(_1: &mut RingReader, _2: &dyn store::TileSource, _3: u64, _4: &mut [u8]) -> std::result::Result<(), error::Error> [body:728b0d9d01ad9228]",
+            "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
           {
