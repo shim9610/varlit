@@ -21,6 +21,14 @@ This release has breaking API changes; see the
   file whose fresh readers saw no records until a writer opened it again:
   a blank slot beside a damaged one was read as damage. It now reads as the
   blank block, which bounds no reader; 0.13.5 has the same fix (#218).
+- Fixed: a writer killed while it wrote its lock marker could leave a marker
+  that did not parse, and then every writer open and
+  `clear_stale_writer_lock` returned `WriterLockMalformed` under every
+  policy, so only deleting the marker by hand recovered the file. A marker
+  that is a cut-short varlit marker is now stale under any
+  `WriterLockBreakPolicy` other than `Refuse`, because the marker's own lock,
+  which the acquisition holds by then, proves its writer is gone. Other
+  content that does not parse is still reported and kept (#219).
 - Fixed: a crash that kept only part of the header of a storage append (its
   header is one 32-byte write) left a file whose writers and `open_recover`
   returned `CorruptTail` under commit policies without a publish boundary,

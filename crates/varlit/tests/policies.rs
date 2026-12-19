@@ -1221,6 +1221,59 @@ fn malformed_writer_lock_is_reported_and_not_broken() -> varlit::Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_marker_cut_short_by_a_crash_is_broken_by_an_explicit_policy() -> varlit::Result<()> {
+    let path = temp_path("writer_lock_torn");
+    cleanup(&path);
+    let lock = writer_lock_path(&path);
+    let marker = {
+        let mut file = ContractFormat::create(&path)?;
+        file.push(&ContractBlock { value: 7 })?;
+        file.flush()?;
+        std::fs::read(&lock)?
+    };
+    assert!(marker.len() > 16);
+
+    // The kill lands inside the marker write: either only its first half
+    // reached the disk, or its length did and its bytes did not.
+    let half = marker.len() / 2;
+    let mut zero_filled = marker[..half].to_vec();
+    zero_filled.resize(marker.len(), 0);
+    for torn in [&marker[..half], &zero_filled[..]] {
+        std::fs::write(&lock, torn)?;
+        assert!(matches!(
+            ContractFormat::open(&path),
+            Err(Error::WriterLockHeld(_))
+        ));
+        assert!(matches!(
+            ContractFormat::spec().inspect_writer_lock(&path),
+            Err(Error::WriterLockMalformed(_))
+        ));
+        ContractFormat::clear_stale_writer_lock(
+            &path,
+            WriterLockBreakPolicy::BreakIfProcessAbsent,
+        )?;
+        assert_eq!(ContractFormat::spec().inspect_writer_lock(&path)?, None);
+
+        std::fs::write(&lock, torn)?;
+        let mut writer = ContractFormat::spec().open_with_lock_policy(
+            &path,
+            WriterLockBreakPolicy::BreakIfOlderThan(Duration::from_secs(3600)),
+        )?;
+        writer.push(&ContractBlock { value: 8 })?;
+        writer.flush()?;
+        drop(writer);
+        assert_eq!(ContractFormat::spec().inspect_writer_lock(&path)?, None);
+    }
+    assert_eq!(
+        crate::pages::all_blocks!(ContractFormat::open_readonly(&path)?, ContractBlock)?.len(),
+        3
+    );
+
+    cleanup(&path);
+    Ok(())
+}
+
 fn append_partial_record_header(path: &Path) -> varlit::Result<()> {
     let mut file = OpenOptions::new().append(true).open(path)?;
     file.write_all(&[1, 2, 3, 4])?;
