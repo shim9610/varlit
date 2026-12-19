@@ -197,6 +197,7 @@
       "harnesses": [
         "codec::resource_proofs::full_width_decoder_charge_preserves_budget_on_failure",
         "codec::resource_proofs::full_width_collection_preflight_bounds_zero_width_work",
+        "codec::resource_proofs::full_width_collection_preflight_bounds_zero_width_wide_entry_work",
         "codec::resource_proofs::full_width_collection_preflight_bounds_small_wire_work",
         "codec::resource_proofs::full_width_collection_preflight_bounds_above_input_wire_work",
         "codec::resource_proofs::input_cursor_advances_exactly_or_stays_unchanged",

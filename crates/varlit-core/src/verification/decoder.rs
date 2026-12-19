@@ -26,8 +26,11 @@ fn full_width_decoder_charge_preserves_budget_on_failure() {
 }
 
 fn check_collection_preflight(wire: usize) {
+    check_collection_preflight_with(wire, kani::any());
+}
+
+fn check_collection_preflight_with(wire: usize, entry: usize) {
     let count: usize = kani::any();
-    let entry: usize = kani::any();
     let budget: u64 = kani::any();
     let input = [0u8; 64];
     let mut decoder = Decoder::new_limited(&input, Endian::Little, budget);
@@ -63,7 +66,15 @@ fn check_collection_preflight(wire: usize) {
 // is unchanged. Splitting avoids one large multiply/divide SAT search.
 #[kani::proof]
 fn full_width_collection_preflight_bounds_zero_width_work() {
-    check_collection_preflight(0);
+    let entry: usize = kani::any();
+    kani::assume(entry <= 1);
+    check_collection_preflight_with(0, entry);
+}
+#[kani::proof]
+fn full_width_collection_preflight_bounds_zero_width_wide_entry_work() {
+    let entry: usize = kani::any();
+    kani::assume(entry > 1);
+    check_collection_preflight_with(0, entry);
 }
 #[kani::proof]
 fn full_width_collection_preflight_bounds_small_wire_work() {
