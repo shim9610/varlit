@@ -68,7 +68,7 @@ immediate cost to reduce.
 
 This guide describes the stream handles as of the unreleased Varlit 0.14 line,
 including read-check selection and fallible token construction. See
-[API changes](api-changes.md#0140-unreleased).
+[API changes](api-changes.md#0140).
 
 ## Private spill policy
 

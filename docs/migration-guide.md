@@ -8,7 +8,7 @@ performs semantic conversion in Rust.
 
 0.14 is not released yet; this describes its integration branch. Once it is,
 set the requirement to `varlit = "0.14"`. The
-[0.14 upgrade notes](api-changes.md#0140-unreleased) list every API change.
+[0.14 upgrade notes](api-changes.md#0140) list every API change.
 What most code meets:
 
 - `commit`, `commit_durable`, `flush` and `sync` return

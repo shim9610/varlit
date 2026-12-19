@@ -1,7 +1,7 @@
 # Varlit Implementation Spec
 
 This specification describes the unreleased Varlit 0.14 line (see the
-[0.14.0 upgrade notes](api-changes.md#0140-unreleased)). Dated sections and
+[0.14.0 upgrade notes](api-changes.md#0140)). Dated sections and
 versioned wire markers retain their stated compatibility scope.
 
 ## Goal

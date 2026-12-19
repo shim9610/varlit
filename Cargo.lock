@@ -644,7 +644,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "varlit"
-version = "0.13.6"
+version = "0.14.0"
 dependencies = [
  "proc-macro2",
  "proptest",
@@ -660,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "varlit-core"
-version = "0.13.6"
+version = "0.14.0"
 dependencies = [
  "crc32fast",
  "libc",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "varlit-macros"
-version = "0.13.6"
+version = "0.14.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "varlit-test-runner"
-version = "0.13.6"
+version = "0.14.0"
 
 [[package]]
 name = "wait-timeout"

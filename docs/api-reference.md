@@ -5,7 +5,7 @@ rustdoc replacement; it explains which API to reach for and what it means.
 
 This page describes the Varlit 0.14.0 API (unreleased), including read
 validation selection, range streaming and fallible ownership. See [API
-changes](api-changes.md#0140-unreleased) for what changed since 0.13.6.
+changes](api-changes.md#0140) for what changed since 0.13.6.
 
 ## Read validation
 

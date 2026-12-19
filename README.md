@@ -1,6 +1,6 @@
 # Varlit
 
-Version: **0.13.6** · Rust **1.95+** · MIT OR Apache-2.0
+Version: **0.14.0** · Rust **1.95+** · MIT OR Apache-2.0
 
 Varlit defines typed binary block formats in Rust. Declare the block layouts and
 policies, append application-sized blocks, and let independent readers follow
@@ -10,7 +10,7 @@ optional compression or memory mapping.
 
 ```toml
 [dependencies]
-varlit = { version = "0.13.6" }
+varlit = { version = "0.14.0" }
 ```
 
 0.13.0 changes the API and the matrix and stream file layouts: upgrading
@@ -19,7 +19,7 @@ from 0.12.1 is covered by the
 The unreleased 0.14 changes the API again (commits return `CommitOutcome`,
 the stream handles are deprecated) and keeps the log of a new file in a shared
 region that earlier releases do not read; see the
-[0.14 upgrade notes](https://github.com/shim9610/varlit/blob/main/docs/api-changes.md#0140-unreleased).
+[0.14 upgrade notes](https://github.com/shim9610/varlit/blob/main/docs/api-changes.md#0140).
 
 Start with the [quickstart](https://github.com/shim9610/varlit/blob/main/docs/quickstart.md), which writes grouped samples
 through the native writer. See [API changes](https://github.com/shim9610/varlit/blob/main/docs/api-changes.md) when upgrading.

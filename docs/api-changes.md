@@ -1,6 +1,6 @@
 # API Changes
 
-## 0.14.0 (unreleased)
+## 0.14.0
 
 ### The stream handles are deprecated
 
@@ -375,7 +375,7 @@ See [the spec](spec.md#variable-blocks-in-positional-slots).
 ### Other additions
 
 New, nothing to change in existing code (details in the
-[changelog](../CHANGELOG.md#unreleased)):
+[changelog](../CHANGELOG.md#0140---unreleased)):
 
 - linked commits, `transaction_marker(on_flush | explicit, linked)`, under
   which `commit` and `flush` publish nothing and `commit_durable` (or
@@ -403,6 +403,33 @@ New, nothing to change in existing code (details in the
   block no longer fails once the batch holds more bytes than one record may;
   it fails only when the batch is full, with `"keyed batch bytes"`, as for
   any other block (#199).
+- Crash recovery, as in 0.13.7: zeros in the place of a whole record header
+  are a torn tail under every commit policy (0.13.6 failed every open with
+  `InvalidCanonicalEncoding("duplicate native record sequence")`); under
+  `transaction_marker`, an uncommitted record whose footer does not decode is
+  cut like one whose checksum fails; a lock marker that is zero bytes
+  followed by the rest of a marker is broken as stale under policies other
+  than `Refuse`.
+- In a file whose log is a region, a writer and `open_recover` cut a torn
+  storage append at the end of the file under every recovery policy: a
+  header of any length, a header that does not decode with nothing after
+  it, and zeros to the end of the file. Zeros followed by other bytes are
+  still refused with `CorruptTail`.
+- Appending to a `VARVE` file refuses a value that puts bytes after an
+  unframed variable block with `InvalidCanonicalEncoding` and writes
+  nothing, as 0.13.3 did; such a value could not be read back. A `KeyRef`
+  to a key of a variable block is framed like the key itself.
+- `snapshot_status` on a reader of a region file reports what `follow`
+  adopts, also after a checkpoint has passed the reader's snapshot.
+- Opening a log-only region file under read limits too tight for its ring
+  returns `InvalidFormatSpec("the write-ahead ring is larger than the record
+  payload limit")` instead of `SchemaHashMismatch`. The message lost the
+  word "declared", since the ring may be the default one.
+- An open of a region file frames the newest record the region's tail
+  entry names and refuses, with `InvalidCanonicalEncoding`, an end, newest
+  start or newest sequence that does not match it; `verify_all` refuses a
+  record count that does not match the records walked. `diagnose_file`
+  names the open's refusal `file.log_region.record_invalid`.
 
 ### Dependencies
 
