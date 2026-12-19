@@ -1,7 +1,7 @@
 # Known limitations
 
 This describes the unreleased Varlit 0.14 (the crates still carry version
-0.13.3). Choose the storage path and budgets for the actual
+0.13.4). Choose the storage path and budgets for the actual
 workload; [API reference](api-reference.md) gives the supported options.
 
 <a id="1-matrix-opening-a-matrix-is-not-o1-because-opening-it-verifies-it"></a>
@@ -386,7 +386,7 @@ transactions whole and its tail unbounded
   so the second writer's frames never meet the first one's when the second
   writer is this build or later; a second writer of an earlier build stays
   exposed. Files this build creates have ring version 4, where the frames of
-  a publication are chained and that sequence is not adopted; 0.13.3 and
+  a publication are chained and that sequence is not adopted; 0.13.4 and
   earlier refuse those files with `InvalidMatrixLayout`. No call upgrades
   the ring of an existing file; copy its contents into a new file.
 - **Rings of version 1, 2 and 3 can adopt a frame mixed from pieces of two

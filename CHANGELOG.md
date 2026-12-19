@@ -14,7 +14,8 @@ This release has breaking API changes; see the
   could leave a file that no open accepted: the record's header was in the
   file and its extent was not, and readers, writers and `open_recover` all
   returned `CorruptTail`. Such a record is never published, so readers now
-  stop before it and the next writer cuts it off (#214).
+  stop before it and the next writer cuts it off. 0.13.4 fixed this for
+  matrix and keyed storage; this release also covers log regions (#214).
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the
@@ -686,6 +687,16 @@ This release has breaking API changes; see the
   0.25 GB, 540 ms at 10 GB, median flat), and calling `checkpoint()` every
   step cut it from 245 to 94 ms at 4 GB
   ([benchmarks](docs/benchmarks.md#scaling-study)).
+
+## 0.13.4 - 2026-12-19
+
+- Fixed: a writer killed while it appended matrix or keyed storage (a tile
+  or overflow record, a ring segment, a keyed page) could leave a file that
+  no open accepted. The record's header was in the file and its extent was
+  not, and `open_reader`, `open_writer` and `open_recover` all returned
+  `CorruptTail`. A matrix publication larger than half the ring appends such
+  a record. The record is never published, so readers now stop before it and
+  the next writer cuts it off. The file format is unchanged (#214).
 
 ## 0.13.3 - 2026-12-18
 

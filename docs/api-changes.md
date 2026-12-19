@@ -412,6 +412,15 @@ on `proc-macro-crate` (see [above](#facade-path-for-the-macros)). Nothing
 in the API changes with them. The new `hash-chain` feature is the only one
 that adds a dependency.
 
+## 0.13.4
+
+Update the Cargo dependency requirement to `0.13.4`. No documented public
+item changed and the file format is unchanged. Behaviour that changes: a file
+whose last record is a matrix or keyed storage record that runs past the end
+of the file, which a writer killed inside that append leaves, now opens.
+Readers stop before the record, and a writer or `open_recover` cuts it off;
+0.13.3 refused every open of such a file with `CorruptTail` (#214).
+
 ## 0.13.3
 
 Update the Cargo dependency requirement to `0.13.3`. No documented public
