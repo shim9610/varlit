@@ -1,5 +1,15 @@
 # API Changes
 
+## 0.13.6
+
+Update the Cargo dependency requirement to `0.13.6`. No documented public
+item changed and the file format is unchanged. Behaviour that changes: under
+a `WriterLockBreakPolicy` other than `Refuse`, a lock marker cut short while it
+was written is broken as stale instead of returning `WriterLockMalformed`
+(#219); and a writer or `open_recover` cuts off a storage append whose header
+was only partly written, from four header bytes on, instead of returning
+`CorruptTail` (#220).
+
 ## 0.13.5
 
 Update the Cargo dependency requirement to `0.13.5`. No documented public
