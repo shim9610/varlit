@@ -16,6 +16,11 @@ This release has breaking API changes; see the
   returned `CorruptTail`. Such a record is never published, so readers now
   stop before it and the next writer cuts it off. 0.13.4 fixed this for
   matrix and keyed storage; this release also covers log regions (#214).
+- Fixed: after `defragment` or `replace_block` on a `transaction_marker`
+  format, a crash that tore the writer's first published-end write left a
+  file whose fresh readers saw no records until a writer opened it again:
+  a blank slot beside a damaged one was read as damage. It now reads as the
+  blank block, which bounds no reader; 0.13.5 has the same fix (#218).
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the
