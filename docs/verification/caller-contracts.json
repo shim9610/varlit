@@ -2832,6 +2832,7 @@
         "encode_slot",
         "decode_slot",
         "choose",
+        "choose_slots",
         "visible_len",
         "known_len",
         "slot_of_seq"
@@ -2839,6 +2840,11 @@
       "result_policy": {},
       "callers": {
         "default": [
+          {
+            "caller": "choose_slots(_1: Option<Slot>, _2: Option<Slot>, _3: bool, _4: bool) -> Published [body:11fe6a12d2f418a1]",
+            "target": "choose",
+            "result": "model/caller-specific"
+          },
           {
             "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::adopt_writer_published(_1: &mut PrimaryFile, _2: u64) -> std::result::Result<(), error::Error> [body:955f1c8a74f93e7f]",
             "target": "decode_slot",
@@ -2860,17 +2866,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:3bcffbcdf8acdf33]",
-            "target": "choose",
+            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:830ac53266a3f683]",
+            "target": "choose_slots",
             "result": "model/caller-specific"
           },
           {
-            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:3bcffbcdf8acdf33]",
+            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:830ac53266a3f683]",
             "target": "decode_slot",
             "result": "model/caller-specific"
           },
           {
-            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:3bcffbcdf8acdf33]",
+            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:830ac53266a3f683]",
             "target": "decode_slot",
             "result": "model/caller-specific"
           },
@@ -2882,6 +2888,11 @@
         ],
         "all": [
           {
+            "caller": "choose_slots(_1: Option<Slot>, _2: Option<Slot>, _3: bool, _4: bool) -> Published [body:11fe6a12d2f418a1]",
+            "target": "choose",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::adopt_writer_published(_1: &mut PrimaryFile, _2: u64) -> std::result::Result<(), error::Error> [body:955f1c8a74f93e7f]",
             "target": "decode_slot",
             "result": "model/caller-specific"
@@ -2902,17 +2913,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:3bcffbcdf8acdf33]",
-            "target": "choose",
+            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:830ac53266a3f683]",
+            "target": "choose_slots",
             "result": "model/caller-specific"
           },
           {
-            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:3bcffbcdf8acdf33]",
+            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:830ac53266a3f683]",
             "target": "decode_slot",
             "result": "model/caller-specific"
           },
           {
-            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:3bcffbcdf8acdf33]",
+            "caller": "published_end::read(_1: &[u8; 48]) -> Published [body:830ac53266a3f683]",
             "target": "decode_slot",
             "result": "model/caller-specific"
           },
@@ -2928,6 +2939,7 @@
         "published_end::proofs::the_visible_length_is_bounded_by_the_file_and_the_published_end",
         "published_end::proofs::a_torn_slot_write_falls_back_to_the_previous_end",
         "published_end::proofs::the_newest_valid_slot_decides",
+        "published_end::proofs::a_torn_first_write_reads_as_the_blank_block",
         "published_end::proofs::a_known_length_is_what_measuring_would_give"
       ]
     }
