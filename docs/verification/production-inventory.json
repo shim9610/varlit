@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "e278823b1a07ea5e",
+    "catalogue": "a75129777676e4e4",
     "count": 4302
   },
   "schema": 1,
@@ -448,7 +448,7 @@
     "crates/varlit-core/src/file/replacement_target.rs": "b33cd9e2bbc2f2bf",
     "crates/varlit-core/src/file/reports.rs": "8df8db4a67e377ad",
     "crates/varlit-core/src/file/rewrite.rs": "7f6a1121931c9085",
-    "crates/varlit-core/src/file/scan.rs": "20217bc07c3e5b58",
+    "crates/varlit-core/src/file/scan.rs": "21bfe37f4f656282",
     "crates/varlit-core/src/file/scan/anchored.rs": "cf30d1536f9fc0c5",
     "crates/varlit-core/src/file/scan/checkpoint_tests.rs": "8ebad98838bc13d7",
     "crates/varlit-core/src/file/scan/commit_marker.rs": "abfe3aed4f32201e",
@@ -519,7 +519,7 @@
     "crates/varlit-core/src/matrix_tiles/log_io.rs": "4e5a1909ea9ea9d7",
     "crates/varlit-core/src/matrix_tiles/log_io_tests.rs": "771b983977cc8388",
     "crates/varlit-core/src/matrix_tiles/log_region.rs": "75f129196386fe1a",
-    "crates/varlit-core/src/matrix_tiles/log_region_tests.rs": "14ceba6909a547cb",
+    "crates/varlit-core/src/matrix_tiles/log_region_tests.rs": "32695c43896fca40",
     "crates/varlit-core/src/matrix_tiles/mod.rs": "ddddba7579b3c7fb",
     "crates/varlit-core/src/matrix_tiles/reader_lock.rs": "36114c9e65832fc9",
     "crates/varlit-core/src/matrix_tiles/ring_store.rs": "55ba92647244249b",

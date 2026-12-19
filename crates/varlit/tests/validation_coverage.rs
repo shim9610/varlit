@@ -5717,7 +5717,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let (_d, path, mut w) = follow_probe(2)?; let mut r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; w.push(&Probe { value: 5 })?; w.flush()?; w.sync()?; let s = r.snapshot_status()?; assert_eq!(s.records_behind, 1); assert_eq!(r.follow()?, s.bytes_behind); Ok(()) },
         invalid { let (_d, path, _w) = follow_probe(2)?; let mut r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let s = r.snapshot_status()?; assert_eq!((s.records_behind, s.bytes_behind), (0, 0)); assert_eq!(s.committed_len, r.committed_len()); Ok(()) }
     ),
-    contract!("core/file.rs::file::VarlitFile::fn:verify_all_with_progress@36ea9d4cd0c09f7c",
+    contract!("core/file.rs::file::VarlitFile::fn:verify_all_with_progress@1674feb526f2e1c0",
         valid { let (_d, path, _w) = follow_probe(4)?; let r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let mut last = None; let n = r.verify_all_with_progress(varlit::ScanOptions::default(), |p| last = Some(p))?; assert_eq!(n, 4); assert_eq!(last.map(|p| p.phase), Some(varlit::ScanProgressPhase::Complete)); Ok(()) },
         invalid { let (_d, path, _w) = follow_probe(4)?; let r = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), &path)?; let token = varlit::ScanCancellationToken::new(); token.cancel(); assert!(matches!(r.verify_all_with_progress(varlit::ScanOptions::default().with_cancellation(&token), |_| {}), Err(varlit::Error::ScanCancelled { .. }))); Ok(()) }
     ),
