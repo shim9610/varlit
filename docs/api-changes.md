@@ -1,5 +1,19 @@
 # API Changes
 
+## 0.13.7
+
+Update the Cargo dependency requirement to `0.13.7`. No documented public
+item changed and the file format is unchanged. Behaviour that changes: zeros
+in the place of a whole record header, which a crash leaves when the file grew
+and its bytes did not reach the disk, are a torn tail under every commit
+policy: readers stop before them, a strict open returns `CorruptTail` and
+`recovery: truncate_tail` cuts them, where 0.13.6 failed every open with
+`InvalidCanonicalEncoding("duplicate native record sequence")`. Under
+`transaction_marker`, an uncommitted record whose footer does not decode is
+cut like one whose checksum fails instead of returning `InvalidRecordFooter`.
+A lock marker that is zero bytes followed by the rest of a marker is broken
+as stale under policies other than `Refuse`.
+
 ## 0.13.6
 
 Update the Cargo dependency requirement to `0.13.6`. No documented public
