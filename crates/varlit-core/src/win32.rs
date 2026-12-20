@@ -34,10 +34,13 @@ pub(crate) type HANDLE = *mut c_void;
 
 // Error codes (`winerror.h`).
 pub(crate) const ERROR_LOCK_VIOLATION: u32 = 33;
+pub(crate) const ERROR_INVALID_FUNCTION: u32 = 1;
+pub(crate) const ERROR_NOT_SUPPORTED: u32 = 50;
 pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
 
 // Access rights (`winnt.h`).
 pub(crate) const GENERIC_READ: u32 = 0x8000_0000;
+pub(crate) const GENERIC_WRITE: u32 = 0x4000_0000;
 pub(crate) const DELETE: u32 = 0x0001_0000;
 pub(crate) const SYNCHRONIZE: u32 = 0x0010_0000;
 pub(crate) const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
@@ -77,6 +80,12 @@ pub(crate) const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
 
 /// `FILE_INFO_BY_HANDLE_CLASS::FileDispositionInfo` (`minwinbase.h`).
 pub(crate) const FileDispositionInfo: i32 = 4;
+/// `FILE_INFO_BY_HANDLE_CLASS::FileRenameInfoEx` (`minwinbase.h`).
+pub(crate) const FileRenameInfoEx: i32 = 22;
+
+// `FILE_RENAME_INFO` flags for `FileRenameInfoEx` (`winbase.h`).
+pub(crate) const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
+pub(crate) const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
 
 /// `FILETIME` (`minwinbase.h`).
 #[repr(C)]
@@ -152,6 +161,19 @@ pub(crate) struct FILE_DISPOSITION_INFO {
     pub(crate) DeleteFile: u8,
 }
 
+/// `FILE_RENAME_INFO` (`winbase.h`), in its `FileRenameInfoEx` form: the
+/// leading union holds `Flags`. `FileName` is variable-length: the structure
+/// is the header of a larger buffer that carries `FileNameLength` bytes of
+/// name from `FileName` on.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FILE_RENAME_INFO {
+    pub(crate) Flags: u32,
+    pub(crate) RootDirectory: HANDLE,
+    pub(crate) FileNameLength: u32,
+    pub(crate) FileName: [u16; 1],
+}
+
 // Layouts as the C compiler lays the structures out for each pointer width.
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
@@ -176,6 +198,10 @@ const _: () = {
     assert!(offset_of!(OVERLAPPED, Anonymous) == 16);
     assert!(offset_of!(OVERLAPPED, hEvent) == 24);
     assert!(size_of::<OVERLAPPED_0>() == 8 && align_of::<OVERLAPPED_0>() == 8);
+    assert!(size_of::<FILE_RENAME_INFO>() == 24 && align_of::<FILE_RENAME_INFO>() == 8);
+    assert!(offset_of!(FILE_RENAME_INFO, RootDirectory) == 8);
+    assert!(offset_of!(FILE_RENAME_INFO, FileNameLength) == 16);
+    assert!(offset_of!(FILE_RENAME_INFO, FileName) == 20);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -187,6 +213,10 @@ const _: () = {
     assert!(offset_of!(OVERLAPPED, Anonymous) == 8);
     assert!(offset_of!(OVERLAPPED, hEvent) == 16);
     assert!(size_of::<OVERLAPPED_0>() == 8 && align_of::<OVERLAPPED_0>() == 4);
+    assert!(size_of::<FILE_RENAME_INFO>() == 16 && align_of::<FILE_RENAME_INFO>() == 4);
+    assert!(offset_of!(FILE_RENAME_INFO, RootDirectory) == 4);
+    assert!(offset_of!(FILE_RENAME_INFO, FileNameLength) == 8);
+    assert!(offset_of!(FILE_RENAME_INFO, FileName) == 12);
 };
 
 #[cfg(windows)]
@@ -339,6 +369,17 @@ mod tests {
     }
 
     #[test]
+    fn file_rename_info_matches_the_c_layout_for_this_pointer_width() {
+        let pointer = size_of::<usize>();
+        assert_eq!(offset_of!(FILE_RENAME_INFO, Flags), 0);
+        assert_eq!(offset_of!(FILE_RENAME_INFO, RootDirectory), pointer);
+        assert_eq!(offset_of!(FILE_RENAME_INFO, FileNameLength), 2 * pointer);
+        assert_eq!(offset_of!(FILE_RENAME_INFO, FileName), 2 * pointer + 4);
+        assert_eq!(size_of::<FILE_RENAME_INFO>(), 3 * pointer);
+        assert_eq!(align_of::<FILE_RENAME_INFO>(), pointer);
+    }
+
+    #[test]
     fn constants_match_the_sdk_values() {
         // FSCTL_SET_SPARSE = CTL_CODE(FILE_DEVICE_FILE_SYSTEM = 9, 49,
         // METHOD_BUFFERED = 0, FILE_SPECIAL_ACCESS = 0).
@@ -352,7 +393,19 @@ mod tests {
             [ERROR_LOCK_VIOLATION, ERROR_INVALID_PARAMETER, WAIT_TIMEOUT],
             [33, 87, 258]
         );
-        assert_eq!([GENERIC_READ, OPEN_EXISTING], [0x8000_0000, 3]);
+        assert_eq!([ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED], [1, 50]);
+        assert_eq!(
+            [GENERIC_READ, GENERIC_WRITE, OPEN_EXISTING],
+            [0x8000_0000, 0x4000_0000, 3]
+        );
+        assert_eq!(FileRenameInfoEx, 22);
+        assert_eq!(
+            [
+                FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
+                FILE_RENAME_FLAG_POSIX_SEMANTICS
+            ],
+            [1, 2]
+        );
         assert_eq!(INVALID_FILE_SIZE, u32::MAX);
         assert_eq!(FileDispositionInfo, 4);
     }

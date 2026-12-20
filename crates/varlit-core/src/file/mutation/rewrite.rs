@@ -171,9 +171,14 @@ impl VarlitFile {
         }
         // Closes the temp, keeping what ties the reopen after the rename to
         // this object rather than to whatever the path names by then.
-        let published = seal_replacement_temp(temp_file, &temp_path)?;
+        let mut published = seal_replacement_temp(temp_file, &temp_path)?;
 
-        match replace_path_atomically(&temp_path, &self.path, self.spec.device_flush) {
+        match publish_replacement(
+            &mut published,
+            &temp_path,
+            &self.path,
+            self.spec.device_flush,
+        ) {
             Ok(ReplaceDurability::Durable) => {
                 self.rebind_published_generation(sequence, Some(new_index), &published)
             }
@@ -197,7 +202,11 @@ impl VarlitFile {
                     Err(rebind_error) => Err(rebind_error.with_pending_parent_sync(sync_error)),
                 }
             }
-            Err(error) => Err(self.fail_publication(&temp_path, error)),
+            Err(error) => {
+                // The pin first: the temp's removal should not wait on it.
+                drop(published);
+                Err(self.fail_publication(&temp_path, error))
+            }
         }
     }
 
@@ -251,15 +260,15 @@ impl VarlitFile {
             fail_rebind_after_publish_if_requested()?;
             let file = self.open_primary_generation(published)?;
             // The published generation is a new file object; the single-writer
-            // object lock must move with the writer. On Unix it was taken on
-            // the replacement before the rename, so the published object is
-            // never unlocked; Windows has to close the replacement before
-            // `ReplaceFileW` and locks it here.
+            // object lock must move with the writer. It was taken on the
+            // replacement before publication, so the published object is never
+            // unlocked; only a Windows volume that published through
+            // `ReplaceFileW` had to close it, and it is locked here instead.
             if let Some(lock) = self._lock.as_mut() {
-                #[cfg(unix)]
-                lock.adopt_native_guard(published.locked_guard()?);
-                #[cfg(not(unix))]
-                lock.bind_native(file.raw(), &self.path)?;
+                match published.locked_guard()? {
+                    Some(guard) => lock.adopt_native_guard(guard),
+                    None => lock.bind_native(file.raw(), &self.path)?,
+                }
             }
             let snapshot = SnapshotFile::new(file.try_clone()?)?;
             Ok((file, snapshot))
@@ -391,15 +400,15 @@ impl VarlitFile {
             fail_rebind_after_publish_if_requested()?;
             let file = self.open_primary_generation(published)?;
             // The published generation is a new file object; the single-writer
-            // object lock must move with the writer. On Unix it was taken on
-            // the replacement before the rename, so the published object is
-            // never unlocked; Windows has to close the replacement before
-            // `ReplaceFileW` and locks it here.
+            // object lock must move with the writer. It was taken on the
+            // replacement before publication, so the published object is never
+            // unlocked; only a Windows volume that published through
+            // `ReplaceFileW` had to close it, and it is locked here instead.
             if let Some(lock) = self._lock.as_mut() {
-                #[cfg(unix)]
-                lock.adopt_native_guard(published.locked_guard()?);
-                #[cfg(not(unix))]
-                lock.bind_native(file.raw(), &self.path)?;
+                match published.locked_guard()? {
+                    Some(guard) => lock.adopt_native_guard(guard),
+                    None => lock.bind_native(file.raw(), &self.path)?,
+                }
             }
             let snapshot = SnapshotFile::new(file.try_clone()?)?;
             Ok((file, snapshot))

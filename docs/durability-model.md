@@ -147,17 +147,27 @@ name for the file shares, a second writer opening the file through a hard link
 or reparse alias cannot acquire it — closing the path-alias bypass that the
 former path-derived `.lock` scheme allowed.
 
-On Unix the file at the writer's path is never without the lock. A
-copy-on-write replacement takes it on the replacement before renaming it over
-the path, and an open keeps the lock its probe took on the file instead of
-giving it back to lock the handle it opened. Before this (fixed in 0.13.7 and
-0.14.0) the lock moved after the rename, and a second writer opening the
-published file through a hard link in between acquired it while the first
-writer was alive. Windows closes a replacement before `ReplaceFileW` and locks
-the reopened handle, so that window remains there. A hard link made to the
-previous generation names a different file once a replacement is published:
-the lock leaves that object with the writer, and a writer can open it through
-the link.
+The file at the writer's path is never without the lock. A copy-on-write
+replacement takes it on the replacement before publishing it over the path,
+and an open keeps the lock its probe took on the file instead of giving it
+back to lock the handle it opened. Before this (fixed in 0.13.7 and 0.14.0)
+the lock moved after publication, and a second writer opening the published
+file through a hard link in between acquired it while the first writer was
+alive. Unix publishes with `rename`, which moves a name and leaves the lock on
+the object. Windows publishes by renaming through the locked handle itself
+(`FileRenameInfoEx` with `FILE_RENAME_FLAG_POSIX_SEMANTICS`), because
+`ReplaceFileW` refuses a replacement that any handle still has open. A Windows
+volume that cannot rename that way (an older Windows release, or a file system
+other than NTFS) still publishes with `ReplaceFileW`, with the
+replacement closed first, and the window remains there. A hard link made to the previous generation
+names a different file once a replacement is published: the lock leaves that
+object with the writer, and a writer can open it through the link.
+
+On Windows the published file is now the replacement as the writer made it,
+as on Unix: it has the previous file's read-only attribute, which every
+replacement copies, but not the security descriptor, other attributes or
+alternate data streams that `ReplaceFileW` carried over from the replaced
+file. Handles open on the previous generation keep reading it, as before.
 
 The `<file>.lock` marker is retained only as diagnostic and break-policy
 metadata (content is written below the reserved lock range). It is never the
@@ -179,8 +189,9 @@ stale.
 
 ## Typed Post-Publication Replace Outcome
 
-Atomic replacement renames or `ReplaceFileW`s the validated generation into
-place and then syncs the parent directory. The rename is the publication point:
+Atomic replacement renames the validated generation into place (on Windows
+through the replacement's own handle, or with `ReplaceFileW` where the volume
+cannot do that, and for a merge's output) and then syncs the parent directory. The rename is the publication point:
 once it returns, the pathname already names the new generation. A parent-sync
 error afterward therefore cannot mean "original unchanged". Varlit models the two
 outcomes explicitly rather than letting a late error escape before rebinding:

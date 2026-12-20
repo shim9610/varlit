@@ -420,7 +420,6 @@ impl WriterLock {
     /// Moves the authoritative object lock onto `guard`, a handle that already
     /// holds it (see `PublishedObject::capture`), and gives back the previous
     /// one. The writer holds one of the two throughout.
-    #[cfg(unix)]
     pub(crate) fn adopt_native_guard(&mut self, guard: File) {
         self.give_back_native_guard();
         self.native_guard = Some(guard);

@@ -193,3 +193,68 @@ fn assert_no_rewrite_temps(directory: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// A writer's replacement is published by a rename through the handle that
+/// holds the single-writer lock, so the published object is never unlocked,
+/// and handles open on the previous generation keep reading it.
+///
+/// Runs on NTFS, where the handle rename is supported; a volume without it
+/// publishes through `ReplaceFileW` instead and `locked_guard` is `None`.
+#[cfg(windows)]
+#[test]
+fn windows_publication_renames_through_the_locked_replacement() -> Result<()> {
+    use std::io::{Read, Write};
+
+    let directory = tempfile::tempdir()?;
+    let target = directory.path().join("target.varlit");
+    std::fs::write(&target, [0x11_u8; 4096])?;
+    // A reader of the previous generation, opened the way readers open.
+    let mut reader = OpenOptions::new().read(true).open(&target)?;
+    let (temp_path, temp) = create_rewrite_temp_file(&target)?;
+    temp.raw().write_all(&[0xA5; 4096])?;
+    let mut published = seal_replacement_temp(temp, &temp_path)?;
+
+    let durability = publish_replacement(
+        &mut published,
+        &temp_path,
+        &target,
+        crate::DeviceFlush::Full,
+    )?;
+    assert!(matches!(durability, ReplaceDurability::Durable));
+    assert!(!temp_path.exists(), "the temp name went to the target");
+    assert_eq!(std::fs::read(&target)?, [0xA5; 4096]);
+    let mut previous = Vec::new();
+    reader.read_to_end(&mut previous)?;
+    assert_eq!(previous, [0x11; 4096], "the old generation stays readable");
+
+    // Through the path and through a hard link made after publication, the
+    // published object is locked.
+    let fresh = OpenOptions::new().read(true).write(true).open(&target)?;
+    published.ensure_is(&fresh)?;
+    assert!(matches!(
+        try_lock_native_guard(&fresh),
+        Err(WriterGuardLockError::WouldBlock)
+    ));
+    let alias = directory.path().join("alias.varlit");
+    std::fs::hard_link(&target, &alias)?;
+    let through_alias = OpenOptions::new().read(true).write(true).open(&alias)?;
+    assert!(matches!(
+        try_lock_native_guard(&through_alias),
+        Err(WriterGuardLockError::WouldBlock)
+    ));
+
+    // The lock moves to the guard the rebind adopts, and is held by it alone.
+    let guard = published
+        .locked_guard()?
+        .expect("NTFS renames through the pin, which stays open");
+    drop(published);
+    assert!(matches!(
+        try_lock_native_guard(&fresh),
+        Err(WriterGuardLockError::WouldBlock)
+    ));
+    unlock_native_guard(&guard)?;
+    drop(guard);
+    assert!(try_lock_native_guard(&fresh).is_ok());
+    unlock_native_guard(&fresh)?;
+    Ok(())
+}
