@@ -8,6 +8,9 @@
 //! half of a header write lost, and a payload write that never reached the
 //! disk behind a header that did.
 
+// Checksummed formats need the `integrity` feature in 0.13.
+#![cfg(feature = "integrity")]
+
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
