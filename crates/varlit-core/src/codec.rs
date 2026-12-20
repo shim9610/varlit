@@ -494,9 +494,11 @@ pub struct Encoder {
     failure: Option<EncoderFailure>,
     /// Where the first undelimited value written without its length (by the
     /// rule of a file of 0.13 and earlier, see [`encode_positional`]) ended
-    /// in the bounded region being written: that value reads to the end of
-    /// the region, so the region must end there.
-    undelimited_end: Option<usize>,
+    /// in the bounded region being written, plus one; 0 when there is none.
+    /// That value reads to the end of the region, so the region must end
+    /// there. Kept as one integer rather than an `Option` so that a length
+    /// prefixed region tests it with a single comparison.
+    undelimited_end: usize,
 }
 
 // Retain only the failure facts that encoding can produce. Storing the general
@@ -535,7 +537,7 @@ impl Encoder {
             max_len: None,
             limit_resource: "encoded payload",
             failure: None,
-            undelimited_end: None,
+            undelimited_end: 0,
         }
     }
 
@@ -547,7 +549,7 @@ impl Encoder {
             max_len: Some(max_len),
             limit_resource: resource,
             failure: None,
-            undelimited_end: None,
+            undelimited_end: 0,
         }
     }
 
@@ -570,7 +572,7 @@ impl Encoder {
             max_len: Some(max_len),
             limit_resource: resource,
             failure: None,
-            undelimited_end: None,
+            undelimited_end: 0,
         }
     }
 
@@ -591,7 +593,7 @@ impl Encoder {
             max_len: Some(max_len),
             limit_resource: resource,
             failure: None,
-            undelimited_end: None,
+            undelimited_end: 0,
         }
     }
 
@@ -600,11 +602,14 @@ impl Encoder {
     /// it, so the value is refused. An encoder that has already failed
     /// reports that failure instead, so a limit or allocation error keeps its
     /// own variant.
+    ///
+    /// Only an encode by the rule of a file of 0.13 and earlier sets the end,
+    /// so callers test for it before calling this.
+    #[cold]
+    #[inline(never)]
     fn close_undelimited_region(&mut self) {
-        if let Some(end) = self.undelimited_end.take()
-            && self.output.len() != end
-            && self.failure.is_none()
-        {
+        let end_plus_one = std::mem::take(&mut self.undelimited_end);
+        if end_plus_one != 0 && self.output.len() != end_plus_one - 1 && self.failure.is_none() {
             self.failure = Some(EncoderFailure::UndelimitedNotLast);
         }
     }
@@ -621,7 +626,9 @@ impl Encoder {
     /// writer that needs it for the next record — a failed encode must not cost
     /// the writer its scratch.
     pub(crate) fn into_buffer_and_result(mut self) -> (Vec<u8>, Result<()>) {
-        self.close_undelimited_region();
+        if self.undelimited_end != 0 {
+            self.close_undelimited_region();
+        }
         match self.failure {
             Some(error) => (self.output, Err(error.into_error(self.limit_resource))),
             None => (self.output, Ok(())),
@@ -637,7 +644,9 @@ impl Encoder {
     }
 
     pub(crate) fn try_into_inner(mut self) -> Result<Vec<u8>> {
-        self.close_undelimited_region();
+        if self.undelimited_end != 0 {
+            self.close_undelimited_region();
+        }
         if let Some(error) = self.failure {
             return Err(error.into_error(self.limit_resource));
         }
@@ -854,13 +863,15 @@ fn encode_length_prefixed<T: VarlitEncode + ?Sized>(
 ) -> Result<()> {
     encoder.write_u64(0);
     let start = encoder.output.len();
+    value.encode_varlit(encoder)?;
     // The length bounds a region of its own: an undelimited value written
-    // inside it must end it, and one written before it is followed by it.
-    let outer = encoder.undelimited_end.take();
-    let encoded = value.encode_varlit(encoder);
-    encoder.close_undelimited_region();
-    encoder.undelimited_end = outer;
-    encoded?;
+    // inside it must end it, which is an end at or past `start` (stored plus
+    // one, so past `start`). One written before it ends before the length
+    // and is followed by it, which the enclosing region refuses when it
+    // closes, whatever is inside.
+    if encoder.undelimited_end > start {
+        encoder.close_undelimited_region();
+    }
     if encoder.failure.is_none() {
         let length = (encoder.output.len() - start) as u64;
         let bytes = match encoder.endian {
@@ -966,8 +977,10 @@ fn encode_undelimited_legacy<T: VarlitEncode + ?Sized>(
     encoder: &mut Encoder,
 ) -> Result<()> {
     value.encode_varlit(encoder)?;
-    if encoder.undelimited_end.is_none() {
-        encoder.undelimited_end = Some(encoder.output.len());
+    if encoder.undelimited_end == 0 {
+        // A `Vec` never holds more than `isize::MAX` bytes, so this cannot
+        // wrap.
+        encoder.undelimited_end = encoder.output.len() + 1;
     }
     Ok(())
 }

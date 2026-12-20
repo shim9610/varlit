@@ -207,12 +207,6 @@ pub(super) fn read_record_entry_at(
         .ok_or(Error::ResourceArithmeticOverflow {
             resource: "scan offset",
         })?;
-    // A file whose log is a region appends nothing but storage records: its
-    // log records, metadata, tombstones and ops all go to the region, and
-    // every policy that appends a record of its own is refused with it. So
-    // whatever an append left at the end of such a file was a storage append,
-    // which nothing published names.
-    let appends_only_storage = matches!(spec.log_storage(), crate::LogStorage::Region);
     if remaining < RECORD_HEADER_LEN {
         accounting.advance(spec, remaining)?;
         let mut lead = [0u8; crate::width::small(RECORD_HEADER_LEN)];
@@ -222,42 +216,24 @@ pub(super) fn read_record_entry_at(
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,
-            unfinished_storage_append: appends_only_storage || is_storage_record_header_lead(lead),
+            unfinished_storage_append: appends_only_storage(spec)
+                || is_storage_record_header_lead(lead),
         }));
     }
     file.seek(SeekFrom::Start(offset))?;
     let header_is_last = remaining == RECORD_HEADER_LEN;
     let mut entry = match read_record_header(file, spec, offset) {
         Ok(entry) => entry,
-        // The last bytes of a region file, a header and nothing after it,
-        // that do not decode: a storage header the crash kept only part of.
-        Err(error) if appends_only_storage && header_is_last && !matches!(error, Error::Io(_)) => {
-            return Ok(RecordRead::RecoverableTail(RecoverableTail {
-                offset,
-                truncate_to: offset,
-                unfinished_storage_append: true,
-            }));
-        }
-        Err(error) => return Err(error),
+        Err(error) => return undecoded_header(spec, offset, header_is_last, error),
     };
-    if is_unwritten_record_header(&entry) {
-        // No writer produces this header: every block version is at least 1
-        // and every append numbers its record. It is the zeros a crash leaves
-        // where the file grew but the appended bytes never reached the disk,
-        // so it ends the walk the way a header cut short does, instead of
-        // passing as an empty record whose sequence collides with the first.
-        // In a region file, zeros from here to the end are a storage append
-        // none of whose bytes reached the disk.
-        let unfinished_storage_append =
-            appends_only_storage && bytes_are_zero(file, offset, file_len)?;
-        return Ok(RecordRead::RecoverableTail(RecoverableTail {
-            offset,
-            truncate_to: offset,
-            unfinished_storage_append,
-        }));
+    if entry.block_version == 0 {
+        // No writer produces this header: every block version is at least 1.
+        // Checked once here, on the one field every torn header below has,
+        // so that a whole record pays a single comparison for all of them.
+        return unwritten_header(spec, file, file_len, &entry, checksum_boundary);
     }
-    if appends_only_storage
-        && header_is_last
+    if header_is_last
+        && appends_only_storage(spec)
         && (!entry.is_storage_record() || entry.payload_len == 0)
     {
         // Decoded, but not as the storage header that is all a region file
@@ -269,28 +245,6 @@ pub(super) fn read_record_entry_at(
             truncate_to: offset,
             unfinished_storage_append: true,
         }));
-    }
-    if entry.block_version == 0 {
-        // No writer produces this header either, whose other bytes are not
-        // all zeros: the head of an append that a kill or power loss lost
-        // while its rest reached the disk. Where nothing could follow the
-        // record it names, it is that torn last append, and ends the walk as
-        // the all-zero header does. Anywhere else it is damage.
-        if record_reaches_end(spec, &entry, file_len) {
-            return Ok(RecordRead::RecoverableTail(RecoverableTail {
-                offset,
-                truncate_to: offset,
-                unfinished_storage_append: appends_only_storage,
-            }));
-        }
-        return checksum_mismatch_or(
-            spec,
-            file,
-            file_len,
-            &entry,
-            checksum_boundary,
-            Error::InvalidCanonicalEncoding("record block version is zero"),
-        );
     }
     if let Err(error) = validate_record_entry(&spec, &entry) {
         return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
@@ -318,7 +272,7 @@ pub(super) fn read_record_entry_at(
         })?;
     accounting.advance(spec, record_len)?;
     if record_end > file_len {
-        let unfinished_storage_append = entry.is_storage_record() || appends_only_storage;
+        let unfinished_storage_append = entry.is_storage_record() || appends_only_storage(spec);
         let Some(truncate_to) = partial_boundary.or(unfinished_storage_append.then_some(offset))
         else {
             return Err(Error::CorruptTail { offset });
@@ -450,6 +404,85 @@ fn check_commit_marker_payload(
         return Err(Error::InvalidCommitMarker { offset });
     }
     Ok(())
+}
+
+/// Whether a file appends nothing but storage records: one whose log is a
+/// region, where log records, metadata, tombstones and ops all go to the
+/// region, and every policy that appends a record of its own is refused with
+/// it. Whatever an append left at the end of such a file was a storage
+/// append, which nothing published names.
+#[inline]
+fn appends_only_storage(spec: FormatSpec) -> bool {
+    matches!(spec.log_storage(), crate::LogStorage::Region)
+}
+
+/// A record header that did not decode. The last bytes of a region file, a
+/// header and nothing after it: a storage header the crash kept only part
+/// of. Anything else stays the error.
+#[cold]
+#[inline(never)]
+fn undecoded_header(
+    spec: FormatSpec,
+    offset: u64,
+    header_is_last: bool,
+    error: Error,
+) -> Result<RecordRead> {
+    if header_is_last && appends_only_storage(spec) && !matches!(error, Error::Io(_)) {
+        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+            offset,
+            truncate_to: offset,
+            unfinished_storage_append: true,
+        }));
+    }
+    Err(error)
+}
+
+/// A header with block version 0, which no writer produces.
+///
+/// All zeros: the zeros a crash leaves where the file grew but the appended
+/// bytes never reached the disk. It ends the walk the way a header cut short
+/// does, instead of passing as an empty record whose sequence collides with
+/// the first. In a region file, zeros from here to the end are a storage
+/// append none of whose bytes reached the disk.
+///
+/// Other bytes besides: the head of an append that a kill or power loss lost
+/// while its rest reached the disk. Where nothing could follow the record it
+/// names, it is that torn last append, and ends the walk as the all-zero
+/// header does. Anywhere else it is damage.
+#[cold]
+#[inline(never)]
+fn unwritten_header(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    entry: &RecordIndexEntry,
+    checksum_boundary: Option<u64>,
+) -> Result<RecordRead> {
+    let offset = entry.record_offset;
+    if is_unwritten_record_header(entry) {
+        let unfinished_storage_append =
+            appends_only_storage(spec) && bytes_are_zero(file, offset, file_len)?;
+        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+            offset,
+            truncate_to: offset,
+            unfinished_storage_append,
+        }));
+    }
+    if record_reaches_end(spec, entry, file_len) {
+        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+            offset,
+            truncate_to: offset,
+            unfinished_storage_append: appends_only_storage(spec),
+        }));
+    }
+    checksum_mismatch_or(
+        spec,
+        file,
+        file_len,
+        entry,
+        checksum_boundary,
+        Error::InvalidCanonicalEncoding("record block version is zero"),
+    )
 }
 
 /// Whether nothing could follow the record `entry` names: it runs to or past
