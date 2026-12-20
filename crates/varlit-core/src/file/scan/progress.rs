@@ -154,6 +154,28 @@ impl Seek for WindowedReader<'_> {
     }
 }
 
+/// Lets a reader's scan end where the file ended under it, and returns any
+/// other error.
+///
+/// A scan frames up to the length it measured. A writer's recovery can cut
+/// the file below that length while the scan runs (the uncommitted tail of a
+/// crashed writer, or a torn one), and the read that crosses the cut fails
+/// with `UnexpectedEof`, whatever the file's length is by the time anyone
+/// looks again: the recovering writer appends straight after it. Nothing a
+/// reader may adopt was in what was cut, so a reader ends its scan there, as
+/// an open made at the cut would. A writer holds the lock no recovery runs
+/// without, so this never applies to it.
+#[cold]
+#[inline(never)]
+fn ended_under_the_scan(error: Error, intent: ScanIntent) -> Result<()> {
+    let unexpected_end =
+        matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::UnexpectedEof);
+    if intent.reads_only() && unexpected_end {
+        return Ok(());
+    }
+    Err(error)
+}
+
 pub(super) fn resume_record_scan<B: ScanBuffer>(
     spec: FormatSpec,
     file: &mut crate::primary_file::PrimaryFile,
@@ -205,7 +227,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                     .effective_integrity_verification()
                     == IntegrityVerification::AtOpen);
         let before_attempt = accounting;
-        let entry = match read_record_entry_at(
+        let read = match read_record_entry_at(
             spec,
             file,
             file_len,
@@ -216,7 +238,15 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 verify_checksums,
             },
             &mut accounting,
-        )? {
+        ) {
+            Ok(read) => read,
+            Err(error) => {
+                ended_under_the_scan(error, intent)?;
+                accounting = before_attempt;
+                break;
+            }
+        };
+        let entry = match read {
             RecordRead::Entry(entry) => entry,
             RecordRead::RecoverableTail(tail) => {
                 // The cursor still names this incomplete/damaged frame. A

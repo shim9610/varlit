@@ -780,3 +780,4 @@ include!("tests/digest.rs");
 include!("tests/residency.rs");
 include!("tests/replacement.rs");
 include!("tests/windows.rs");
+include!("tests/cut_under_scan.rs");
