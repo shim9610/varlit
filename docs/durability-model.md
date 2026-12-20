@@ -610,9 +610,16 @@ place of a whole record header are a torn tail under every commit policy, not
 only this one: no writer produces an all-zero header, since every block
 version is at least 1, so readers stop before it, a strict open refuses it with
 `CorruptTail` and `recovery: truncate_tail` cuts it
-(`a_zero_filled_tail_is_a_torn_tail`). A record whose header reached the disk
-and whose payload did not is still a checksum mismatch, which only this policy
-can tell from damage to a committed record.
+(`a_zero_filled_tail_is_a_torn_tail`). A header whose first bytes were lost
+and whose rest reached the disk has block version 0 too; where nothing could
+follow the record it names it is the same torn tail, and anywhere else it is
+damage (`a_lost_head_of_the_last_header_is_a_torn_tail`). A record whose header
+reached the disk and whose payload did not is still a checksum mismatch, which
+only this policy can tell from damage to a committed record. That holds
+whichever field of the torn bytes an open reads first: a record whose fields do
+not decode (a chunk header, a compression envelope, a commit marker) is checked
+against its stored checksum, and a mismatch is reported as one
+(`a_lost_payload_of_a_chunked_last_record_is_a_checksum_mismatch`).
 
 ### Single-barrier commit
 

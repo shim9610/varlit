@@ -12,7 +12,12 @@ policy: readers stop before them, a strict open returns `CorruptTail` and
 `transaction_marker`, an uncommitted record whose footer does not decode is
 cut like one whose checksum fails instead of returning `InvalidRecordFooter`.
 A lock marker that is zero bytes followed by the rest of a marker is broken
-as stale under policies other than `Refuse`.
+as stale under policies other than `Refuse`. A last record header with block
+version 0 is a torn tail like an all-zero one, and a record whose fields do not
+decode but whose checksum fails returns `ChecksumMismatch` instead of the
+decoding error (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
+`InvalidCommitMarker` and the like); with a matching checksum the decoding
+error is returned as before.
 
 ## 0.13.6
 
