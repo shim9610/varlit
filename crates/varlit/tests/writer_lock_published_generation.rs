@@ -16,7 +16,7 @@
 //! makes the second writer's attempt. Hard links need NTFS on Windows, which
 //! the test directory is on wherever these tests run.
 
-#![cfg(feature = "__test-fault-injection")]
+#![cfg(all(feature = "__test-fault-injection", feature = "integrity"))]
 #![allow(unexpected_cfgs)]
 
 use std::path::Path;
