@@ -202,39 +202,11 @@ pub(super) fn read_record_entry_at(
     }
     file.seek(SeekFrom::Start(offset))?;
     let mut entry = read_record_header(file, spec, offset)?;
-    if is_unwritten_record_header(&entry) {
-        // No writer produces this header: every block version is at least 1
-        // and every append numbers its record. It is the zeros a crash leaves
-        // where the file grew but the appended bytes never reached the disk,
-        // so it ends the walk the way a header cut short does, instead of
-        // passing as an empty record whose sequence collides with the first.
-        return Ok(RecordRead::RecoverableTail(RecoverableTail {
-            offset,
-            truncate_to: offset,
-            unfinished_storage_append: false,
-        }));
-    }
     if entry.block_version == 0 {
-        // Nor this one, whose other bytes are not all zeros: the head of an
-        // append that a kill or power loss lost while its rest reached the
-        // disk. Where nothing could follow the record it names, it is that
-        // torn last append, and ends the walk as the all-zero header does.
-        // Anywhere else it is damage.
-        if record_reaches_end(spec, &entry, file_len) {
-            return Ok(RecordRead::RecoverableTail(RecoverableTail {
-                offset,
-                truncate_to: offset,
-                unfinished_storage_append: false,
-            }));
-        }
-        return checksum_mismatch_or(
-            spec,
-            file,
-            file_len,
-            &entry,
-            checksum_boundary,
-            Error::InvalidCanonicalEncoding("record block version is zero"),
-        );
+        // No writer produces this header: every block version is at least 1.
+        // Checked once here, on the one field every torn header below has,
+        // so that a whole record pays a single comparison for all of them.
+        return unwritten_header(spec, file, file_len, &entry, checksum_boundary);
     }
     if let Err(error) = validate_record_entry(&spec, &entry) {
         return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
@@ -379,6 +351,44 @@ fn check_commit_marker_payload(
         return Err(Error::InvalidCommitMarker { offset });
     }
     Ok(())
+}
+
+/// A header with block version 0, which no writer produces.
+///
+/// All zeros: the zeros a crash leaves where the file grew but the appended
+/// bytes never reached the disk. It ends the walk the way a header cut short
+/// does, instead of passing as an empty record whose sequence collides with
+/// the first.
+///
+/// Other bytes besides: the head of an append that a kill or power loss lost
+/// while its rest reached the disk. Where nothing could follow the record it
+/// names, it is that torn last append, and ends the walk as the all-zero
+/// header does. Anywhere else it is damage.
+#[cold]
+#[inline(never)]
+fn unwritten_header(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    entry: &RecordIndexEntry,
+    checksum_boundary: Option<u64>,
+) -> Result<RecordRead> {
+    let offset = entry.record_offset;
+    if is_unwritten_record_header(entry) || record_reaches_end(spec, entry, file_len) {
+        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+            offset,
+            truncate_to: offset,
+            unfinished_storage_append: false,
+        }));
+    }
+    checksum_mismatch_or(
+        spec,
+        file,
+        file_len,
+        entry,
+        checksum_boundary,
+        Error::InvalidCanonicalEncoding("record block version is zero"),
+    )
 }
 
 /// Whether nothing could follow the record `entry` names: it runs to or past
