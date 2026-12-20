@@ -19,6 +19,27 @@ decoding error (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
 `InvalidCommitMarker` and the like); with a matching checksum the decoding
 error is returned as before.
 
+Also changed:
+
+- A copy-on-write replacement (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) on Unix holds the single-writer lock on the
+  published file from before the rename, and an open keeps the lock its
+  probe took. A second writer that opened the file through a hard link while
+  a replacement was being published could acquire it, and the first writer's
+  next call then failed with `PublishedButRebindFailed`; it is now refused
+  with `WriterLockHeld`. Windows still locks the published file after
+  `ReplaceFileW`.
+- A reader's open or `follow()` that a writer's recovery overtakes (the
+  recovery cuts a crashed writer's tail below the length the reader
+  measured) ends at the cut instead of returning `Io(UnexpectedEof)`.
+- A file that 0.14 created with its log in a shared region, or with keyed
+  storage metadata of version 9 or 10, is refused with
+  `StorageVersionMismatch` (`storage: "log region"` or `"keyed storage"`).
+  0.13.6 refused the first with `SchemaHashMismatch` and the second with
+  `InvalidCanonicalEncoding("keyed storage metadata is missing: the file's
+  creation did not finish; create it again")`. The files are still refused
+  and left unchanged.
+
 ## 0.13.6
 
 Update the Cargo dependency requirement to `0.13.6`. No documented public

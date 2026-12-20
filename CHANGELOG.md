@@ -37,6 +37,29 @@ increment the minor version.
   fields do not decode is checked against its stored checksum first, and a
   mismatch is reported as `ChecksumMismatch` (cut past the latest marker under
   `transaction_marker`), as it already was for a plain record.
+- Fixed: a second writer could acquire the single-writer lock while the
+  first was alive, by opening the file through a hard link while a
+  copy-on-write replacement (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) was being published. The lock moved to the
+  published file only after the rename, and the first writer's next call
+  then failed with `PublishedButRebindFailed`. On Unix the lock is now taken
+  on the replacement before the rename, and an open keeps the lock its
+  probe took instead of giving it back to lock its own handle. Windows has
+  to close the replacement before `ReplaceFileW` and still locks it after.
+- Fixed: a reader's open or `follow()` racing a writer's recovery could
+  return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
+  uncommitted tail below the length the reader had measured, and the
+  reader's next read crossed the cut. The reader now ends where the file was
+  cut, as an open made then would; nothing it may adopt was in the tail.
+- Changed: a file that 0.14 created with its log in a shared region, or with
+  keyed storage metadata of version 9 or 10, is refused with
+  `StorageVersionMismatch` (`storage: "log region"` or `"keyed storage"`).
+  The first was refused with `SchemaHashMismatch`, as if the declaration had
+  changed (0.14 folds the region into the schema hash, and this build
+  recognises that hash under any recovery policy), and the second with
+  `InvalidCanonicalEncoding("keyed storage metadata is missing: the file's
+  creation did not finish; create it again")`, advice that would discard a
+  complete file. Both are still refused and left unchanged.
 
 ## 0.13.6 - 2026-12-19
 

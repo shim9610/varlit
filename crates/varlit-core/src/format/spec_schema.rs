@@ -109,6 +109,19 @@ impl FormatSpec {
     /// *compared* at open is a separate opt-in; see
     /// [`FormatSpec::schema_hash()`].
     pub fn computed_schema_hash(&self) -> u64 {
+        self.schema_hash_folding(false)
+    }
+
+    /// The hash a later release (0.14 and later) stores in a new file of this
+    /// format whose log it keeps in a shared log region: this spec's hash with
+    /// `log-region-v1` folded where that release folds it. This build has no
+    /// log region and cannot read such a file; the hash lets it say so instead
+    /// of reporting a changed declaration.
+    pub(crate) fn schema_hash_of_a_log_region_file(&self) -> u64 {
+        self.schema_hash_folding(true)
+    }
+
+    fn schema_hash_folding(&self, log_region: bool) -> u64 {
         let mut hash = Fnv1a64::new();
         hash.write_bytes(b"varve-schema-v3");
         hash.write_u16(self.version);
@@ -174,6 +187,10 @@ impl FormatSpec {
         if let Some(keyed) = self.keyed_storage {
             hash.write_bytes(b"keyed-storage-v1");
             hash.write_bytes(&keyed.free_space_permille.to_le_bytes());
+        }
+        // Never declared in this build; see `schema_hash_of_a_log_region_file`.
+        if log_region {
+            hash.write_bytes(b"log-region-v1");
         }
         // Folded only when declared, like the growing dimension above: the
         // region is bytes in the header, so it moves `append_log_start` and
