@@ -596,6 +596,7 @@ fn a_zeroed_uncommitted_tail_does_not_block_a_transaction_open() -> varlit::Resu
     Ok(())
 }
 
+#[cfg(feature = "integrity")]
 #[test]
 fn crc_transaction_fixed_cow_preserves_old_snapshot_and_footer_chain() -> varlit::Result<()> {
     let path = temp_path("crc_transaction_cow");
