@@ -1,0 +1,287 @@
+//! A kill or power loss during the last append leaves that record torn in
+//! one of a few shapes, and each shape must be reported as what it is - a torn
+//! tail, or a record that fails its checksum - on every open route, rather
+//! than as whichever field of the torn bytes happened to be read first.
+//!
+//! The shapes are those a crash-replay of every system call of a log step
+//! produced: the head of a header write lost and its rest kept, the second
+//! half of a header write lost, and a payload write that never reached the
+//! disk behind a header that did.
+//!
+//! The formats append their log (`log_storage: linear`); the same shapes at
+//! the end of a file whose log is a region are covered by
+//! `log_region_torn_tail.rs`.
+
+use std::fs::OpenOptions;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::Path;
+
+use varlit::{Error, FormatSpec, RecoveryPolicy, VarlitBlock, VarlitWriter, varlit_format};
+
+#[derive(Clone, Debug, PartialEq, VarlitBlock)]
+#[varlit(id = 3, version = 1, kind = "variable")]
+struct Event {
+    #[varlit(field_id = 1)]
+    step: u64,
+    #[varlit(field_id = 2)]
+    what: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, VarlitBlock)]
+#[varlit(id = 4, version = 1, kind = "fixed")]
+struct Tick {
+    step: u64,
+    at: u64,
+}
+
+varlit_format! {
+    pub struct Log {
+        magic: b"TORNLAST";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        log_storage: linear;
+        blocks: [Event, Tick];
+    }
+}
+
+varlit_format! {
+    pub struct Txn {
+        magic: b"TORNTXN1";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        log_storage: linear;
+        commit: transaction_marker(on_flush);
+        blocks: [Event, Tick];
+    }
+}
+
+const TICKS: u64 = 3;
+const RECORD_HEADER_LEN: u64 = 32;
+/// Larger than one 64 KiB chunk, so the record is stored chunked and its
+/// payload starts with a chunk header an open reads.
+const EVENT_BYTES: usize = 70_000;
+
+enum Last {
+    Tick,
+    Event,
+}
+
+/// Writes `TICKS` ticks, then `last`, each flushed (which commits it under a
+/// transaction marker) and synced. Returns where `last` starts.
+fn write_file(spec: FormatSpec, path: &Path, last: Last) -> varlit::Result<u64> {
+    let mut writer = spec.create_writer(path)?;
+    for step in 0..TICKS {
+        writer.push(&Tick { step, at: step })?;
+        writer.flush()?;
+        writer.sync()?;
+    }
+    let start = std::fs::metadata(path)?.len();
+    match last {
+        Last::Tick => writer.push(&Tick {
+            step: TICKS,
+            at: TICKS,
+        })?,
+        Last::Event => writer.push(&Event {
+            step: TICKS,
+            what: vec![7; EVENT_BYTES],
+        })?,
+    };
+    writer.flush()?;
+    writer.sync()?;
+    drop(writer);
+    Ok(start)
+}
+
+fn zero(path: &Path, at: u64, len: u64) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(&vec![0; usize::try_from(len).expect("small range")])?;
+    file.sync_all()
+}
+
+fn truncating(spec: FormatSpec) -> FormatSpec {
+    spec.with_recovery_policy(RecoveryPolicy::TruncateTail)
+}
+
+/// Every open route on a copy of `path`, so one route's truncation cannot
+/// hide what another reports.
+struct Outcomes {
+    reader: varlit::Result<usize>,
+    writer: varlit::Result<usize>,
+    recover: varlit::Result<usize>,
+    truncate: varlit::Result<(usize, u64)>,
+}
+
+fn open_every_way(spec: FormatSpec, path: &Path) -> varlit::Result<Outcomes> {
+    let dir = tempfile::tempdir()?;
+    let copy = |name: &str| -> varlit::Result<std::path::PathBuf> {
+        let to = dir.path().join(name);
+        std::fs::copy(path, &to)?;
+        Ok(to)
+    };
+    let reader = spec
+        .open_readonly(path)
+        .and_then(|file| file.record_count());
+    let writer = copy("writer")
+        .and_then(|at| spec.open_writer(&at))
+        .and_then(|writer| writer.file().record_count());
+    let recover = copy("recover")
+        .and_then(|at| VarlitWriter::open_recover(spec, &at))
+        .and_then(|writer| writer.file().record_count());
+    let truncate = copy("truncate").and_then(|at| {
+        let count = VarlitWriter::open_recover(truncating(spec), &at)?
+            .file()
+            .record_count()?;
+        Ok((count, std::fs::metadata(&at)?.len()))
+    });
+    Ok(Outcomes {
+        reader,
+        writer,
+        recover,
+        truncate,
+    })
+}
+
+fn expect_mismatch<T: std::fmt::Debug>(result: varlit::Result<T>, offset: u64, route: &str) {
+    match result {
+        Err(Error::ChecksumMismatch { offset: at }) if at == offset => {}
+        other => panic!("{route}: expected ChecksumMismatch at {offset}, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_lost_head_of_the_last_header_is_a_torn_tail() -> varlit::Result<()> {
+    // The header's block, version, flags, sequence and length read back as
+    // zeros, its checksum and the payload as written: a header no writer
+    // produces, which used to pass as an empty record whose sequence collides
+    // with the first one.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let start = write_file(Log::spec(), &path, Last::Tick)?;
+    zero(&path, start, 24)?;
+
+    let outcomes = open_every_way(Log::spec(), &path)?;
+    assert_eq!(outcomes.reader?, TICKS as usize, "a reader stops before it");
+    for (route, result) in [("writer", outcomes.writer), ("recover", outcomes.recover)] {
+        match result {
+            Err(Error::CorruptTail { offset }) => assert_eq!(offset, start, "{route}"),
+            other => panic!("{route}: expected CorruptTail at {start}, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        outcomes.truncate?,
+        (TICKS as usize, start),
+        "truncate_tail cuts it"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_lost_payload_of_a_chunked_last_record_is_a_checksum_mismatch() -> varlit::Result<()> {
+    // The header reached the disk and the first half of the payload did not:
+    // the chunk header an open reads is zeros. That is the same evidence a
+    // plain record's failing checksum is, and is reported as it, not as a
+    // chunk header without its magic.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let start = write_file(Log::spec(), &path, Last::Event)?;
+    zero(&path, start + RECORD_HEADER_LEN, EVENT_BYTES as u64 / 2)?;
+
+    let outcomes = open_every_way(Log::spec(), &path)?;
+    expect_mismatch(outcomes.reader, start, "reader");
+    expect_mismatch(outcomes.writer, start, "writer");
+    expect_mismatch(outcomes.recover, start, "recover");
+    expect_mismatch(outcomes.truncate, start, "truncate_tail");
+    Ok(())
+}
+
+#[test]
+fn a_lost_length_of_the_last_header_is_a_checksum_mismatch() -> varlit::Result<()> {
+    // The header write kept its first half; the length, checksum and size
+    // hint read back as zeros, and the payload was never written. The
+    // chunked record of length zero this names used to be refused as a bad
+    // compression header.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let start = write_file(Log::spec(), &path, Last::Event)?;
+    OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len(start + RECORD_HEADER_LEN)?;
+    zero(&path, start + 16, 16)?;
+
+    let outcomes = open_every_way(Log::spec(), &path)?;
+    expect_mismatch(outcomes.reader, start, "reader");
+    expect_mismatch(outcomes.writer, start, "writer");
+    expect_mismatch(outcomes.recover, start, "recover");
+    expect_mismatch(outcomes.truncate, start, "truncate_tail");
+    Ok(())
+}
+
+#[test]
+fn a_lost_head_of_a_header_inside_the_file_is_damage() -> varlit::Result<()> {
+    // The same bytes with records after them are not a tail: the walk does
+    // not stop there and hide what follows, and does not take them for a
+    // record either.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let start = write_file(Log::spec(), &path, Last::Tick)?;
+    let mut writer = Log::spec().open_writer(&path)?;
+    writer.push(&Tick { step: 9, at: 9 })?;
+    writer.sync()?;
+    drop(writer);
+    zero(&path, start, 24)?;
+
+    let outcomes = open_every_way(Log::spec(), &path)?;
+    expect_mismatch(outcomes.reader, start, "reader");
+    expect_mismatch(outcomes.writer, start, "writer");
+    expect_mismatch(outcomes.recover, start, "recover");
+    expect_mismatch(outcomes.truncate, start, "truncate_tail");
+    Ok(())
+}
+
+#[test]
+fn a_lost_payload_past_the_last_marker_is_cut() -> varlit::Result<()> {
+    // Under a transaction marker everything past the latest marker is
+    // uncommitted: readers and writers open the committed ticks and
+    // `truncate_tail` cuts the torn chunked record. This held before the
+    // shapes above were fixed; it is pinned so that reporting a torn record
+    // by its checksum does not turn an uncommitted one into an error.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("txn.varlit");
+    let start = write_file(Txn::spec(), &path, Last::Event)?;
+    // Drop the marker the sync wrote after the event: the crash came first.
+    let mut len = [0; 8];
+    std::io::Read::read_exact(
+        &mut {
+            let mut file = std::fs::File::open(&path)?;
+            file.seek(SeekFrom::Start(start + 16))?;
+            file
+        },
+        &mut len,
+    )?;
+    let event_end = start + RECORD_HEADER_LEN + u64::from_le_bytes(len);
+    assert!(event_end < std::fs::metadata(&path)?.len());
+    OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len(event_end)?;
+    zero(&path, start + RECORD_HEADER_LEN, EVENT_BYTES as u64 / 2)?;
+
+    let outcomes = open_every_way(Txn::spec(), &path)?;
+    let committed = outcomes.reader?;
+    // Each tick and the marker that committed it.
+    assert_eq!(committed, 2 * TICKS as usize, "the committed ticks open");
+    assert_eq!(outcomes.writer?, committed, "writer");
+    // A strict recovery refuses any tail, as it does a cut-short one.
+    match outcomes.recover {
+        Err(Error::CorruptTail { offset }) => assert_eq!(offset, start, "recover"),
+        other => panic!("recover: expected CorruptTail at {start}, got {other:?}"),
+    }
+    assert_eq!(outcomes.truncate?, (committed, start), "truncate_tail");
+    Ok(())
+}

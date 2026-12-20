@@ -84,6 +84,22 @@ This release has breaking API changes; see the
   `WriterLockBreakPolicy` other than `Refuse`. The bytes after the zeros must
   be the rest of a marker line for line; other content is still reported and
   kept. 0.13.7 has the same fix.
+- Fixed: other shapes a crash leaves in the last record of a file whose log
+  is the append log were reported as whichever of its fields was read
+  first, by readers, writers and `open_recover` alike, even under
+  `recovery: truncate_tail`. A header whose first bytes were lost and whose
+  rest reached the disk passed as a record whose sequence collided with the
+  first (`InvalidCanonicalEncoding("duplicate native record sequence")`); a
+  chunked record whose payload did not reach the disk failed on its chunk
+  header (`InvalidCanonicalEncoding("chunked record header magic")`), and
+  one whose header kept only its first half as a compressed record of
+  length zero (`InvalidCompressionHeader`). A header with block version 0,
+  which no writer produces, now ends the walk like an all-zero one where
+  nothing could follow the record it names, and is damage anywhere else. A
+  record whose fields do not decode is checked against its stored checksum
+  first, and a mismatch is reported as `ChecksumMismatch` (cut past the
+  latest marker under `transaction_marker`), as it already was for a plain
+  record. 0.13.7 has the same fix.
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the

@@ -270,7 +270,31 @@ pub(super) fn read_record_entry_at(
             unfinished_storage_append: true,
         }));
     }
-    validate_record_entry(&spec, &entry)?;
+    if entry.block_version == 0 {
+        // No writer produces this header either, whose other bytes are not
+        // all zeros: the head of an append that a kill or power loss lost
+        // while its rest reached the disk. Where nothing could follow the
+        // record it names, it is that torn last append, and ends the walk as
+        // the all-zero header does. Anywhere else it is damage.
+        if record_reaches_end(spec, &entry, file_len) {
+            return Ok(RecordRead::RecoverableTail(RecoverableTail {
+                offset,
+                truncate_to: offset,
+                unfinished_storage_append: appends_only_storage,
+            }));
+        }
+        return checksum_mismatch_or(
+            spec,
+            file,
+            file_len,
+            &entry,
+            checksum_boundary,
+            Error::InvalidCanonicalEncoding("record block version is zero"),
+        );
+    }
+    if let Err(error) = validate_record_entry(&spec, &entry) {
+        return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
+    }
     spec.read_limits
         .check(ReadLimitKey::RecordPayloadLen, entry.payload_len)?;
     if !entry.is_compressed() {
@@ -306,7 +330,12 @@ pub(super) fn read_record_entry_at(
         }));
     }
 
-    let logical_len = entry.logical_payload_len_before_allocation(spec, file)?;
+    let logical_len = match entry.logical_payload_len_before_allocation(spec, file) {
+        Ok(logical_len) => logical_len,
+        Err(error) => {
+            return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
+        }
+    };
     spec.read_limits
         .check(ReadLimitKey::LogicalPayloadLen, logical_len)?;
 
@@ -375,38 +404,123 @@ pub(super) fn read_record_entry_at(
         }
     }
 
-    if entry.block_id == COMMIT_BLOCK_ID {
-        // A single-barrier format writes the v2 marker, which names the
-        // records it commits; every other format writes the bare magic.
-        if spec.commit_policy.single_barrier() {
-            read_commit_marker_v2(file, &entry)?;
-        } else if spec.commit_policy.linked() {
-            // A linked marker is checked against its link only where that
-            // matters, at a writer open (`linked_commit::committed_end`);
-            // here it must at least be one.
-            if entry.payload_len != crate::linked_commit::PAYLOAD_LEN as u64 {
-                return Err(Error::InvalidCommitMarker { offset });
-            }
-            let mut payload = [0; crate::linked_commit::PAYLOAD_LEN];
-            file.seek(SeekFrom::Start(entry.payload_offset))?;
-            file.read_exact(&mut payload)?;
-            if crate::linked_commit::LinkedMarker::decode(&payload).is_none() {
-                return Err(Error::InvalidCommitMarker { offset });
-            }
-        } else {
-            if entry.payload_len != COMMIT_PAYLOAD_MAGIC.len() as u64 {
-                return Err(Error::InvalidCommitMarker { offset });
-            }
-            let mut payload = [0; COMMIT_PAYLOAD_MAGIC.len()];
-            file.seek(SeekFrom::Start(entry.payload_offset))?;
-            file.read_exact(&mut payload)?;
-            if &payload != COMMIT_PAYLOAD_MAGIC {
-                return Err(Error::InvalidCommitMarker { offset });
-            }
-        }
+    if entry.block_id == COMMIT_BLOCK_ID
+        && let Err(error) = check_commit_marker_payload(spec, file, &entry)
+    {
+        return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
     }
 
     Ok(RecordRead::Entry(entry))
+}
+
+/// The payload of a commit marker: the v2 marker a single-barrier format
+/// writes, which names the records it commits, a linked marker, or the bare
+/// magic of every other format.
+fn check_commit_marker_payload(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    entry: &RecordIndexEntry,
+) -> Result<()> {
+    let offset = entry.record_offset;
+    if spec.commit_policy.single_barrier() {
+        return read_commit_marker_v2(file, entry).map(|_| ());
+    }
+    if spec.commit_policy.linked() {
+        // A linked marker is checked against its link only where that
+        // matters, at a writer open (`linked_commit::committed_end`); here it
+        // must at least be one.
+        if entry.payload_len != crate::linked_commit::PAYLOAD_LEN as u64 {
+            return Err(Error::InvalidCommitMarker { offset });
+        }
+        let mut payload = [0; crate::linked_commit::PAYLOAD_LEN];
+        file.seek(SeekFrom::Start(entry.payload_offset))?;
+        file.read_exact(&mut payload)?;
+        if crate::linked_commit::LinkedMarker::decode(&payload).is_none() {
+            return Err(Error::InvalidCommitMarker { offset });
+        }
+        return Ok(());
+    }
+    if entry.payload_len != COMMIT_PAYLOAD_MAGIC.len() as u64 {
+        return Err(Error::InvalidCommitMarker { offset });
+    }
+    let mut payload = [0; COMMIT_PAYLOAD_MAGIC.len()];
+    file.seek(SeekFrom::Start(entry.payload_offset))?;
+    file.read_exact(&mut payload)?;
+    if &payload != COMMIT_PAYLOAD_MAGIC {
+        return Err(Error::InvalidCommitMarker { offset });
+    }
+    Ok(())
+}
+
+/// Whether nothing could follow the record `entry` names: it runs to or past
+/// the end of the file, or leaves less than a record header after it.
+fn record_reaches_end(spec: FormatSpec, entry: &RecordIndexEntry, file_len: u64) -> bool {
+    entry
+        .payload_offset
+        .checked_add(entry.payload_len)
+        .and_then(|end| end.checked_add(record_footer_len(spec)))
+        .is_none_or(|end| file_len.saturating_sub(end) < RECORD_HEADER_LEN)
+}
+
+/// `error` was met interpreting the fields of a record the file holds whole.
+/// A record whose stored checksum does not match its bytes is reported as
+/// that mismatch instead, on the terms the checksum check of the scan uses:
+/// the fields of bytes that did not reach the disk intact are not evidence of
+/// anything, and a torn payload must not surface as whichever of its fields
+/// happened to be read first. Without a checksum to consult, or when it
+/// matches, `error` stands.
+#[cold]
+#[inline(never)]
+fn checksum_mismatch_or(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    entry: &RecordIndexEntry,
+    checksum_boundary: Option<u64>,
+    error: Error,
+) -> Result<RecordRead> {
+    if matches!(error, Error::Io(_))
+        || !matches!(
+            spec.integrity_policy,
+            IntegrityPolicy::Crc32 | IntegrityPolicy::Crc32WithHeader
+        )
+    {
+        return Err(error);
+    }
+    let Some(payload_end) = entry.payload_offset.checked_add(entry.payload_len) else {
+        return Err(error);
+    };
+    if payload_end
+        .checked_add(record_footer_len(spec))
+        .is_none_or(|end| end > file_len)
+    {
+        return Err(error);
+    }
+    let footer = if spec.spec_needs_record_footer() {
+        Some(read_record_footer_bytes(file, payload_end)?)
+    } else {
+        None
+    };
+    let Ok(actual) = checksum_record_file(
+        spec,
+        file,
+        entry,
+        footer.as_ref().map(|bytes| &bytes[..]).unwrap_or(&[]),
+    ) else {
+        return Err(error);
+    };
+    if actual == entry.checksum {
+        return Err(error);
+    }
+    let offset = entry.record_offset;
+    if let Some(truncate_to) = checksum_boundary {
+        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+            offset,
+            truncate_to,
+            unfinished_storage_append: false,
+        }));
+    }
+    Err(Error::ChecksumMismatch { offset })
 }
 
 #[derive(Debug)]

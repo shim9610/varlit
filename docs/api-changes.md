@@ -409,7 +409,12 @@ New, nothing to change in existing code (details in the
   `transaction_marker`, an uncommitted record whose footer does not decode is
   cut like one whose checksum fails; a lock marker that is zero bytes
   followed by the rest of a marker is broken as stale under policies other
-  than `Refuse`.
+  than `Refuse`; a last record header with block version 0 is a torn tail
+  like an all-zero one; and a record whose fields do not decode but whose
+  checksum fails returns `ChecksumMismatch` instead of the decoding error
+  (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
+  `InvalidCommitMarker` and the like). With a matching checksum the decoding
+  error is returned as before.
 - In a file whose log is a region, a writer and `open_recover` cut a torn
   storage append at the end of the file under every recovery policy: a
   header of any length, a header that does not decode with nothing after
