@@ -188,12 +188,42 @@ pub(super) struct PublishedObject {
 }
 
 impl PublishedObject {
+    /// On Unix this also takes the single-writer object lock on the
+    /// replacement, before it is renamed over the target. A lock taken after
+    /// the rename left the published object unlocked until the writer reopened
+    /// it, and a second writer opening it through a hard link in that window
+    /// acquired it while this writer was alive. The rebind adopts this lock
+    /// ([`PublishedObject::locked_guard`]); when nothing adopts it, it goes
+    /// away with the pin.
     fn capture(replacement: &File) -> Result<Self> {
-        Ok(Self {
+        let published = Self {
             identity: opened_file_identity_array(replacement)?,
             #[cfg(unix)]
             _pin: replacement.try_clone()?,
-        })
+        };
+        #[cfg(unix)]
+        match try_lock_native_guard(&published._pin) {
+            Ok(()) => {}
+            // Nothing but this writer has the replacement open: it was created
+            // under a fresh name. A conflict means some other process opened
+            // and locked it there, and publishing it would hand that process
+            // the target.
+            Err(WriterGuardLockError::WouldBlock) => {
+                return Err(Error::WriterLockHeld(String::from(
+                    "the replacement file is locked by another writer",
+                )));
+            }
+            Err(WriterGuardLockError::Io(error)) => return Err(error.into()),
+        }
+        Ok(published)
+    }
+
+    /// A handle that holds the object lock [`PublishedObject::capture`] took on
+    /// the replacement, for the writer lock to keep once the replacement is
+    /// published.
+    #[cfg(unix)]
+    pub(super) fn locked_guard(&self) -> Result<File> {
+        Ok(self._pin.try_clone()?)
     }
 
     /// Refuses unless `reopened` is a handle on the replacement itself.

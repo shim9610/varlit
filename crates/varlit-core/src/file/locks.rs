@@ -381,19 +381,30 @@ impl WriterLock {
     /// Writers must call this on the handle they keep open for their lifetime:
     /// once for a freshly created file (the acquire-time probe cannot lock a
     /// file that does not exist yet) and again whenever a publication rebinds
-    /// the writer to a new file generation. Dropping the previous guard first
-    /// is required because two exclusive range locks on the same file object
-    /// conflict even within one process; a competing writer that wins the
-    /// resulting microscopic window makes this call fail, which aborts the
-    /// caller instead of ever admitting two writers.
+    /// the writer to a new file generation. A guard that already locks the
+    /// same object is kept, because two exclusive locks on one file object
+    /// conflict even within one process. A different object is locked before
+    /// the previous guard is given back, so the writer never holds neither; a
+    /// competing writer that already holds the new object makes this call
+    /// fail, which aborts the caller instead of ever admitting two writers.
     pub(crate) fn bind_native(&mut self, native: &File, target_path: &Path) -> Result<()> {
-        // Unlock, not merely drop: a dropped duplicate keeps the lock alive on
-        // Unix, which would make the re-lock below conflict with the guard it
-        // is replacing rather than with a competing writer.
-        self.give_back_native_guard();
+        // The guard taken at acquisition already locks this object: keep it.
+        // Giving it back to lock a duplicate of `native` instead left the
+        // object unlocked in between, and a second writer opening it through
+        // a hard link there acquired it.
+        if let Some(guard) = self.native_guard.as_ref()
+            && opened_file_identity_array(guard)? == opened_file_identity_array(native)?
+        {
+            return Ok(());
+        }
+        // A different object: lock it before giving the old one back, so the
+        // writer holds one of them throughout.
         let guard = native.try_clone()?;
         match try_lock_native_guard(&guard) {
             Ok(()) => {
+                // Unlock, not merely drop: a dropped duplicate keeps the lock
+                // alive on Unix.
+                self.give_back_native_guard();
                 self.native_guard = Some(guard);
                 Ok(())
             }
@@ -402,6 +413,17 @@ impl WriterLock {
             }
             Err(WriterGuardLockError::Io(error)) => Err(error.into()),
         }
+    }
+}
+
+impl WriterLock {
+    /// Moves the authoritative object lock onto `guard`, a handle that already
+    /// holds it (see `PublishedObject::capture`), and gives back the previous
+    /// one. The writer holds one of the two throughout.
+    #[cfg(unix)]
+    pub(crate) fn adopt_native_guard(&mut self, guard: File) {
+        self.give_back_native_guard();
+        self.native_guard = Some(guard);
     }
 }
 

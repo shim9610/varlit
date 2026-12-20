@@ -245,8 +245,14 @@ impl VarlitFile {
             fail_rebind_after_publish_if_requested()?;
             let file = self.open_primary_generation(published)?;
             // The published generation is a new file object; the single-writer
-            // object lock must move with the writer.
+            // object lock must move with the writer. On Unix it was taken on
+            // the replacement before the rename, so the published object is
+            // never unlocked; Windows has to close the replacement before
+            // `ReplaceFileW` and locks it here.
             if let Some(lock) = self._lock.as_mut() {
+                #[cfg(unix)]
+                lock.adopt_native_guard(published.locked_guard()?);
+                #[cfg(not(unix))]
                 lock.bind_native(file.raw(), &self.path)?;
             }
             let snapshot = SnapshotFile::new(file.try_clone()?)?;
@@ -376,8 +382,14 @@ impl VarlitFile {
             fail_rebind_after_publish_if_requested()?;
             let file = self.open_primary_generation(published)?;
             // The published generation is a new file object; the single-writer
-            // object lock must move with the writer.
+            // object lock must move with the writer. On Unix it was taken on
+            // the replacement before the rename, so the published object is
+            // never unlocked; Windows has to close the replacement before
+            // `ReplaceFileW` and locks it here.
             if let Some(lock) = self._lock.as_mut() {
+                #[cfg(unix)]
+                lock.adopt_native_guard(published.locked_guard()?);
+                #[cfg(not(unix))]
                 lock.bind_native(file.raw(), &self.path)?;
             }
             let snapshot = SnapshotFile::new(file.try_clone()?)?;
