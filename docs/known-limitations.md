@@ -388,8 +388,9 @@ transactions whole and its tail unbounded
   so the second writer's frames never meet the first one's when the second
   writer is this build or later; a second writer of an earlier build stays
   exposed. Files this build creates have ring version 4, where the frames of
-  a publication are chained and that sequence is not adopted; 0.13.4 and
-  earlier refuse those files with `InvalidMatrixLayout`. No call upgrades
+  a publication are chained and that sequence is not adopted; every 0.13
+  release refuses those files (see
+  [New files with a ring are refused by 0.13](api-changes.md#new-files-with-a-ring-are-refused-by-013)). No call upgrades
   the ring of an existing file; copy its contents into a new file.
 - **Rings of version 1, 2 and 3 can adopt a frame mixed from pieces of two
   frames (issue #121).** A frame larger than the 64 KiB buffer is written in

@@ -100,6 +100,22 @@ This release has breaking API changes; see the
   first, and a mismatch is reported as `ChecksumMismatch` (cut past the
   latest marker under `transaction_marker`), as it already was for a plain
   record. 0.13.7 has the same fix.
+- Fixed: a second writer could acquire the single-writer lock while the
+  first was alive, by opening the file through a hard link while a
+  copy-on-write replacement (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) was being published. The lock moved to the
+  published file only after the rename, and the first writer's next call
+  then failed with `PublishedButRebindFailed`. On Unix the lock is now taken
+  on the replacement before the rename, and an open keeps the lock its
+  probe took instead of giving it back to lock its own handle. Windows has
+  to close the replacement before `ReplaceFileW` and still locks it after.
+  0.13.7 has the same fix.
+- Fixed: a reader's open or `follow()` racing a writer's recovery could
+  return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
+  uncommitted tail below the length the reader had measured, and the
+  reader's next read crossed the cut. The reader now ends where the file was
+  cut, as an open made then would; nothing it may adopt was in the tail.
+  0.13.7 has the same fix.
 - Fixed: a variable block in a positional slot (an element of `Vec<T>`, a
   field of a fixed block, `Option<T>`, `[T; N]`, a tuple, a map key or value,
   one field of a key of several fields) no longer runs to the end of the

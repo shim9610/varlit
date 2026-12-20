@@ -249,12 +249,12 @@
             "result": "registered-function-item"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:6352aee9edfc384c]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:4bac19d7bb283b3f]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:6352aee9edfc384c]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:4bac19d7bb283b3f]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -486,12 +486,12 @@
             "result": "registered-function-item"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:6352aee9edfc384c]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:4bac19d7bb283b3f]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:6352aee9edfc384c]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:4bac19d7bb283b3f]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },

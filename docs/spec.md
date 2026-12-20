@@ -994,13 +994,14 @@ ring, the matrix's, and both engines publish through it as one generation.
   version 8, appended after the ring. A file without a region, and a file
   with a matrix (whose `VMTA` record holds the area), carry the layout of
   version 7 and 1224 bytes (version 9 when this build creates them). A build that reads only version 7
-  refuses a version 8 record: 0.13.x and earlier 0.14 builds answer the
-  open of such a file with `InvalidCanonicalEncoding("keyed storage
-  metadata is missing: the file's creation did not finish; create it
-  again")`, which is wrong in its wording and right in refusing (their
+  refuses a version 8 record: 0.13.0 to 0.13.6 and earlier 0.14 builds
+  answer the open of such a file with `InvalidCanonicalEncoding("keyed
+  storage metadata is missing: the file's creation did not finish; create
+  it again")`, which is wrong in its wording and right in refusing (their
   check that a create finished treats any record it cannot decode as
-  missing); a format that pins its schema hash is refused before that with
-  `SchemaHashMismatch`. This build answers a record of either version with
+  missing), and 0.13.7 with `StorageVersionMismatch { storage: "keyed
+  storage", .. }`; a format that pins its schema hash is refused before that
+  with `SchemaHashMismatch`. This build answers a record of either version with
   `StorageVersionMismatch { storage: "keyed storage", .. }` when the format
   declares the other, and a record of any other version the same way.
 

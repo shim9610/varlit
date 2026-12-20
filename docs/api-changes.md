@@ -245,8 +245,13 @@ blocks, keyed storage or a log region) has ring header version 4, whose
 frames are chained and checked over a digest of their bodies (#111, #121),
 and keyed storage it creates carries metadata version 9, or 10 with a log
 region area, whose pages carry an identity. 0.13 releases refuse such a
-file on every open (`InvalidMatrixLayout`, or `InvalidCanonicalEncoding`
-for keyed storage alone) and write nothing to it. No setting creates the
+file on every open and write nothing to it. A file with a matrix is refused
+with `InvalidMatrixLayout`. 0.13.0 to 0.13.6 refuse a file whose log is a
+region with `SchemaHashMismatch` (the region is folded into the schema hash),
+and keyed storage alone with `InvalidCanonicalEncoding("keyed storage
+metadata is missing: the file's creation did not finish; create it
+again")`, whose advice does not apply to these files; 0.13.7 refuses both
+with `StorageVersionMismatch`. No setting creates the
 earlier versions: a file that 0.13 must read has to be created by 0.13. A file
 created by an earlier release keeps its ring and keyed storage versions
 when this release writes to it, and 0.13 still reads it
@@ -415,6 +420,18 @@ New, nothing to change in existing code (details in the
   (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
   `InvalidCommitMarker` and the like). With a matching checksum the decoding
   error is returned as before.
+- A copy-on-write replacement (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) on Unix holds the single-writer lock on the
+  published file from before the rename, and an open keeps the lock its
+  probe took, as in 0.13.7. A second writer that opened the file through a
+  hard link while a replacement was being published could acquire it, and
+  the first writer's next call then failed with `PublishedButRebindFailed`;
+  it is now refused with `WriterLockHeld`. Windows still locks the published
+  file after `ReplaceFileW`.
+- A reader's open or `follow()` that a writer's recovery overtakes (the
+  recovery cuts a crashed writer's tail below the length the reader
+  measured) ends at the cut instead of returning `Io(UnexpectedEof)`, as in
+  0.13.7.
 - In a file whose log is a region, a writer and `open_recover` cut a torn
   storage append at the end of the file under every recovery policy: a
   header of any length, a header that does not decode with nothing after

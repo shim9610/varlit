@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "4e51ff6c4461b66b",
-    "count": 4308
+    "catalogue": "3464a11269b40b85",
+    "count": 4311
   },
   "schema": 1,
   "sources": {
@@ -419,7 +419,7 @@
     "crates/varlit-core/src/file/keyed_access.rs": "b2812de6d0d72047",
     "crates/varlit-core/src/file/keyed_batch.rs": "1905ca5ad116154c",
     "crates/varlit-core/src/file/lifecycle.rs": "f46b5f5d2ba9bfa7",
-    "crates/varlit-core/src/file/locks.rs": "efa33f041a24122b",
+    "crates/varlit-core/src/file/locks.rs": "2f322308b2924662",
     "crates/varlit-core/src/file/log_region_io.rs": "9bc0796f9e05a7d8",
     "crates/varlit-core/src/file/mapped_access.rs": "b3e9409f98779e87",
     "crates/varlit-core/src/file/matrix_access.rs": "62cb759747f6c83e",
@@ -430,9 +430,9 @@
     "crates/varlit-core/src/file/mutation.rs": "4913b28795f6cb65",
     "crates/varlit-core/src/file/mutation/defragment.rs": "63c006d183a4f944",
     "crates/varlit-core/src/file/mutation/replace_fixed.rs": "5fb3bcfe39161634",
-    "crates/varlit-core/src/file/mutation/rewrite.rs": "f7719cdf089b30c7",
+    "crates/varlit-core/src/file/mutation/rewrite.rs": "013896f1089c555b",
     "crates/varlit-core/src/file/mutation_permit.rs": "e5ff0e4c7d5b0f0f",
-    "crates/varlit-core/src/file/publication.rs": "2030b09cb1d71960",
+    "crates/varlit-core/src/file/publication.rs": "a92049cd2a9769b9",
     "crates/varlit-core/src/file/reader.rs": "03ee1bb76ba049fd",
     "crates/varlit-core/src/file/record_checksum.rs": "e37b2444b1fe75ef",
     "crates/varlit-core/src/file/record_chunks.rs": "1d5f159225750ed0",
@@ -454,12 +454,13 @@
     "crates/varlit-core/src/file/scan/commit_marker.rs": "abfe3aed4f32201e",
     "crates/varlit-core/src/file/scan/index.rs": "140bf34233f082cb",
     "crates/varlit-core/src/file/scan/prepare.rs": "a354c2e9b4a0b3ee",
-    "crates/varlit-core/src/file/scan/progress.rs": "e11955b4a2fa5b36",
+    "crates/varlit-core/src/file/scan/progress.rs": "c40002430e8fcf5d",
     "crates/varlit-core/src/file/storage_stats.rs": "366ef7c15004ba47",
     "crates/varlit-core/src/file/tails.rs": "3359f3966a216a07",
-    "crates/varlit-core/src/file/tests.rs": "73c0537f4140cb01",
+    "crates/varlit-core/src/file/tests.rs": "196fa2d6feb0abf6",
     "crates/varlit-core/src/file/tests/batch.rs": "4a85b7414aeb60c7",
     "crates/varlit-core/src/file/tests/checkpoints.rs": "2dc21828a68c7c54",
+    "crates/varlit-core/src/file/tests/cut_under_scan.rs": "c944c796b623e8ef",
     "crates/varlit-core/src/file/tests/digest.rs": "65ee58d6914880c9",
     "crates/varlit-core/src/file/tests/replacement.rs": "2c4bfde74066af03",
     "crates/varlit-core/src/file/tests/residency.rs": "d0a11177f14d67e6",
