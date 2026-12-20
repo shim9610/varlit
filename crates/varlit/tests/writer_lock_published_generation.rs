@@ -4,17 +4,19 @@
 //! A replacement (`replace_block`, `replace_rewrite`, `replace_fixed`,
 //! `defragment`) renames its temp over the writer's path and then reopens the
 //! path. The object lock used to be taken on the reopened handle, after the
-//! rename: in between, the published object was the writer's file and was not
-//! locked. A second writer that opened it through a hard link in that window
-//! (whose path-derived marker is a different file) acquired it while the first
-//! writer was alive, and the first writer's rebind then failed with
+//! rename (on Windows, from before `ReplaceFileW`, which needs the temp
+//! closed): in between, the published object was the writer's file and was
+//! not locked. A second writer that opened it through a hard link in that
+//! window (whose path-derived marker is a different file) acquired it while
+//! the first writer was alive, and the first writer's rebind then failed with
 //! `PublishedButRebindFailed` and poisoned it.
 //!
 //! The window is a few instructions wide, so the tests do not race it: the
 //! `__test-fault-injection` publication-window hook runs exactly there and
-//! makes the second writer's attempt.
+//! makes the second writer's attempt. Hard links need NTFS on Windows, which
+//! the test directory is on wherever these tests run.
 
-#![cfg(all(unix, feature = "__test-fault-injection"))]
+#![cfg(feature = "__test-fault-injection")]
 #![allow(unexpected_cfgs)]
 
 use std::path::Path;

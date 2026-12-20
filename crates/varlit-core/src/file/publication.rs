@@ -173,36 +173,34 @@ fn is_symlink_refusal(_error: &std::io::Error) -> bool {
 /// another file. The identity read here, from the handle the replacement was
 /// written through, is what the reopened handle is compared with.
 ///
-/// On Unix a duplicate of that handle is held for as long as this value lives,
-/// so the inode number cannot be given to a new file in between and equal
-/// identity bytes mean the same object. On Windows the replacement has to be
-/// closed before `ReplaceFileW` (this code has always closed it, and whether
-/// the call tolerates another open handle was not established), so there is no
-/// pin: the comparison relies on the volume serial and file index alone. NTFS
+/// A duplicate of that handle, the pin, is held for as long as this value
+/// lives, so the object cannot be freed and its identity given to a new file
+/// in between: equal identity bytes mean the same object. The pin also holds
+/// the single-writer object lock on the replacement from before it is
+/// published (see [`PublishedObject::capture`]).
+///
+/// Windows has one exception. `ReplaceFileW` refuses a replacement that any
+/// handle still has open, so where the volume cannot rename through the pin
+/// (see [`publish_replacement`]) the pin is closed before that call. The
+/// comparison then relies on the volume serial and file index alone; NTFS
 /// puts a reuse sequence number in the file index, which is what keeps a
 /// recycled record from comparing equal there.
 pub(super) struct PublishedObject {
     identity: [u8; 16],
-    #[cfg(unix)]
-    _pin: File,
+    pin: Option<File>,
 }
 
 impl PublishedObject {
-    /// On Unix this also takes the single-writer object lock on the
-    /// replacement, before it is renamed over the target. A lock taken after
-    /// the rename left the published object unlocked until the writer reopened
-    /// it, and a second writer opening it through a hard link in that window
-    /// acquired it while this writer was alive. The rebind adopts this lock
+    /// Also takes the single-writer object lock on the replacement, before it
+    /// is renamed over the target. A lock taken after the rename left the
+    /// published object unlocked until the writer reopened it, and a second
+    /// writer opening it through a hard link in that window acquired it while
+    /// this writer was alive. The rebind adopts this lock
     /// ([`PublishedObject::locked_guard`]); when nothing adopts it, it goes
     /// away with the pin.
     fn capture(replacement: &File) -> Result<Self> {
-        let published = Self {
-            identity: opened_file_identity_array(replacement)?,
-            #[cfg(unix)]
-            _pin: replacement.try_clone()?,
-        };
-        #[cfg(unix)]
-        match try_lock_native_guard(&published._pin) {
+        let pin = replacement.try_clone()?;
+        match try_lock_native_guard(&pin) {
             Ok(()) => {}
             // Nothing but this writer has the replacement open: it was created
             // under a fresh name. A conflict means some other process opened
@@ -215,15 +213,22 @@ impl PublishedObject {
             }
             Err(WriterGuardLockError::Io(error)) => return Err(error.into()),
         }
-        Ok(published)
+        Ok(Self {
+            identity: opened_file_identity_array(replacement)?,
+            pin: Some(pin),
+        })
     }
 
     /// A handle that holds the object lock [`PublishedObject::capture`] took on
     /// the replacement, for the writer lock to keep once the replacement is
-    /// published.
-    #[cfg(unix)]
-    pub(super) fn locked_guard(&self) -> Result<File> {
-        Ok(self._pin.try_clone()?)
+    /// published. `None` when the pin had to be closed before publication
+    /// (Windows only, see [`publish_replacement`]): the caller then locks the
+    /// handle it reopened.
+    pub(super) fn locked_guard(&self) -> Result<Option<File>> {
+        match &self.pin {
+            Some(pin) => Ok(Some(pin.try_clone()?)),
+            None => Ok(None),
+        }
     }
 
     /// Refuses unless `reopened` is a handle on the replacement itself.
@@ -234,6 +239,159 @@ impl PublishedObject {
             Err(path_object_mismatch())
         }
     }
+}
+
+/// Publishes a sealed replacement over `target`, keeping the object lock its
+/// pin holds.
+///
+/// Unix renames by path: a rename moves a name, and the pin keeps its lock on
+/// the object the name now refers to.
+///
+/// Windows renames through the pin itself (`FileRenameInfoEx` with
+/// `FILE_RENAME_FLAG_POSIX_SEMANTICS`), so the handle that holds the lock is
+/// the one that publishes, and handles still open on the previous generation
+/// (the writer's own, readers') keep reading it, as on Unix. `ReplaceFileW`,
+/// which this used before, refuses a replacement with any handle open, so the
+/// object was unlocked from before the call until the writer reopened it. A
+/// volume that cannot rename this way (one without POSIX rename semantics)
+/// still publishes through `ReplaceFileW`, with the pin closed first; the
+/// rebind then locks the reopened handle, and the window remains there.
+pub(super) fn publish_replacement(
+    published: &mut PublishedObject,
+    replacement: &Path,
+    target: &Path,
+    flush: crate::DeviceFlush,
+) -> Result<ReplaceDurability> {
+    #[cfg(windows)]
+    {
+        #[cfg(feature = "__test-fault-injection")]
+        take_injected_replace_indeterminate(replacement, target)?;
+        if let Some(pin) = published.pin.as_ref() {
+            crate::scalable_fault_point("replace.atomic");
+            let renamed = rename_through_handle(pin, target);
+            crate::scalable_fault_point("replace.atomic");
+            match renamed {
+                Ok(()) => {
+                    return match sync_parent_directory(target, flush) {
+                        Ok(()) => Ok(ReplaceDurability::Durable),
+                        Err(error) => Ok(ReplaceDurability::ParentSyncPending(error)),
+                    };
+                }
+                Err(error) if !handle_rename_unsupported(&error) => return Err(error.into()),
+                Err(_) => {
+                    if let Some(pin) = published.pin.take() {
+                        let _ = unlock_native_guard(&pin);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = published;
+    replace_path_atomically(replacement, target, flush)
+}
+
+/// Whether a failed handle rename means the volume cannot rename that way at
+/// all, rather than that this rename failed: `FileRenameInfoEx` and POSIX
+/// rename semantics are missing on older systems and on file systems other
+/// than NTFS. Nothing was renamed either way.
+#[cfg(windows)]
+fn handle_rename_unsupported(error: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    matches!(
+        error
+            .raw_os_error()
+            .and_then(|code| u32::try_from(code).ok()),
+        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+    )
+}
+
+/// Renames the file `handle` is open on to `target`, replacing what `target`
+/// names, with POSIX semantics: the replaced file loses its name at once and
+/// stays readable through the handles open on it. The handle needs delete
+/// access. A rename either happens whole or not at all.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows file call for a rename through an open handle"
+)]
+fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
+    use core::mem::{offset_of, size_of};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FILE_RENAME_INFO_0, FileRenameInfoEx, SetFileInformationByHandle,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::{
+        FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
+    };
+
+    // A name with no root directory handle is resolved as a Win32 path; make
+    // it absolute so it means what it meant when the writer opened it.
+    let absolute;
+    let target = if target.is_absolute() {
+        target
+    } else {
+        absolute = std::path::absolute(target)?;
+        absolute.as_path()
+    };
+    let too_long = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the target path is too long to rename to",
+        )
+    };
+    let units = target.as_os_str().encode_wide().count();
+    let name_bytes = units.checked_mul(2).ok_or_else(too_long)?;
+    let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
+    // The structure, the name over its one-unit `FileName`, and a terminator.
+    let total = name_offset
+        .checked_add(name_bytes)
+        .and_then(|len| len.checked_add(2))
+        .ok_or_else(too_long)?
+        .max(size_of::<FILE_RENAME_INFO>());
+    let total_u32 = u32::try_from(total).map_err(|_| too_long())?;
+    let name_length = u32::try_from(name_bytes).map_err(|_| too_long())?;
+    // Whole `u64` words: zeroed, and aligned for the structure on every target.
+    let mut buffer = vec![0u64; total.div_ceil(size_of::<u64>())];
+    let base = buffer.as_mut_ptr().cast::<u8>();
+    // SAFETY: `buffer` holds at least `total` zeroed bytes and is aligned to 8,
+    // at least `FILE_RENAME_INFO`'s alignment. The header is written whole at
+    // offset 0, then `units` UTF-16 units at `FileName`'s offset, which is
+    // 2-aligned and ends 2 bytes before `total`; the last 2 bytes stay zero as
+    // the terminator. Nothing is read, and `buffer` outlives every pointer.
+    unsafe {
+        base.cast::<FILE_RENAME_INFO>().write(FILE_RENAME_INFO {
+            Anonymous: FILE_RENAME_INFO_0 {
+                Flags: FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
+            },
+            RootDirectory: core::ptr::null_mut(),
+            FileNameLength: name_length,
+            FileName: [0],
+        });
+        let name = base.add(name_offset).cast::<u16>();
+        for (index, unit) in target.as_os_str().encode_wide().enumerate() {
+            name.add(index).write(unit);
+        }
+    }
+    // SAFETY: `handle` is open for the duration of the call, and `base` points
+    // to `total` initialized bytes laid out as a `FILE_RENAME_INFO` followed by
+    // its name, as the call requires for `FileRenameInfoEx`.
+    let renamed = unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle() as HANDLE,
+            FileRenameInfoEx,
+            base.cast(),
+            total_u32,
+        )
+    };
+    if renamed == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Closes a finished replacement temp ahead of its publication and returns
@@ -444,12 +602,19 @@ pub(crate) fn create_rewrite_temp_file(
             .parent()
             .map(|parent| parent.join(&file_name))
             .unwrap_or_else(|| PathBuf::from(&file_name));
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        // Windows: delete access lets the writer publish the temp by renaming
+        // it through its own handle, which keeps the single-writer lock taken
+        // on it (see `publish_replacement`).
+        #[cfg(windows)]
         {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+            use windows_sys::Win32::Storage::FileSystem::DELETE;
+            options.access_mode(GENERIC_READ | GENERIC_WRITE | DELETE);
+        }
+        match options.open(&temp_path) {
             Ok(file) => {
                 // Anchors, if any, are installed once the header is written.
                 return Ok((temp_path, crate::primary_file::PrimaryFile::new(file, None)));

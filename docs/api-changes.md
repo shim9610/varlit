@@ -22,13 +22,17 @@ error is returned as before.
 Also changed:
 
 - A copy-on-write replacement (`replace_block`, `replace_rewrite`,
-  `replace_fixed`, `defragment`) on Unix holds the single-writer lock on the
-  published file from before the rename, and an open keeps the lock its
+  `replace_fixed`, `defragment`) holds the single-writer lock on the
+  published file from before publication, and an open keeps the lock its
   probe took. A second writer that opened the file through a hard link while
   a replacement was being published could acquire it, and the first writer's
   next call then failed with `PublishedButRebindFailed`; it is now refused
-  with `WriterLockHeld`. Windows still locks the published file after
-  `ReplaceFileW`.
+  with `WriterLockHeld`. On Windows this publishes by a rename through the
+  locked handle (POSIX semantics) instead of `ReplaceFileW`, so the published
+  file keeps the replacement's security descriptor and attributes (read-only
+  is still copied) and not the replaced file's; a volume without that rename
+  still uses `ReplaceFileW`. See the
+  [durability model](durability-model.md#single-writer-lock-on-the-native-file-object).
 - A reader's open or `follow()` that a writer's recovery overtakes (the
   recovery cuts a crashed writer's tail below the length the reader
   measured) ends at the cut instead of returning `Io(UnexpectedEof)`.

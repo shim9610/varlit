@@ -42,10 +42,14 @@ increment the minor version.
   copy-on-write replacement (`replace_block`, `replace_rewrite`,
   `replace_fixed`, `defragment`) was being published. The lock moved to the
   published file only after the rename, and the first writer's next call
-  then failed with `PublishedButRebindFailed`. On Unix the lock is now taken
-  on the replacement before the rename, and an open keeps the lock its
-  probe took instead of giving it back to lock its own handle. Windows has
-  to close the replacement before `ReplaceFileW` and still locks it after.
+  then failed with `PublishedButRebindFailed`. The lock is now taken on the
+  replacement before publication, and an open keeps the lock its probe took
+  instead of giving it back to lock its own handle. On Windows the
+  replacement is published by a rename through that locked handle instead
+  of `ReplaceFileW`, which needs it closed; volumes that cannot rename that
+  way still use `ReplaceFileW`. The published file no longer takes the
+  replaced file's security descriptor, attributes other than read-only, or
+  alternate data streams there.
 - Fixed: a reader's open or `follow()` racing a writer's recovery could
   return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
   uncommitted tail below the length the reader had measured, and the
