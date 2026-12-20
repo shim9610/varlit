@@ -375,7 +375,12 @@ mod tests {
         assert_eq!(offset_of!(FILE_RENAME_INFO, RootDirectory), pointer);
         assert_eq!(offset_of!(FILE_RENAME_INFO, FileNameLength), 2 * pointer);
         assert_eq!(offset_of!(FILE_RENAME_INFO, FileName), 2 * pointer + 4);
-        assert_eq!(size_of::<FILE_RENAME_INFO>(), 3 * pointer);
+        // The one-unit name ends 6 bytes past the length; the structure is
+        // padded to its pointer alignment: 24 bytes on 64-bit, 16 on 32-bit.
+        assert_eq!(
+            size_of::<FILE_RENAME_INFO>(),
+            (2 * pointer + 6).next_multiple_of(pointer)
+        );
         assert_eq!(align_of::<FILE_RENAME_INFO>(), pointer);
     }
 
