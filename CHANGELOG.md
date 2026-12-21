@@ -105,8 +105,25 @@ This release has breaking API changes; see the
   or under `transaction_marker` no commit marker that does), and damage with
   intact records after it is refused by every route, which cuts nothing.
   The header of the last append lost while its payload reached the disk,
-  and the lost head of a large last header, are torn tails too. 0.13.7 has
+  and the lost head of a large last header, are torn tails too. The checksum is
+  read only for a payload the read limits allow (`max_record_payload_len`);
+  a larger one keeps the record's own error and is not read. The bytes these
+  checks read, and the search for an intact record, are charged to
+  `max_scan_bytes`, and reading candidates back costs at most twice the bytes
+  searched; a search that reaches that bound refuses instead of cutting. 0.13.7 has
   the same fix.
+- Fixed: a last record whose footer did not reach the disk was refused with
+  `InvalidRecordFooter` by every open, even under `commit: record_footer`,
+  where the footer is the record's commit, and under
+  `recovery: truncate_tail`. With nothing intact after it, it is now the torn
+  tail it is: readers under `record_footer` stop before it, a strict writer
+  reports `CorruptTail`, and `truncate_tail` cuts it. Only a footer that is
+  all zeros counts as one that did not reach the disk: a footer whose bytes
+  were written but do not decode, or one with intact records after it, is
+  still refused, and `transaction_marker` keeps its own terms. In a file
+  whose log is a region the records are committed by the publication that
+  names them, and a damaged footer there stays refused. 0.13.7 has the same
+  fix.
 - Fixed: under `transaction_marker`, a record whose checksum failed between
   two commit markers was cut back to the first of them under
   `recovery: truncate_tail` and by writer opens that verify checksums at open

@@ -426,7 +426,13 @@ New, nothing to change in existing code (details in the
   commit markers, which 0.13.6 cut back to the first under
   `recovery: truncate_tail` and on writer opens with
   `IntegrityVerification::AtOpen`, deleting committed transactions, is now
-  refused with `ChecksumMismatch` and nothing is cut.
+  refused with `ChecksumMismatch` and nothing is cut. A last record whose
+  footer is all zeros, with nothing intact after it, is a torn tail where
+  the walk may stop before an unfinished record (under `record_footer` with
+  an appended log, and under `recovery: truncate_tail`) instead of failing
+  every open with `InvalidRecordFooter`. Classifying a damaged record reads
+  its payload only within `max_record_payload_len` and charges what it reads
+  to `max_scan_bytes`.
 - A copy-on-write replacement (`replace_block`, `replace_rewrite`,
   `replace_fixed`, `defragment`) holds the single-writer lock on the
   published file from before publication, and an open keeps the lock its

@@ -506,3 +506,165 @@ fn a_lost_head_of_a_large_last_header_is_a_torn_tail() -> varlit::Result<()> {
     assert_eq!(outcomes.truncate?, (TICKS as usize, start));
     Ok(())
 }
+
+varlit_format! {
+    pub struct Footed {
+        magic: b"TORNFOOT";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        commit: record_footer;
+        blocks: [Event, Tick];
+    }
+}
+
+/// `Footed` with its log appended, as a 0.13 file's is: with the default
+/// storage a `record_footer` log is a region, whose records are committed by
+/// the publication that names them and checked against it.
+fn footed() -> FormatSpec {
+    Footed::spec().with_log_storage(varlit::LogStorage::Linear)
+}
+
+/// A tick's payload is two u64s; its footer follows.
+const TICK_PAYLOAD_LEN: u64 = 16;
+const RECORD_FOOTER_LEN: u64 = 32;
+
+#[test]
+fn a_zeroed_footer_of_the_last_record_is_a_torn_tail() -> varlit::Result<()> {
+    // Under `record_footer` the footer is the record's commit: a last record
+    // whose footer never reached the disk was never committed, and is cut
+    // like any torn last append instead of refusing the file.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("footed.varlit");
+    let starts = write_ticks(footed(), &path, 4)?;
+    let last = starts[3];
+    zero(
+        &path,
+        last + RECORD_HEADER_LEN + TICK_PAYLOAD_LEN,
+        RECORD_FOOTER_LEN,
+    )?;
+
+    let outcomes = open_every_way(footed(), &path)?;
+    assert_eq!(outcomes.reader?, 3, "a reader stops before it");
+    for (route, result) in [("writer", outcomes.writer), ("recover", outcomes.recover)] {
+        match result {
+            Err(Error::CorruptTail { offset }) => assert_eq!(offset, last, "{route}"),
+            other => panic!("{route}: expected CorruptTail at {last}, got {other:?}"),
+        }
+    }
+    assert_eq!(outcomes.truncate?, (3, last), "truncate_tail cuts it");
+    Ok(())
+}
+
+#[test]
+fn a_zeroed_footer_with_records_after_it_is_damage() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("footed.varlit");
+    let starts = write_ticks(footed(), &path, 5)?;
+    zero(
+        &path,
+        starts[1] + RECORD_HEADER_LEN + TICK_PAYLOAD_LEN,
+        RECORD_FOOTER_LEN,
+    )?;
+    expect_refused_everywhere(footed(), &path)
+}
+
+#[test]
+fn a_written_but_invalid_last_footer_is_damage() -> varlit::Result<()> {
+    // Only a footer that never reached the disk - all zeros - is a torn last
+    // append. One whose bytes were written but do not decode (here an
+    // unknown flag) is damage, last record or not, and nothing is cut.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("footed.varlit");
+    let starts = write_ticks(footed(), &path, 4)?;
+    let flags = usize::try_from(starts[3] + RECORD_HEADER_LEN + TICK_PAYLOAD_LEN + 6)
+        .expect("test offset fits usize");
+    let mut bytes = std::fs::read(&path)?;
+    bytes[flags..flags + 2].copy_from_slice(&0x8000u16.to_le_bytes());
+    std::fs::write(&path, &bytes)?;
+
+    let outcomes = open_every_way(footed(), &path)?;
+    assert!(
+        matches!(outcomes.reader, Err(Error::InvalidRecordFooter { .. })),
+        "reader: {:?}",
+        outcomes.reader
+    );
+    expect_refused_everywhere(footed(), &path)
+}
+
+#[test]
+fn a_record_the_limits_refuse_is_not_read_to_classify_its_damage() -> varlit::Result<()> {
+    // A header whose flags no writer sets, on a 70,000-byte record: the open
+    // used to read the whole payload for its checksum before any read limit
+    // was consulted, so a crafted length chose how much it read. With a
+    // payload limit below the record, the header's own error stands and the
+    // payload is not read; without one, the mismatch is reported as before.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let start = write_file(Log::spec(), &path, Last::Event)?;
+    {
+        let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let mut flags = [0u8; 2];
+        file.seek(SeekFrom::Start(start + 6))?;
+        std::io::Read::read_exact(&mut file, &mut flags)?;
+        flags[1] |= 0x80;
+        file.seek(SeekFrom::Start(start + 6))?;
+        file.write_all(&flags)?;
+        file.sync_all()?;
+    }
+
+    let limited = Log::spec()
+        .with_read_limits(varlit::ReadLimits::STANDARD.with_max_record_payload_len(1024));
+    match limited
+        .open_readonly(&path)
+        .and_then(|file| file.record_count())
+    {
+        // The flag is the internal one, which the header check refuses.
+        Err(Error::InvalidCanonicalEncoding(_)) => {}
+        other => panic!("expected the header's own error, got {other:?}"),
+    }
+    expect_mismatch(
+        Log::spec()
+            .open_readonly(&path)
+            .and_then(|file| file.record_count()),
+        start,
+        "unlimited reader",
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tail_of_headers_that_only_resemble_records_is_not_searched_without_end() -> varlit::Result<()>
+{
+    // A lost header, then a run of headers each naming a record that reaches
+    // the end of the file, none of them whole. Reading each back costs the
+    // rest of the file, so the search for an intact record would cost the
+    // square of the tail. It stops once reading back has cost twice the
+    // bytes searched; not having shown that nothing intact follows, the open
+    // refuses and cuts nothing.
+    const HEADERS: u64 = 64;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let starts = write_ticks(Log::spec(), &path, 3)?;
+    let damaged = starts[3];
+    // Room after the last header for a payload and a footer of its own.
+    let end = damaged + RECORD_HEADER_LEN * (HEADERS + 2) + RECORD_FOOTER_LEN;
+    let mut tail = vec![0u8; usize::try_from(end - damaged).expect("small tail")];
+    for index in 0..HEADERS {
+        let at = RECORD_HEADER_LEN * (index + 1);
+        let header_at = damaged + at;
+        let payload_len = end - header_at - RECORD_HEADER_LEN - RECORD_FOOTER_LEN;
+        let header = &mut tail[usize::try_from(at).expect("small")..][..32];
+        header[..4].copy_from_slice(&4u32.to_le_bytes());
+        header[4..6].copy_from_slice(&1u16.to_le_bytes());
+        header[8..16].copy_from_slice(&(100 + index).to_le_bytes());
+        header[16..24].copy_from_slice(&payload_len.to_le_bytes());
+        header[24..28].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    }
+    OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(&tail)?;
+    expect_refused_everywhere(Log::spec(), &path)
+}

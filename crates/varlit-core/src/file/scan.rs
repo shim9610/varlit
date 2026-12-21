@@ -211,7 +211,7 @@ pub(super) fn read_record_entry_at(
         // No writer produces this header: every block version is at least 1.
         // Checked once here, on the one field every torn header below has,
         // so that a whole record pays a single comparison for all of them.
-        return unwritten_header(spec, file, file_len, &entry, checks);
+        return unwritten_header(spec, file, file_len, &entry, checks, accounting);
     }
     if header_is_last
         && appends_only_storage(spec)
@@ -228,7 +228,16 @@ pub(super) fn read_record_entry_at(
         }));
     }
     if let Err(error) = validate_record_entry(&spec, &entry) {
-        return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
+        return checksum_mismatch_or(
+            spec,
+            file,
+            file_len,
+            &entry,
+            checksum_boundary,
+            accounting,
+            false,
+            error,
+        );
     }
     spec.read_limits
         .check(ReadLimitKey::RecordPayloadLen, entry.payload_len)?;
@@ -268,7 +277,16 @@ pub(super) fn read_record_entry_at(
     let logical_len = match entry.logical_payload_len_before_allocation(spec, file) {
         Ok(logical_len) => logical_len,
         Err(error) => {
-            return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
+            return checksum_mismatch_or(
+                spec,
+                file,
+                file_len,
+                &entry,
+                checksum_boundary,
+                accounting,
+                true,
+                error,
+            );
         }
     };
     spec.read_limits
@@ -286,12 +304,30 @@ pub(super) fn read_record_entry_at(
                 // before its data did, which reads back as zeros - and it is
                 // met first. Past the latest transaction marker nothing is
                 // committed, so it is cut on exactly the terms the checksum
-                // check below cuts on; anywhere else it stays an error.
+                // check below cuts on. Without markers, a footer that is all
+                // zeros never reached the disk, so a walk that may stop before
+                // an unfinished record (`record_footer`, whose footer is the
+                // commit, a follow, `recovery: truncate_tail`) stops before
+                // this one when nothing intact follows it: the torn last
+                // append of a crash. A footer with any other bytes was
+                // written, and stays an error, as does anything elsewhere.
                 Err(error @ Error::InvalidRecordFooter { .. }) => {
-                    let Some(truncate_to) = checksum_boundary else {
+                    let boundary = if spec.commit_policy.is_transaction_marker() {
+                        checksum_boundary
+                    } else if footer_bytes.iter().all(|&byte| byte == 0) {
+                        partial_boundary
+                    } else {
+                        None
+                    };
+                    let Some(truncate_to) = boundary else {
                         return Err(error);
                     };
-                    if commit_marker_follows(spec, file, file_len, offset)? {
+                    let follows = if checksum_boundary.is_some() {
+                        commit_marker_follows(spec, file, file_len, offset, accounting)?
+                    } else {
+                        intact_record_follows(spec, file, file_len, offset, accounting, |_| true)?
+                    };
+                    if follows {
                         return Err(error);
                     }
                     return Ok(RecordRead::RecoverableTail(RecoverableTail {
@@ -332,7 +368,7 @@ pub(super) fn read_record_entry_at(
         )?;
         if expected != entry.checksum {
             if let Some(truncate_to) = checksum_boundary
-                && !commit_marker_follows(spec, file, file_len, offset)?
+                && !commit_marker_follows(spec, file, file_len, offset, accounting)?
             {
                 return Ok(RecordRead::RecoverableTail(RecoverableTail {
                     offset,
@@ -347,7 +383,16 @@ pub(super) fn read_record_entry_at(
     if entry.block_id == COMMIT_BLOCK_ID
         && let Err(error) = check_commit_marker_payload(spec, file, &entry)
     {
-        return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
+        return checksum_mismatch_or(
+            spec,
+            file,
+            file_len,
+            &entry,
+            checksum_boundary,
+            accounting,
+            true,
+            error,
+        );
     }
 
     Ok(RecordRead::Entry(entry))
@@ -446,6 +491,7 @@ fn unwritten_header(
     file_len: u64,
     entry: &RecordIndexEntry,
     checks: ScanChecks,
+    accounting: &mut ScanAccounting,
 ) -> Result<RecordRead> {
     let offset = entry.record_offset;
     let torn = |unfinished_storage_append| {
@@ -487,9 +533,9 @@ fn unwritten_header(
     // records after it. Under a transaction marker only a commit marker after
     // it counts: past the file's latest marker every record is uncommitted.
     let follows = if checks.checksum_boundary.is_some() {
-        commit_marker_follows(spec, file, file_len, offset)?
+        commit_marker_follows(spec, file, file_len, offset, accounting)?
     } else {
-        intact_record_follows(spec, file, file_len, offset, |_| true)?
+        intact_record_follows(spec, file, file_len, offset, accounting, |_| true)?
     };
     if !follows {
         return torn(appends_only_storage(spec));
@@ -500,6 +546,8 @@ fn unwritten_header(
         file_len,
         entry,
         checks.checksum_boundary,
+        accounting,
+        false,
         Error::InvalidCanonicalEncoding("record block version is zero"),
     )
 }
@@ -518,8 +566,9 @@ fn commit_marker_follows(
     file: &mut (impl Read + Seek),
     file_len: u64,
     damaged: u64,
+    accounting: &mut ScanAccounting,
 ) -> Result<bool> {
-    intact_record_follows(spec, file, file_len, damaged, |entry| {
+    intact_record_follows(spec, file, file_len, damaged, accounting, |entry| {
         entry.block_id == COMMIT_BLOCK_ID
     })
 }
@@ -537,6 +586,14 @@ fn commit_marker_follows(
 /// search ends at the first record found, which for damage inside the file is
 /// the one after the damaged record, and reads at most the rest of the file
 /// for a torn tail, which is one append.
+///
+/// The bytes it reads are charged to the walk's `ScanBytes` like the walk's
+/// own. A candidate the read limits refuse is not read back, and reading
+/// candidates back may cost at most twice the bytes searched: a file of
+/// headers that only resemble records cannot make the search quadratic. A
+/// search that runs out of that allowance has not shown that nothing intact
+/// follows, and answers that something does, which refuses instead of
+/// cutting.
 #[cold]
 #[inline(never)]
 fn intact_record_follows(
@@ -544,6 +601,7 @@ fn intact_record_follows(
     file: &mut (impl Read + Seek),
     file_len: u64,
     damaged: u64,
+    accounting: &mut ScanAccounting,
     wanted: impl Fn(&RecordIndexEntry) -> bool,
 ) -> Result<bool> {
     const WINDOW: usize = 4096;
@@ -551,10 +609,12 @@ fn intact_record_follows(
     let Some(last_start) = file_len.checked_sub(RECORD_HEADER_LEN) else {
         return Ok(false);
     };
+    let mut read_back_allowance = file_len.saturating_sub(damaged).saturating_mul(2);
     let mut buffer = [0u8; WINDOW];
     let mut at = damaged.saturating_add(1);
     while at <= last_start {
         let len = crate::width::small((file_len - at).min(WINDOW as u64));
+        accounting.advance(spec, len as u64)?;
         file.seek(SeekFrom::Start(at))?;
         file.read_exact(&mut buffer[..len])?;
         let mut index = 0;
@@ -565,9 +625,15 @@ fn intact_record_follows(
                 && entry.block_version != 0
                 && validate_record_entry(&spec, &entry).is_ok()
                 && wanted(&entry)
-                && is_intact_record_at(spec, file, file_len, candidate, &wanted)?
+                && let Some(extent) = whole_record_extent(spec, &entry, file_len)
             {
-                return Ok(true);
+                if extent > read_back_allowance {
+                    return Ok(true);
+                }
+                read_back_allowance -= extent;
+                if is_intact_record_at(spec, file, file_len, candidate, accounting, &wanted)? {
+                    return Ok(true);
+                }
             }
             index += 1;
         }
@@ -581,11 +647,29 @@ fn intact_record_follows(
     Ok(false)
 }
 
+/// The bytes a candidate header names, from its first byte to the end of its
+/// footer, when they lie inside the file and its payload is one the read
+/// limits allow; `None` when it cannot be a record held whole.
+fn whole_record_extent(spec: FormatSpec, entry: &RecordIndexEntry, file_len: u64) -> Option<u64> {
+    spec.read_limits
+        .check(ReadLimitKey::RecordPayloadLen, entry.payload_len)
+        .ok()?;
+    let end = entry
+        .payload_offset
+        .checked_add(entry.payload_len)?
+        .checked_add(record_footer_len(spec))?;
+    if end > file_len {
+        return None;
+    }
+    end.checked_sub(entry.record_offset)
+}
+
 fn is_intact_record_at(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
     file_len: u64,
     offset: u64,
+    accounting: &mut ScanAccounting,
     wanted: &impl Fn(&RecordIndexEntry) -> bool,
 ) -> Result<bool> {
     let checks = ScanChecks {
@@ -593,11 +677,16 @@ fn is_intact_record_at(
         checksum_boundary: None,
         verify_checksums: true,
     };
-    let mut accounting = ScanAccounting::default();
-    match read_record_entry_at(spec, file, file_len, offset, checks, &mut accounting) {
+    match read_record_entry_at(spec, file, file_len, offset, checks, accounting) {
         Ok(RecordRead::Entry(entry)) => Ok(wanted(&entry)),
         Ok(RecordRead::RecoverableTail(_)) => Ok(false),
         Err(Error::Io(error)) => Err(Error::Io(error)),
+        // The walk's own budget, spent: the open stops here as it would have.
+        Err(error @ Error::LimitExceeded { resource, .. })
+            if resource == ReadLimitKey::ScanBytes.resource() =>
+        {
+            Err(error)
+        }
         Err(_) => Ok(false),
     }
 }
@@ -609,14 +698,22 @@ fn is_intact_record_at(
 /// anything, and a torn payload must not surface as whichever of its fields
 /// happened to be read first. Without a checksum to consult, or when it
 /// matches, `error` stands.
+///
+/// The checksum is read on the terms of the record's own read: a payload the
+/// read limits refuse is not read to classify an error the record already
+/// has, and a record the walk has not yet charged (`charged` false: its
+/// header failed before the charge) is charged to `ScanBytes` first.
 #[cold]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn checksum_mismatch_or(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
     file_len: u64,
     entry: &RecordIndexEntry,
     checksum_boundary: Option<u64>,
+    accounting: &mut ScanAccounting,
+    charged: bool,
     error: Error,
 ) -> Result<RecordRead> {
     if matches!(error, Error::Io(_))
@@ -630,11 +727,11 @@ fn checksum_mismatch_or(
     let Some(payload_end) = entry.payload_offset.checked_add(entry.payload_len) else {
         return Err(error);
     };
-    if payload_end
-        .checked_add(record_footer_len(spec))
-        .is_none_or(|end| end > file_len)
-    {
+    let Some(extent) = whole_record_extent(spec, entry, file_len) else {
         return Err(error);
+    };
+    if !charged {
+        accounting.advance(spec, extent)?;
     }
     let footer = if spec.spec_needs_record_footer() {
         Some(read_record_footer_bytes(file, payload_end)?)
@@ -654,7 +751,7 @@ fn checksum_mismatch_or(
     }
     let offset = entry.record_offset;
     if let Some(truncate_to) = checksum_boundary
-        && !commit_marker_follows(spec, file, file_len, offset)?
+        && !commit_marker_follows(spec, file, file_len, offset, accounting)?
     {
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
