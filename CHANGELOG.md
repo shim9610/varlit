@@ -37,10 +37,12 @@ increment the minor version.
   fields do not decode is checked against its stored checksum first, and a
   mismatch is reported as `ChecksumMismatch` (cut past the latest marker under
   `transaction_marker`), as it already was for a plain record. Only a tail is
-  cut: zeros in the place of a header are a torn tail only with nothing but
-  zeros after them, and under `transaction_marker` damage followed by a commit
-  marker that verifies is inside committed transactions, and every route
-  refuses it and cuts nothing.
+  cut: a header with block version 0 is a torn tail only when nothing intact
+  follows it (no record that frames and verifies, or under
+  `transaction_marker` no commit marker that does), and damage with intact
+  records after it is refused by every route, which cuts nothing. The
+  header of the last append lost while its payload reached the disk, and
+  the lost head of a large last header, are torn tails too.
 - Fixed: under `transaction_marker`, a record whose checksum failed between
   two commit markers was cut back to the first of them under
   `recovery: truncate_tail` and by writer opens that verify checksums at open

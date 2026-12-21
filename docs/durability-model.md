@@ -642,18 +642,25 @@ learns which marker is the latest only by looking past the damage: a commit
 marker that frames and verifies after it makes the damage part of committed
 transactions, and it is refused on every route and nothing is cut
 (`a_zeroed_header_inside_committed_transactions_is_damage`). Zeros in the
-place of a whole record header with only zeros after them, to the end of the
-file, are a torn tail under every commit policy, not only this one: no writer
-produces an all-zero header, since every block version is at least 1, so
-readers stop before it, a strict open refuses it with `CorruptTail` and
-`recovery: truncate_tail` cuts it (`a_zero_filled_tail_is_a_torn_tail`). The
-same header with records after it is a lost page inside the file and is
-refused (`a_zeroed_header_with_records_after_it_is_damage`). A header whose
-first bytes were lost and whose rest reached the disk has block version 0
-too; where the record it names ends at the end of the file it is the same
-torn tail, where it runs past the end it is cut short like any record that
-does, and anywhere else it is damage
-(`a_lost_head_of_the_last_header_is_a_torn_tail`). A record whose header
+place of a whole record header are a torn tail under every commit policy, not
+only this one, when nothing intact follows them: no writer produces an
+all-zero header, since every block version is at least 1, so readers stop
+before it, a strict open refuses it with `CorruptTail` and
+`recovery: truncate_tail` cuts it (`a_zero_filled_tail_is_a_torn_tail`,
+`a_lost_header_whose_payload_reached_the_disk_is_a_torn_tail`). A header
+whose first bytes were lost and whose rest reached the disk has block version
+0 too, and is the same torn tail (`a_lost_head_of_the_last_header_is_a_torn_tail`,
+`a_lost_head_of_a_large_last_header_is_a_torn_tail`). What follows the torn
+last append of a crash is its own bytes; what follows damage inside the file
+is intact records, so a record that frames and verifies after the header
+(under this policy, a commit marker) makes it damage, refused on every route
+(`a_zeroed_header_with_records_after_it_is_damage`). The same bytes appear
+when a power loss drops an earlier record of the last unsynced batch and a
+later one reaches the disk; without a commit marker nothing tells that apart
+from damage, so it is refused too, as 0.13.6 refused it, and nothing is cut.
+A header naming a
+record that runs past the end of the file is cut short like any record that
+does. A record whose header
 reached the disk and whose payload did not is still a checksum mismatch, which
 only this policy can tell from damage to a committed record. That holds
 whichever field of the torn bytes an open reads first: a record whose fields do

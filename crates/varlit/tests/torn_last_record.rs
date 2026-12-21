@@ -448,3 +448,58 @@ fn a_checksum_mismatch_inside_committed_transactions_is_not_cut() -> varlit::Res
     }
     Ok(())
 }
+
+#[test]
+fn a_lost_header_whose_payload_reached_the_disk_is_a_torn_tail() -> varlit::Result<()> {
+    // The header write of the last append was lost and its payload write was
+    // not: zeros, then the rest of that one record. Nothing intact follows,
+    // so it is the torn last append, under every commit policy.
+    for (spec, last, committed_by_marker) in [
+        (Log::spec(), Last::Tick, false),
+        (Log::spec(), Last::Event, false),
+        (Txn::spec(), Last::Tick, true),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("f.varlit");
+        let start = write_file(spec, &path, last)?;
+        if committed_by_marker {
+            // Drop the marker that committed it: the crash came first.
+            let mut len = [0; 8];
+            let mut file = std::fs::File::open(&path)?;
+            file.seek(SeekFrom::Start(start + 16))?;
+            std::io::Read::read_exact(&mut file, &mut len)?;
+            OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_len(start + RECORD_HEADER_LEN + u64::from_le_bytes(len))?;
+        }
+        zero(&path, start, RECORD_HEADER_LEN)?;
+        let outcomes = open_every_way(spec, &path)?;
+        let kept = outcomes.reader?;
+        assert!(kept > 0);
+        let (count, len) = outcomes.truncate?;
+        assert_eq!(count, kept);
+        assert!(len <= start, "the torn append is cut");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lost_head_of_a_large_last_header_is_a_torn_tail() -> varlit::Result<()> {
+    // The lost head takes the length with it, so where the record ends is not
+    // known: what tells it from damage is that nothing intact follows.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let start = write_file(Log::spec(), &path, Last::Event)?;
+    zero(&path, start, 24)?;
+    let outcomes = open_every_way(Log::spec(), &path)?;
+    assert_eq!(outcomes.reader?, TICKS as usize);
+    for (route, result) in [("writer", outcomes.writer), ("recover", outcomes.recover)] {
+        match result {
+            Err(Error::CorruptTail { offset }) => assert_eq!(offset, start, "{route}"),
+            other => panic!("{route}: expected CorruptTail at {start}, got {other:?}"),
+        }
+    }
+    assert_eq!(outcomes.truncate?, (TICKS as usize, start));
+    Ok(())
+}

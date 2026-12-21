@@ -17,9 +17,10 @@ version 0 is a torn tail like an all-zero one, and a record whose fields do not
 decode but whose checksum fails returns `ChecksumMismatch` instead of the
 decoding error (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
 `InvalidCommitMarker` and the like); with a matching checksum the decoding
-error is returned as before. Only a tail is cut: zeros with records after
-them, and under `transaction_marker` damage with a verifying commit marker
-after it, are refused on every route. A checksum mismatch between two commit
+error is returned as before. Only a tail is cut: a header of block version 0
+with an intact record after it (under `transaction_marker`, an intact commit
+marker) is damage, and damage before a verifying commit marker is refused on
+every route. A checksum mismatch between two commit
 markers, which 0.13.6 cut back to the first under `recovery: truncate_tail`
 and on writer opens with `IntegrityVerification::AtOpen`, deleting committed
 transactions, is now refused with `ChecksumMismatch` and nothing is cut.
