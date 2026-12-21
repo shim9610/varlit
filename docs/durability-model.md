@@ -667,6 +667,23 @@ whichever field of the torn bytes an open reads first: a record whose fields do
 not decode (a chunk header, a compression envelope, a commit marker) is checked
 against its stored checksum, and a mismatch is reported as one
 (`a_lost_payload_of_a_chunked_last_record_is_a_checksum_mismatch`).
+That checksum is read on the record's own terms: a payload larger than the
+read limits allow is not read, and the record's first error stands
+(`a_record_the_limits_refuse_is_not_read_to_classify_its_damage`). The
+search for an intact record after damage is charged to `ScanBytes` like the
+walk, and reading candidates back may cost at most twice the bytes searched;
+a search that reaches that bound has not shown that nothing intact follows,
+and refuses instead of cutting
+(`a_tail_of_headers_that_only_resemble_records_is_not_searched_without_end`).
+Without a transaction marker, a record whose footer is all zeros - a footer
+that never reached the disk - is cut on the same terms where the walk may stop
+before an unfinished record (under `record_footer`, whose footer is the
+record's commit, on a follow, and under `recovery: truncate_tail`): when
+nothing intact follows it (`a_zeroed_footer_of_the_last_record_is_a_torn_tail`),
+and never when intact records do
+(`a_zeroed_footer_with_records_after_it_is_damage`). A footer whose bytes were
+written but do not decode is damage even on the last record, and nothing is
+cut (`a_written_but_invalid_last_footer_is_damage`).
 
 ### Single-barrier commit
 
