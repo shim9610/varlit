@@ -36,7 +36,19 @@ increment the minor version.
   follow the record it names, and is damage anywhere else. A record whose
   fields do not decode is checked against its stored checksum first, and a
   mismatch is reported as `ChecksumMismatch` (cut past the latest marker under
-  `transaction_marker`), as it already was for a plain record.
+  `transaction_marker`), as it already was for a plain record. Only a tail is
+  cut: zeros in the place of a header are a torn tail only with nothing but
+  zeros after them, and under `transaction_marker` damage followed by a commit
+  marker that verifies is inside committed transactions, and every route
+  refuses it and cuts nothing.
+- Fixed: under `transaction_marker`, a record whose checksum failed between
+  two commit markers was cut back to the first of them under
+  `recovery: truncate_tail` and by writer opens that verify checksums at open
+  (`IntegrityVerification::AtOpen`), deleting the committed transactions
+  after it. Past the latest marker a walk
+  has met nothing need be committed, but a later marker in the file is; such
+  damage is now refused with `ChecksumMismatch` and the file is left
+  unchanged.
 - Fixed: a second writer could acquire the single-writer lock while the
   first was alive, by opening the file through a hard link while a
   copy-on-write replacement (`replace_block`, `replace_rewrite`,
@@ -49,7 +61,8 @@ increment the minor version.
   of `ReplaceFileW`, which needs it closed; volumes that cannot rename that
   way still use `ReplaceFileW`. The published file no longer takes the
   replaced file's security descriptor, attributes other than read-only, or
-  alternate data streams there.
+  alternate data streams there. The writer takes the lock over before it
+  reopens the published file, so a reopen that fails leaves it locked.
 - Fixed: a reader's open or `follow()` racing a writer's recovery could
   return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
   uncommitted tail below the length the reader had measured, and the
@@ -63,7 +76,10 @@ increment the minor version.
   recognises that hash under any recovery policy), and the second with
   `InvalidCanonicalEncoding("keyed storage metadata is missing: the file's
   creation did not finish; create it again")`, advice that would discard a
-  complete file. Both are still refused and left unchanged.
+  complete file. Both are still refused and left unchanged. The first needs
+  a spec whose schema hash is pinned (`schema_hash: computed` or a literal):
+  with the hash left 0 nothing in such a file tells this build its log is
+  elsewhere, and it is read as an empty append log, as before.
 
 ## 0.13.6 - 2026-12-19
 

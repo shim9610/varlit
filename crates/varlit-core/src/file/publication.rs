@@ -173,11 +173,20 @@ fn is_symlink_refusal(_error: &std::io::Error) -> bool {
 /// another file. The identity read here, from the handle the replacement was
 /// written through, is what the reopened handle is compared with.
 ///
-/// A duplicate of that handle, the pin, is held for as long as this value
-/// lives, so the object cannot be freed and its identity given to a new file
+/// A handle on the replacement, the pin, is held until the writer lock takes
+/// it over, so the object cannot be freed and its identity given to a new file
 /// in between: equal identity bytes mean the same object. The pin also holds
 /// the single-writer object lock on the replacement from before it is
 /// published (see [`PublishedObject::capture`]).
+///
+/// On Unix the pin is a duplicate of the handle the replacement was written
+/// through. On Windows it is a read-only open of its own: the handle the
+/// replacement was written through has delete access, which a rename through
+/// it needs, and as long as any handle with delete access is open on a file,
+/// Windows refuses every open of that file that does not share deletion (the
+/// C runtime's `fopen`, .NET's `FileShare.ReadWrite`). The pin, which the
+/// writer keeps for as long as it writes the published file, has no delete
+/// access; the handle with it, the mover, is closed once the rename is done.
 ///
 /// Windows has one exception. `ReplaceFileW` refuses a replacement that any
 /// handle still has open, so where the volume cannot rename through the pin
@@ -188,6 +197,8 @@ fn is_symlink_refusal(_error: &std::io::Error) -> bool {
 pub(super) struct PublishedObject {
     identity: [u8; 16],
     pin: Option<File>,
+    #[cfg(windows)]
+    mover: Option<File>,
 }
 
 impl PublishedObject {
@@ -196,10 +207,26 @@ impl PublishedObject {
     /// published object unlocked until the writer reopened it, and a second
     /// writer opening it through a hard link in that window acquired it while
     /// this writer was alive. The rebind adopts this lock
-    /// ([`PublishedObject::locked_guard`]); when nothing adopts it, it goes
+    /// ([`PublishedObject::take_locked_guard`]); when nothing adopts it, it goes
     /// away with the pin.
-    fn capture(replacement: &File) -> Result<Self> {
-        let pin = replacement.try_clone()?;
+    fn capture(replacement: &File, replacement_path: &Path) -> Result<Self> {
+        let identity = opened_file_identity_array(replacement)?;
+        #[cfg(windows)]
+        let pin = {
+            let pin = crate::primary_file::open_data_file(
+                OpenOptions::new().read(true),
+                replacement_path,
+            )?;
+            if opened_file_identity_array(&pin)? != identity {
+                return Err(path_object_mismatch());
+            }
+            pin
+        };
+        #[cfg(not(windows))]
+        let pin = {
+            let _ = replacement_path;
+            replacement.try_clone()?
+        };
         match try_lock_native_guard(&pin) {
             Ok(()) => {}
             // Nothing but this writer has the replacement open: it was created
@@ -214,21 +241,23 @@ impl PublishedObject {
             Err(WriterGuardLockError::Io(error)) => return Err(error.into()),
         }
         Ok(Self {
-            identity: opened_file_identity_array(replacement)?,
+            identity,
             pin: Some(pin),
+            #[cfg(windows)]
+            mover: Some(replacement.try_clone()?),
         })
     }
 
-    /// A handle that holds the object lock [`PublishedObject::capture`] took on
-    /// the replacement, for the writer lock to keep once the replacement is
-    /// published. `None` when the pin had to be closed before publication
-    /// (Windows only, see [`publish_replacement`]): the caller then locks the
-    /// handle it reopened.
-    pub(super) fn locked_guard(&self) -> Result<Option<File>> {
-        match &self.pin {
-            Some(pin) => Ok(Some(pin.try_clone()?)),
-            None => Ok(None),
-        }
+    /// The handle that holds the object lock [`PublishedObject::capture`] took
+    /// on the replacement, for the writer lock to keep once the replacement is
+    /// published. Taken rather than duplicated, so that nothing can fail
+    /// between publication and the writer holding it: the writer takes it
+    /// before it reopens the published file, and a reopen that fails leaves the
+    /// file locked by the writer, not unlocked. `None` when the pin had to be
+    /// closed before publication (Windows only, see [`publish_replacement`]):
+    /// the caller then locks the handle it reopened.
+    pub(super) fn take_locked_guard(&mut self) -> Option<File> {
+        self.pin.take()
     }
 
     /// Refuses unless `reopened` is a handle on the replacement itself.
@@ -247,9 +276,10 @@ impl PublishedObject {
 /// Unix renames by path: a rename moves a name, and the pin keeps its lock on
 /// the object the name now refers to.
 ///
-/// Windows renames through the pin itself (`FileRenameInfoEx` with
-/// `FILE_RENAME_FLAG_POSIX_SEMANTICS`), so the handle that holds the lock is
-/// the one that publishes, and handles still open on the previous generation
+/// Windows renames through a handle on the replacement itself
+/// (`FileRenameInfoEx` with `FILE_RENAME_FLAG_POSIX_SEMANTICS`), so the object
+/// the pin holds locked is the one that is published, and handles still open
+/// on the previous generation
 /// (the writer's own, readers') keep reading it, as on Unix. `ReplaceFileW`,
 /// which this used before, refuses a replacement with any handle open, so the
 /// object was unlocked from before the call until the writer reopened it. A
@@ -266,10 +296,24 @@ pub(super) fn publish_replacement(
     {
         #[cfg(feature = "__test-fault-injection")]
         take_injected_replace_indeterminate(replacement, target)?;
-        if let Some(pin) = published.pin.as_ref() {
+        if let Some(mover) = published.mover.as_ref() {
+            // The target is named by a path the rename resolves now; the temp
+            // must still be found where it was made, as a rename by path
+            // would require, or a working directory changed since then would
+            // send the replacement elsewhere.
+            published.ensure_is(&crate::primary_file::open_data_file(
+                OpenOptions::new().read(true),
+                replacement,
+            )?)?;
             crate::scalable_fault_point("replace.atomic");
-            let renamed = rename_through_handle(pin, target);
+            let renamed = rename_through_handle(mover, target);
             crate::scalable_fault_point("replace.atomic");
+            if !matches!(&renamed, Err(error) if !handle_rename_unsupported(error)) {
+                // Published, or about to be through `ReplaceFileW`, which
+                // refuses a replacement with any handle open: either way the
+                // delete access goes.
+                published.mover = None;
+            }
             match renamed {
                 Ok(()) => {
                     return match sync_parent_directory(target, flush) {
@@ -401,7 +445,7 @@ pub(super) fn seal_replacement_temp(
     temp_file: crate::primary_file::PrimaryFile,
     temp_path: &Path,
 ) -> Result<PublishedObject> {
-    let published = PublishedObject::capture(temp_file.raw());
+    let published = PublishedObject::capture(temp_file.raw(), temp_path);
     drop(temp_file);
     if published.is_err() {
         let _ = remove_file(temp_path);

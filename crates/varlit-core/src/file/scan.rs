@@ -206,7 +206,7 @@ pub(super) fn read_record_entry_at(
         // No writer produces this header: every block version is at least 1.
         // Checked once here, on the one field every torn header below has,
         // so that a whole record pays a single comparison for all of them.
-        return unwritten_header(spec, file, file_len, &entry, checksum_boundary);
+        return unwritten_header(spec, file, file_len, &entry, checks);
     }
     if let Err(error) = validate_record_entry(&spec, &entry) {
         return checksum_mismatch_or(spec, file, file_len, &entry, checksum_boundary, error);
@@ -272,6 +272,9 @@ pub(super) fn read_record_entry_at(
                     let Some(truncate_to) = checksum_boundary else {
                         return Err(error);
                     };
+                    if commit_marker_follows(spec, file, file_len, offset)? {
+                        return Err(error);
+                    }
                     return Ok(RecordRead::RecoverableTail(RecoverableTail {
                         offset,
                         truncate_to,
@@ -309,7 +312,9 @@ pub(super) fn read_record_entry_at(
             footer.as_ref().map(|bytes| &bytes[..]).unwrap_or(&[]),
         )?;
         if expected != entry.checksum {
-            if let Some(truncate_to) = checksum_boundary {
+            if let Some(truncate_to) = checksum_boundary
+                && !commit_marker_follows(spec, file, file_len, offset)?
+            {
                 return Ok(RecordRead::RecoverableTail(RecoverableTail {
                     offset,
                     truncate_to,
@@ -355,15 +360,19 @@ fn check_commit_marker_payload(
 
 /// A header with block version 0, which no writer produces.
 ///
-/// All zeros: the zeros a crash leaves where the file grew but the appended
-/// bytes never reached the disk. It ends the walk the way a header cut short
-/// does, instead of passing as an empty record whose sequence collides with
-/// the first.
+/// All zeros, with only zeros after it: the zeros a crash leaves where the
+/// file grew but the appended bytes never reached the disk. It ends the walk
+/// the way a header cut short does, instead of passing as an empty record
+/// whose sequence collides with the first.
 ///
 /// Other bytes besides: the head of an append that a kill or power loss lost
-/// while its rest reached the disk. Where nothing could follow the record it
-/// names, it is that torn last append, and ends the walk as the all-zero
-/// header does. Anywhere else it is damage.
+/// while its rest reached the disk. Where the record it names ends at the end
+/// of the file, it is that torn last append, and ends the walk as the zeros
+/// do; where it runs past the end, it is cut short like any record that does.
+///
+/// Past the latest transaction marker, where nothing is committed, either is
+/// part of the torn transaction unless a commit marker follows it. Anywhere
+/// else it is damage: records after it are not hidden or cut.
 #[cold]
 #[inline(never)]
 fn unwritten_header(
@@ -371,34 +380,145 @@ fn unwritten_header(
     file: &mut (impl Read + Seek),
     file_len: u64,
     entry: &RecordIndexEntry,
-    checksum_boundary: Option<u64>,
+    checks: ScanChecks,
 ) -> Result<RecordRead> {
     let offset = entry.record_offset;
-    if is_unwritten_record_header(entry) || record_reaches_end(spec, entry, file_len) {
-        return Ok(RecordRead::RecoverableTail(RecoverableTail {
-            offset,
-            truncate_to: offset,
-            unfinished_storage_append: false,
-        }));
+    let torn = RecordRead::RecoverableTail(RecoverableTail {
+        offset,
+        truncate_to: offset,
+        unfinished_storage_append: false,
+    });
+    if is_unwritten_record_header(entry) {
+        if zeros_to_end(file, entry.payload_offset, file_len)? {
+            return Ok(torn);
+        }
+    } else {
+        let end = entry
+            .payload_offset
+            .checked_add(entry.payload_len)
+            .and_then(|end| end.checked_add(record_footer_len(spec)));
+        match end {
+            Some(end) if end <= file_len => {
+                if file_len - end < RECORD_HEADER_LEN {
+                    return Ok(torn);
+                }
+            }
+            _ => {
+                let Some(truncate_to) = checks.partial_boundary else {
+                    return Err(Error::CorruptTail { offset });
+                };
+                return Ok(RecordRead::RecoverableTail(RecoverableTail {
+                    offset,
+                    truncate_to,
+                    unfinished_storage_append: false,
+                }));
+            }
+        }
+    }
+    if checks.checksum_boundary.is_some() && !commit_marker_follows(spec, file, file_len, offset)? {
+        return Ok(torn);
     }
     checksum_mismatch_or(
         spec,
         file,
         file_len,
         entry,
-        checksum_boundary,
+        checks.checksum_boundary,
         Error::InvalidCanonicalEncoding("record block version is zero"),
     )
 }
 
-/// Whether nothing could follow the record `entry` names: it runs to or past
-/// the end of the file, or leaves less than a record header after it.
-fn record_reaches_end(spec: FormatSpec, entry: &RecordIndexEntry, file_len: u64) -> bool {
-    entry
-        .payload_offset
-        .checked_add(entry.payload_len)
-        .and_then(|end| end.checked_add(record_footer_len(spec)))
-        .is_none_or(|end| file_len.saturating_sub(end) < RECORD_HEADER_LEN)
+/// Bytes read at a time by the cold searches below.
+const DAMAGE_PROBE_WINDOW: usize = 4096;
+
+/// Whether every byte from `from` to the end of the file is zero.
+#[cold]
+#[inline(never)]
+fn zeros_to_end(file: &mut (impl Read + Seek), from: u64, file_len: u64) -> Result<bool> {
+    let mut buffer = [0u8; DAMAGE_PROBE_WINDOW];
+    let mut at = from;
+    file.seek(SeekFrom::Start(at))?;
+    while at < file_len {
+        let len = crate::width::small((file_len - at).min(DAMAGE_PROBE_WINDOW as u64));
+        let window = &mut buffer[..len];
+        file.read_exact(window)?;
+        if window.iter().any(|&byte| byte != 0) {
+            return Ok(false);
+        }
+        at += len as u64;
+    }
+    Ok(true)
+}
+
+/// Whether a commit marker that frames and verifies whole starts after the
+/// damaged record at `damaged`.
+///
+/// "Past the latest marker nothing is committed" holds of the latest marker
+/// of the file, not of the latest one a forward walk has met: damage followed
+/// by a marker is damage inside committed transactions, and cutting at it
+/// would delete them. A marker is looked for by its block id and accepted only
+/// when it reads back as one, checksum included, so a payload that merely
+/// contains those bytes does not count; one that holds a whole valid marker
+/// makes the damage refused, as it was before torn tails were cut here.
+#[cold]
+#[inline(never)]
+fn commit_marker_follows(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    damaged: u64,
+) -> Result<bool> {
+    let pattern = COMMIT_BLOCK_ID.to_le_bytes();
+    let Some(last_start) = file_len.checked_sub(RECORD_HEADER_LEN) else {
+        return Ok(false);
+    };
+    let mut buffer = [0u8; DAMAGE_PROBE_WINDOW];
+    let mut at = damaged.saturating_add(1);
+    while at <= last_start {
+        let len = crate::width::small((file_len - at).min(DAMAGE_PROBE_WINDOW as u64));
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut buffer[..len])?;
+        let mut index = 0;
+        while index + pattern.len() <= len {
+            let candidate = at + index as u64;
+            if candidate > last_start {
+                return Ok(false);
+            }
+            if buffer[index..index + pattern.len()] == pattern
+                && is_commit_marker_at(spec, file, file_len, candidate)?
+            {
+                return Ok(true);
+            }
+            index += 1;
+        }
+        if len < DAMAGE_PROBE_WINDOW {
+            break;
+        }
+        // Overlap by one byte less than the pattern, so a block id split by
+        // the window edge is still found.
+        at += (len - (pattern.len() - 1)) as u64;
+    }
+    Ok(false)
+}
+
+fn is_commit_marker_at(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    offset: u64,
+) -> Result<bool> {
+    let checks = ScanChecks {
+        partial_boundary: None,
+        checksum_boundary: None,
+        verify_checksums: true,
+    };
+    let mut accounting = ScanAccounting::default();
+    match read_record_entry_at(spec, file, file_len, offset, checks, &mut accounting) {
+        Ok(RecordRead::Entry(entry)) => Ok(entry.block_id == COMMIT_BLOCK_ID),
+        Ok(RecordRead::RecoverableTail(_)) => Ok(false),
+        Err(Error::Io(error)) => Err(Error::Io(error)),
+        Err(_) => Ok(false),
+    }
 }
 
 /// `error` was met interpreting the fields of a record the file holds whole.
@@ -452,7 +572,9 @@ fn checksum_mismatch_or(
         return Err(error);
     }
     let offset = entry.record_offset;
-    if let Some(truncate_to) = checksum_boundary {
+    if let Some(truncate_to) = checksum_boundary
+        && !commit_marker_follows(spec, file, file_len, offset)?
+    {
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to,

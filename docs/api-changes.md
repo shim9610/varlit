@@ -17,7 +17,12 @@ version 0 is a torn tail like an all-zero one, and a record whose fields do not
 decode but whose checksum fails returns `ChecksumMismatch` instead of the
 decoding error (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
 `InvalidCommitMarker` and the like); with a matching checksum the decoding
-error is returned as before.
+error is returned as before. Only a tail is cut: zeros with records after
+them, and under `transaction_marker` damage with a verifying commit marker
+after it, are refused on every route. A checksum mismatch between two commit
+markers, which 0.13.6 cut back to the first under `recovery: truncate_tail`
+and on writer opens with `IntegrityVerification::AtOpen`, deleting committed
+transactions, is now refused with `ChecksumMismatch` and nothing is cut.
 
 Also changed:
 
@@ -42,7 +47,8 @@ Also changed:
   0.13.6 refused the first with `SchemaHashMismatch` and the second with
   `InvalidCanonicalEncoding("keyed storage metadata is missing: the file's
   creation did not finish; create it again")`. The files are still refused
-  and left unchanged.
+  and left unchanged. The first needs a spec with a pinned schema hash; with
+  `schema_hash` left 0 such a file still reads as an empty append log.
 
 ## 0.13.6
 

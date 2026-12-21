@@ -148,6 +148,16 @@ pub(super) fn anchored_record_count(
     else {
         return Ok(None);
     };
+    // The walk is a read-only one, which ends quietly where the file was cut
+    // under it, but this count is a writer's, made under its lock, where
+    // nothing cuts the file: a file shorter than the walk measured was cut by
+    // something else, and the count of what remains must not be taken for
+    // the file's.
+    if file.raw().metadata()?.len() < end {
+        return Err(Error::Io(std::io::Error::from(
+            std::io::ErrorKind::UnexpectedEof,
+        )));
+    }
     opened_record_count(spec, scanned.base_records, scratch.record_count()).map(Some)
 }
 
