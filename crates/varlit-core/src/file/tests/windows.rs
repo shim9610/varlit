@@ -199,7 +199,7 @@ fn assert_no_rewrite_temps(directory: &Path) -> Result<()> {
 /// and handles open on the previous generation keep reading it.
 ///
 /// Runs on NTFS, where the handle rename is supported; a volume without it
-/// publishes through `ReplaceFileW` instead and `locked_guard` is `None`.
+/// publishes through `ReplaceFileW` instead and `take_locked_guard` is `None`.
 #[cfg(windows)]
 #[test]
 fn windows_publication_renames_through_the_locked_replacement() -> Result<()> {
@@ -227,6 +227,19 @@ fn windows_publication_renames_through_the_locked_replacement() -> Result<()> {
     reader.read_to_end(&mut previous)?;
     assert_eq!(previous, [0x11; 4096], "the old generation stays readable");
 
+    // Nothing left open on the published file has delete access, so a program
+    // that opens it without sharing deletion (the C runtime's `fopen`) is not
+    // refused while the writer holds it.
+    {
+        use crate::win32::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        use std::os::windows::fs::OpenOptionsExt;
+        let without_delete_sharing = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&target)?;
+        drop(without_delete_sharing);
+    }
+
     // Through the path and through a hard link made after publication, the
     // published object is locked.
     let fresh = OpenOptions::new().read(true).write(true).open(&target)?;
@@ -245,7 +258,7 @@ fn windows_publication_renames_through_the_locked_replacement() -> Result<()> {
 
     // The lock moves to the guard the rebind adopts, and is held by it alone.
     let guard = published
-        .locked_guard()?
+        .take_locked_guard()
         .expect("NTFS renames through the pin, which stays open");
     drop(published);
     assert!(matches!(

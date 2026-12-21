@@ -195,7 +195,8 @@ impl Seek for WindowedReader<'_> {
 /// looks again: the recovering writer appends straight after it. Nothing a
 /// reader may adopt was in what was cut, so a reader ends its scan there, as
 /// an open made at the cut would. A writer holds the lock no recovery runs
-/// without, so this never applies to it.
+/// without, so this never applies to it; the one read-only walk a writer
+/// makes, its anchored record count, checks the length afterwards.
 #[cold]
 #[inline(never)]
 fn ended_under_the_scan(error: Error, intent: ScanIntent) -> Result<()> {

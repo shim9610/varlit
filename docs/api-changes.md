@@ -419,7 +419,14 @@ New, nothing to change in existing code (details in the
   checksum fails returns `ChecksumMismatch` instead of the decoding error
   (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
   `InvalidCommitMarker` and the like). With a matching checksum the decoding
-  error is returned as before.
+  error is returned as before. Only a tail is cut: a header of block version
+  0 with an intact record after it (under `transaction_marker`, an intact
+  commit marker) is damage, and damage before a verifying commit marker is
+  refused on every route. A checksum mismatch between two
+  commit markers, which 0.13.6 cut back to the first under
+  `recovery: truncate_tail` and on writer opens with
+  `IntegrityVerification::AtOpen`, deleting committed transactions, is now
+  refused with `ChecksumMismatch` and nothing is cut.
 - A copy-on-write replacement (`replace_block`, `replace_rewrite`,
   `replace_fixed`, `defragment`) holds the single-writer lock on the
   published file from before publication, and an open keeps the lock its
@@ -439,8 +446,9 @@ New, nothing to change in existing code (details in the
 - In a file whose log is a region, a writer and `open_recover` cut a torn
   storage append at the end of the file under every recovery policy: a
   header of any length, a header that does not decode with nothing after
-  it, and zeros to the end of the file. Zeros followed by other bytes are
-  still refused with `CorruptTail`.
+  it, and zeros where a header should be when no intact record follows
+  them. Zeros followed by an intact record are still refused, with
+  `ChecksumMismatch` at the zeros.
 - Appending to a `VARVE` file refuses a value that puts bytes after an
   unframed variable block with `InvalidCanonicalEncoding` and writes
   nothing, as 0.13.3 did; such a value could not be read back. A `KeyRef`

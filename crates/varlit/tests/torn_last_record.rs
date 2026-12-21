@@ -285,3 +285,224 @@ fn a_lost_payload_past_the_last_marker_is_cut() -> varlit::Result<()> {
     assert_eq!(outcomes.truncate?, (committed, start), "truncate_tail");
     Ok(())
 }
+
+/// Writes `count` ticks, each its own transaction under `Txn`, and returns
+/// where each starts, followed by the end of the file.
+fn write_ticks(spec: FormatSpec, path: &Path, count: u64) -> varlit::Result<Vec<u64>> {
+    let mut writer = spec.create_writer(path)?;
+    let mut starts = Vec::new();
+    for step in 0..count {
+        starts.push(std::fs::metadata(path)?.len());
+        writer.push(&Tick { step, at: step })?;
+        writer.flush()?;
+        writer.sync()?;
+    }
+    drop(writer);
+    starts.push(std::fs::metadata(path)?.len());
+    Ok(starts)
+}
+
+/// Every route refuses, and nothing is cut: no route may hide or delete the
+/// records after damage that is not a tail.
+fn expect_refused_everywhere(spec: FormatSpec, path: &Path) -> varlit::Result<()> {
+    let len = std::fs::metadata(path)?.len();
+    let outcomes = open_every_way(spec, path)?;
+    assert!(outcomes.reader.is_err(), "reader: {:?}", outcomes.reader);
+    assert!(outcomes.writer.is_err(), "writer: {:?}", outcomes.writer);
+    assert!(outcomes.recover.is_err(), "recover: {:?}", outcomes.recover);
+    assert!(
+        outcomes.truncate.is_err(),
+        "truncate_tail: {:?}",
+        outcomes.truncate
+    );
+    assert_eq!(std::fs::metadata(path)?.len(), len);
+    Ok(())
+}
+
+#[test]
+fn a_zeroed_header_inside_committed_transactions_is_damage() -> varlit::Result<()> {
+    // The second of five transactions lost its header; the three after it,
+    // markers included, are intact. Past the latest marker the walk has met
+    // nothing looks committed, but later markers are: cutting there deleted
+    // three committed transactions on a plain writer open.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("txn.varlit");
+    let starts = write_ticks(Txn::spec(), &path, 5)?;
+    zero(&path, starts[1], RECORD_HEADER_LEN)?;
+    expect_refused_everywhere(Txn::spec(), &path)
+}
+
+#[test]
+fn a_zeroed_footer_inside_committed_transactions_is_damage() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("txn.varlit");
+    let starts = write_ticks(Txn::spec(), &path, 5)?;
+    // A tick's payload is two u64s; its footer follows.
+    zero(&path, starts[1] + RECORD_HEADER_LEN + 16, 8)?;
+    expect_refused_everywhere(Txn::spec(), &path)
+}
+
+#[test]
+fn a_zeroed_transaction_inside_committed_ones_is_damage() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("txn.varlit");
+    let starts = write_ticks(Txn::spec(), &path, 5)?;
+    zero(&path, starts[1], starts[2] - starts[1])?;
+    expect_refused_everywhere(Txn::spec(), &path)
+}
+
+#[test]
+fn a_zeroed_header_with_records_after_it_is_damage() -> varlit::Result<()> {
+    // Zeros a crash leaves run to the end of the file. A zeroed header with
+    // whole records after it is a lost page inside the file: readers do not
+    // stop there and hide them, and `truncate_tail` does not cut them.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let starts = write_ticks(Log::spec(), &path, 5)?;
+    zero(&path, starts[1], RECORD_HEADER_LEN)?;
+    expect_refused_everywhere(Log::spec(), &path)
+}
+
+#[test]
+fn zeros_to_the_end_of_the_file_are_still_a_torn_tail() -> varlit::Result<()> {
+    // The same header with nothing but zeros after it is the crash shape, and
+    // is cut, under a transaction marker too.
+    for spec in [Log::spec(), Txn::spec()] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("f.varlit");
+        let starts = write_ticks(spec, &path, 5)?;
+        let last = starts[4];
+        zero(&path, last, starts[5] - last)?;
+        let outcomes = open_every_way(spec, &path)?;
+        let kept = outcomes.reader?;
+        assert!(kept > 0);
+        assert_eq!(outcomes.truncate?, (kept, last));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_header_of_version_zero_running_past_the_end_is_cut_short() -> varlit::Result<()> {
+    // Not the lost head of a last append, whose rest ends at the end of the
+    // file: a record that runs past the end, reported as one, as it was
+    // before version-zero headers were recognised.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let start = write_file(Log::spec(), &path, Last::Tick)?;
+    {
+        let mut file = OpenOptions::new().write(true).open(&path)?;
+        file.seek(SeekFrom::Start(start + 4))?;
+        file.write_all(&[0, 0])?;
+        file.seek(SeekFrom::Start(start + 16))?;
+        file.write_all(&u64::MAX.to_le_bytes()[..7])?;
+        file.sync_all()?;
+    }
+    let outcomes = open_every_way(Log::spec(), &path)?;
+    for (route, result) in [
+        ("reader", outcomes.reader),
+        ("writer", outcomes.writer),
+        ("recover", outcomes.recover),
+    ] {
+        match result {
+            Err(Error::CorruptTail { offset }) => assert_eq!(offset, start, "{route}"),
+            other => panic!("{route}: expected CorruptTail at {start}, got {other:?}"),
+        }
+    }
+    assert_eq!(outcomes.truncate?, (TICKS as usize, start));
+    Ok(())
+}
+
+#[test]
+fn a_checksum_mismatch_inside_committed_transactions_is_not_cut() -> varlit::Result<()> {
+    // One payload byte of the second of five transactions changed. 0.13.6 cut
+    // the file back to the first marker under `truncate_tail` and on writer
+    // opens that verify at open, deleting three committed transactions.
+    use varlit::{IntegrityVerification, ReadLimits};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("txn.varlit");
+    let starts = write_ticks(Txn::spec(), &path, 5)?;
+    {
+        let mut file = OpenOptions::new().write(true).open(&path)?;
+        file.seek(SeekFrom::Start(starts[1] + RECORD_HEADER_LEN + 3))?;
+        file.write_all(&[0x5a])?;
+        file.sync_all()?;
+    }
+    let len = std::fs::metadata(&path)?.len();
+    let verifying = Txn::spec().with_read_limits(
+        ReadLimits::default().with_integrity_verification(IntegrityVerification::AtOpen),
+    );
+    let at = dir.path().join("writer");
+    std::fs::copy(&path, &at)?;
+    expect_mismatch(
+        verifying.open_writer(&at).map(|_| ()),
+        starts[1],
+        "writer verifying at open",
+    );
+    assert_eq!(std::fs::metadata(&at)?.len(), len);
+    for spec in [Txn::spec(), truncating(Txn::spec())] {
+        let at = dir.path().join("recover");
+        std::fs::copy(&path, &at)?;
+        expect_mismatch(
+            VarlitWriter::open_recover(spec, &at).map(|_| ()),
+            starts[1],
+            "recover",
+        );
+        assert_eq!(std::fs::metadata(&at)?.len(), len);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lost_header_whose_payload_reached_the_disk_is_a_torn_tail() -> varlit::Result<()> {
+    // The header write of the last append was lost and its payload write was
+    // not: zeros, then the rest of that one record. Nothing intact follows,
+    // so it is the torn last append, under every commit policy.
+    for (spec, last, committed_by_marker) in [
+        (Log::spec(), Last::Tick, false),
+        (Log::spec(), Last::Event, false),
+        (Txn::spec(), Last::Tick, true),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("f.varlit");
+        let start = write_file(spec, &path, last)?;
+        if committed_by_marker {
+            // Drop the marker that committed it: the crash came first.
+            let mut len = [0; 8];
+            let mut file = std::fs::File::open(&path)?;
+            file.seek(SeekFrom::Start(start + 16))?;
+            std::io::Read::read_exact(&mut file, &mut len)?;
+            OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_len(start + RECORD_HEADER_LEN + u64::from_le_bytes(len))?;
+        }
+        zero(&path, start, RECORD_HEADER_LEN)?;
+        let outcomes = open_every_way(spec, &path)?;
+        let kept = outcomes.reader?;
+        assert!(kept > 0);
+        let (count, len) = outcomes.truncate?;
+        assert_eq!(count, kept);
+        assert!(len <= start, "the torn append is cut");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lost_head_of_a_large_last_header_is_a_torn_tail() -> varlit::Result<()> {
+    // The lost head takes the length with it, so where the record ends is not
+    // known: what tells it from damage is that nothing intact follows.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let start = write_file(Log::spec(), &path, Last::Event)?;
+    zero(&path, start, 24)?;
+    let outcomes = open_every_way(Log::spec(), &path)?;
+    assert_eq!(outcomes.reader?, TICKS as usize);
+    for (route, result) in [("writer", outcomes.writer), ("recover", outcomes.recover)] {
+        match result {
+            Err(Error::CorruptTail { offset }) => assert_eq!(offset, start, "{route}"),
+            other => panic!("{route}: expected CorruptTail at {start}, got {other:?}"),
+        }
+    }
+    assert_eq!(outcomes.truncate?, (TICKS as usize, start));
+    Ok(())
+}

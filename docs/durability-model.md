@@ -149,14 +149,23 @@ former path-derived `.lock` scheme allowed.
 
 The file at the writer's path is never without the lock. A copy-on-write
 replacement takes it on the replacement before publishing it over the path,
-and an open keeps the lock its probe took on the file instead of giving it
-back to lock the handle it opened. Before this (fixed in 0.13.7 and 0.14.0)
+and the writer takes that lock over before it reopens the published file, so
+a reopen that fails (`PublishedButRebindFailed`) leaves the file locked by the
+poisoned writer. An open keeps the lock its probe took on the file instead of
+giving it back to lock the handle it opened. Before this (fixed in 0.13.7 and 0.14.0)
 the lock moved after publication, and a second writer opening the published
 file through a hard link in between acquired it while the first writer was
 alive. Unix publishes with `rename`, which moves a name and leaves the lock on
 the object. Windows publishes by renaming through the locked handle itself
 (`FileRenameInfoEx` with `FILE_RENAME_FLAG_POSIX_SEMANTICS`), because
-`ReplaceFileW` refuses a replacement that any handle still has open. A Windows
+`ReplaceFileW` refuses a replacement that any handle still has open. The
+rename goes through a second handle on the replacement, the only one with
+delete access, which is closed once it is done: while any handle with delete
+access is open on a file, Windows refuses every open of it that does not share
+deletion, such as the C runtime's `fopen`. Before the rename the temp must
+still be found under the name it was made with, as a rename by path would
+require, so a working directory changed during a rewrite fails the
+publication rather than moving the replacement elsewhere. A Windows
 volume that cannot rename that way (an older Windows release, or a file system
 other than NTFS) still publishes with `ReplaceFileW`, with the
 replacement closed first, and the window remains there. A hard link made to the previous generation
@@ -599,10 +608,12 @@ with `CorruptTail` where the commit policy cannot tell them from a damaged one.
 A file whose log is a [region](#log-region-publication) appends nothing but
 storage records, so there the end of the file is always such an append: a
 header cut to any length, a header whose kept part decodes as something else
-or as a storage header of no length when nothing follows it, and zeros from a record boundary to the end of the
-file (the file grew and none of the append reached the disk) are cut the same
-way (`a_torn_tail_of_a_region_file_is_cut_by_a_strict_writer`). Zeros followed
-by other bytes are not, and are refused as before.
+or as a storage header of no length when nothing follows it, and zeros where
+a header should be with no intact record after them (the file grew and the
+header, or the whole append, did not reach the disk) are cut the same way
+(`a_torn_tail_of_a_region_file_is_cut_by_a_strict_writer`). Zeros followed by
+an intact record are damage and are refused
+(`zeros_followed_by_an_intact_record_are_still_damage`).
 
 The checksums detect accidental corruption, not deliberate rewriting. A ring
 header or metadata record whose checksum holds but whose fields are impossible
@@ -752,18 +763,33 @@ this split.
 
 A crash between steps 1 and 2 can leave the file longer than the bytes that
 reached the disk: a filesystem may persist the new length before the data, and
-the missing bytes read back as zeros. Everything past the latest marker is
-uncommitted, so a record there whose footer does not decode is cut on the same
-terms as one whose checksum fails, on every open route
-(`a_zeroed_uncommitted_tail_does_not_block_a_transaction_open`). Zeros in the
+the missing bytes read back as zeros. Everything past the file's latest
+marker is uncommitted, so a record there whose footer does not decode is cut
+on the same terms as one whose checksum fails, on every open route
+(`a_zeroed_uncommitted_tail_does_not_block_a_transaction_open`). A walk
+learns which marker is the latest only by looking past the damage: a commit
+marker that frames and verifies after it makes the damage part of committed
+transactions, and it is refused on every route and nothing is cut
+(`a_zeroed_header_inside_committed_transactions_is_damage`). Zeros in the
 place of a whole record header are a torn tail under every commit policy, not
-only this one: no writer produces an all-zero header, since every block
-version is at least 1, so readers stop before it, a strict open refuses it with
-`CorruptTail` and `recovery: truncate_tail` cuts it
-(`a_zero_filled_tail_is_a_torn_tail`). A header whose first bytes were lost
-and whose rest reached the disk has block version 0 too; where nothing could
-follow the record it names it is the same torn tail, and anywhere else it is
-damage (`a_lost_head_of_the_last_header_is_a_torn_tail`). A record whose header
+only this one, when nothing intact follows them: no writer produces an
+all-zero header, since every block version is at least 1, so readers stop
+before it, a strict open refuses it with `CorruptTail` and
+`recovery: truncate_tail` cuts it (`a_zero_filled_tail_is_a_torn_tail`,
+`a_lost_header_whose_payload_reached_the_disk_is_a_torn_tail`). A header
+whose first bytes were lost and whose rest reached the disk has block version
+0 too, and is the same torn tail (`a_lost_head_of_the_last_header_is_a_torn_tail`,
+`a_lost_head_of_a_large_last_header_is_a_torn_tail`). What follows the torn
+last append of a crash is its own bytes; what follows damage inside the file
+is intact records, so a record that frames and verifies after the header
+(under this policy, a commit marker) makes it damage, refused on every route
+(`a_zeroed_header_with_records_after_it_is_damage`). The same bytes appear
+when a power loss drops an earlier record of the last unsynced batch and a
+later one reaches the disk; without a commit marker nothing tells that apart
+from damage, so it is refused too, as 0.13.6 refused it, and nothing is cut.
+A header naming a
+record that runs past the end of the file is cut short like any record that
+does. A record whose header
 reached the disk and whose payload did not is still a checksum mismatch, which
 only this policy can tell from damage to a committed record. That holds
 whichever field of the torn bytes an open reads first: a record whose fields do

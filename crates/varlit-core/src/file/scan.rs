@@ -169,25 +169,6 @@ fn is_unwritten_record_header(entry: &RecordIndexEntry) -> bool {
         && entry.uncompressed_len_hint == 0
 }
 
-/// Whether every byte of `[from, to)` is zero. Read through a buffer on the
-/// stack; only a tail that already failed to frame comes here.
-#[cold]
-fn bytes_are_zero(file: &mut (impl Read + Seek), from: u64, to: u64) -> Result<bool> {
-    let mut buf = [0u8; 4096];
-    file.seek(SeekFrom::Start(from))?;
-    let mut at = from;
-    while at < to {
-        let n = crate::width::small(to.saturating_sub(at).min(4096));
-        let chunk = &mut buf[..n];
-        file.read_exact(chunk)?;
-        if chunk.iter().any(|&byte| byte != 0) {
-            return Ok(false);
-        }
-        at = at.saturating_add(n as u64);
-    }
-    Ok(true)
-}
-
 pub(super) fn read_record_entry_at(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
@@ -230,7 +211,7 @@ pub(super) fn read_record_entry_at(
         // No writer produces this header: every block version is at least 1.
         // Checked once here, on the one field every torn header below has,
         // so that a whole record pays a single comparison for all of them.
-        return unwritten_header(spec, file, file_len, &entry, checksum_boundary);
+        return unwritten_header(spec, file, file_len, &entry, checks);
     }
     if header_is_last
         && appends_only_storage(spec)
@@ -310,6 +291,9 @@ pub(super) fn read_record_entry_at(
                     let Some(truncate_to) = checksum_boundary else {
                         return Err(error);
                     };
+                    if commit_marker_follows(spec, file, file_len, offset)? {
+                        return Err(error);
+                    }
                     return Ok(RecordRead::RecoverableTail(RecoverableTail {
                         offset,
                         truncate_to,
@@ -347,7 +331,9 @@ pub(super) fn read_record_entry_at(
             footer.as_ref().map(|bytes| &bytes[..]).unwrap_or(&[]),
         )?;
         if expected != entry.checksum {
-            if let Some(truncate_to) = checksum_boundary {
+            if let Some(truncate_to) = checksum_boundary
+                && !commit_marker_follows(spec, file, file_len, offset)?
+            {
                 return Ok(RecordRead::RecoverableTail(RecoverableTail {
                     offset,
                     truncate_to,
@@ -440,15 +426,18 @@ fn undecoded_header(
 /// A header with block version 0, which no writer produces.
 ///
 /// All zeros: the zeros a crash leaves where the file grew but the appended
-/// bytes never reached the disk. It ends the walk the way a header cut short
-/// does, instead of passing as an empty record whose sequence collides with
-/// the first. In a region file, zeros from here to the end are a storage
-/// append none of whose bytes reached the disk.
+/// bytes never reached the disk, or where the header of the last append did
+/// not and the rest of it did. Other bytes besides: the head of the last
+/// append lost and its rest kept. Either is that torn last append, and ends
+/// the walk the way a header cut short does, instead of passing as an empty
+/// record whose sequence collides with the first, when nothing intact follows
+/// it: under a transaction marker no commit marker, otherwise no record that
+/// frames and verifies.
+/// In a region file it is a storage append.
 ///
-/// Other bytes besides: the head of an append that a kill or power loss lost
-/// while its rest reached the disk. Where nothing could follow the record it
-/// names, it is that torn last append, and ends the walk as the all-zero
-/// header does. Anywhere else it is damage.
+/// A header that names a record running past the end of the file is cut
+/// short like any record that does. Anywhere else it is damage: the records
+/// after it are not hidden or cut.
 #[cold]
 #[inline(never)]
 fn unwritten_header(
@@ -456,43 +445,161 @@ fn unwritten_header(
     file: &mut (impl Read + Seek),
     file_len: u64,
     entry: &RecordIndexEntry,
-    checksum_boundary: Option<u64>,
+    checks: ScanChecks,
 ) -> Result<RecordRead> {
     let offset = entry.record_offset;
-    if is_unwritten_record_header(entry) {
-        let unfinished_storage_append =
-            appends_only_storage(spec) && bytes_are_zero(file, offset, file_len)?;
-        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+    let torn = |unfinished_storage_append| {
+        Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,
             unfinished_storage_append,
-        }));
+        }))
+    };
+    if !is_unwritten_record_header(entry) {
+        let end = entry
+            .payload_offset
+            .checked_add(entry.payload_len)
+            .and_then(|end| end.checked_add(record_footer_len(spec)));
+        match end {
+            Some(end) if end <= file_len => {
+                if file_len - end < RECORD_HEADER_LEN {
+                    return torn(appends_only_storage(spec));
+                }
+            }
+            _ => {
+                // Every append to a region file is storage.
+                if appends_only_storage(spec) {
+                    return torn(true);
+                }
+                let Some(truncate_to) = checks.partial_boundary else {
+                    return Err(Error::CorruptTail { offset });
+                };
+                return Ok(RecordRead::RecoverableTail(RecoverableTail {
+                    offset,
+                    truncate_to,
+                    unfinished_storage_append: false,
+                }));
+            }
+        }
     }
-    if record_reaches_end(spec, entry, file_len) {
-        return Ok(RecordRead::RecoverableTail(RecoverableTail {
-            offset,
-            truncate_to: offset,
-            unfinished_storage_append: appends_only_storage(spec),
-        }));
+    // The rest of a torn last append follows a header whose head was lost: its
+    // payload, its footer, nothing else. Damage inside the file has intact
+    // records after it. Under a transaction marker only a commit marker after
+    // it counts: past the file's latest marker every record is uncommitted.
+    let follows = if checks.checksum_boundary.is_some() {
+        commit_marker_follows(spec, file, file_len, offset)?
+    } else {
+        intact_record_follows(spec, file, file_len, offset, |_| true)?
+    };
+    if !follows {
+        return torn(appends_only_storage(spec));
     }
     checksum_mismatch_or(
         spec,
         file,
         file_len,
         entry,
-        checksum_boundary,
+        checks.checksum_boundary,
         Error::InvalidCanonicalEncoding("record block version is zero"),
     )
 }
 
-/// Whether nothing could follow the record `entry` names: it runs to or past
-/// the end of the file, or leaves less than a record header after it.
-fn record_reaches_end(spec: FormatSpec, entry: &RecordIndexEntry, file_len: u64) -> bool {
-    entry
-        .payload_offset
-        .checked_add(entry.payload_len)
-        .and_then(|end| end.checked_add(record_footer_len(spec)))
-        .is_none_or(|end| file_len.saturating_sub(end) < RECORD_HEADER_LEN)
+/// Whether a commit marker that frames and verifies whole starts after the
+/// damaged record at `damaged`.
+///
+/// "Past the latest marker nothing is committed" holds of the latest marker
+/// of the file, not of the latest one a forward walk has met: damage followed
+/// by a marker is damage inside committed transactions, and cutting at it
+/// would delete them.
+#[cold]
+#[inline(never)]
+fn commit_marker_follows(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    damaged: u64,
+) -> Result<bool> {
+    intact_record_follows(spec, file, file_len, damaged, |entry| {
+        entry.block_id == COMMIT_BLOCK_ID
+    })
+}
+
+/// Whether a record that `wanted` accepts, and that frames and verifies whole,
+/// starts after the damaged record at `damaged`.
+///
+/// The torn last append of a crash is followed by nothing but its own bytes;
+/// damage inside the file is followed by intact records, which a cut would
+/// delete and a reader stopping there would hide. A record is looked for at
+/// every offset, first by its header alone, which costs no read, and then by
+/// reading it back whole, checksum included, so bytes of a payload that merely
+/// resemble a header do not count. A payload holding a whole valid record
+/// makes a torn tail refused, as it was before torn tails were cut here. The
+/// search ends at the first record found, which for damage inside the file is
+/// the one after the damaged record, and reads at most the rest of the file
+/// for a torn tail, which is one append.
+#[cold]
+#[inline(never)]
+fn intact_record_follows(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    damaged: u64,
+    wanted: impl Fn(&RecordIndexEntry) -> bool,
+) -> Result<bool> {
+    const WINDOW: usize = 4096;
+    let header_len = crate::width::small(RECORD_HEADER_LEN);
+    let Some(last_start) = file_len.checked_sub(RECORD_HEADER_LEN) else {
+        return Ok(false);
+    };
+    let mut buffer = [0u8; WINDOW];
+    let mut at = damaged.saturating_add(1);
+    while at <= last_start {
+        let len = crate::width::small((file_len - at).min(WINDOW as u64));
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut buffer[..len])?;
+        let mut index = 0;
+        while index + header_len <= len {
+            let candidate = at + index as u64;
+            let mut header = std::io::Cursor::new(&buffer[index..index + header_len]);
+            if let Ok(entry) = read_record_header(&mut header, spec, candidate)
+                && entry.block_version != 0
+                && validate_record_entry(&spec, &entry).is_ok()
+                && wanted(&entry)
+                && is_intact_record_at(spec, file, file_len, candidate, &wanted)?
+            {
+                return Ok(true);
+            }
+            index += 1;
+        }
+        if len < WINDOW {
+            break;
+        }
+        // Overlap by one byte less than a header, so a header split by the
+        // window edge is still found.
+        at += (len - (header_len - 1)) as u64;
+    }
+    Ok(false)
+}
+
+fn is_intact_record_at(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    offset: u64,
+    wanted: &impl Fn(&RecordIndexEntry) -> bool,
+) -> Result<bool> {
+    let checks = ScanChecks {
+        partial_boundary: None,
+        checksum_boundary: None,
+        verify_checksums: true,
+    };
+    let mut accounting = ScanAccounting::default();
+    match read_record_entry_at(spec, file, file_len, offset, checks, &mut accounting) {
+        Ok(RecordRead::Entry(entry)) => Ok(wanted(&entry)),
+        Ok(RecordRead::RecoverableTail(_)) => Ok(false),
+        Err(Error::Io(error)) => Err(Error::Io(error)),
+        Err(_) => Ok(false),
+    }
 }
 
 /// `error` was met interpreting the fields of a record the file holds whole.
@@ -546,7 +653,9 @@ fn checksum_mismatch_or(
         return Err(error);
     }
     let offset = entry.record_offset;
-    if let Some(truncate_to) = checksum_boundary {
+    if let Some(truncate_to) = checksum_boundary
+        && !commit_marker_follows(spec, file, file_len, offset)?
+    {
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to,

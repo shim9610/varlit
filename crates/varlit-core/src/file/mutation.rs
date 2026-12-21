@@ -221,7 +221,7 @@ impl VarlitFile {
             self.spec.device_flush,
         ) {
             Ok(ReplaceDurability::Durable) => {
-                self.rebind_replacement_generation(info, new_index, &published)
+                self.rebind_replacement_generation(info, new_index, &mut published)
             }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
                 // Publication already happened: the pathname resolves to the
@@ -231,7 +231,7 @@ impl VarlitFile {
                 // too, and `PublishedButRebindFailed` alone cannot say that
                 // the published pathname is not yet durable. Both facts are
                 // preserved instead.
-                match self.rebind_replacement_generation(info, new_index, &published) {
+                match self.rebind_replacement_generation(info, new_index, &mut published) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,

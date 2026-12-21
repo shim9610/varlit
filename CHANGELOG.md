@@ -55,8 +55,9 @@ This release has breaking API changes; see the
   every writer open and `open_recover` return `CorruptTail` under the strict
   recovery policy. Such a file appends nothing but storage records, which
   nothing published names before the append returns, so its writers now cut
-  that tail as they cut a storage header whose extent was never made. Zeros
-  followed by other bytes are still refused, and a file whose log is the
+  that tail as they cut a storage header whose extent was never made, zeros
+  whose extent bytes reached the disk after them included. Zeros followed by
+  an intact record are damage and still refused, and a file whose log is the
   append log keeps the earlier behaviour.
 - Fixed: on a reader of a file whose log is a region, `snapshot_status`
   reported no records behind while `follow` went on to adopt them, and
@@ -99,7 +100,21 @@ This release has breaking API changes; see the
   record whose fields do not decode is checked against its stored checksum
   first, and a mismatch is reported as `ChecksumMismatch` (cut past the
   latest marker under `transaction_marker`), as it already was for a plain
-  record. 0.13.7 has the same fix.
+  record. Only a tail is cut: a header with block version 0 is a torn tail
+  only when nothing intact follows it (no record that frames and verifies,
+  or under `transaction_marker` no commit marker that does), and damage with
+  intact records after it is refused by every route, which cuts nothing.
+  The header of the last append lost while its payload reached the disk,
+  and the lost head of a large last header, are torn tails too. 0.13.7 has
+  the same fix.
+- Fixed: under `transaction_marker`, a record whose checksum failed between
+  two commit markers was cut back to the first of them under
+  `recovery: truncate_tail` and by writer opens that verify checksums at open
+  (`IntegrityVerification::AtOpen`), deleting the committed transactions
+  after it. Past the latest marker a walk has met nothing need be committed,
+  but a later marker in the file is; such damage is now refused with
+  `ChecksumMismatch` and the file is left unchanged. 0.13.7 has the same
+  fix.
 - Fixed: a second writer could acquire the single-writer lock while the
   first was alive, by opening the file through a hard link while a
   copy-on-write replacement (`replace_block`, `replace_rewrite`,
@@ -112,7 +127,9 @@ This release has breaking API changes; see the
   of `ReplaceFileW`, which needs it closed; volumes that cannot rename that
   way still use `ReplaceFileW`. The published file no longer takes the
   replaced file's security descriptor, attributes other than read-only, or
-  alternate data streams there. 0.13.7 has the same fix.
+  alternate data streams there. The writer takes the lock over before it
+  reopens the published file, so a reopen that fails leaves it locked.
+  0.13.7 has the same fix.
 - Fixed: a reader's open or `follow()` racing a writer's recovery could
   return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
   uncommitted tail below the length the reader had measured, and the

@@ -2,8 +2,8 @@
 //! whatever a crash leaves at its end - zeros where the file grew and the
 //! bytes did not arrive, or part of a header - is a storage append nothing
 //! published names. A writer cuts it under every recovery policy, the way it
-//! cuts a storage header whose extent was never made. Damage before the end
-//! of the file is still refused.
+//! cuts a storage header whose extent was never made. Zeros with an intact
+//! record after them are damage, and still refused.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -76,6 +76,7 @@ fn tails() -> Vec<(&'static str, Vec<u8>)> {
         ("leading part of a header", prefix),
         ("first half of a storage header", first_half),
         ("trailing part of a header", suffix),
+        ("zero header and bytes of its extent", zeros_then_bytes()),
     ]
 }
 
@@ -128,25 +129,46 @@ fn a_torn_tail_of_a_region_file_is_cut_by_a_strict_writer() -> varlit::Result<()
     Ok(())
 }
 
-#[test]
-fn zeros_followed_by_other_bytes_are_still_damage() -> varlit::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("zeros_then_bytes");
-    write_fixture(&path)?;
-    let committed = std::fs::metadata(&path)?.len();
+/// A lost header whose extent bytes reached the disk: zeros, then bytes that
+/// are no record.
+fn zeros_then_bytes() -> Vec<u8> {
     let mut tail = vec![0u8; 64];
     tail[48..].fill(0x5A);
+    tail
+}
+
+#[test]
+fn zeros_followed_by_an_intact_record_are_still_damage() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("zeros_then_record");
+    write_fixture(&path)?;
+    let bytes = std::fs::read(&path)?;
+    let committed = bytes.len() as u64;
+    // The file's last storage append: the storage header (block id
+    // 0xFFFF_FFF3) whose record ends where the file does.
+    let last = (0..bytes.len().saturating_sub(32))
+        .rev()
+        .find(|&at| {
+            bytes[at..at + 4] == [0xF3, 0xFF, 0xFF, 0xFF]
+                && u64::from_le_bytes(bytes[at + 16..at + 24].try_into().expect("8 bytes"))
+                    .checked_add(32 + at as u64)
+                    == Some(committed)
+        })
+        .expect("the fixture ends with a storage append");
+    let next_append = bytes[last..].to_vec();
+    let mut tail = vec![0u8; 32];
+    tail.extend_from_slice(&next_append);
     append(&path, &tail)?;
     assert!(
         matches!(
             Log::spec().open_writer(&path),
-            Err(Error::CorruptTail { offset }) if offset == committed
+            Err(Error::ChecksumMismatch { offset }) if offset == committed
         ),
-        "bytes after the zeros are not a storage append that never reached the disk"
+        "an intact record after the zeros makes them damage, not a lost last append"
     );
     assert_eq!(
         std::fs::metadata(&path)?.len(),
-        committed + 64,
+        committed + tail.len() as u64,
         "nothing is cut"
     );
     Ok(())
