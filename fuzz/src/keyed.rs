@@ -208,6 +208,10 @@ fn undamaged_keyed_file() -> &'static (Vec<u8>, Model, Vec<Vec<u8>>) {
         }
         writer.sync().expect("sync");
         churn_until_in_place(&mut writer, CORRUPT_KEYS + 64);
+        // A checkpoint keeps the newest publications in the ring until both
+        // header slots name them; the pages sealed again below must be the
+        // ones in place, not copies inside ring frames.
+        writer.checkpoint().expect("checkpoint");
         drop(writer);
         (
             std::fs::read(&path).expect("read the file back"),

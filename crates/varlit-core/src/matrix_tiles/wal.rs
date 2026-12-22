@@ -654,8 +654,9 @@ impl Ring {
         let header = self.read_header(source)?;
         let mut bytes = [0u8; 2 * crate::width::small(HEADER_SLOT)];
         source.read_at(self.base, &mut bytes)?;
-        let recorded = bytes
-            .chunks_exact(crate::width::small(HEADER_SLOT))
+        let (first, second) = bytes.split_at(crate::width::small(HEADER_SLOT));
+        let recorded = [first, second]
+            .into_iter()
             .find(|slot| RingHeader::decode(slot).is_some_and(|read| read.seq == header.seq))
             .map_or(0, RingHeader::recorded_len);
         Ok((header, recorded))

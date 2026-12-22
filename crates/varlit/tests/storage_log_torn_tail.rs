@@ -89,7 +89,7 @@ fn crashed(path: &Path) -> varlit::Result<(usize, Vec<u8>)> {
         writer.put_keyed(&note(id, 200_000))?;
     }
     let bytes = std::fs::read(path)?;
-    std::mem::forget(writer);
+    drop(writer);
     Ok((acknowledged, bytes))
 }
 
@@ -195,7 +195,7 @@ fn the_first_publication_tells_the_length_without_its_header() -> varlit::Result
     writer.put_matrix_cell(MatrixKey::new(1, 1), &Cell { value: 7 })?;
     writer.sync()?;
     let mut bytes = std::fs::read(&path)?;
-    std::mem::forget(writer);
+    drop(writer);
     let slot = (0..bytes.len() - 128)
         .find(|&at| bytes[at..].starts_with(b"VRNG"))
         .expect("a ring header");
