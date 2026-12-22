@@ -84,9 +84,10 @@ impl RingStore {
         done.reclaimed = target;
         done.tail = new_tail;
         done.tail_gen = target + 1;
-        self.write_header(store, done)?;
-        // The new tail must be durable before its old space is reused, or a
+        // In both slots, and durable, before the old space is reused, or a
         // crash could leave a header pointing at overwritten frames.
+        self.write_header(store, done)?;
+        self.write_header(store, self.header)?;
         self.barrier(store)?;
         self.stats.checkpoints += 1;
         self.drop_in_place(target)
@@ -94,7 +95,9 @@ impl RingStore {
 
     /// Puts the oldest published generations in place, as
     /// [`Self::checkpoint`] does, until the frames of those left take at most
-    /// `keep` bytes of the ring (`0`: every one), but with no barrier of its
+    /// `keep` bytes of the ring (`0`: every one), but none that a power loss
+    /// could still hide (see [`Self::copy_in_place`]): the newest one or two
+    /// stay in the ring for the next checkpoint. It pays no barrier of its
     /// own: it settles on the barriers of the publications that follow (see
     /// [`Settling`]). Until it settles, the ring space it frees is not
     /// reused; a frame that needs it settles it at once. Nothing to do while
@@ -103,12 +106,17 @@ impl RingStore {
         if self.settling.is_some() || self.header.published == self.header.checkpointed {
             return Ok(());
         }
+        let named = self.named;
+        if named.0 <= self.header.checkpointed {
+            return Ok(());
+        }
         self.write_held(store)?;
         let before = self.header;
         let (target, tail) = if keep == 0 {
-            (before.published, before.head)
+            named
         } else {
-            self.oldest_leaving(store, keep)?
+            let oldest = self.oldest_leaving(store, keep)?;
+            if oldest.0 <= named.0 { oldest } else { named }
         };
         self.copy_in_place(store, target, tail)?;
         self.settling = Some(Settling {
@@ -154,22 +162,64 @@ impl RingStore {
     pub(super) fn settle(&mut self, store: &mut dyn TileStore) -> Result<()> {
         while let Some(settling) = self.settling {
             match settling.stage {
-                Settle::Copied | Settle::Written => self.barrier(store)?,
+                Settle::Copied => self.barrier(store)?,
                 Settle::Durable => self.write_header(store, self.header)?,
+                Settle::Written => {
+                    if !self.both_slots_past(settling.target) {
+                        self.write_header(store, self.header)?;
+                    }
+                    self.barrier(store)?;
+                }
             }
         }
         Ok(())
     }
 
+    /// What the header slots are known to hold when a writer opens: the one
+    /// `header` was read from, and nothing of the other.
+    fn slots_at_open(header: RingHeader) -> [RingHeader; 2] {
+        let unknown = RingHeader {
+            checkpointed: 0,
+            published: 0,
+            ..header
+        };
+        if header.seq.is_multiple_of(2) {
+            [header, unknown]
+        } else {
+            [unknown, header]
+        }
+    }
+
+    /// Whether both header slots record a checkpoint of `target` or a later
+    /// one.
+    fn both_slots_past(&self, target: u64) -> bool {
+        self.slots.iter().all(|slot| slot.checkpointed >= target)
+    }
+
     /// A barrier: everything written before it is durable. A settling
     /// checkpoint moves on with it.
     pub(super) fn barrier(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        let len = self.space.requires;
         store.sync()?;
+        self.durable = self.durable.max(len);
         self.stats.barriers += 1;
+        let [even, odd] = self.slots;
+        let older = if even.published <= odd.published {
+            even
+        } else {
+            odd
+        };
+        self.named = (older.published, older.head);
+        let past = self
+            .settling
+            .is_some_and(|settling| self.both_slots_past(settling.target));
         if let Some(settling) = &mut self.settling {
             match settling.stage {
                 Settle::Copied => settling.stage = Settle::Durable,
                 Settle::Durable => {}
+                // One slot still holds a header from before the checkpoint:
+                // what it guards stays until the next header replaces it.
+                Settle::Written if !past => {}
                 Settle::Written => {
                     let target = settling.target;
                     self.settling = None;
@@ -192,8 +242,14 @@ impl RingStore {
     }
 
     /// Raises the mark to `target`, then copies the published generations
-    /// up to it, whose frames end at `new_tail`, to their places. Nothing is
-    /// made durable.
+    /// up to it, whose frames end at `new_tail`, to their places. The copies
+    /// are not made durable.
+    ///
+    /// A header that names `target` is durable before the first copy, in both
+    /// slots. A reader opened after a power loss shows what the header names
+    /// and repairs nothing: under an older header it would read these copies
+    /// as values of the generation before. A checkpoint of generations named
+    /// at the last barrier pays nothing for it, another one barrier.
     fn copy_in_place(
         &mut self,
         store: &mut dyn TileStore,
@@ -206,6 +262,9 @@ impl RingStore {
         let mut marked = self.header;
         marked.mark = marked.mark.max(target);
         self.write_header(store, marked)?;
+        if self.named.0 < target {
+            self.barrier(store)?;
+        }
         {
             let cache = self
                 .cache
@@ -435,7 +494,7 @@ impl RingStore {
     }
 
     /// Writes zeros over the ring's free space, from where the newest
-    /// publication ends to the oldest frame kept, and pays one barrier, once
+    /// publication ends to the oldest frame kept, between two barriers, once
     /// per open: later calls do nothing. The owner calls it at the end of a
     /// writer's open; the first frame placed calls it otherwise, so it is
     /// done before this writer writes anything into the ring (issue #121).
@@ -464,13 +523,18 @@ impl RingStore {
     /// barrier the space holds zeros and nothing a later writer writes
     /// completes a frame from before this open.
     ///
-    /// Cost: one write of the free space (at most the ring) and one
-    /// barrier per writer open; nothing per publication, and readers do
+    /// Cost: one write of the free space (at most the ring) and two
+    /// barriers per writer open; nothing per publication, and readers do
     /// not do it.
     pub(crate) fn clear_free_space(&mut self, store: &mut dyn TileStore) -> Result<()> {
         if !self.unclean {
             return Ok(());
         }
+        // The header this writer opened may be one an earlier process wrote
+        // and never made durable, while the one on the disk still needs
+        // frames this clears. Once it is durable the other slot's is never
+        // read again: the next header is written over that one.
+        self.barrier(store)?;
         let ring = self.ring;
         let mut left = ring.area() - ring.used(self.header.tail, self.cursor);
         let mut at = self.cursor;
@@ -649,9 +713,11 @@ impl RingStore {
             settling.stage = Settle::Written;
         }
         header.seq = self.header.seq + 1;
+        header.durable = self.durable;
         // A ring keeps the rule it was created with.
         debug_assert_eq!(header.rule, self.header.rule);
         store.write_at(self.ring.slot_for(header.seq), &header.encode())?;
+        self.slots[usize::from(!header.seq.is_multiple_of(2))] = header;
         self.header = header;
         Ok(())
     }

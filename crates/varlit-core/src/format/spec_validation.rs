@@ -987,7 +987,7 @@ impl FormatSpec {
             ));
         }
         if compression.header_mode == CompressionHeaderMode::FormatContract
-            && self.schema_hash != self.computed_schema_hash()
+            && self.schema_hash != self.declared_schema_hash()
         {
             return Err(Error::InvalidFormatSpec(
                 "format contract compression requires schema_hash to equal computed_schema_hash",

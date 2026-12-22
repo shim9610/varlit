@@ -29,8 +29,7 @@ impl FormatSpec {
     fn log_region_declarable(&self) -> bool {
         matches!(self.log_storage, LogStorage::Auto)
             && self.has_log_blocks()
-            && self.schema_hash != 0
-            && self.schema_hash == self.computed_schema_hash()
+            && self.hashed_recovery_policy().is_some()
             && self
                 .with_log_storage(LogStorage::Region)
                 .validate_log_storage()
@@ -54,10 +53,44 @@ impl FormatSpec {
         })
     }
 
-    /// This format with a log region, and the schema hash that names it.
+    /// The recovery policy the pinned schema hash was computed with: the
+    /// declared one, which [`FormatSpec::with_recovery_policy`] replaces for
+    /// one handle without changing the hash that names the format. `None`
+    /// when no policy gives the pinned hash.
+    fn hashed_recovery_policy(&self) -> Option<RecoveryPolicy> {
+        if self.schema_hash == 0 {
+            return None;
+        }
+        [
+            self.recovery_policy,
+            RecoveryPolicy::Strict,
+            RecoveryPolicy::TruncateTail,
+            RecoveryPolicy::MarkTail,
+        ]
+        .into_iter()
+        .find(|&policy| {
+            self.with_recovery_policy(policy).computed_schema_hash() == self.schema_hash
+        })
+    }
+
+    /// What [`FormatSpec::computed_schema_hash`] gives for the declared
+    /// format, whatever recovery policy this handle opens with: the pinned
+    /// hash when one policy gives it, else the hash of the spec as it is.
+    pub(crate) fn declared_schema_hash(&self) -> u64 {
+        match self.hashed_recovery_policy() {
+            Some(_) => self.schema_hash,
+            None => self.computed_schema_hash(),
+        }
+    }
+
+    /// This format with a log region, and the schema hash that names it: the
+    /// declared format's, whatever recovery policy this handle opens with.
     fn with_default_log_region(self) -> Self {
-        self.with_log_storage(LogStorage::Region)
+        let policy = self.recovery_policy;
+        self.with_recovery_policy(self.hashed_recovery_policy().unwrap_or(policy))
+            .with_log_storage(LogStorage::Region)
             .with_computed_schema_hash()
+            .with_recovery_policy(policy)
             .with_ring_host()
     }
 

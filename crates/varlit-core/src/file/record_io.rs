@@ -89,7 +89,7 @@ pub(crate) fn read_file_header_anchored(
         });
     }
     if uses_format_contract_compression(spec) {
-        let computed = spec.computed_schema_hash();
+        let computed = spec.declared_schema_hash();
         if hash != computed {
             return Err(Error::SchemaHashMismatch {
                 expected: computed,

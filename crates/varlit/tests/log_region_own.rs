@@ -188,6 +188,26 @@ fn records_go_to_their_regions_and_read_back_in_write_order() -> Result<()> {
     Ok(())
 }
 
+/// Own regions are recognised by a schema hash that folds the recovery
+/// policy, which a handle may replace.
+#[test]
+fn either_recovery_policy_opens_own_regions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("policies.varlit");
+    let mut writer = Split::create_writer(&path)?;
+    write(&mut writer, 0, 6)?;
+    drop(writer);
+    for policy in [RecoveryPolicy::Strict, RecoveryPolicy::TruncateTail] {
+        let spec = Split::spec().with_recovery_policy(policy);
+        let all: Vec<u64> = (0..6).collect();
+        let step = |event: &Event| event.step;
+        assert_eq!(steps(spec.open_reader(&path)?.file(), step)?, all);
+        assert_eq!(steps(spec.open_writer(&path)?.file(), step)?, all);
+        assert_eq!(steps(&spec.open_recover(&path)?, step)?, all);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_reopened_writer_continues_every_region() -> Result<()> {
     let dir = tempfile::tempdir()?;

@@ -2199,7 +2199,7 @@ The writer runs one itself when a publication finds the ring full, inside that
 the publications the ring gathered. `checkpoint()` (on `VarlitFile`,
 `VarlitWriter` and the writers `varlit_format!` generates) syncs, then runs one
 now, so the caller can put that pause where it costs least, between steps or
-while it computes the next one. It pays two barriers and costs as much as
+while it computes the next one. It pays up to three barriers and costs as much as
 what was published since the last checkpoint; the ring empties, so the next
 automatic one comes later. A reader whose snapshot is older than the newest
 publication keeps answering from pages it already holds, and a read that

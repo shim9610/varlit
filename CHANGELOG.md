@@ -9,6 +9,46 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140).
 
+- Fixed: a reader opened after a power loss, before any writer, could show
+  values of two publications together or fail with an error such as "keyed
+  overflow page reached through a stale cell". A checkpoint wrote published
+  values in place while the ring header on the disk still named the
+  publication before. It now waits until both header slots on the disk name
+  what it puts in place. A writer's open pays two syncs instead of one, and a
+  checkpoint that includes the newest publication pays one more. Releases up
+  to 0.13.7 have this defect; opening the file with a writer repairs it.
+- Fixed: under `transaction_marker(_, single_barrier)`, a power loss during a
+  commit that kept the marker and lost the header or footer of one of its
+  records left a file writers refused with `ChecksumMismatch` or
+  `InvalidRecordFooter`. The marker does not prove those bytes were durable,
+  so the transaction is now uncommitted and cut, as when only payload bytes
+  are lost. Releases up to 0.13.7 have this defect.
+- Fixed: a writer that cut a crashed writer's unfinished records did not sync
+  the cut. A power loss after its next appends could bring part of the cut
+  bytes back behind the new records, and every writer then refused the file
+  (`UnknownRecordFlags`, `ChecksumMismatch`). The cut is now synced before
+  anything is written over it, and so are the bytes a failed append leaves;
+  an open with nothing to cut pays nothing. Releases up to 0.13.7 have this
+  defect.
+- Fixed: `commit_durable` of a format with `hash_chain` and
+  `transaction_marker` wrote the chain link after the barrier that precedes
+  the marker, so a power loss could keep the marker without the link and
+  leave a file no open accepted.
+- Fixed: in a file whose log is a region, a power loss with several storage
+  appends pending could lose one and keep a later one, and every open then
+  returned `ChecksumMismatch` though nothing acknowledged was damaged. The
+  ring header now records how long the file was at the last sync; records
+  past that length are cut, and damage before it is still refused.
+- Fixed: in a format with matrix blocks and keyed storage, a crash before the
+  first `sync` could show keyed and log records of the open step without its
+  cells.
+- Fixed: `FormatSpec::with_recovery_policy` with a policy other than the
+  declared one made a file whose log is a region by default, or a format with
+  `log_region = own`, fail to open (`SchemaHashMismatch`,
+  `InvalidFormatSpec`), and a format with `format_contract` compression fail
+  every open and create. The declared policy is part of the computed schema
+  hash; the hash is now compared as declared. The compression case is also in
+  releases up to 0.13.7.
 - Fixed: a writer killed while it appended storage (a matrix tile or
   overflow record, a ring segment, a keyed page or a chunk of a log region)
   could leave a file that no open accepted: the record's header was in the
@@ -56,8 +96,7 @@ This release has breaking API changes; see the
   recovery policy. Such a file appends nothing but storage records, which
   nothing published names before the append returns, so its writers now cut
   that tail as they cut a storage header whose extent was never made, zeros
-  whose extent bytes reached the disk after them included. Zeros followed by
-  an intact record are damage and still refused, and a file whose log is the
+  whose extent bytes reached the disk after them included. A file whose log is the
   append log keeps the earlier behaviour.
 - Fixed: on a reader of a file whose log is a region, `snapshot_status`
   reported no records behind while `follow` went on to adopt them, and

@@ -357,6 +357,10 @@ pub(crate) struct RingHeader {
     /// How the ring's frames are checked: stored as the header version, the
     /// same in every header a ring ever has.
     pub rule: FrameRule,
+    /// A logical file length every byte before which was durable when this
+    /// header was written, and past which nothing published by then lies:
+    /// see [`acknowledged_len`]. `0`: not recorded.
+    pub durable: u64,
 }
 
 impl RingHeader {
@@ -379,6 +383,13 @@ impl RingHeader {
         }
         let crc = crc32fast::hash(&out[..72]);
         out[72..76].copy_from_slice(&crc.to_le_bytes());
+        // Checked on its own, over the whole header: a ring header without
+        // it is one that does not know the length.
+        if self.durable != 0 {
+            out[76..84].copy_from_slice(&self.durable.to_le_bytes());
+            let crc = crc32fast::hash(&out[..84]);
+            out[84..88].copy_from_slice(&crc.to_le_bytes());
+        }
         out
     }
 
@@ -407,7 +418,18 @@ impl RingHeader {
             field(6),
             field(7),
         ])?;
-        Some(Self { rule, ..header })
+        let durable = if crc32fast::hash(&bytes[..84])
+            == u32::from_le_bytes(bytes[84..88].try_into().expect("four"))
+        {
+            u64::from_le_bytes(bytes[76..84].try_into().expect("eight"))
+        } else {
+            0
+        };
+        Some(Self {
+            rule,
+            durable,
+            ..header
+        })
     }
 
     /// The header these stored fields describe, if a writer could have
@@ -426,6 +448,7 @@ impl RingHeader {
             head: fields[6],
             published: fields[7],
             rule: FrameRule::Digested,
+            durable: 0,
         };
         if header.reclaimed <= header.checkpointed
             && header.checkpointed <= header.mark
@@ -835,6 +858,9 @@ pub(crate) struct ScanEnd {
     /// the generation before it, or where the scan started. A wrap marker
     /// of the generation, or the unused end of a segment, may lie there.
     pub start: u64,
+    /// The longest file length a frame of a committed generation depends on
+    /// (`requires`), `0` when none was seen.
+    pub requires: u64,
 }
 
 /// Reads `[pos, end)` front to back through a caller's buffer, hashing every
@@ -937,6 +963,7 @@ enum Checked {
         generation: u64,
         commit: bool,
         next: u64,
+        requires: u64,
         len: u64,
         crc: u32,
     },
@@ -1119,6 +1146,7 @@ fn check_frame<S: TileSource + ?Sized>(
             generation,
             commit: flags & FRAME_COMMIT != 0,
             next,
+            requires,
             len,
             crc,
         }
@@ -1219,6 +1247,9 @@ fn scan_frames<S: TileSource + ?Sized>(
     // Where the frames of the generation being read start: just past the
     // commit frame before them.
     let mut gen_start = from;
+    // What the committed frames depend on, and with them the ones read since.
+    let mut requires = 0u64;
+    let mut open_requires = 0u64;
     let mut walked = 0u64;
     loop {
         if walked >= ring.area() {
@@ -1248,10 +1279,12 @@ fn scan_frames<S: TileSource + ?Sized>(
                 generation,
                 commit,
                 next,
+                requires: needs,
                 len,
                 crc,
             } => {
                 walked += len;
+                open_requires = open_requires.max(needs);
                 at = next;
                 if commit {
                     if entries
@@ -1261,6 +1294,7 @@ fn scan_frames<S: TileSource + ?Sized>(
                     }
                     visit(source, ScanEvent::Committed(generation, at))?;
                     published = generation;
+                    requires = open_requires;
                     start = gen_start;
                     head = at;
                     gen_start = at;
@@ -1280,7 +1314,40 @@ fn scan_frames<S: TileSource + ?Sized>(
         published,
         head,
         start,
+        requires,
     })
+}
+
+/// The logical file length what the ring at `ring` (payload offset, length)
+/// has published depends on: storage records that start at or past it were
+/// appended for a publication that never committed, and nothing names them.
+/// `None` when the ring does not say, or does not read back whole.
+///
+/// The newest header records the length as of its writing. The header is not
+/// durable when a publication is acknowledged, so the frames after the tail
+/// it names count too: an older header keeps every frame published since.
+pub(crate) fn acknowledged_len(source: &dyn TileSource, ring: (u64, u64)) -> Result<Option<u64>> {
+    let ring = Ring::within(ring.0, ring.1, source)?;
+    let header = ring.read_header(source)?;
+    if header.durable == 0 || !header.fits(ring.area()) {
+        return Ok(None);
+    }
+    let mut source = source;
+    let mut scratch = [0u8; 4096];
+    let end = scan_commits(
+        &mut source,
+        ring,
+        header.rule,
+        header.tail,
+        header.checkpointed + 1,
+        u64::MAX,
+        &mut scratch,
+        &mut |_, _| Ok(()),
+    )?;
+    if end.published < header.published {
+        return Ok(None);
+    }
+    Ok(Some(header.durable.max(end.requires)))
 }
 
 /// Reads the frames of `generation` from `start` up to `end` again,

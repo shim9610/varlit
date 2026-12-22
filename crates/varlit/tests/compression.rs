@@ -841,3 +841,36 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     value.copy_from_slice(&bytes[offset..offset + 4]);
     u32::from_le_bytes(value)
 }
+
+/// The computed hash folds the recovery policy, which a handle may replace:
+/// the file still is of the format its header names.
+#[cfg(feature = "compression-zstd")]
+#[test]
+fn a_format_contract_file_opens_under_either_recovery_policy() -> varlit::Result<()> {
+    let path = temp_path("format_contract_policy");
+    cleanup(&path);
+    let declared = ContractCompressionFormat::spec().with_computed_schema_hash();
+    let value = compressible(5, 16 * 1024);
+    {
+        let mut file = declared.create(&path)?;
+        file.push(&value)?;
+        file.sync()?;
+    }
+    for policy in [
+        varlit::RecoveryPolicy::Strict,
+        varlit::RecoveryPolicy::TruncateTail,
+    ] {
+        let spec = declared.with_recovery_policy(policy);
+        for file in [
+            varlit::VarlitFile::open_readonly(spec, &path)?,
+            varlit::VarlitFile::open_recover(spec, &path)?,
+        ] {
+            assert_eq!(
+                first_of(crate::pages::all_blocks!(file, CompressibleBlock)?)?,
+                Some(value.clone())
+            );
+        }
+    }
+    cleanup(&path);
+    Ok(())
+}

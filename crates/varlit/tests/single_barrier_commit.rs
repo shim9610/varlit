@@ -262,3 +262,92 @@ fn a_torn_transaction_is_cut_when_the_open_resumes_at_an_anchor() -> varlit::Res
     assert_eq!(tags(&file)?, expected, "after recovery");
     Ok(())
 }
+
+varlit_format! {
+    struct SingleStrict {
+        magic: b"SBARR003";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        index: [scan_on_open, block_offset_chain];
+        commit: transaction_marker(explicit, single_barrier);
+        blocks: [Sample];
+    }
+}
+
+/// What a power loss during the only barrier of a commit can leave of one of
+/// its records, header and footer included, while its marker arrived: every
+/// open ends at the transaction before.
+#[test]
+fn any_part_of_a_record_lost_beside_its_marker_uncommits_the_transaction() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("single");
+    let spec = SingleStrict::spec();
+    let mut writer = VarlitFile::create(spec, &path)?;
+    let mut at = Vec::new();
+    let mut before = Vec::new();
+    for round in 0..3 {
+        // The header as the last completed barrier left it.
+        before = std::fs::read(&path)?;
+        for step in 0..3 {
+            at.push(
+                usize::try_from(writer.push_info(&sample(round * 10 + step))?.record_offset)
+                    .unwrap(),
+            );
+        }
+        writer.commit_durable()?;
+    }
+    drop(writer);
+    let whole = std::fs::read(&path)?;
+    let committed: Vec<u64> = vec![0, 1, 2, 10, 11, 12];
+    let record_len = at[1] - at[0];
+    for record in &at[6..] {
+        let half = record_len / 2;
+        for (name, from, to) in [
+            ("all of it", 0, record_len),
+            ("its header", 0, 32),
+            ("the head of its header", 0, 8),
+            ("its payload", 100, half),
+            ("its second half", half, record_len),
+        ] {
+            let mut torn = whole.clone();
+            torn[record + from..record + to].fill(0);
+            torn[..at[0]].copy_from_slice(&before[..at[0]]);
+            let fresh = || std::fs::write(&path, &torn);
+            fresh()?;
+            assert_eq!(
+                tags(&VarlitFile::open_readonly(spec, &path)?)?,
+                committed,
+                "{name}: reader"
+            );
+            assert_eq!(
+                tags(&VarlitFile::open(spec, &path)?)?,
+                committed,
+                "{name}: writer"
+            );
+            fresh()?;
+            let truncating = spec.with_recovery_policy(varlit::RecoveryPolicy::TruncateTail);
+            let mut file = VarlitFile::open_recover(truncating, &path)?;
+            assert_eq!(tags(&file)?, committed, "{name}: recovery");
+            file.push(&sample(99))?;
+            file.commit_durable()?;
+            drop(file);
+            let mut after = committed.clone();
+            after.push(99);
+            assert_eq!(
+                tags(&VarlitFile::open(spec, &path)?)?,
+                after,
+                "{name}: written on"
+            );
+        }
+    }
+
+    // A record an anchor covers was durable: the same loss there is damage.
+    let mut damaged = whole.clone();
+    damaged[at[1]..at[1] + 32].fill(0);
+    std::fs::write(&path, &damaged)?;
+    assert!(VarlitFile::open(spec, &path).is_err());
+    assert_eq!(std::fs::read(&path)?, damaged, "nothing is cut");
+    Ok(())
+}

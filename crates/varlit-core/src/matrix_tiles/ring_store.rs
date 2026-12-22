@@ -490,6 +490,9 @@ pub(crate) struct RingStore {
     /// reader can reach them, and bytes staged into them are written in place
     /// at once instead of through the ring.
     fresh_floor: u64,
+    /// The file length known durable: what [`Space::requires`] was at the
+    /// last barrier. Every header written records it.
+    durable: u64,
     /// Ring bytes the open generation's frames take: past half the ring the
     /// rest of the publication streams into an index.
     open_ring_bytes: u64,
@@ -497,6 +500,15 @@ pub(crate) struct RingStore {
     /// A checkpoint whose pages are in place but whose header may not be
     /// durable yet.
     settling: Option<Settling>,
+    /// The header each slot holds as this writer wrote it, by the parity of
+    /// its sequence. A slot it has not written since it opened holds what an
+    /// earlier writer left: the header read at open, or an empty one, which
+    /// says nothing is known of it.
+    slots: [RingHeader; 2],
+    /// The generation every header slot named, or one before it, at the last
+    /// barrier, and where its frames end: a power loss that tears the newest
+    /// header and loses the other still leaves one that names it.
+    named: (u64, u64),
     pub(crate) stats: WriterStats,
     /// The share of the file, in percent, the ring may grow to.
     growth_percent: u64,
@@ -555,7 +567,8 @@ enum Settle {
     Copied,
     /// The pages are durable; the header that frees the ring is not written.
     Durable,
-    /// That header is written, no barrier since.
+    /// That header is written, but a barrier since has not found it in both
+    /// slots.
     Written,
 }
 
@@ -713,8 +726,16 @@ impl RingStore {
             checked: 0,
             fresh_floor: store.len()?,
             open_ring_bytes: 0,
-            space: Space::new(),
+            // Every byte the file holds now counts as needed: this writer
+            // walked it, and its first frame follows a barrier.
+            space: Space {
+                requires: store.len()?,
+                ..Space::new()
+            },
+            durable: header.durable,
             settling: None,
+            slots: Self::slots_at_open(header),
+            named: (0, 0),
             stats: WriterStats::default(),
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
             runs: [const { None }; MAX_OPEN_RUNS],
@@ -732,6 +753,16 @@ impl RingStore {
     /// The newest published generation.
     pub(crate) const fn published(&self) -> u64 {
         self.header.published
+    }
+
+    /// Treats every record appended so far as part of the file as created,
+    /// which a crash before the first publication shows: what is staged into
+    /// one from here on goes through the ring, not straight to the file. For
+    /// a layout appended after the ring's own; its creation makes it durable.
+    pub(crate) fn laid_out(&mut self, store: &dyn TileSource) -> Result<()> {
+        self.fresh_floor = store.len()?;
+        self.space.requires = self.space.requires.max(self.fresh_floor);
+        Ok(())
     }
 
     /// Whether anything is staged and not yet published.
@@ -866,7 +897,9 @@ impl RingStore {
                     let mut header = self.header;
                     header.tail = 0;
                     header.head = 0;
+                    // Both slots: neither may name the place the ring left.
                     self.write_header(store, header)?;
+                    self.write_header(store, self.header)?;
                     self.cursor = 0;
                 }
                 FramePlan::Grow if self.may_grow() && Self::grow_fits(&self.ring, &*store) => {

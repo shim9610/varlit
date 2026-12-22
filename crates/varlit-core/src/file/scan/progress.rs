@@ -288,7 +288,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 match intent {
                     ScanIntent::ReadOnly | ScanIntent::Follow => break,
                     ScanIntent::Recover if spec.recovery_policy == RecoveryPolicy::TruncateTail => {
-                        file.inner().set_len(tail.truncate_to)?;
+                        file.inner().cut(tail.truncate_to)?;
                         break;
                     }
                     ScanIntent::Writer if spec.commit_policy.is_transaction_marker() => break,
@@ -296,7 +296,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                     // publication names it, so the next writer cuts it off
                     // and appends from where it began.
                     ScanIntent::Writer | ScanIntent::Recover if tail.unfinished_storage_append => {
-                        file.inner().set_len(tail.offset)?;
+                        file.inner().cut(tail.offset)?;
                         break;
                     }
                     ScanIntent::Writer | ScanIntent::Recover => {

@@ -576,6 +576,8 @@ the first record. Frames are written circularly through the segments.
   | 56..64 | `head`: ring offset just past the newest committed frame |
   | 64..72 | `published`: newest committed generation |
   | 72..76 | CRC32 of bytes 0..72 |
+  | 76..84 | file length: everything the ring had published by the last sync before this header lies before it, and was durable |
+  | 84..88 | CRC32 of bytes 0..84; when it does not match, the length is not known and nothing else changes |
 
   Ring offsets are relative to the start of the frame area. A header is
   believed when its offsets lie anywhere the ring may grow to (32
@@ -752,11 +754,13 @@ the first record. Frames are written circularly through the segments.
   `a_crash_while_a_rejection_is_made_durable_leaves_it_rejected`). This is
   the only write a recovery makes to a frame. A writer's open then
   overwrites the ring's free space, everything from where the next frame
-  goes to the oldest frame still needed, with zeros and syncs the file, so
+  goes to the oldest frame still needed, with zeros and syncs the file (it syncs
+  before that too: the ring header it read may never have been made durable,
+  and the one on the disk may need a frame the zeros remove), so
   that no frame left by a torn or rejected publication can be completed by
   bytes a later writer writes at the same place (issue #121). An open thus
-  pays one sync, and one more when it rejects a publication
-  (`an_open_pays_one_barrier_and_one_more_when_it_rejects_a_publication`,
+  pays two syncs, and one more when it rejects a publication
+  (`an_open_pays_two_barriers_and_one_more_when_it_rejects_a_publication`,
   `a_torn_publication_is_not_completed_by_the_next_writers_frame_header`). A reader
   writes nothing: it reads no generation past the one the ring header names.
   Entries of a generation count only once its commit frame is read; frames of
@@ -788,11 +792,14 @@ the first record. Frames are written circularly through the segments.
 - Checkpoint: when a frame does not fit and the ring may not grow, the
   writer puts the oldest committed generations in place until the frame
   fits and at least half the ring is free. It first writes a header raising `mark` to the last generation being
-  applied, then writes the ranges of those generations in place in ring
+  applied, and syncs unless both header slots already named that generation
+  as published at the last sync: a reader opened after a power loss repairs
+  nothing and shows what the header on the disk names, so nothing newer may be
+  in place. It then writes the ranges of those generations in place in ring
   order (each generation's ring entries, then its index in key order, so the
   newest bytes of each target land last), syncs, writes
-  a header with `checkpointed`, `reclaimed`, `tail` and `tail_gen` advanced,
-  and syncs again. A checkpoint of every published generation without an
+  a header with `checkpointed`, `reclaimed`, `tail` and `tail_gen` advanced to
+  both slots, and syncs again. A checkpoint of every published generation without an
   index reads the ring once, from `tail` to `head`, without checking the
   frames again (the writer published or checked them), and skips a range
   whose target a later range of the same checkpoint rewrites whole. No publication is refused for its size: a range too large

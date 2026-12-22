@@ -380,6 +380,21 @@ pub(crate) struct Geometry {
     pub log: bool,
 }
 
+/// The ring (payload offset, length) an intact metadata record names, from
+/// its first bytes, for a caller without the geometry. Its bounds are the
+/// ring's to check.
+pub(crate) fn ring_of_metadata(bytes: &[u8]) -> Option<(u64, u64)> {
+    let bytes = bytes.get(..crate::width::small(META_FIXED_LEN))?;
+    if &bytes[0..4] != META_MAGIC
+        || crc32fast::hash(&bytes[..64])
+            != u32::from_le_bytes(bytes[64..68].try_into().expect("four"))
+    {
+        return None;
+    }
+    let field = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight"));
+    Some((field(32), field(40)))
+}
+
 impl Geometry {
     /// A copy, refused rather than aborting when memory is short.
     pub(crate) fn try_clone(&self) -> Result<Self> {

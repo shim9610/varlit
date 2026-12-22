@@ -148,7 +148,7 @@ fn a_checkpoint_puts_what_is_published_in_place_and_expires_older_snapshots() ->
     writer.checkpoint()?;
     let after = writer.file().storage_stats()?;
     assert_eq!(after.checkpoints, before.checkpoints + 1);
-    assert_eq!(after.barriers, before.barriers + 2, "a checkpoint pays two");
+    assert_eq!(after.barriers, before.barriers + 3, "header, pages, header");
     assert!(after.in_place_writes > before.in_place_writes);
     // The ring is empty: another checkpoint has nothing to do.
     writer.checkpoint()?;

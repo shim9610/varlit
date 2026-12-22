@@ -416,7 +416,18 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
         Some(end) => end,
         None => file.len()?,
     };
-    let scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
+    let scanned = match load_generation_index_to(spec, file, header_len, intent, out, end) {
+        Ok(scanned) => scanned,
+        Err(error) => {
+            let Some(cut) = unpublished_storage_start(spec, file, header_len, end, &error)? else {
+                return Err(error);
+            };
+            if !intent.reads_only() {
+                file.cut(cut)?;
+            }
+            load_generation_index_to(spec, file, header_len, intent, out, cut)?
+        }
+    };
     if !spec.commit_policy.single_barrier() {
         return Ok(scanned);
     }
@@ -433,4 +444,80 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
             load_generation_index_to(spec, file, header_len, intent, out, durable_end)
         }
     }
+}
+
+/// Reads a primary file for [`crate::matrix_tiles::wal::acknowledged_len`].
+struct WalkedFile<'a>(&'a SnapshotFile);
+
+impl crate::matrix_tiles::store::TileSource for WalkedFile<'_> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.0.read_exact_at(offset, buf)
+    }
+    fn len(&self) -> Result<u64> {
+        Ok(self.0.len())
+    }
+}
+
+/// Where the storage appends of a region file that no publication depends on
+/// start, when the walk of the file failed with `error` among them.
+///
+/// A file whose log is a region appends storage only, and several appends may
+/// be pending when the power is lost: any of them can be torn, or lost with a
+/// later one kept. The ring says how much of the file its publications need
+/// (`acknowledged_len`). When every record before that length is whole, what
+/// follows is unpublished and is cut like the torn last append. Damage before
+/// it, or a ring that does not tell, leaves `error` standing.
+#[cold]
+#[inline(never)]
+fn unpublished_storage_start(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    header_len: u64,
+    end: u64,
+    error: &Error,
+) -> Result<Option<u64>> {
+    if !appends_only_storage(spec)
+        || matches!(error, Error::Io(_) | Error::LimitExceeded { .. })
+    {
+        return Ok(None);
+    }
+    let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, end)?;
+    // The first record is the metadata that names the ring.
+    let Some(meta) = header_len.checked_add(RECORD_HEADER_LEN) else {
+        return Ok(None);
+    };
+    let keyed = !spec.has_matrix_blocks() && spec.keyed_storage.is_some();
+    let mut bytes = [0u8; 80];
+    if meta.checked_add(bytes.len() as u64).is_none_or(|at| at > end) {
+        return Ok(None);
+    }
+    snapshot.read_exact_at(meta, &mut bytes)?;
+    let ring = if keyed {
+        crate::keyed_heap::ring_of_metadata(&bytes)
+    } else {
+        crate::matrix_tiles::geometry::ring_of_metadata(&bytes)
+    };
+    let Some(ring) = ring else {
+        return Ok(None);
+    };
+    let needed = match crate::matrix_tiles::wal::acknowledged_len(&WalkedFile(&snapshot), ring) {
+        Ok(Some(needed)) => needed,
+        Err(Error::Io(error)) => return Err(Error::Io(error)),
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    let mut accounting = ScanAccounting::default();
+    let checks = ScanChecks {
+        partial_boundary: None,
+        checksum_boundary: None,
+        verify_checksums: false,
+    };
+    let mut offset = header_len;
+    while offset < needed {
+        match read_record_entry_at(spec, file, end, offset, checks, &mut accounting) {
+            Ok(RecordRead::Entry(entry)) => offset = entry.checked_physical_end()?,
+            Err(Error::Io(error)) => return Err(Error::Io(error)),
+            Ok(RecordRead::RecoverableTail(_)) | Err(_) => return Ok(None),
+        }
+    }
+    Ok((offset < end).then_some(offset))
 }

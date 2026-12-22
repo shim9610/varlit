@@ -667,6 +667,10 @@ impl VarlitFile {
             self.immediate_state.reset();
             return Ok(info);
         }
+        // The link of a hash chain is one of the records the marker commits:
+        // behind the barrier below with them, not beside the marker after
+        // it, where a power loss could keep the marker and lose the link.
+        self.link_chain_before_commit()?;
         self.file.flush()?;
         // A single-barrier commit does not order the records before the
         // marker: the marker names them, and open verifies that they arrived

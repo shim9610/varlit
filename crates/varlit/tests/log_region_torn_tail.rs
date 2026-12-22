@@ -2,8 +2,8 @@
 //! whatever a crash leaves at its end - zeros where the file grew and the
 //! bytes did not arrive, or part of a header - is a storage append nothing
 //! published names. A writer cuts it under every recovery policy, the way it
-//! cuts a storage header whose extent was never made. Zeros with an intact
-//! record after them are damage, and still refused.
+//! cuts a storage header whose extent was never made. Damage before the
+//! length the ring's publications need is refused, whatever follows it.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -137,40 +137,111 @@ fn zeros_then_bytes() -> Vec<u8> {
     tail
 }
 
+/// The storage appends of a file, as `(offset, end)`: the walk of record
+/// headers from the first one.
+fn storage_records(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let is_storage = |at: usize| bytes[at..].starts_with(&[0xF3, 0xFF, 0xFF, 0xFF]);
+    let mut at = (0..bytes.len() - 32)
+        .find(|&at| is_storage(at))
+        .expect("a storage record");
+    let mut records = Vec::new();
+    while at + 32 <= bytes.len() && is_storage(at) {
+        let len = u64::from_le_bytes(bytes[at + 16..at + 24].try_into().expect("8 bytes"));
+        let end = at + 32 + usize::try_from(len).expect("fits");
+        records.push((at, end));
+        at = end;
+    }
+    assert_eq!(at, bytes.len(), "the walk ends where the file does");
+    records
+}
+
+/// Several appends can be pending when the power is lost, and storage keeps
+/// them in any order: the first lost and a later one whole is a torn tail as
+/// long as no publication needs either.
 #[test]
-fn zeros_followed_by_an_intact_record_are_still_damage() -> varlit::Result<()> {
+fn an_unpublished_append_lost_before_an_intact_one_is_cut() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("zeros_then_record");
+    let source = dir.path().join("source");
+    write_fixture(&source)?;
+    let bytes = std::fs::read(&source)?;
+    let committed = bytes.len() as u64;
+    let &(at, end) = storage_records(&bytes).last().expect("a record");
+    let next_append = &bytes[at..end];
+    let mut half = next_append[..16].to_vec();
+    half.extend_from_slice(&[0; 16]);
+    let mut other_half = vec![0; 16];
+    other_half.extend_from_slice(&next_append[16..32]);
+    for (name, lost) in [
+        ("lost header", vec![0u8; 32]),
+        ("head of the header", half),
+        ("rest of the header", other_half),
+    ] {
+        let path = dir.path().join(name.replace(' ', "_"));
+        std::fs::copy(&source, &path)?;
+        append(&path, &lost)?;
+        append(&path, next_append)?;
+        let damaged = std::fs::read(&path)?;
+
+        assert_eq!(
+            ticks(Log::spec().open_reader(&path)?.file())?,
+            STEPS,
+            "{name}"
+        );
+        assert_eq!(
+            std::fs::read(&path)?,
+            damaged,
+            "{name}: a reader writes nothing"
+        );
+        for recover in [false, true] {
+            std::fs::write(&path, &damaged)?;
+            let mut writer = if recover {
+                VarlitWriter::open_recover(Log::spec(), &path)?
+            } else {
+                Log::spec().open_writer(&path)?
+            };
+            assert_eq!(ticks(writer.file())?, STEPS, "{name}");
+            writer.push(&Tick {
+                step: STEPS,
+                at: STEPS * 10,
+            })?;
+            writer.sync()?;
+            drop(writer);
+            assert!(std::fs::metadata(&path)?.len() >= committed, "{name}");
+            assert_eq!(
+                ticks(Log::spec().open_reader(&path)?.file())?,
+                STEPS + 1,
+                "{name}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The same loss before the length the ring's publications need is damage:
+/// every open refuses the file and leaves it as it is.
+#[test]
+fn a_lost_header_of_published_storage_is_damage() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("published");
     write_fixture(&path)?;
     let bytes = std::fs::read(&path)?;
-    let committed = bytes.len() as u64;
-    // The file's last storage append: the storage header (block id
-    // 0xFFFF_FFF3) whose record ends where the file does.
-    let last = (0..bytes.len().saturating_sub(32))
-        .rev()
-        .find(|&at| {
-            bytes[at..at + 4] == [0xF3, 0xFF, 0xFF, 0xFF]
-                && u64::from_le_bytes(bytes[at + 16..at + 24].try_into().expect("8 bytes"))
-                    .checked_add(32 + at as u64)
-                    == Some(committed)
-        })
-        .expect("the fixture ends with a storage append");
-    let next_append = bytes[last..].to_vec();
-    let mut tail = vec![0u8; 32];
-    tail.extend_from_slice(&next_append);
-    append(&path, &tail)?;
-    assert!(
-        matches!(
-            Log::spec().open_writer(&path),
-            Err(Error::ChecksumMismatch { offset }) if offset == committed
-        ),
-        "an intact record after the zeros makes them damage, not a lost last append"
-    );
-    assert_eq!(
-        std::fs::metadata(&path)?.len(),
-        committed + tail.len() as u64,
-        "nothing is cut"
-    );
+    let records = storage_records(&bytes);
+    assert!(records.len() > 2, "metadata, ring and region records");
+    for &(at, _) in &records {
+        let mut damaged = bytes.clone();
+        damaged[at..at + 32].fill(0);
+        let last = records.last().expect("a record");
+        // An intact record after it, so it is no torn last append either.
+        damaged.extend_from_slice(&bytes[last.0..last.1]);
+        std::fs::write(&path, &damaged)?;
+        assert!(Log::spec().open_reader(&path).is_err(), "at {at}");
+        assert!(Log::spec().open_writer(&path).is_err(), "at {at}");
+        assert!(
+            VarlitWriter::open_recover(Log::spec(), &path).is_err(),
+            "at {at}"
+        );
+        assert!(std::fs::read(&path)? == damaged, "at {at}: nothing is cut");
+    }
     Ok(())
 }
 

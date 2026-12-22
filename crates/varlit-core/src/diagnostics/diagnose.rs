@@ -41,7 +41,7 @@ pub fn diagnose_spec(spec: FormatSpec) -> FormatDiagnostics {
                 "use schema_hash: computed; or pin computed_schema_hash() before stable files",
             ),
         );
-    } else if spec.schema_hash != spec.computed_schema_hash() {
+    } else if spec.schema_hash != spec.declared_schema_hash() {
         report.push(
             Diagnostic::warning(
                 DiagnosticDomain::FormatDefinition,

@@ -261,7 +261,7 @@ pub fn check_file<P: AsRef<Path>>(
     report.checks[0].pass();
     if spec.schema_hash == 0 {
         report.checks[4].message = "schema pinning is disabled; use schema_hash: computed";
-    } else if spec.schema_hash != spec.computed_schema_hash() {
+    } else if spec.schema_hash != spec.declared_schema_hash() {
         report.checks[4].message = "literal schema hash differs from computed schema identity";
     } else {
         report.checks[4].pass();

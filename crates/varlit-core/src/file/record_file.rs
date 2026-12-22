@@ -298,9 +298,16 @@ impl RecordFile {
         self.file.seek(SeekFrom::Start(offset))
     }
 
-    pub(super) fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+    /// Drops what a failed append left past `len`, durably: see
+    /// [`PrimaryFile::cut`](crate::primary_file::PrimaryFile::cut). An append
+    /// that failed before it wrote pays no sync.
+    pub(super) fn cut(&mut self, len: u64) -> std::io::Result<()> {
         self.touch_link(len);
-        self.file.set_len(len)
+        if self.file.len()? > len {
+            self.file.cut(len)
+        } else {
+            self.file.set_len(len)
+        }
     }
 
     pub(super) fn flush(&mut self) -> std::io::Result<()> {

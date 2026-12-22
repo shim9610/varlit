@@ -237,3 +237,36 @@ fn a_format_that_cannot_hold_a_region_keeps_the_append_log() -> Result<()> {
     }
     Ok(())
 }
+
+/// The recovery policy is folded into a computed schema hash, and a handle
+/// may open with another one than the format declares.
+#[test]
+fn either_recovery_policy_opens_a_default_region_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let policies = [RecoveryPolicy::Strict, RecoveryPolicy::TruncateTail];
+    let count = |file: &VarlitFile| events(file).map(|steps| steps.len());
+    for created in policies {
+        let path = dir.path().join(format!("{created:?}"));
+        let spec = Ledger::spec().with_recovery_policy(created);
+        let mut writer = spec.create_writer(&path)?;
+        for step in 0..3 {
+            writer.push(&Event { step })?;
+            writer.sync()?;
+        }
+        drop(writer);
+        let reader = region::Ledger::spec().open_reader(&path)?;
+        assert_eq!(reader.file().spec().log_storage(), LogStorage::Region);
+        for policy in policies {
+            for spec in [Ledger::spec(), region::Ledger::spec()] {
+                let spec = spec.with_recovery_policy(policy);
+                assert_eq!(count(spec.open_reader(&path)?.file())?, 3);
+                assert_eq!(count(spec.open_writer(&path)?.file())?, 3);
+                assert_eq!(count(&spec.open_recover(&path)?)?, 3);
+                let writer = VarlitWriter::open_recover(spec, &path)?;
+                assert_eq!(writer.file().spec().recovery_policy(), policy);
+                assert_eq!(count(writer.file())?, 3);
+            }
+        }
+    }
+    Ok(())
+}

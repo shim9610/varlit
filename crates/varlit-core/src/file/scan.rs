@@ -325,7 +325,14 @@ pub(super) fn read_record_entry_at(
                     let follows = if checksum_boundary.is_some() {
                         commit_marker_follows(spec, file, file_len, offset, accounting)?
                     } else {
-                        intact_record_follows(spec, file, file_len, offset, accounting, |_| true)?
+                        intact_record_follows(
+                            spec,
+                            file,
+                            file_len,
+                            offset,
+                            accounting,
+                            Following::Record,
+                        )?
                     };
                     if follows {
                         return Err(error);
@@ -535,7 +542,7 @@ fn unwritten_header(
     let follows = if checks.checksum_boundary.is_some() {
         commit_marker_follows(spec, file, file_len, offset, accounting)?
     } else {
-        intact_record_follows(spec, file, file_len, offset, accounting, |_| true)?
+        intact_record_follows(spec, file, file_len, offset, accounting, Following::Record)?
     };
     if !follows {
         return torn(appends_only_storage(spec));
@@ -559,6 +566,11 @@ fn unwritten_header(
 /// of the file, not of the latest one a forward walk has met: damage followed
 /// by a marker is damage inside committed transactions, and cutting at it
 /// would delete them.
+///
+/// A single-barrier marker says so only of what lies before its anchor. It
+/// reaches storage in any order with the records after the anchor, so a
+/// marker that arrived without one of them is the torn transaction that
+/// [`verify_single_barrier_commit`] takes back, not a commit point.
 #[cold]
 #[inline(never)]
 fn commit_marker_follows(
@@ -568,12 +580,57 @@ fn commit_marker_follows(
     damaged: u64,
     accounting: &mut ScanAccounting,
 ) -> Result<bool> {
-    intact_record_follows(spec, file, file_len, damaged, accounting, |entry| {
-        entry.block_id == COMMIT_BLOCK_ID
-    })
+    intact_record_follows(
+        spec,
+        file,
+        file_len,
+        damaged,
+        accounting,
+        Following::CommitMarker,
+    )
 }
 
-/// Whether a record that `wanted` accepts, and that frames and verifies whole,
+/// What [`intact_record_follows`] looks for after a damaged record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Following {
+    /// Any record.
+    Record,
+    /// A commit marker that proves the damaged bytes were durable.
+    CommitMarker,
+}
+
+impl Following {
+    /// Whether a record whose header is `entry` may be one.
+    fn may_be(self, entry: &RecordIndexEntry) -> bool {
+        self == Self::Record || entry.block_id == COMMIT_BLOCK_ID
+    }
+
+    /// Whether the record `entry`, which verified whole, is one for damage
+    /// at `damaged`.
+    fn is(
+        self,
+        spec: FormatSpec,
+        file: &mut (impl Read + Seek),
+        entry: &RecordIndexEntry,
+        damaged: u64,
+    ) -> Result<bool> {
+        if self == Self::Record || !spec.commit_policy.single_barrier() {
+            return Ok(self.may_be(entry));
+        }
+        if entry.block_id != COMMIT_BLOCK_ID {
+            return Ok(false);
+        }
+        match read_commit_marker_v2(file, entry) {
+            Ok(marker) => Ok(marker.anchor.is_some_and(|anchor| anchor > damaged)),
+            Err(Error::Io(error)) => Err(Error::Io(error)),
+            // Not a marker this format writes: it vouches for nothing, and
+            // nothing is cut on its account.
+            Err(_) => Ok(true),
+        }
+    }
+}
+
+/// Whether a record that is what `wanted` names, and frames and verifies whole,
 /// starts after the damaged record at `damaged`.
 ///
 /// The torn last append of a crash is followed by nothing but its own bytes;
@@ -602,7 +659,7 @@ fn intact_record_follows(
     file_len: u64,
     damaged: u64,
     accounting: &mut ScanAccounting,
-    wanted: impl Fn(&RecordIndexEntry) -> bool,
+    wanted: Following,
 ) -> Result<bool> {
     const WINDOW: usize = 4096;
     let header_len = crate::width::small(RECORD_HEADER_LEN);
@@ -624,14 +681,16 @@ fn intact_record_follows(
             if let Ok(entry) = read_record_header(&mut header, spec, candidate)
                 && entry.block_version != 0
                 && validate_record_entry(&spec, &entry).is_ok()
-                && wanted(&entry)
+                && wanted.may_be(&entry)
                 && let Some(extent) = whole_record_extent(spec, &entry, file_len)
             {
                 if extent > read_back_allowance {
                     return Ok(true);
                 }
                 read_back_allowance -= extent;
-                if is_intact_record_at(spec, file, file_len, candidate, accounting, &wanted)? {
+                if let Some(entry) = intact_record_at(spec, file, file_len, candidate, accounting)?
+                    && wanted.is(spec, file, &entry, damaged)?
+                {
                     return Ok(true);
                 }
             }
@@ -664,22 +723,22 @@ fn whole_record_extent(spec: FormatSpec, entry: &RecordIndexEntry, file_len: u64
     end.checked_sub(entry.record_offset)
 }
 
-fn is_intact_record_at(
+/// The record at `offset`, if one frames and verifies whole there.
+fn intact_record_at(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
     file_len: u64,
     offset: u64,
     accounting: &mut ScanAccounting,
-    wanted: &impl Fn(&RecordIndexEntry) -> bool,
-) -> Result<bool> {
+) -> Result<Option<RecordIndexEntry>> {
     let checks = ScanChecks {
         partial_boundary: None,
         checksum_boundary: None,
         verify_checksums: true,
     };
     match read_record_entry_at(spec, file, file_len, offset, checks, accounting) {
-        Ok(RecordRead::Entry(entry)) => Ok(wanted(&entry)),
-        Ok(RecordRead::RecoverableTail(_)) => Ok(false),
+        Ok(RecordRead::Entry(entry)) => Ok(Some(entry)),
+        Ok(RecordRead::RecoverableTail(_)) => Ok(None),
         Err(Error::Io(error)) => Err(Error::Io(error)),
         // The walk's own budget, spent: the open stops here as it would have.
         Err(error @ Error::LimitExceeded { resource, .. })
@@ -687,7 +746,7 @@ fn is_intact_record_at(
         {
             Err(error)
         }
-        Err(_) => Ok(false),
+        Err(_) => Ok(None),
     }
 }
 

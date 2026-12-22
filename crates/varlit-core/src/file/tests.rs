@@ -781,3 +781,5 @@ include!("tests/replacement.rs");
 include!("tests/batch.rs");
 include!("tests/windows.rs");
 include!("tests/cut_under_scan.rs");
+include!("tests/chain_barrier.rs");
+include!("tests/durable_cut.rs");

@@ -620,7 +620,7 @@ fn moved_along(id: u8, segments: usize, rounds: usize) -> RunFile {
         stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[0xA0; 3]);
         f.set_end(1);
         f.publish();
-        if round % 5 == 4 {
+        if round % 3 == 2 {
             let keep = f.w.engine.ring_area() / 4;
             f.w.engine
                 .checkpoint_lazily(&mut f.store.clone(), keep)
@@ -746,6 +746,9 @@ fn a_wrap_marker_of_another_writer_does_not_lead_to_a_lost_publication() {
     for (rounds, same_session) in (0..24usize).flat_map(|rounds| [(rounds, false), (rounds, true)])
     {
         let mut f = moved_along(58, 1, rounds);
+        // Room at the start of the ring, so that a publication near its end
+        // goes on there with no checkpoint of its own.
+        f.w.engine.checkpoint(&mut f.store.clone(), 1).unwrap();
         let published = f.w.engine.published();
         stage_ranges(&mut f.w.engine, &f.store, f.region, 8200, &[0xE1; 3]);
         f.set_end(2);

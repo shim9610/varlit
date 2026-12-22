@@ -460,6 +460,17 @@ impl PrimaryFile {
         self.file.set_len(physical)
     }
 
+    /// Drops everything from logical offset `len` on and makes that durable.
+    ///
+    /// What an open drops may still be on the disk. A record appended over it
+    /// can reach the disk before the new length does, and a power loss then
+    /// leaves the rest of the dropped bytes after that record, where they
+    /// frame as nothing.
+    pub(crate) fn cut(&self, len: u64) -> std::io::Result<()> {
+        self.set_len(len)?;
+        self.sync_all()
+    }
+
     /// Asks the file system to keep ranges never written as holes. POSIX file
     /// systems that have holes keep them without being asked; NTFS allocates
     /// and zero-fills everything before a write unless the file is marked

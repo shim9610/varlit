@@ -36,9 +36,9 @@ impl VarlitFile {
 
         #[cfg(test)]
         let truncate_result =
-            fail_rollback_if_requested().and_then(|()| self.file.set_len(snapshot.eof));
+            fail_rollback_if_requested().and_then(|()| self.file.cut(snapshot.eof));
         #[cfg(not(test))]
-        let truncate_result = self.file.set_len(snapshot.eof);
+        let truncate_result = self.file.cut(snapshot.eof);
         // Back to the end of file this append started from — the offset the
         // truncate above just restored, and the one the next append's
         // `SEEK_END` would land on anyway. See `AppendSnapshot::eof`.
@@ -374,7 +374,7 @@ impl VarlitFile {
         // into — worse than the truncation this policy exists to avoid, because
         // it would take the framed records with it.
         if framed_end < end {
-            self.file.set_len(framed_end)?;
+            self.file.cut(framed_end)?;
             self.snapshot = self.snapshot.with_len(framed_end)?;
             let snapshot = self.snapshot.clone();
             self.index.rebind(snapshot);

@@ -282,6 +282,12 @@ impl Fixed {
     }
 }
 
+/// The ring an intact metadata record names, from its first bytes.
+pub(crate) fn ring_of_metadata(bytes: &[u8]) -> Option<(u64, u64)> {
+    let fixed = bytes.get(..crate::width::small(META_FIXED_LEN))?;
+    Some(Fixed::decode(fixed.try_into().ok()?).ok()?.ring)
+}
+
 /// The mutable state in the metadata record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct State {

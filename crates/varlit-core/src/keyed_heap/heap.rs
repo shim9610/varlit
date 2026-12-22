@@ -220,6 +220,7 @@ impl KeyedHeap {
         let fixed = Fixed::new(ratio_permille, budget)?;
         let meta = store.append_zeroed(RecordKind::KeyedMeta, &fixed.encode(), META_LEN)?;
         let mut heap = Self::lay_out(store, ring, meta, fixed, tuning)?;
+        ring.laid_out(&*store)?;
         heap.shared = true;
         Ok(heap)
     }

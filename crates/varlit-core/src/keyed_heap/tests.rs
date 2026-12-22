@@ -505,11 +505,57 @@ fn stage_generation(
     assert_eq!(heap.ring.published(), before, "a round was published");
 }
 
+/// Opens a read-only handle on every power loss [`check_crashes`] tries, and
+/// on ones that tear a ring header as well, with no writer in between: it
+/// shows one of `models` whole, never pages of a later generation under the
+/// roots of an earlier one.
+fn check_readers(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
+    let pending = store.writes_since_sync();
+    let header = |index: usize| store.0.borrow().since_sync[index].1.starts_with(b"VRNG");
+    let headers: Vec<usize> = (0..pending).filter(|&index| header(index)).collect();
+    let mut crashes: Vec<(String, MemStore)> = Vec::new();
+    for skip in (0..pending.min(24)).step_by(4) {
+        crashes.push((
+            format!("write {skip} lost"),
+            store.crashed_keeping(&|i| i != skip),
+        ));
+    }
+    crashes.push((
+        "every header lost".into(),
+        store.crashed_keeping(&|i| !header(i)),
+    ));
+    if let Some(&last) = headers.last() {
+        // A header may straddle two sectors: one torn, the others lost.
+        crashes.push((
+            "the last header torn".into(),
+            store.crashed_cutting(&|i, len| match (header(i), i == last) {
+                (true, true) => 0..46,
+                (true, false) => 0..0,
+                (false, _) => 0..len,
+            }),
+        ));
+    }
+    for (what, crashed) in &crashes {
+        let mut reader = KeyedReader::open(crashed, meta).unwrap();
+        let mut shows = |model: &Model| {
+            model.iter().all(|((_, key), value)| {
+                matches!(read(&mut reader, crashed, key), Ok(Some(found)) if found == *value)
+            })
+        };
+        assert!(
+            models.iter().any(|model| shows(model)),
+            "{when}, {what}: a reader sees no whole publication"
+        );
+    }
+}
+
 /// Checkpoints settle on the barriers of the publications after them. A
 /// crash keeps any subset of the writes since the last barrier, as a device
 /// may make them durable in any order: whichever it keeps, while a
 /// checkpoint settles or not, before, inside or after a publication, the
-/// file shows a publication whole, the last one or, inside one, the next.
+/// file shows a publication whole, the last one or, inside one, the next. A
+/// reader opened before any writer repairs the file shows a whole one too,
+/// one of the last three.
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication() {
@@ -524,6 +570,7 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
         heap.ring.set_max_segments(segments);
         let meta = heap.meta;
         let (mut model, mut last, mut seed) = (Model::new(), Model::new(), 7u64);
+        let (mut second, mut third) = (Model::new(), Model::new());
         for generation in 0..GENERATIONS {
             stage_generation(&mut heap, &mut store, &mut model, &mut seed, generation);
             if fail == Some(generation) {
@@ -531,17 +578,22 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
                 assert!(heap.publish(&mut store).is_err());
                 let when = format!("inside publication {generation}");
                 check_crashes(&store, meta, &[&last, &model], &when);
+                check_readers(&store, meta, &[&last, &second, &third], &when);
                 return;
             }
             if fail.is_none() {
                 let when = format!("generation {generation} staged");
                 check_crashes(&store, meta, &[&last], &when);
+                check_readers(&store, meta, &[&last, &second, &third], &when);
             }
             heap.publish(&mut store).unwrap();
             if fail.is_none() {
                 let when = format!("generation {generation} published");
                 check_crashes(&store, meta, &[&model], &when);
+                check_readers(&store, meta, &[&model, &last, &second], &when);
             }
+            third = second;
+            second = last;
             last = model.clone();
         }
         if segments == 1 {
@@ -1870,4 +1922,28 @@ fn an_overflow_page_at_the_top_of_the_offset_range_is_an_error() {
     let mut out = vec![0u8; found.payload_len() as usize];
     assert!(heap.read_payload(&store, &found, &mut out).is_err());
     assert!(heap.delete(&mut store, 1, b"long").is_err());
+}
+
+/// Keyed storage created on another engine's ring appends its metadata after
+/// the ring exists. What is staged into it before the first publication goes
+/// through the ring: written in place, a crash would show it without the
+/// rest of its publication.
+#[test]
+fn staging_after_a_shared_creation_leaves_the_created_metadata_in_place() {
+    let mut store = MemStore::new();
+    let mut ring = RingStore::create(&mut store, RING, 0).unwrap();
+    let mut heap = Heap::create_on(&mut store, &mut ring, 50, MIN_BUDGET, SMALL_PAGES).unwrap();
+    let meta = heap.meta as usize..(heap.meta + crate::keyed_heap::META_LEN) as usize;
+    let created = store.0.borrow().bytes[meta.clone()].to_vec();
+    for key in 0..200u32 {
+        heap.put(&mut store, &mut ring, 1, &key.to_be_bytes(), &[7; 40])
+            .unwrap();
+    }
+    // What a `sync` does before the ring's commit frame.
+    heap.stage_publication(&mut store, &mut ring).unwrap();
+    assert!(
+        store.0.borrow().bytes[meta] == created[..],
+        "the open generation's state is in place before its publication"
+    );
+    ring.publish(&mut store).unwrap();
 }

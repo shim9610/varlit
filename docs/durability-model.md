@@ -92,7 +92,10 @@ After an operating-system crash the newest published end may not have reached
 the disk, since it is never synced on its own. A reader then stops at the end
 published before it (the next barrier makes each end durable), which can hide
 the last durable commit until a writer opens the file again and publishes
-what it holds. It never shows a commit that was not durable.
+what it holds. It never shows a commit that was not durable. A ring header is
+rewritten the same way, so a reader of a file with a ring can likewise show an
+earlier publication, whole, until a writer opens it (see
+[crash and reopen](#crash-and-reopen)).
 
 Formats under other commit policies have no block. In an append log their
 records are visible once written, by contract, and no visibility waits on a
@@ -459,6 +462,16 @@ the share of the file `FormatSpec::with_ring_growth_percent` allows
 checkpoints to make room. A segment is made durable before the ring names
 it.
 
+A checkpoint puts a generation in place only once both ring header slots on
+the disk name it as published. A reader writes nothing, not even after a power
+loss: it reads the file and lays over it what the header names, so a value put
+in place under an older header would show beside values of the generation
+before. A checkpoint of the newest generations therefore pays one more
+barrier first; the lazy ones of keyed storage leave those generations for the
+next checkpoint instead. The frames a checkpoint frees are reused only when
+both slots record it, since a power loss can tear the newer one
+(`a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication`).
+
 ### Publications larger than the ring
 
 A publication is not limited by the ring, and its size never grows the
@@ -510,7 +523,10 @@ frame and at least half the ring free, records in the ring header that the
 file is about to hold values of those generations, writes the newest bytes of
 each of their ranges in place, syncs, writes a header that moves the ring's
 tail past them, and syncs again. A publication that needs a checkpoint
-therefore costs two more syncs. Nothing runs in the background.
+therefore costs two more syncs, or three when the generations it puts in
+place include one of the newest (see
+[the ring and checkpoints](#the-ring-and-checkpoints)). Nothing runs in the
+background.
 
 `checkpoint()` runs the same work when the caller asks: it syncs, then puts
 every published generation in place and empties the ring, with the same two
@@ -577,8 +593,10 @@ whole new one (`a_crash_inside_a_publication_recovers_all_or_nothing`,
 checkpoint loses no published value
 (`a_crash_inside_a_checkpoint_keeps_every_published_value`). These tests run
 the engine on an in-memory store whose crash keeps the synced bytes plus an
-in-order prefix of the later writes, with the next write torn. They do not
-model reordered writes or a storage device's power loss.
+in-order prefix of the later writes, with the next write torn;
+`a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication`
+keeps any subset of them, and also opens a reader on each. None of them is a
+storage device's power loss.
 
 `a_killed_writer_leaves_whole_publications` kills a real writer process 32
 times at varying points and reopens the real file each time. Every cell must
@@ -586,7 +604,10 @@ show one round, the round must be the last acknowledged one or the one after
 it, and it must never go back. A reader may show one round less than the next
 writer adopts: a publication whose frames are complete in the ring but whose
 header update did not happen is finished by that writer's recovery, after
-which readers see it. A killed process loses nothing the kernel accepted, so
+which readers see it. After a power loss a torn header slot can leave the one
+before it, so a reader may show an even earlier publication, always a whole
+one; no acknowledged publication is lost, and the next writer's open shows
+it. A killed process loses nothing the kernel accepted, so
 this checks partial sequences of system calls, not power loss.
 
 Storage that grows the file (a tile, overflow or keyed record, a ring
@@ -611,9 +632,18 @@ header cut to any length, a header whose kept part decodes as something else
 or as a storage header of no length when nothing follows it, and zeros where
 a header should be with no intact record after them (the file grew and the
 header, or the whole append, did not reach the disk) are cut the same way
-(`a_torn_tail_of_a_region_file_is_cut_by_a_strict_writer`). Zeros followed by
-an intact record are damage and are refused
-(`zeros_followed_by_an_intact_record_are_still_damage`).
+(`a_torn_tail_of_a_region_file_is_cut_by_a_strict_writer`).
+
+Several storage appends can be pending at a power loss, and any of them can be
+lost with a later one kept. In a region file the ring tells such a loss from
+damage: its header and its frames record how long the file was when what they
+publish was made durable. When a walk fails and every record before that length
+is whole, what follows was appended for a publication that never completed;
+readers stop before it and a writer cuts it
+(`an_unpublished_append_lost_before_an_intact_one_is_cut`). A damaged record
+before that length is refused on every route and nothing is cut
+(`a_lost_header_of_published_storage_is_damage`), as is any damage when the
+ring does not read back or does not record the length.
 
 The checksums detect accidental corruption, not deliberate rewriting. A ring
 header or metadata record whose checksum holds but whose fields are impossible
@@ -660,7 +690,10 @@ once and to readers once it is published:
   publication stays dropped: a later recovery cannot adopt it when the same
   bytes are written again, nor when a later writer writes frames of the same
   shape over it and a crash keeps only their headers. Every writer's open
-  then writes zeros over the ring's free space and pays one barrier, so no
+  then pays one barrier (the ring header it read may never have been made
+  durable, and the one on the disk may still need frames it is about to
+  clear), writes zeros over the ring's free space and pays a
+  second, so no
   frame a torn or rejected publication left survives to be completed by
   bytes a later writer writes at the same place, in a ring of any version
   (issue #121; an open of a build before this one does not, see the
@@ -760,6 +793,10 @@ lists where. A shared [log region](#log-region-publication) publishes log
 records with the matrix and keyed changes in one `sync`, but holds no
 transaction markers: a transaction-marker format keeps the append log and
 this split.
+
+In a chained log the link the commit adds is one of its records: it is written
+before the barrier of step 1, never beside the marker
+(`a_chain_link_is_durable_before_the_marker_that_commits_it`).
 
 A crash between steps 1 and 2 can leave the file longer than the bytes that
 reached the disk: a filesystem may persist the new length before the data, and
@@ -862,6 +899,9 @@ covers the scan, lazy-or-scan, header-tails and anchored routes. A run that does
 committed: the file ends at the anchor's commit point, a read-only open shows
 exactly that prefix without changing the file, and a writer open truncates the
 rest. Non-durable `commit()` markers after the anchor roll back with it.
+Whatever part of a record was lost, header and footer included, a marker
+proves it was durable only when its anchor lies past the record
+(`any_part_of_a_record_lost_beside_its_marker_uncommits_the_transaction`).
 
 The mode requires `integrity: crc32_with_header` (so every byte of every record
 is under a checksum open can check) and refuses `recovery: mark_tail`. A writer

@@ -583,6 +583,6 @@ pub(super) fn truncate_uncommitted_tail_if_needed<B: ScanBuffer>(
     if spec.recovery_policy == RecoveryPolicy::MarkTail && previous_writer_crashed {
         return Ok(Some(committed_end));
     }
-    file.set_len(committed_end)?;
+    file.cut(committed_end)?;
     Ok(None)
 }
