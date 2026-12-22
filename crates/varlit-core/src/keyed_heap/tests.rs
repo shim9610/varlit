@@ -535,6 +535,24 @@ fn check_readers(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
             }),
         ));
     }
+    // Either header slot alone: a power loss can lose the header written
+    // last and tear the one written after it into the other slot, and the
+    // slot left is then all a reader has. Ring space a checkpoint freed is
+    // written over, so the slot must not still name frames in it.
+    let durable = store.0.borrow().durable.clone();
+    let slots: Vec<usize> = (0..durable.len().saturating_sub(4))
+        .filter(|&at| durable[at..].starts_with(b"VRNG"))
+        .take(2)
+        .collect();
+    if let [first, second] = slots[..]
+        && second - first == 128
+    {
+        for (lost, name) in [(first, "first"), (second, "second")] {
+            let crashed = store.crashed_keeping(&|i| !header(i));
+            crashed.0.borrow_mut().bytes[lost..lost + 128].fill(0);
+            crashes.push((format!("only the header slot not {name} left"), crashed));
+        }
+    }
     for (what, crashed) in &crashes {
         let mut reader = KeyedReader::open(crashed, meta).unwrap();
         let mut shows = |model: &Model| {
@@ -1946,4 +1964,47 @@ fn staging_after_a_shared_creation_leaves_the_created_metadata_in_place() {
         "the open generation's state is in place before its publication"
     );
     ring.publish(&mut store).unwrap();
+}
+
+/// A checkpoint the heap starts after a publication costs no barrier of its
+/// own: it puts in place only what both header slots already name, and
+/// settles on the barriers of the publications that follow. A history of
+/// small publications therefore pays one barrier each, however many
+/// checkpoints it takes.
+#[test]
+#[cfg_attr(miri, ignore = "hundreds of ring writes; run natively")]
+fn checkpoints_between_small_publications_cost_no_barrier() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
+    // The first publication also lays out what the heap was created with.
+    heap.put(&mut store, 1, &0u64.to_le_bytes(), &value(300, 0))
+        .unwrap();
+    heap.publish(&mut store).unwrap();
+    let before = (heap.ring.stats.barriers, heap.ring.stats.checkpoints);
+    const PUBLICATIONS: u64 = 400;
+    for generation in 0..PUBLICATIONS {
+        for key in 0..4u64 {
+            let key = (generation * 4 + key) % 64;
+            heap.put(&mut store, 1, &key.to_le_bytes(), &value(300, generation))
+                .unwrap();
+        }
+        heap.publish(&mut store).unwrap();
+    }
+    let checkpoints = heap.ring.stats.checkpoints - before.1;
+    assert!(checkpoints >= 3, "too few checkpoints: {checkpoints}");
+    assert_eq!(
+        heap.ring.stats.barriers - before.0,
+        PUBLICATIONS,
+        "{checkpoints} checkpoints"
+    );
+    for key in 0..64u64 {
+        let last = (0..PUBLICATIONS)
+            .rev()
+            .find(|generation| (0..4).any(|k| (generation * 4 + k) % 64 == key))
+            .unwrap();
+        assert_eq!(
+            get(&heap, &store, 1, &key.to_le_bytes()),
+            Some(value(300, last))
+        );
+    }
 }
