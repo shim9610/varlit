@@ -720,7 +720,6 @@ impl VarlitFile {
         opened.open_published_end()?;
         Ok(opened)
     }
-
 }
 
 /// Where a linked-commit file's committed prefix ends, for a writer opening

@@ -2,16 +2,6 @@
 
 // Included by `native_directory.rs`, whose module it shares.
 
-// A candidate only: sequence gaps can make this wrong. Authorization always
-// compares the actual private row offset, then falls back to boundary framing.
-fn sequence_candidate_row(sequence: u64, first_sequence: u64) -> Option<usize> {
-    usize::try_from(sequence.checked_sub(first_sequence)?).ok()
-}
-
-fn invalid_boundary() -> Error {
-    Error::InvalidCanonicalEncoding("offset is not a native record boundary")
-}
-
 #[derive(Debug)]
 pub(crate) struct BoundaryProof {
     rows: SpillRows<8>,

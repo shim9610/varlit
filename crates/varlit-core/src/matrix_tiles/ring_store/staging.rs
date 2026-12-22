@@ -652,12 +652,7 @@ impl RingStore {
     }
 
     /// Writes the range to overflow space and records it in the open index.
-    fn stage_in_index(
-        &mut self,
-        store: &mut dyn TileStore,
-        target: u64,
-        src: &[u8],
-    ) -> Result<()> {
+    fn stage_in_index(&mut self, store: &mut dyn TileStore, target: u64, src: &[u8]) -> Result<()> {
         let generation = self.header.published + 1;
         let reclaimed = self.reclaimed();
         let mut pending = Some((target, src));
