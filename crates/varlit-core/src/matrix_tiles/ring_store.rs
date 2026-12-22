@@ -493,6 +493,8 @@ pub(crate) struct RingStore {
     /// The file length known durable: what [`Space::requires`] was at the
     /// last barrier. Every header written records it.
     durable: u64,
+    /// The file length the newest header records.
+    recorded: u64,
     /// Ring bytes the open generation's frames take: past half the ring the
     /// rest of the publication streams into an index.
     open_ring_bytes: u64,
@@ -633,7 +635,7 @@ impl RingStore {
             .copy_from_slice(&header.encode());
         let base = store.append_zeroed(RecordKind::Ring, &slots, ring_len)?;
         let ring = Ring::single(base, ring_len);
-        Self::with_parts(store, head_at, ring, header, pages)
+        Self::with_parts(store, head_at, ring, header, 0, pages)
     }
     /// Opens the engine over the ring at `ring` (payload offset, length).
     /// Publications the ring still holds are adopted as an overlay, not
@@ -666,14 +668,14 @@ impl RingStore {
         pages: usize,
     ) -> Result<Self> {
         let ring = Ring::within(ring.0, ring.1, store)?;
-        let header = ring.read_header(store)?;
+        let (header, recorded) = ring.read_header_with_len(store)?;
         // The header names offsets only in segments the table held before
         // it was written: anything else is a damaged file, and writing there
         // would land outside the ring.
         if !header.fits(ring.area()) {
             return Err(Error::InvalidMatrixLayout);
         }
-        let mut engine = Self::with_parts(store, head_at, ring, header, pages)?;
+        let mut engine = Self::with_parts(store, head_at, ring, header, recorded, pages)?;
         engine.recover(store)?;
         #[cfg(test)]
         let clears = CLEARS.with(std::cell::Cell::get);
@@ -689,6 +691,7 @@ impl RingStore {
         head_at: u64,
         ring: Ring,
         header: RingHeader,
+        recorded: u64,
         pages: usize,
     ) -> Result<Self> {
         let mut copy = Vec::new();
@@ -732,7 +735,8 @@ impl RingStore {
                 requires: store.len()?,
                 ..Space::new()
             },
-            durable: header.durable,
+            durable: recorded,
+            recorded,
             settling: None,
             slots: Self::slots_at_open(header),
             named: (0, 0),

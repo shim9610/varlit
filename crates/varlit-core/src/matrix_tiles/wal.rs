@@ -357,10 +357,6 @@ pub(crate) struct RingHeader {
     /// How the ring's frames are checked: stored as the header version, the
     /// same in every header a ring ever has.
     pub rule: FrameRule,
-    /// A logical file length every byte before which was durable when this
-    /// header was written, and past which nothing published by then lies:
-    /// see [`acknowledged_len`]. `0`: not recorded.
-    pub durable: u64,
 }
 
 impl RingHeader {
@@ -383,14 +379,35 @@ impl RingHeader {
         }
         let crc = crc32fast::hash(&out[..72]);
         out[72..76].copy_from_slice(&crc.to_le_bytes());
-        // Checked on its own, over the whole header: a ring header without
-        // it is one that does not know the length.
-        if self.durable != 0 {
-            out[76..84].copy_from_slice(&self.durable.to_le_bytes());
+        out
+    }
+
+    /// [`Self::encode`] with `len`, a logical file length every byte before
+    /// which was durable when this header was written, and past which
+    /// nothing published by then lies: see [`acknowledged_len`]. `0`: not
+    /// recorded. It is checked on its own, over the whole header: a header
+    /// without it is one that does not say the length. It is kept out of
+    /// `RingHeader`, which a reader decodes at every read.
+    pub(crate) fn encode_with_len(&self, len: u64) -> [u8; crate::width::small(HEADER_SLOT)] {
+        let mut out = self.encode();
+        if len != 0 {
+            out[76..84].copy_from_slice(&len.to_le_bytes());
             let crc = crc32fast::hash(&out[..84]);
             out[84..88].copy_from_slice(&crc.to_le_bytes());
         }
         out
+    }
+
+    /// The file length the header slot `bytes` records, `0` when it records
+    /// none.
+    pub(crate) fn recorded_len(bytes: &[u8]) -> u64 {
+        if crc32fast::hash(&bytes[..84])
+            == u32::from_le_bytes(bytes[84..88].try_into().expect("four"))
+        {
+            u64::from_le_bytes(bytes[76..84].try_into().expect("eight"))
+        } else {
+            0
+        }
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -418,18 +435,7 @@ impl RingHeader {
             field(6),
             field(7),
         ])?;
-        let durable = if crc32fast::hash(&bytes[..84])
-            == u32::from_le_bytes(bytes[84..88].try_into().expect("four"))
-        {
-            u64::from_le_bytes(bytes[76..84].try_into().expect("eight"))
-        } else {
-            0
-        };
-        Some(Self {
-            rule,
-            durable,
-            ..header
-        })
+        Some(Self { rule, ..header })
     }
 
     /// The header these stored fields describe, if a writer could have
@@ -448,7 +454,6 @@ impl RingHeader {
             head: fields[6],
             published: fields[7],
             rule: FrameRule::Digested,
-            durable: 0,
         };
         if header.reclaimed <= header.checkpointed
             && header.checkpointed <= header.mark
@@ -636,6 +641,24 @@ impl Ring {
             }
         }
         Err(Error::InvalidMatrixLayout)
+    }
+
+    /// [`Self::read_header`] with the file length that header records
+    /// ([`RingHeader::recorded_len`]), for a writer's open and for recovery:
+    /// callers no writer runs beside, so the slots read here are the ones
+    /// the header came from.
+    pub(crate) fn read_header_with_len(
+        &self,
+        source: &dyn TileSource,
+    ) -> Result<(RingHeader, u64)> {
+        let header = self.read_header(source)?;
+        let mut bytes = [0u8; 2 * crate::width::small(HEADER_SLOT)];
+        source.read_at(self.base, &mut bytes)?;
+        let recorded = bytes
+            .chunks_exact(crate::width::small(HEADER_SLOT))
+            .find(|slot| RingHeader::decode(slot).is_some_and(|read| read.seq == header.seq))
+            .map_or(0, RingHeader::recorded_len);
+        Ok((header, recorded))
     }
 
     /// Where the frame after one of `len` bytes at ring offset `at` starts,
@@ -1338,7 +1361,7 @@ pub(crate) fn acknowledged_len(
     region: bool,
 ) -> Result<Option<u64>> {
     let ring = Ring::within(ring.0, ring.1, source)?;
-    let header = ring.read_header(source)?;
+    let (header, recorded) = ring.read_header_with_len(source)?;
     let said = region || header.rule == FrameRule::Digested;
     if !said || !header.fits(ring.area()) {
         return Ok(None);
@@ -1358,7 +1381,7 @@ pub(crate) fn acknowledged_len(
     if end.published < header.published {
         return Ok(None);
     }
-    let len = header.durable.max(end.requires);
+    let len = recorded.max(end.requires);
     Ok((len != 0).then_some(len))
 }
 

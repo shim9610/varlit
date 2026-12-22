@@ -2503,12 +2503,12 @@
       "callers": {
         "default": [
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:7e36f9ca0c8c2596]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:f52893a669508237]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:7e36f9ca0c8c2596]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:f52893a669508237]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
@@ -2533,17 +2533,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open_with_cache_pages(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64, _4: usize) -> std::result::Result<ring_store::RingStore, error::Error> [body:957bfd4704fd1cca]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open_with_cache_pages(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64, _4: usize) -> std::result::Result<ring_store::RingStore, error::Error> [body:b31ad9cc4762221e]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open_with_cache_pages(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64, _4: usize) -> std::result::Result<ring_store::RingStore, error::Error> [body:957bfd4704fd1cca]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open_with_cache_pages(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64, _4: usize) -> std::result::Result<ring_store::RingStore, error::Error> [body:b31ad9cc4762221e]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::place(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<u64, error::Error> [body:d3edacb67f7dd6b0]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::place(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<u64, error::Error> [body:2f3c22a039da1a51]",
             "target": "Ring::plan_frame",
             "result": "model/caller-specific"
           },
@@ -2573,12 +2573,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::open_frame(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<(), error::Error> [body:32f38dcf39f1ad0a]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::open_frame(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<(), error::Error> [body:1c2a7126a6e4e096]",
             "target": "Ring::room",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::run_written(_1: &mut ring_store::RingStore, _2: u64, _3: &[u8]) -> () [body:ac64534c258d84da]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::run_written(_1: &mut ring_store::RingStore, _2: u64, _3: &[u8]) -> () [body:8c21dda5d08f1d6b]",
             "target": "run_step",
             "result": "model/caller-specific"
           },
@@ -2623,7 +2623,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::decode(_1: &[u8]) -> Option<RingHeader> [body:c5ca990840fa95f0]",
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::decode(_1: &[u8]) -> Option<RingHeader> [body:0486f0aaa9e61029]",
             "target": "RingHeader::from_fields",
             "result": "model/caller-specific"
           },
@@ -2645,12 +2645,12 @@
         ],
         "all": [
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:f10297184f59d2c7]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:ed60f9a91d54116c]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:f10297184f59d2c7]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:ed60f9a91d54116c]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
@@ -2675,17 +2675,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open_with_cache_pages(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64, _4: usize) -> std::result::Result<ring_store::RingStore, error::Error> [body:957bfd4704fd1cca]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open_with_cache_pages(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64, _4: usize) -> std::result::Result<ring_store::RingStore, error::Error> [body:b31ad9cc4762221e]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open_with_cache_pages(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64, _4: usize) -> std::result::Result<ring_store::RingStore, error::Error> [body:957bfd4704fd1cca]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::open_with_cache_pages(_1: &mut dyn store::TileStore, _2: (u64, u64), _3: u64, _4: usize) -> std::result::Result<ring_store::RingStore, error::Error> [body:b31ad9cc4762221e]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::place(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<u64, error::Error> [body:d3edacb67f7dd6b0]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store.rs>::place(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<u64, error::Error> [body:2f3c22a039da1a51]",
             "target": "Ring::plan_frame",
             "result": "model/caller-specific"
           },
@@ -2715,12 +2715,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::open_frame(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<(), error::Error> [body:094c2373e5971eb8]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::open_frame(_1: &mut ring_store::RingStore, _2: &mut dyn store::TileStore, _3: u64) -> std::result::Result<(), error::Error> [body:021fb936ce466bdd]",
             "target": "Ring::room",
             "result": "model/caller-specific"
           },
           {
-            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::run_written(_1: &mut ring_store::RingStore, _2: u64, _3: &[u8]) -> () [body:ac64534c258d84da]",
+            "caller": "ring_store::<impl at crates/varlit-core/src/matrix_tiles/ring_store/staging.rs>::run_written(_1: &mut ring_store::RingStore, _2: u64, _3: &[u8]) -> () [body:8c21dda5d08f1d6b]",
             "target": "run_step",
             "result": "model/caller-specific"
           },
@@ -2765,7 +2765,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::decode(_1: &[u8]) -> Option<RingHeader> [body:c5ca990840fa95f0]",
+            "caller": "wal::<impl at crates/varlit-core/src/matrix_tiles/wal.rs>::decode(_1: &[u8]) -> Option<RingHeader> [body:0486f0aaa9e61029]",
             "target": "RingHeader::from_fields",
             "result": "model/caller-specific"
           },

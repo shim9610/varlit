@@ -702,7 +702,7 @@ impl RingStore {
 
     /// The logical file length the newest header says is durable.
     pub(crate) const fn recorded_len(&self) -> u64 {
-        self.header.durable
+        self.recorded
     }
 
     /// Makes everything in the file durable and records its length in the
@@ -728,10 +728,13 @@ impl RingStore {
             settling.stage = Settle::Written;
         }
         header.seq = self.header.seq + 1;
-        header.durable = self.durable;
         // A ring keeps the rule it was created with.
         debug_assert_eq!(header.rule, self.header.rule);
-        store.write_at(self.ring.slot_for(header.seq), &header.encode())?;
+        store.write_at(
+            self.ring.slot_for(header.seq),
+            &header.encode_with_len(self.durable),
+        )?;
+        self.recorded = self.durable;
         self.slots[usize::from(!header.seq.is_multiple_of(2))] = header;
         self.header = header;
         Ok(())
