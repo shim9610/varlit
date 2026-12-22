@@ -444,6 +444,7 @@ fn every_index_entry_can_be_rebuilt_from_its_own_record() -> Result<()> {
                 partial_boundary: None,
                 checksum_boundary: None,
                 verify_checksums: true,
+                follows_writer: false,
             },
             &mut accounting,
         )? {

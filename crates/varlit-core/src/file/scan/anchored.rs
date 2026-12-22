@@ -278,6 +278,7 @@ pub(super) fn frame_open_digest(
             partial_boundary: None,
             checksum_boundary: None,
             verify_checksums: true,
+            follows_writer: false,
         },
         &mut accounting,
     )? {
@@ -486,6 +487,7 @@ pub(super) fn corroborate_header_tails(
         partial_boundary: None,
         checksum_boundary: None,
         verify_checksums: true,
+        follows_writer: false,
     };
     let mut accounting = ScanAccounting::default();
     // A cold slot, or one whose table overflowed its capacity. Both say "I know

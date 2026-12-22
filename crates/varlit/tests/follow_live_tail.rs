@@ -131,3 +131,42 @@ fn a_record_reader_follows_a_writer_mid_record() -> varlit::Result<()> {
     }
     Ok(())
 }
+
+/// The line a follow once took for damage: its first kilobytes hold a few
+/// byte runs that read as record headers, which the search for records after
+/// a damaged length read back until it gave up and refused.
+fn header_like_line() -> Line {
+    Line {
+        id: 1357,
+        bytes: vec![0x4D; 240_064],
+    }
+}
+
+#[test]
+fn a_follow_stops_before_a_half_written_record_at_every_length() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("half-written.varlit");
+    let mut writer = FollowedLog::spec().create(&path)?;
+    for n in 0..3 {
+        writer.push(&Line {
+            id: n,
+            bytes: vec![n as u8; 64],
+        })?;
+    }
+    writer.sync()?;
+    let whole = std::fs::metadata(&path)?.len();
+    let mut reader = VarlitFile::open_readonly(FollowedLog::spec(), &path)?;
+    let committed = reader.committed_len();
+    writer.push(&header_like_line())?;
+    writer.sync()?;
+    drop(writer);
+    // What a poll sees while the writer is inside that record: the file ends
+    // anywhere in it. Each length is one such poll.
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    for reached in (1..=6_000u64).rev() {
+        file.set_len(whole + reached)?;
+        assert_eq!(reader.follow()?, 0, "{reached} bytes of the record");
+        assert_eq!(reader.committed_len(), committed, "{reached} bytes");
+    }
+    Ok(())
+}

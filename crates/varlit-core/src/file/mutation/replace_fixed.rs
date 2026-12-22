@@ -139,6 +139,7 @@ impl VarlitFile {
                             partial_boundary: None,
                             checksum_boundary: None,
                             verify_checksums: true,
+                            follows_writer: false,
                         },
                         &mut accounting,
                     )? {

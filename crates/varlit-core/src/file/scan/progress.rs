@@ -269,6 +269,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 partial_boundary,
                 checksum_boundary,
                 verify_checksums,
+                follows_writer: intent == ScanIntent::Follow,
             },
             &mut accounting,
         ) {
@@ -326,6 +327,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                             partial_boundary: None,
                             checksum_boundary: None,
                             verify_checksums: false,
+                            follows_writer: false,
                         },
                         &mut replay_accounting,
                     )? {

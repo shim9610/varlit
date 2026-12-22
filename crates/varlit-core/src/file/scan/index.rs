@@ -515,6 +515,7 @@ fn unpublished_storage_start(
         // A record of an append log is checked: one that did not arrive
         // whole is where the cut is.
         verify_checksums: !region,
+        follows_writer: false,
     };
     let mut offset = header_len;
     // Past `needed` a region file has storage only, which nothing names. The

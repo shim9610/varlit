@@ -95,6 +95,7 @@ fn validate_generation_file_inner(
                 partial_boundary: None,
                 checksum_boundary: None,
                 verify_checksums: true,
+                follows_writer: false,
             },
             &mut accounting,
         )? {

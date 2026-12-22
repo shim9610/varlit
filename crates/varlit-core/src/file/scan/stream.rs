@@ -152,6 +152,7 @@ impl NativeStreamScanner {
                 partial_boundary,
                 checksum_boundary: None,
                 verify_checksums: self.verify_checksums,
+                follows_writer: false,
             },
             &mut self.accounting,
         )? {
@@ -252,6 +253,7 @@ pub(crate) fn read_stream_entry_at_file(
             partial_boundary,
             checksum_boundary: None,
             verify_checksums: true,
+            follows_writer: false,
         },
         &mut accounting,
     )? {

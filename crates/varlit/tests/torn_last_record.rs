@@ -663,9 +663,10 @@ fn a_tail_of_headers_that_only_resemble_records_is_not_searched_without_end() ->
     // the end of the file, none of them whole. Reading each back costs the
     // rest of the file, so the search for an intact record would cost the
     // square of the tail. It stops once reading back has cost twice the
-    // bytes searched; not having shown that nothing intact follows, the open
-    // refuses and cuts nothing.
-    const HEADERS: u64 = 64;
+    // bytes searched (and at least a mebibyte, which this tail's headers
+    // exceed many times over); not having shown that nothing intact follows,
+    // the open refuses and cuts nothing.
+    const HEADERS: u64 = 2048;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("log.varlit");
     let starts = write_ticks(Log::spec(), &path, 3)?;
@@ -689,4 +690,97 @@ fn a_tail_of_headers_that_only_resemble_records_is_not_searched_without_end() ->
         .open(&path)?
         .write_all(&tail)?;
     expect_refused_everywhere(Log::spec(), &path)
+}
+
+#[test]
+fn a_torn_record_whose_first_bytes_resemble_headers_is_cut_at_any_length() -> varlit::Result<()> {
+    // The payload starts with small integers, and a few runs of its first
+    // kilobytes read as headers of records that would fit in what reached
+    // the disk. Reading those back once spent the whole search allowance of
+    // a short tail, and the open refused a torn last append as damage.
+    // Whatever length of the torn record reached the disk, recovery cuts it
+    // and keeps the rest.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let starts = write_ticks(Log::spec(), &path, TICKS)?;
+    let start = *starts.last().expect("the end of the ticks");
+    let mut writer = Log::spec().open_writer(&path)?;
+    writer.push(&Event {
+        step: 1357,
+        what: vec![0x4D; 240_064],
+    })?;
+    writer.flush()?;
+    writer.sync()?;
+    drop(writer);
+    let bytes = std::fs::read(&path)?;
+    let torn = dir.path().join("torn.varlit");
+    let mut refused = Vec::new();
+    // Every third length: the lengths once refused were five hundred in a row.
+    for reached in (RECORD_HEADER_LEN..=6_000).step_by(3) {
+        let len = usize::try_from(start + reached).expect("small file");
+        std::fs::write(&torn, &bytes[..len])?;
+        match VarlitWriter::open_recover(truncating(Log::spec()), &torn) {
+            Ok(writer) => {
+                assert_eq!(writer.file().record_count()?, TICKS as usize);
+                drop(writer);
+                assert_eq!(std::fs::metadata(&torn)?.len(), start, "{reached} bytes");
+            }
+            Err(error) => refused.push((reached, error.to_string())),
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "{} lengths refused, from {:?} to {:?}",
+        refused.len(),
+        refused.first(),
+        refused.last()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_torn_record_of_more_header_like_bytes_than_are_read_back_is_cut() -> varlit::Result<()> {
+    // A payload that is one header-shaped run after another, each naming a
+    // record that fits in what reached the disk: a table of small integers
+    // looks like this. Reading them all back would cost many times the tail,
+    // so the search stops; the bytes are the torn record's own, and it is
+    // cut as the last append of a crash, as it always was.
+    const UNITS: usize = 9_000;
+    let mut what = Vec::with_capacity(UNITS * 32);
+    for index in 0..UNITS as u64 {
+        what.extend_from_slice(&4u32.to_le_bytes());
+        what.extend_from_slice(&1u16.to_le_bytes());
+        what.extend_from_slice(&0u16.to_le_bytes());
+        what.extend_from_slice(&(1_000 + index).to_le_bytes());
+        what.extend_from_slice(&2_000u64.to_le_bytes());
+        what.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        what.extend_from_slice(&0u32.to_le_bytes());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.varlit");
+    let starts = write_ticks(Log::spec(), &path, TICKS)?;
+    let start = *starts.last().expect("the end of the ticks");
+    let mut writer = Log::spec().open_writer(&path)?;
+    writer.push(&Event { step: TICKS, what })?;
+    writer.flush()?;
+    writer.sync()?;
+    drop(writer);
+    // Most of the record reached the disk, not all of it.
+    OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len(start + 250_000)?;
+    let outcomes = open_every_way(Log::spec(), &path)?;
+    for (route, result) in [
+        ("reader", outcomes.reader),
+        ("writer", outcomes.writer),
+        ("recover", outcomes.recover),
+    ] {
+        match result {
+            Err(Error::CorruptTail { offset }) => assert_eq!(offset, start, "{route}"),
+            other => panic!("{route}: expected CorruptTail at {start}, got {other:?}"),
+        }
+    }
+    assert_eq!(outcomes.truncate?, (TICKS as usize, start));
+    Ok(())
 }

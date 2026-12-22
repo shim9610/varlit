@@ -23,7 +23,9 @@ This release has breaking API changes; see the
   payload its checksum verifies, it is now refused with `ChecksumMismatch` on
   every route and nothing is cut, as other damage inside the file is. A format
   with `integrity: none` and no commit marker has nothing to tell the two
-  apart and is cut as before. Releases up to 0.13.7 have this defect.
+  apart and is cut as before. A `follow` asks none of this: a record that
+  runs past the end is the next record of the writer it follows, and it stops
+  before it as before. Releases up to 0.13.7 have this defect.
 - Fixed: `write_matrix_run_bytes` from a key outside the block reported
   `InvalidMatrixLayout`, the error of a damaged file, where the read of the
   same run reports `MatrixKeyOutOfBounds`. It now reports the key.

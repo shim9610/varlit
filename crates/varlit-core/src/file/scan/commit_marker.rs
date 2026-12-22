@@ -97,6 +97,7 @@ pub(super) fn verify_single_barrier_commit(
         partial_boundary: None,
         checksum_boundary: None,
         verify_checksums: true,
+        follows_writer: false,
     };
     let mut accounting = ScanAccounting::default();
     let mut read = |file: &mut crate::primary_file::PrimaryFile,
@@ -236,6 +237,7 @@ pub(super) fn walk_segment_chain(
                 partial_boundary: None,
                 checksum_boundary: None,
                 verify_checksums: true,
+                follows_writer: false,
             },
             &mut accounting,
         )? {

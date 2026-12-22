@@ -29,6 +29,7 @@ fn scan(spec: FormatSpec, bytes: &[u8], offset: u64) -> Result<RecordRead> {
             partial_boundary: None,
             checksum_boundary: None,
             verify_checksums: true,
+            follows_writer: false,
         },
         &mut ScanAccounting::default(),
     )

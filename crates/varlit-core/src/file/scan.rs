@@ -123,6 +123,11 @@ pub(super) struct ScanChecks {
     /// frame-only scans for typed reads/index rebuilds. The read that returns
     /// or indexes the payload performs the identical check instead.
     pub(super) verify_checksums: bool,
+    /// Whether the walk is a follow, catching up with a file another handle
+    /// may be writing. A record that runs past the end is then that writer's
+    /// next record, half written, whatever its bytes so far resemble: the
+    /// walk stops before it and never reports it as damage.
+    pub(super) follows_writer: bool,
 }
 
 #[cfg(feature = "__test-fault-injection")]
@@ -183,6 +188,7 @@ pub(super) fn read_record_entry_at(
         partial_boundary,
         checksum_boundary,
         verify_checksums,
+        follows_writer,
     } = checks;
     let remaining = file_len
         .checked_sub(offset)
@@ -271,7 +277,10 @@ pub(super) fn read_record_entry_at(
         // The rest of a torn last append is its own bytes. A length damaged
         // inside the file names an end past it too, and has intact records
         // after it: under a transaction marker, committed ones.
+        // A follow asks nothing: the writer it follows is mid-record here,
+        // and the next call reads the record whole.
         if !unfinished_storage_append
+            && !follows_writer
             && damage_follows(spec, file, file_len, offset, checksum_boundary, accounting)?
         {
             return Err(Error::ChecksumMismatch { offset });

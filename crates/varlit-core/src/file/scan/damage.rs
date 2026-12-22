@@ -77,14 +77,16 @@ fn unwritten_header(
                 };
                 // Cut short like any record that runs past the end: the last
                 // append of a crash, unless whole records follow it.
-                if damage_follows(
-                    spec,
-                    file,
-                    file_len,
-                    offset,
-                    checks.checksum_boundary,
-                    accounting,
-                )? {
+                if !checks.follows_writer
+                    && damage_follows(
+                        spec,
+                        file,
+                        file_len,
+                        offset,
+                        checks.checksum_boundary,
+                        accounting,
+                    )?
+                {
                     return Err(Error::ChecksumMismatch { offset });
                 }
                 return Ok(RecordRead::RecoverableTail(RecoverableTail {
@@ -210,6 +212,21 @@ impl Following {
         }
     }
 
+    /// What a search that ran out of its allowance answers: whether records
+    /// it did not reach count as following.
+    ///
+    /// They do where the bytes searched are records, damaged or not: nothing
+    /// is cut on a search that was not finished. After a record that runs
+    /// past the end the bytes searched are that record's own payload, whose
+    /// contents are the caller's, and a payload of small integers reads as
+    /// one header after another. A crash leaves such a record at the end of
+    /// a file like any other, so there the unfinished search answers what
+    /// every release answered before it was made: the record is the torn
+    /// last append.
+    fn unsearched_counts(self) -> bool {
+        self != Self::CheckedRecord
+    }
+
     /// Whether the record `entry`, which verified whole, is one for damage
     /// at `damaged`.
     fn is(
@@ -251,11 +268,13 @@ impl Following {
 ///
 /// The bytes it reads are charged to the walk's `ScanBytes` like the walk's
 /// own. A candidate the read limits refuse is not read back, and reading
-/// candidates back may cost at most twice the bytes searched: a file of
-/// headers that only resemble records cannot make the search quadratic. A
+/// candidates back may cost at most twice the bytes searched, or one mebibyte
+/// when that is more: a file of headers that only resemble records cannot
+/// make the search quadratic, and a short torn tail is searched whole. A
 /// search that runs out of that allowance has not shown that nothing intact
 /// follows, and answers that something does, which refuses instead of
-/// cutting.
+/// cutting; except after a record that runs past the end
+/// ([`Following::unsearched_counts`]).
 #[cold]
 #[inline(never)]
 fn intact_record_follows(
@@ -271,7 +290,14 @@ fn intact_record_follows(
     let Some(last_start) = file_len.checked_sub(RECORD_HEADER_LEN) else {
         return Ok(false);
     };
-    let mut read_back_allowance = file_len.saturating_sub(damaged).saturating_mul(2);
+    // Never less than `READ_BACK_FLOOR`: twice a short tail is spent by two
+    // or three candidates, and the first kilobytes of a torn record hold as
+    // many when its payload begins with small integers.
+    const READ_BACK_FLOOR: u64 = 1 << 20;
+    let mut read_back_allowance = file_len
+        .saturating_sub(damaged)
+        .saturating_mul(2)
+        .max(READ_BACK_FLOOR);
     let mut buffer = [0u8; WINDOW];
     let mut at = damaged.saturating_add(1);
     while at <= last_start {
@@ -290,7 +316,7 @@ fn intact_record_follows(
                 && let Some(extent) = whole_record_extent(spec, &entry, file_len)
             {
                 if extent > read_back_allowance {
-                    return Ok(true);
+                    return Ok(wanted.unsearched_counts());
                 }
                 read_back_allowance -= extent;
                 if let Some(entry) = intact_record_at(spec, file, file_len, candidate, accounting)?
@@ -340,6 +366,7 @@ fn intact_record_at(
         partial_boundary: None,
         checksum_boundary: None,
         verify_checksums: true,
+        follows_writer: false,
     };
     match read_record_entry_at(spec, file, file_len, offset, checks, accounting) {
         Ok(RecordRead::Entry(entry)) => Ok(Some(entry)),
