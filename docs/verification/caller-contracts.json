@@ -229,11 +229,6 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::<impl at crates/varlit-core/src/file/scan.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:daf8961d0b06575f]",
-            "target": "file::RecordIndexEntry::checked_physical_end",
-            "result": "model/caller-specific"
-          },
-          {
             "caller": "scan::<impl at crates/varlit-core/src/file/scan.rs>::validate_payload_extent(_1: &file::RecordIndexEntry, _2: u64) -> std::result::Result<(), error::Error> [body:96d8236699ea412b]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
@@ -242,6 +237,11 @@
             "caller": "scan::<impl at crates/varlit-core/src/file/scan/index.rs>::commit_boundary_applied(_1: &mut scan::ScannedIndex, _2: &[file::RecordIndexEntry]) -> std::result::Result<(), error::Error> [body:f875ed52dac12456]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "registered-function-item"
+          },
+          {
+            "caller": "scan::<impl at crates/varlit-core/src/file/scan/stream.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:2178dbeb2f28bb8e]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
           },
           {
             "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:50c5c1c337d8a149]",
@@ -466,11 +466,6 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::<impl at crates/varlit-core/src/file/scan.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:daf8961d0b06575f]",
-            "target": "file::RecordIndexEntry::checked_physical_end",
-            "result": "model/caller-specific"
-          },
-          {
             "caller": "scan::<impl at crates/varlit-core/src/file/scan.rs>::validate_payload_extent(_1: &file::RecordIndexEntry, _2: u64) -> std::result::Result<(), error::Error> [body:96d8236699ea412b]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
@@ -479,6 +474,11 @@
             "caller": "scan::<impl at crates/varlit-core/src/file/scan/index.rs>::commit_boundary_applied(_1: &mut scan::ScannedIndex, _2: &[file::RecordIndexEntry]) -> std::result::Result<(), error::Error> [body:d3583d43d6c00eaf]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "registered-function-item"
+          },
+          {
+            "caller": "scan::<impl at crates/varlit-core/src/file/scan/stream.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:2178dbeb2f28bb8e]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
           },
           {
             "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:50c5c1c337d8a149]",
@@ -747,7 +747,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree.rs>::append(_1: &mut Writer<'_>, _2: &[u8]) -> std::result::Result<u64, ScratchError> [body:1cf092ffea4420dc]",
+            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree/writer.rs>::append(_1: &mut Writer<'_>, _2: &[u8]) -> std::result::Result<u64, ScratchError> [body:118d7fdbbb3324ed]",
             "target": "check_extent",
             "result": "model/caller-specific"
           },
@@ -774,7 +774,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree.rs>::append(_1: &mut scratch_index::tree::Writer<'_>, _2: &[u8]) -> std::result::Result<u64, ScratchError> [body:1cf092ffea4420dc]",
+            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree/writer.rs>::append(_1: &mut scratch_index::tree::Writer<'_>, _2: &[u8]) -> std::result::Result<u64, ScratchError> [body:118d7fdbbb3324ed]",
             "target": "check_extent",
             "result": "model/caller-specific"
           },
@@ -1367,34 +1367,34 @@
       "callers": {
         "default": [
           {
-            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree.rs>::get::{closure#1}(_1: &{closure@crates/varlit-core/src/scratch_index/tree.rs}, _2: &scratch_index::tree::Node) -> std::result::Result<(), ScratchError> [body:29ac260452213b4e]",
+            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree/visit.rs>::get::{closure#1}(_1: &{closure@crates/varlit-core/src/scratch_index/tree/visit.rs}, _2: &scratch_index::tree::Node) -> std::result::Result<(), ScratchError> [body:80e00c61bfff5da0]",
             "target": "height_matches",
             "result": "checked"
           },
           {
-            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree.rs>::visit_at(_1: &Reader, _2: Root, _3: Option<u8>, _4: Option<&Key>, _5: Option<(&Key, &[u8])>, _6: &mut u64, _7: &mut impl FnMut(Vec<u8>, [u8; LATEST_LEN]) -> ScratchResult<()>) -> std::result::Result<(), ScratchError> [body:dfcd8c6cf9e2d2cc]",
+            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree/visit.rs>::visit_at(_1: &Reader, _2: Root, _3: Option<u8>, _4: Option<&Key>, _5: Option<(&Key, &[u8])>, _6: &mut u64, _7: &mut impl FnMut(Vec<u8>, [u8; LATEST_LEN]) -> ScratchResult<()>) -> std::result::Result<(), ScratchError> [body:155508c1109337da]",
             "target": "height_matches",
             "result": "checked"
           },
           {
-            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree.rs>::visit_at(_1: &Reader, _2: Root, _3: Option<u8>, _4: Option<&Key>, _5: Option<(&Key, &[u8])>, _6: &mut u64, _7: &mut impl FnMut(Vec<u8>, [u8; LATEST_LEN]) -> ScratchResult<()>) -> std::result::Result<(), ScratchError> [body:dfcd8c6cf9e2d2cc]",
+            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree/visit.rs>::visit_at(_1: &Reader, _2: Root, _3: Option<u8>, _4: Option<&Key>, _5: Option<(&Key, &[u8])>, _6: &mut u64, _7: &mut impl FnMut(Vec<u8>, [u8; LATEST_LEN]) -> ScratchResult<()>) -> std::result::Result<(), ScratchError> [body:155508c1109337da]",
             "target": "take_visit",
             "result": "checked"
           }
         ],
         "all": [
           {
-            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree.rs>::get::{closure#1}(_1: &{closure@crates/varlit-core/src/scratch_index/tree.rs}, _2: &scratch_index::tree::Node) -> std::result::Result<(), ScratchError> [body:29ac260452213b4e]",
+            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree/visit.rs>::get::{closure#1}(_1: &{closure@crates/varlit-core/src/scratch_index/tree/visit.rs}, _2: &scratch_index::tree::Node) -> std::result::Result<(), ScratchError> [body:80e00c61bfff5da0]",
             "target": "height_matches",
             "result": "checked"
           },
           {
-            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree.rs>::visit_at(_1: &scratch_index::tree::Reader, _2: Root, _3: Option<u8>, _4: Option<&Key>, _5: Option<(&Key, &[u8])>, _6: &mut u64, _7: &mut impl FnMut(Vec<u8>, [u8; LATEST_LEN]) -> ScratchResult<()>) -> std::result::Result<(), ScratchError> [body:c4f64cfc590891c3]",
+            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree/visit.rs>::visit_at(_1: &scratch_index::tree::Reader, _2: Root, _3: Option<u8>, _4: Option<&Key>, _5: Option<(&Key, &[u8])>, _6: &mut u64, _7: &mut impl FnMut(Vec<u8>, [u8; LATEST_LEN]) -> ScratchResult<()>) -> std::result::Result<(), ScratchError> [body:41d9507c720bb55f]",
             "target": "height_matches",
             "result": "checked"
           },
           {
-            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree.rs>::visit_at(_1: &scratch_index::tree::Reader, _2: Root, _3: Option<u8>, _4: Option<&Key>, _5: Option<(&Key, &[u8])>, _6: &mut u64, _7: &mut impl FnMut(Vec<u8>, [u8; LATEST_LEN]) -> ScratchResult<()>) -> std::result::Result<(), ScratchError> [body:c4f64cfc590891c3]",
+            "caller": "scratch_index::tree::<impl at crates/varlit-core/src/scratch_index/tree/visit.rs>::visit_at(_1: &scratch_index::tree::Reader, _2: Root, _3: Option<u8>, _4: Option<&Key>, _5: Option<(&Key, &[u8])>, _6: &mut u64, _7: &mut impl FnMut(Vec<u8>, [u8; LATEST_LEN]) -> ScratchResult<()>) -> std::result::Result<(), ScratchError> [body:41d9507c720bb55f]",
             "target": "take_visit",
             "result": "checked"
           }
@@ -2493,32 +2493,32 @@
       "callers": {
         "default": [
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:f52893a669508237]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:91c138c021d41d1f]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:f52893a669508237]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:91c138c021d41d1f]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e09aa93a9bc68018]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e2a6fb0de5e81487]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e09aa93a9bc68018]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e2a6fb0de5e81487]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:cffaaf55bafc7089]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:e46b41256af7d689]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:cffaaf55bafc7089]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:e46b41256af7d689]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
@@ -2635,32 +2635,32 @@
         ],
         "all": [
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:ed60f9a91d54116c]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:49c2a53f85d016ec]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:ed60f9a91d54116c]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:49c2a53f85d016ec]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e09aa93a9bc68018]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e2a6fb0de5e81487]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e09aa93a9bc68018]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e2a6fb0de5e81487]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:cffaaf55bafc7089]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:e46b41256af7d689]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:cffaaf55bafc7089]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:e46b41256af7d689]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
