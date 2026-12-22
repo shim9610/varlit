@@ -4,7 +4,7 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
-## 0.13.7 - Unreleased
+## 0.13.7 - 2026-12-22
 
 - Fixed: a crash that left zeros where appended records should be (the file
   grew and the bytes never reached the disk) could make a file no open
