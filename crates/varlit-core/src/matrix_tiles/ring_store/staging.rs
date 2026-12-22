@@ -20,45 +20,25 @@ impl RingStore {
         target: u64,
         bytes: &[u8],
     ) -> Result<()> {
-        self.stage_src(store, target, Src::Bytes(bytes))
+        self.stage_src(store, target, bytes)
     }
 
-    fn stage_src(&mut self, store: &mut dyn TileStore, target: u64, src: Src<'_>) -> Result<()> {
-        if self.is_fresh(target, src.len()) {
-            self.write_src(store, target, src, false)?;
-            let Src::Bytes(bytes) = src;
-            self.written_direct(target, src.len(), crc32fast::hash(bytes));
+    fn stage_src(&mut self, store: &mut dyn TileStore, target: u64, src: &[u8]) -> Result<()> {
+        if self.is_fresh(target, src.len() as u64) {
+            store.write_at(target, src)?;
+            self.written_direct(target, src.len() as u64, crc32fast::hash(src));
             return Ok(());
         }
         self.spilled = true;
         // A range staged over bytes this generation wrote and checked would
         // be copied over them by a checkpoint before this publication is
         // confirmed: its check would then fail a recovery that needs it.
-        self.uncheck(target, src.len());
+        self.uncheck(target, src.len() as u64);
         if self.building.is_none() && !self.stage_in_ring(store, target, src)? {
             self.start_index(store)?;
         }
         if self.building.is_some() {
             self.stage_in_index(store, target, src)?;
-        }
-        Ok(())
-    }
-
-    /// Writes `src` at `at`, feeding the open frame's checksum when `hash`.
-    fn write_src(
-        &mut self,
-        store: &mut dyn TileStore,
-        at: u64,
-        src: Src<'_>,
-        hash: bool,
-    ) -> Result<()> {
-        match src {
-            Src::Bytes(bytes) => {
-                store.write_at(at, bytes)?;
-                if hash && let Some(frame) = self.frame.as_mut() {
-                    frame.sum.update(bytes);
-                }
-            }
         }
         Ok(())
     }
@@ -469,9 +449,9 @@ impl RingStore {
         &mut self,
         store: &mut dyn TileStore,
         target: u64,
-        src: Src<'_>,
+        src: &[u8],
     ) -> Result<bool> {
-        let len = src.len();
+        let len = src.len() as u64;
         let need = ENTRY_HEADER + len;
         // Room for the entry, a header, padding, a session number and the
         // checksum.
@@ -515,7 +495,7 @@ impl RingStore {
         frame.len += need;
         frame.count += 1;
         debug_assert_eq!(header_len as u64, ENTRY_HEADER);
-        let Src::Bytes(bytes) = src;
+        let bytes = src;
         frame.sum.update(bytes);
         self.hold(store, at, &entry)?;
         self.hold(store, at + ENTRY_HEADER, bytes)?;
@@ -676,16 +656,16 @@ impl RingStore {
         &mut self,
         store: &mut dyn TileStore,
         target: u64,
-        src: Src<'_>,
+        src: &[u8],
     ) -> Result<()> {
         let generation = self.header.published + 1;
         let reclaimed = self.reclaimed();
         let mut pending = Some((target, src));
         let mut head: [u8; 8];
         while let Some((target, src)) = pending.take() {
-            let len = src.len();
+            let len = src.len() as u64;
             let at = self.space.reserve(store, len, generation, reclaimed)?;
-            self.write_src(store, at, src, false)?;
+            store.write_at(at, src)?;
             self.appended = true;
             let space = &mut self.space;
             let cache = self
@@ -711,7 +691,7 @@ impl RingStore {
             if self.space.head_moved {
                 self.space.head_moved = false;
                 head = self.space.head.to_le_bytes();
-                pending = Some((self.head_at, Src::Bytes(&head)));
+                pending = Some((self.head_at, &head[..]));
             }
         }
         self.note_space();
@@ -774,7 +754,7 @@ impl RingStore {
         target: u64,
         bytes: &[u8],
     ) -> Result<()> {
-        self.write_src(store, target, Src::Bytes(bytes), false)?;
+        store.write_at(target, bytes)?;
         self.appended = true;
         // Nothing in the ring may change, but the generation that shows
         // these bytes must still be published.

@@ -112,18 +112,10 @@ impl KeyedHeap {
             }
             let (low, high, entry) = if to_left {
                 let n = node::count(self.nodes.page(other));
-                (
-                    self.key_loc(other, n - 1, false)?,
-                    self.key_loc(page, 0, false)?,
-                    at,
-                )
+                (self.key_loc(other, n - 1)?, self.key_loc(page, 0)?, at)
             } else {
                 let n = node::count(self.nodes.page(page));
-                (
-                    self.key_loc(page, n - 1, false)?,
-                    self.key_loc(other, 0, false)?,
-                    at + 1,
-                )
+                (self.key_loc(page, n - 1)?, self.key_loc(other, 0)?, at + 1)
             };
             let sep = self.separator(store, ring, &KeySrc::Loc(low), &KeySrc::Loc(high))?;
             self.stats.shifts += 1;
@@ -190,8 +182,8 @@ impl KeyedHeap {
     }
 
     /// Where cell `index` of the buffered page `slot` keeps its key.
-    pub(super) fn key_loc(&self, slot: usize, index: usize, interior: bool) -> Result<KeyLoc> {
-        Ok(tree::held_body(self.nodes.page(slot), self.nodes.at(slot), index, interior)?.key)
+    pub(super) fn key_loc(&self, slot: usize, index: usize) -> Result<KeyLoc> {
+        Ok(tree::held_body(self.nodes.page(slot), self.nodes.at(slot), index, false)?.key)
     }
 
     /// Splits the full leaf of `path`, then inserts `cell` at `index`.
@@ -240,8 +232,8 @@ impl KeyedHeap {
             // A full leaf keeps at least one cell on the left.
             return Err(corrupt("keyed leaf split"));
         }
-        let low = self.key_loc(left_slot, left_count - 1, false)?;
-        let high = self.key_loc(right_slot, 0, false)?;
+        let low = self.key_loc(left_slot, left_count - 1)?;
+        let high = self.key_loc(right_slot, 0)?;
         let sep = self.separator(store, ring, &KeySrc::Loc(low), &KeySrc::Loc(high))?;
         self.stats.splits += 1;
         self.insert_entry(store, ring, path, 1, path.index[1] + 1, (right, &sep))

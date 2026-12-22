@@ -435,20 +435,6 @@ impl TileSource for Buffered<'_> {
     }
 }
 
-/// What a staged range holds: bytes from the caller.
-#[derive(Clone, Copy)]
-enum Src<'a> {
-    Bytes(&'a [u8]),
-}
-
-impl Src<'_> {
-    const fn len(&self) -> u64 {
-        match self {
-            Self::Bytes(bytes) => bytes.len() as u64,
-        }
-    }
-}
-
 pub(crate) struct RingStore {
     /// Where the newest overflow region's payload offset is kept (`0`: none),
     /// a field of the owner's metadata changed through the ring.
