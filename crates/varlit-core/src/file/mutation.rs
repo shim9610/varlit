@@ -203,11 +203,16 @@ impl VarlitFile {
         }
         // Closes the temp, keeping what ties the reopen after the rename to
         // this object rather than to whatever the path names by then.
-        let published = seal_replacement_temp(temp_file, &temp_path)?;
+        let mut published = seal_replacement_temp(temp_file, &temp_path)?;
 
-        match replace_path_atomically(&temp_path, &self.path, self.spec.device_flush) {
+        match publish_replacement(
+            &mut published,
+            &temp_path,
+            &self.path,
+            self.spec.device_flush,
+        ) {
             Ok(ReplaceDurability::Durable) => {
-                self.rebind_replacement_generation(info, new_index, &published)
+                self.rebind_replacement_generation(info, new_index, &mut published)
             }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
                 // Publication already happened: the pathname resolves to the
@@ -217,7 +222,7 @@ impl VarlitFile {
                 // too, and `PublishedButRebindFailed` alone cannot say that
                 // the published pathname is not yet durable. Both facts are
                 // preserved instead.
-                match self.rebind_replacement_generation(info, new_index, &published) {
+                match self.rebind_replacement_generation(info, new_index, &mut published) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,
@@ -229,7 +234,11 @@ impl VarlitFile {
                     Err(rebind_error) => Err(rebind_error.with_pending_parent_sync(sync_error)),
                 }
             }
-            Err(error) => Err(self.fail_publication(&temp_path, error)),
+            Err(error) => {
+                // The pin first: the temp's removal should not wait on it.
+                drop(published);
+                Err(self.fail_publication(&temp_path, error))
+            }
         }
     }
 

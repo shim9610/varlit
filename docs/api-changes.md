@@ -1,5 +1,62 @@
 # API Changes
 
+## 0.13.7
+
+Update the Cargo dependency requirement to `0.13.7`. No documented public
+item changed and the file format is unchanged. Behaviour that changes: zeros
+in the place of a whole record header, which a crash leaves when the file grew
+and its bytes did not reach the disk, are a torn tail under every commit
+policy: readers stop before them, a strict open returns `CorruptTail` and
+`recovery: truncate_tail` cuts them, where 0.13.6 failed every open with
+`InvalidCanonicalEncoding("duplicate native record sequence")`. Under
+`transaction_marker`, an uncommitted record whose footer does not decode is
+cut like one whose checksum fails instead of returning `InvalidRecordFooter`.
+A lock marker that is zero bytes followed by the rest of a marker is broken
+as stale under policies other than `Refuse`. A last record header with block
+version 0 is a torn tail like an all-zero one, and a record whose fields do not
+decode but whose checksum fails returns `ChecksumMismatch` instead of the
+decoding error (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
+`InvalidCommitMarker` and the like); with a matching checksum the decoding
+error is returned as before. Only a tail is cut: a header of block version 0
+with an intact record after it (under `transaction_marker`, an intact commit
+marker) is damage, and damage before a verifying commit marker is refused on
+every route. A checksum mismatch between two commit
+markers, which 0.13.6 cut back to the first under `recovery: truncate_tail`
+and on writer opens with `IntegrityVerification::AtOpen`, deleting committed
+transactions, is now refused with `ChecksumMismatch` and nothing is cut.
+A last record whose footer is all zeros, with nothing intact after it, is
+a torn tail where the walk may stop before an unfinished record (under
+`record_footer`, and under `recovery: truncate_tail`) instead of failing
+every open with `InvalidRecordFooter`. Classifying a damaged record reads
+its payload only within `max_record_payload_len` and charges what it reads
+to `max_scan_bytes`.
+
+Also changed:
+
+- A copy-on-write replacement (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) holds the single-writer lock on the
+  published file from before publication, and an open keeps the lock its
+  probe took. A second writer that opened the file through a hard link while
+  a replacement was being published could acquire it, and the first writer's
+  next call then failed with `PublishedButRebindFailed`; it is now refused
+  with `WriterLockHeld`. On Windows this publishes by a rename through the
+  locked handle (POSIX semantics) instead of `ReplaceFileW`, so the published
+  file keeps the replacement's security descriptor and attributes (read-only
+  is still copied) and not the replaced file's; a volume without that rename
+  still uses `ReplaceFileW`. See the
+  [durability model](durability-model.md#single-writer-lock-on-the-native-file-object).
+- A reader's open or `follow()` that a writer's recovery overtakes (the
+  recovery cuts a crashed writer's tail below the length the reader
+  measured) ends at the cut instead of returning `Io(UnexpectedEof)`.
+- A file that 0.14 created with its log in a shared region, or with keyed
+  storage metadata of version 9 or 10, is refused with
+  `StorageVersionMismatch` (`storage: "log region"` or `"keyed storage"`).
+  0.13.6 refused the first with `SchemaHashMismatch` and the second with
+  `InvalidCanonicalEncoding("keyed storage metadata is missing: the file's
+  creation did not finish; create it again")`. The files are still refused
+  and left unchanged. The first needs a spec with a pinned schema hash; with
+  `schema_hash` left 0 such a file still reads as an empty append log.
+
 ## 0.13.6
 
 Update the Cargo dependency requirement to `0.13.6`. No documented public

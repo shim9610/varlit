@@ -1251,7 +1251,10 @@ fn a_marker_cut_short_by_a_crash_is_broken_by_an_explicit_policy() -> varlit::Re
         + 3;
     let mut zero_filled = marker[..cut].to_vec();
     zero_filled.resize(marker.len(), 0);
-    for torn in [&marker[..cut], &zero_filled[..]] {
+    // Or only its later part did, after zeros where the beginning was.
+    let mut tail_only = vec![0; cut];
+    tail_only.extend_from_slice(&marker[cut..]);
+    for torn in [&marker[..cut], &zero_filled[..], &tail_only[..]] {
         std::fs::write(&lock, torn)?;
         assert!(matches!(
             ContractFormat::open(&path),
@@ -1279,7 +1282,7 @@ fn a_marker_cut_short_by_a_crash_is_broken_by_an_explicit_policy() -> varlit::Re
     }
     assert_eq!(
         crate::pages::all_blocks!(ContractFormat::open_readonly(&path)?, ContractBlock)?.len(),
-        3
+        4
     );
 
     cleanup(&path);

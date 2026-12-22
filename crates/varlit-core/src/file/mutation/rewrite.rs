@@ -165,11 +165,16 @@ impl VarlitFile {
         }
         // Closes the temp, keeping what ties the reopen after the rename to
         // this object rather than to whatever the path names by then.
-        let published = seal_replacement_temp(temp_file, &temp_path)?;
+        let mut published = seal_replacement_temp(temp_file, &temp_path)?;
 
-        match replace_path_atomically(&temp_path, &self.path, self.spec.device_flush) {
+        match publish_replacement(
+            &mut published,
+            &temp_path,
+            &self.path,
+            self.spec.device_flush,
+        ) {
             Ok(ReplaceDurability::Durable) => {
-                self.rebind_published_generation(sequence, Some(new_index), &published)
+                self.rebind_published_generation(sequence, Some(new_index), &mut published)
             }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
                 // Publication already happened: the pathname resolves to the
@@ -179,7 +184,7 @@ impl VarlitFile {
                 // too, and `PublishedButRebindFailed` alone cannot say that
                 // the published pathname is not yet durable. Both facts are
                 // preserved instead.
-                match self.rebind_published_generation(sequence, Some(new_index), &published) {
+                match self.rebind_published_generation(sequence, Some(new_index), &mut published) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,
@@ -191,7 +196,11 @@ impl VarlitFile {
                     Err(rebind_error) => Err(rebind_error.with_pending_parent_sync(sync_error)),
                 }
             }
-            Err(error) => Err(self.fail_publication(&temp_path, error)),
+            Err(error) => {
+                // The pin first: the temp's removal should not wait on it.
+                drop(published);
+                Err(self.fail_publication(&temp_path, error))
+            }
         }
     }
 
@@ -238,15 +247,30 @@ impl VarlitFile {
         &mut self,
         sequence: u64,
         new_index: Option<RewriteDirectory>,
-        published: &PublishedObject,
+        published: &mut PublishedObject,
     ) -> Result<u64> {
         let rebind = (|| -> Result<(PrimaryFile, SnapshotFile)> {
+            // The published generation is a new file object; the single-writer
+            // object lock must move with the writer. It was taken on the
+            // replacement before publication, and the writer takes it over
+            // before anything here can fail, so the published object is never
+            // unlocked, even when the rebind fails; only a Windows volume that
+            // published through `ReplaceFileW` had to close it, and it is
+            // locked below instead.
+            let adopted = match self._lock.as_mut() {
+                Some(lock) => match published.take_locked_guard() {
+                    Some(guard) => {
+                        lock.adopt_native_guard(guard);
+                        true
+                    }
+                    None => false,
+                },
+                None => false,
+            };
             #[cfg(test)]
             fail_rebind_after_publish_if_requested()?;
             let file = self.open_primary_generation(published)?;
-            // The published generation is a new file object; the single-writer
-            // object lock must move with the writer.
-            if let Some(lock) = self._lock.as_mut() {
+            if !adopted && let Some(lock) = self._lock.as_mut() {
                 lock.bind_native(file.raw(), &self.path)?;
             }
             let snapshot = SnapshotFile::new(file.try_clone()?)?;
@@ -369,15 +393,30 @@ impl VarlitFile {
         &mut self,
         info: ReplacementInfo,
         new_index: RewriteDirectory,
-        published: &PublishedObject,
+        published: &mut PublishedObject,
     ) -> Result<ReplacementInfo> {
         let rebind = (|| -> Result<(PrimaryFile, SnapshotFile)> {
+            // The published generation is a new file object; the single-writer
+            // object lock must move with the writer. It was taken on the
+            // replacement before publication, and the writer takes it over
+            // before anything here can fail, so the published object is never
+            // unlocked, even when the rebind fails; only a Windows volume that
+            // published through `ReplaceFileW` had to close it, and it is
+            // locked below instead.
+            let adopted = match self._lock.as_mut() {
+                Some(lock) => match published.take_locked_guard() {
+                    Some(guard) => {
+                        lock.adopt_native_guard(guard);
+                        true
+                    }
+                    None => false,
+                },
+                None => false,
+            };
             #[cfg(test)]
             fail_rebind_after_publish_if_requested()?;
             let file = self.open_primary_generation(published)?;
-            // The published generation is a new file object; the single-writer
-            // object lock must move with the writer.
-            if let Some(lock) = self._lock.as_mut() {
+            if !adopted && let Some(lock) = self._lock.as_mut() {
                 lock.bind_native(file.raw(), &self.path)?;
             }
             let snapshot = SnapshotFile::new(file.try_clone()?)?;

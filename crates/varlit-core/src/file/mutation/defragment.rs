@@ -210,7 +210,7 @@ impl VarlitFile {
         }
         // Closes the temp, keeping what ties the reopen after the rename to
         // this object rather than to whatever the path names by then.
-        let published = seal_replacement_temp(temp_file, &temp_path)?;
+        let mut published = seal_replacement_temp(temp_file, &temp_path)?;
         // All chain links and replacement coverage have been validated. The
         // remap is no longer needed; release its heap and spill file before
         // adopting (and optionally compacting) the new private directory.
@@ -230,12 +230,17 @@ impl VarlitFile {
             old_physical_len: bytes_before,
             new_physical_len: 0,
         };
-        match replace_path_atomically(&temp_path, &self.path, self.spec.device_flush) {
+        match publish_replacement(
+            &mut published,
+            &temp_path,
+            &self.path,
+            self.spec.device_flush,
+        ) {
             Ok(ReplaceDurability::Durable) => {
-                self.rebind_replacement_generation(info, new_index, &published)?;
+                self.rebind_replacement_generation(info, new_index, &mut published)?;
             }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
-                return match self.rebind_replacement_generation(info, new_index, &published) {
+                return match self.rebind_replacement_generation(info, new_index, &mut published) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,
@@ -247,7 +252,11 @@ impl VarlitFile {
                     Err(rebind_error) => Err(rebind_error.with_pending_parent_sync(sync_error)),
                 };
             }
-            Err(error) => return Err(self.fail_publication(&temp_path, error)),
+            Err(error) => {
+                // The pin first: the temp's removal should not wait on it.
+                drop(published);
+                return Err(self.fail_publication(&temp_path, error));
+            }
         }
         Ok(DefragmentReport {
             records_dropped: dropped,

@@ -172,17 +172,24 @@ impl VarlitFile {
         // holds: a create that stopped wrote the record but not the ring.
         let len = self.file.len()?;
         let mut fixed = [0u8; crate::width::small(crate::keyed_heap::META_FIXED_LEN)];
-        let present = at
+        let read = at
             .checked_add(fixed.len() as u64)
             .is_some_and(|end| end <= len)
-            && self.file.read_logical_exact(at, &mut fixed).is_ok()
-            && crate::keyed_heap::Fixed::decode(&fixed).is_ok_and(|fixed| {
-                fixed
+            && self.file.read_logical_exact(at, &mut fixed).is_ok();
+        let present = read
+            && match crate::keyed_heap::Fixed::decode(&fixed) {
+                Ok(fixed) => fixed
                     .ring
                     .0
                     .checked_add(fixed.ring.1)
-                    .is_some_and(|end| end <= len)
-            });
+                    .is_some_and(|end| end <= len),
+                // An intact record of a layout version this build does not
+                // read: a later release (0.14 writes versions 9 and 10)
+                // finished the create. Telling the caller to create the file
+                // again would have them discard it.
+                Err(error @ Error::StorageVersionMismatch { .. }) => return Err(error),
+                Err(_) => false,
+            };
         if present {
             Ok(())
         } else {

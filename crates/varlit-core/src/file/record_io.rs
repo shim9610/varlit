@@ -47,6 +47,40 @@ pub(crate) fn read_file_header_parts(
     Ok((header_len, extensions))
 }
 
+/// The refusal of a file whose schema hash is not the spec's.
+///
+/// A later release (0.14) creates a file of a format that declares no
+/// `log_storage` with its log in a shared region, and folds the region into
+/// the hash it stores. That file is of this very declaration, and this build
+/// cannot read it: it is refused as a log layout this build does not read,
+/// not as a changed declaration.
+///
+/// The recovery policy is folded into the hash too, and it is the setting an
+/// open overrides (`open_recover` under `TruncateTail`), so the declaration is
+/// looked for under each policy: the one whose hash is the spec's stored hash
+/// is the declared one.
+#[cold]
+#[inline(never)]
+fn schema_hash_mismatch(spec: FormatSpec, expected: u64, actual: u64) -> Error {
+    for policy in [
+        crate::RecoveryPolicy::Strict,
+        crate::RecoveryPolicy::TruncateTail,
+        crate::RecoveryPolicy::MarkTail,
+    ] {
+        let declared = spec.with_recovery_policy(policy);
+        if declared.computed_schema_hash() == expected
+            && declared.schema_hash_of_a_log_region_file() == actual
+        {
+            return Error::StorageVersionMismatch {
+                storage: "log region",
+                expected: 0,
+                actual: 1,
+            };
+        }
+    }
+    Error::SchemaHashMismatch { expected, actual }
+}
+
 /// [`read_file_header_parts`] and the anchor policy the file was written with.
 pub(crate) fn read_file_header_anchored(
     spec: FormatSpec,
@@ -56,10 +90,7 @@ pub(crate) fn read_file_header_anchored(
     let header = read_native_file_header(file, spec)?;
     let hash = header.schema_hash;
     if spec.schema_hash != 0 && hash != spec.schema_hash {
-        return Err(Error::SchemaHashMismatch {
-            expected: spec.schema_hash,
-            actual: hash,
-        });
+        return Err(schema_hash_mismatch(spec, spec.schema_hash, hash));
     }
     if uses_format_contract_compression(spec) {
         let computed = spec.computed_schema_hash();

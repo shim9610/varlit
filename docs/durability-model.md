@@ -138,6 +138,37 @@ name for the file shares, a second writer opening the file through a hard link
 or reparse alias cannot acquire it — closing the path-alias bypass that the
 former path-derived `.lock` scheme allowed.
 
+The file at the writer's path is never without the lock. A copy-on-write
+replacement takes it on the replacement before publishing it over the path,
+and the writer takes that lock over before it reopens the published file, so
+a reopen that fails (`PublishedButRebindFailed`) leaves the file locked by the
+poisoned writer. An open keeps the lock its probe took on the file instead of
+giving it back to lock the handle it opened. Before this (fixed in 0.13.7 and 0.14.0)
+the lock moved after publication, and a second writer opening the published
+file through a hard link in between acquired it while the first writer was
+alive. Unix publishes with `rename`, which moves a name and leaves the lock on
+the object. Windows publishes by renaming through the locked handle itself
+(`FileRenameInfoEx` with `FILE_RENAME_FLAG_POSIX_SEMANTICS`), because
+`ReplaceFileW` refuses a replacement that any handle still has open. The
+rename goes through a second handle on the replacement, the only one with
+delete access, which is closed once it is done: while any handle with delete
+access is open on a file, Windows refuses every open of it that does not share
+deletion, such as the C runtime's `fopen`. Before the rename the temp must
+still be found under the name it was made with, as a rename by path would
+require, so a working directory changed during a rewrite fails the
+publication rather than moving the replacement elsewhere. A Windows
+volume that cannot rename that way (an older Windows release, or a file system
+other than NTFS) still publishes with `ReplaceFileW`, with the
+replacement closed first, and the window remains there. A hard link made to the previous generation
+names a different file once a replacement is published: the lock leaves that
+object with the writer, and a writer can open it through the link.
+
+On Windows the published file is now the replacement as the writer made it,
+as on Unix: it has the previous file's read-only attribute, which every
+replacement copies, but not the security descriptor, other attributes or
+alternate data streams that `ReplaceFileW` carried over from the replaced
+file. Handles open on the previous generation keep reading it, as before.
+
 The `<file>.lock` marker is retained only as diagnostic and break-policy
 metadata (content is written below the reserved lock range). It is never the
 authority for exclusion. `clear_stale_writer_lock` locks the marker object
@@ -149,8 +180,8 @@ succeeds and a live writer's hold makes the probe fail. A
 marker that does not parse is reported as `WriterLockMalformed` and left in
 place, with one exception: under any policy other than `Refuse`, a marker
 whose bytes are a leading part of a varlit marker, optionally followed by zero
-bytes, is treated as stale. That is what a crash inside the marker write
-leaves, and the marker's own lock, held at that point, proves its writer is
+bytes, or zero bytes followed by the rest of a varlit marker, line for line,
+is treated as stale. That is what a crash inside the marker write leaves, and the marker's own lock, held at that point, proves its writer is
 gone. A
 zero-length `.lock` file may persist as a stable filesystem identity for future
 guard acquisition; `inspect_writer_lock()` reports it as neither active nor
@@ -158,8 +189,9 @@ stale.
 
 ## Typed Post-Publication Replace Outcome
 
-Atomic replacement renames or `ReplaceFileW`s the validated generation into
-place and then syncs the parent directory. The rename is the publication point:
+Atomic replacement renames the validated generation into place (on Windows
+through the replacement's own handle, or with `ReplaceFileW` where the volume
+cannot do that, and for a merge's output) and then syncs the parent directory. The rename is the publication point:
 once it returns, the pathname already names the new generation. A parent-sync
 error afterward therefore cannot mean "original unchanged". Varlit models the two
 outcomes explicitly rather than letting a late error escape before rebinding:
@@ -599,6 +631,59 @@ The durable append-log order is:
 
 Then readers may adopt the marker, and any staged matrix or keyed-storage
 changes are published as their own generation, with their own barriers.
+
+A crash between steps 1 and 2 can leave the file longer than the bytes that
+reached the disk: a filesystem may persist the new length before the data, and
+the missing bytes read back as zeros. Everything past the file's latest
+marker is uncommitted, so a record there whose footer does not decode is cut
+on the same terms as one whose checksum fails, on every open route
+(`a_zeroed_uncommitted_tail_does_not_block_a_transaction_open`). A walk
+learns which marker is the latest only by looking past the damage: a commit
+marker that frames and verifies after it makes the damage part of committed
+transactions, and it is refused on every route and nothing is cut
+(`a_zeroed_header_inside_committed_transactions_is_damage`). Zeros in the
+place of a whole record header are a torn tail under every commit policy, not
+only this one, when nothing intact follows them: no writer produces an
+all-zero header, since every block version is at least 1, so readers stop
+before it, a strict open refuses it with `CorruptTail` and
+`recovery: truncate_tail` cuts it (`a_zero_filled_tail_is_a_torn_tail`,
+`a_lost_header_whose_payload_reached_the_disk_is_a_torn_tail`). A header
+whose first bytes were lost and whose rest reached the disk has block version
+0 too, and is the same torn tail (`a_lost_head_of_the_last_header_is_a_torn_tail`,
+`a_lost_head_of_a_large_last_header_is_a_torn_tail`). What follows the torn
+last append of a crash is its own bytes; what follows damage inside the file
+is intact records, so a record that frames and verifies after the header
+(under this policy, a commit marker) makes it damage, refused on every route
+(`a_zeroed_header_with_records_after_it_is_damage`). The same bytes appear
+when a power loss drops an earlier record of the last unsynced batch and a
+later one reaches the disk; without a commit marker nothing tells that apart
+from damage, so it is refused too, as 0.13.6 refused it, and nothing is cut.
+A header naming a
+record that runs past the end of the file is cut short like any record that
+does. A record whose header
+reached the disk and whose payload did not is still a checksum mismatch, which
+only this policy can tell from damage to a committed record. That holds
+whichever field of the torn bytes an open reads first: a record whose fields do
+not decode (a chunk header, a compression envelope, a commit marker) is checked
+against its stored checksum, and a mismatch is reported as one
+(`a_lost_payload_of_a_chunked_last_record_is_a_checksum_mismatch`).
+That checksum is read on the record's own terms: a payload larger than the
+read limits allow is not read, and the record's first error stands
+(`a_record_the_limits_refuse_is_not_read_to_classify_its_damage`). The
+search for an intact record after damage is charged to `ScanBytes` like the
+walk, and reading candidates back may cost at most twice the bytes searched;
+a search that reaches that bound has not shown that nothing intact follows,
+and refuses instead of cutting
+(`a_tail_of_headers_that_only_resemble_records_is_not_searched_without_end`).
+Without a transaction marker, a record whose footer is all zeros - a footer
+that never reached the disk - is cut on the same terms where the walk may stop
+before an unfinished record (under `record_footer`, whose footer is the
+record's commit, on a follow, and under `recovery: truncate_tail`): when
+nothing intact follows it (`a_zeroed_footer_of_the_last_record_is_a_torn_tail`),
+and never when intact records do
+(`a_zeroed_footer_with_records_after_it_is_damage`). A footer whose bytes were
+written but do not decode is damage even on the last record, and nothing is
+cut (`a_written_but_invalid_last_footer_is_damage`).
 
 ### Single-barrier commit
 

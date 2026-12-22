@@ -459,3 +459,45 @@ fn recover_variants_truncate_a_torn_tail_and_keep_committed_records() -> varlit:
     );
     Ok(())
 }
+
+/// A crash after the file grew but before the appended bytes reached the disk
+/// leaves zeros where records should be - a whole header's worth or more,
+/// unlike the four bytes above. They are a torn tail like any other: a strict
+/// open refuses them as one, a reader stops before them, and recovery cuts
+/// them and keeps every record.
+#[test]
+fn a_zero_filled_tail_is_a_torn_tail() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let expected: Vec<u64> = (0..RECORDS).collect();
+    for zeros in [32usize, 40, 4096] {
+        let path = dir.path().join(format!("zeros_{zeros}.varlit"));
+        write_fixture(&path)?;
+        let committed = std::fs::metadata(&path)?.len();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(&vec![0; zeros])?;
+
+        assert!(
+            matches!(
+                Log::spec().open(&path),
+                Err(Error::CorruptTail { offset }) if offset == committed
+            ),
+            "{zeros}: a strict open refuses the zeros as a torn tail"
+        );
+        assert_eq!(
+            values(&Log::spec().open_readonly(&path)?)?,
+            expected,
+            "{zeros}"
+        );
+
+        let (writer, report) = recovering(Log::spec()).open_recover_writer_with_report(&path)?;
+        assert_eq!(values(writer.file())?, expected, "{zeros}");
+        assert_eq!(report.recovered_len, committed, "{zeros}");
+        assert_eq!(report.records_preserved, RECORDS as usize, "{zeros}");
+        drop(writer);
+        assert_eq!(std::fs::metadata(&path)?.len(), committed, "{zeros}");
+        assert_eq!(values(&Log::spec().open(&path)?)?, expected, "{zeros}");
+    }
+    Ok(())
+}

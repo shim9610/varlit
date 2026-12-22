@@ -554,6 +554,50 @@ fn transaction_marker_crc_tail_after_latest_marker_is_ignored() -> varlit::Resul
 
 #[cfg(feature = "integrity")]
 #[test]
+fn a_zeroed_uncommitted_tail_does_not_block_a_transaction_open() -> varlit::Result<()> {
+    // A crash after the file grew but before the appended bytes reached the
+    // disk leaves the uncommitted record as zeros: its footer fails to decode
+    // before any checksum is consulted. Everything past the latest marker is
+    // uncommitted, so every open route must cut it like any other torn tail.
+    let path = temp_path("crc_transaction_zeroed_tail");
+    cleanup(&path);
+
+    let mut writer = CrcTxnFormat::create_writer(&path)?;
+    writer.push_crc_txn_point(&CrcTxnPoint { value: 1 })?;
+    writer.flush()?;
+    let tail = writer.push_crc_txn_point(&CrcTxnPoint { value: 2 })?;
+    drop(writer);
+
+    let len = metadata(&path)?.len();
+    for (from, label) in [
+        (tail.record_offset, "whole"),
+        (tail.payload_offset, "payload"),
+    ] {
+        let mut file = OpenOptions::new().write(true).open(&path)?;
+        file.seek(SeekFrom::Start(from))?;
+        file.write_all(&vec![0; usize::try_from(len - from).unwrap()])?;
+        drop(file);
+
+        let reader = CrcTxnFormat::open_reader(&path)?;
+        let points =
+            crate::pages::all_generated!(reader, crc_txn_points_page, crc_txn_points_page_from)?;
+        assert_eq!(points.len(), 1, "{label}");
+        drop(reader);
+
+        let mut writer = CrcTxnFormat::open_writer(&path)?;
+        assert_eq!(metadata(&path)?.len(), tail.record_offset, "{label}");
+        writer.push_crc_txn_point(&CrcTxnPoint { value: 3 })?;
+        drop(writer);
+        let file = OpenOptions::new().write(true).open(&path)?;
+        file.set_len(len)?;
+    }
+
+    cleanup(&path);
+    Ok(())
+}
+
+#[cfg(feature = "integrity")]
+#[test]
 fn crc_transaction_fixed_cow_preserves_old_snapshot_and_footer_chain() -> varlit::Result<()> {
     let path = temp_path("crc_transaction_cow");
     cleanup(&path);
