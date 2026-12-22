@@ -930,12 +930,21 @@ jobs:
     # the runner's disk. Emulation magnifies the runner's speed: the same
     # commit's tests took 41 to 46 minutes on some runners and about twice as
     # long, test binary by test binary, on others, so the limit leaves room
-    # for the slower ones.
+    # for the slower ones. The suite has since outgrown one job on those: it is
+    # run in two parts of about equal length that together are the workspace.
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
-    name: test (all-features, s390x big-endian, QEMU)
+    name: test (all-features, s390x big-endian, QEMU, ${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: varlit-core
+            packages: --package varlit-core
+          - part: other crates
+            packages: --workspace --exclude varlit-core
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       RUST_TEST_THREADS: 1
@@ -950,7 +959,7 @@ jobs:
           targets: s390x-unknown-linux-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: s390x
+          key: s390x-${{ matrix.part == 'varlit-core' && 'core' || 'rest' }}
       - name: Install the s390x cross toolchain and QEMU
         run: |
           sudo apt-get update
@@ -969,7 +978,7 @@ jobs:
         env:
           VARLIT_SKIP_UI_SNAPSHOTS: 1
         run: |
-          cargo test --locked --target s390x-unknown-linux-gnu --workspace --all-features \
+          cargo test --locked --target s390x-unknown-linux-gnu ${{ matrix.packages }} --all-features \
             --lib --tests --no-fail-fast
 
   bench-harness:
