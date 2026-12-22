@@ -9,6 +9,20 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140).
 
+- Fixed: `create_layout_writer_with_header` checked the header values while
+  it wrote them, after it had truncated the file. A missing, mistyped or
+  out-of-range value was refused with an existing file at that path already
+  emptied. Every value is now checked before the file is touched. Releases up
+  to 0.13.7 have this defect.
+- Fixed: an error of this crate raised inside an `std::io::Write` came back
+  wrapped in `Error::Io`. A `replace_block` past `max_file_len` reported
+  `Io(LimitExceeded { .. })` where an append reports `LimitExceeded`. Such an
+  error now comes back as itself; an error of the operating system is still
+  `Error::Io`.
+- Fixed: `FormatSpec::validate` accepted a custom layout whose `LiteralU64`
+  field is a bytes field or too narrow for the value. Every write of such a
+  format was refused with `LayoutFieldTypeMismatch`. The format is now refused
+  with `InvalidFormatSpec`.
 - Fixed: a reader opened after a power loss, before any writer, could show
   values of two publications together or fail with an error such as "keyed
   overflow page reached through a stale cell". A checkpoint wrote published

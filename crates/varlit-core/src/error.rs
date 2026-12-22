@@ -46,7 +46,7 @@ pub enum Error {
     AppendedButImmediateFailed { sequence: u64, source: Box<Error> },
 
     #[error("io error: {0}")]
-    Io(#[from] io::Error),
+    Io(#[source] io::Error),
 
     #[error("invalid file magic")]
     InvalidMagic,
@@ -756,6 +756,23 @@ pub enum Error {
          buffer to push_batch"
     )]
     BatchBufferNotLent,
+}
+
+/// An error of this crate that crossed an `std::io` interface
+/// ([`Error::into_io`]) comes back as itself, not wrapped in [`Error::Io`]:
+/// a limit refused inside a `Write` is the same error as one refused
+/// outside it.
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        if !error.get_ref().is_some_and(|inner| inner.is::<Self>()) {
+            return Self::Io(error);
+        }
+        match error.into_inner().map(|inner| inner.downcast::<Self>()) {
+            Some(Ok(inner)) => *inner,
+            Some(Err(other)) => Self::Io(io::Error::other(other)),
+            None => Self::Io(io::ErrorKind::Other.into()),
+        }
+    }
 }
 
 impl Error {

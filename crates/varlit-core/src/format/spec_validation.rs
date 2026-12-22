@@ -579,6 +579,21 @@ impl FormatSpec {
                     "literal i64 requires an i64 layout field",
                 ));
             }
+            if let LayoutFieldSource::LiteralU64(value) = field.source {
+                let most = match field.ty {
+                    LayoutFieldType::U8 => Some(u64::from(u8::MAX)),
+                    LayoutFieldType::U16 => Some(u64::from(u16::MAX)),
+                    LayoutFieldType::U32 => Some(u64::from(u32::MAX)),
+                    LayoutFieldType::U64 => Some(u64::MAX),
+                    LayoutFieldType::I64 => Some(i64::MAX.unsigned_abs()),
+                    LayoutFieldType::Bytes { .. } => None,
+                };
+                if most.is_none_or(|most| value > most) {
+                    return Err(Error::InvalidFormatSpec(
+                        "literal u64 must fit a numeric layout field",
+                    ));
+                }
+            }
             if matches!(field.source, LayoutFieldSource::Finalize(_))
                 && matches!(field.ty, LayoutFieldType::Bytes { .. })
             {

@@ -401,8 +401,8 @@ fn caller_field_value<'a>(
         .ok_or(Error::LayoutFieldMissing(name))
 }
 
-fn write_static_layout_fields(
-    file: &mut File,
+fn write_static_layout_fields<W: Write>(
+    file: &mut W,
     descriptors: &[LayoutFieldDescriptor],
     fields: &[LayoutFieldValue],
     endian: Endian,

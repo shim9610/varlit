@@ -162,6 +162,20 @@ struct Probe {
     value: u64,
 }
 
+/// A variable block in an append log: a replacement can change the file's
+/// length.
+mod replaced {
+    #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
+    #[varlit(id = 97, version = 1, kind = "variable")]
+    pub struct Text {
+        pub text: String,
+    }
+
+    varlit::varlit_format! {
+        pub struct ReplacedFormat { magic: b"VREPLACE"; version: 1; endian: little; schema_hash: computed; integrity: crc32; log_storage: linear; blocks: [Text]; }
+    }
+}
+
 varlit::varlit_format! {
     struct ProbeFormat { magic: b"VCONTRACT"; version: 1; endian: little; integrity: crc32_with_header; blocks: [Probe]; }
 }
@@ -2541,6 +2555,10 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/error.rs::error::Error::variant:KeyedChainNotDeclared@7edcc3a549c1fda0",
         valid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("chainless"))?; assert!(!ProbeFormat::spec().index_policy().keyed_offset_chain()); assert!(matches!(file.push_with_prev_key_info(&Probe { value: 1 }, Some(0)), Err(varlit::Error::KeyedChainNotDeclared { .. }))); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let mut file = varlit::VarlitFile::create(ProbeFormat::spec(), dir.path().join("unlinked"))?; assert!(!matches!(file.push_with_prev_key_info(&Probe { value: 1 }, None), Err(varlit::Error::KeyedChainNotDeclared { .. }))); Ok(()) }
+    ),
+    contract!("core/error.rs::error::Error::variant:Io@9d96f67946c4be16",
+        valid { let dir = private_tempdir::private_tempdir()?; let error = varlit::VarlitFile::open_readonly(ProbeFormat::spec(), dir.path().join("absent")).unwrap_err(); assert!(matches!(&error, varlit::Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound), "{error:?}"); Ok(()) },
+        invalid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("bounded"); let spec = replaced::ReplacedFormat::spec().with_anchors(varlit::AnchorPolicy::NONE); { let mut writer = spec.create(&path)?; writer.push(&replaced::Text { text: "short".into() })?; writer.sync()?; } let len = std::fs::metadata(&path)?.len(); let mut writer = spec.with_read_limits(spec.read_limits().with_max_file_len(len)).open(&path)?; let error = writer.replace_block(0, &replaced::Text { text: "longer than before".into() }).unwrap_err(); assert!(!matches!(error, varlit::Error::Io(_)), "{error:?}"); assert!(matches!(error, varlit::Error::LimitExceeded { resource: "file length", .. }), "{error:?}"); Ok(()) }
     ),
     contract!("core/error.rs::error::Error::variant:KeyedStorageRequiresPut@5bc555a630a8d4da",
         valid { let (_d, path) = keyed_fixture()?; let mut file = varlit::VarlitFile::open(KeyedStore::spec(), &path)?; assert!(matches!(file.push_info(&KeyedValue { id: 9, bytes: vec![] }), Err(varlit::Error::KeyedStorageRequiresPut { block_id: 83 }))); Ok(()) },

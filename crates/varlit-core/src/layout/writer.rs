@@ -108,6 +108,12 @@ impl LayoutWriter {
             .check(ReadLimitKey::ScanBytes, header_len)?;
         spec.read_limits
             .check(ReadLimitKey::IndexBytes, index_bytes)?;
+        // Every value is checked before the file is touched: creating
+        // truncates, and a refused header must leave an existing file as it
+        // was.
+        if let Some(header) = spec.layout.file_header() {
+            write_static_layout_fields(&mut std::io::sink(), header.fields, fields, spec.endian)?;
+        }
         let path = path.as_ref().to_path_buf();
         let lock = crate::file::WriterLock::acquire(&path)?;
         // `_lock` here is not an `Option`, so this cannot use the wrapper that

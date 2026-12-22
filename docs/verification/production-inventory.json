@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "f8a4bac086da31f7",
-    "count": 4337
+    "catalogue": "852a53842cf93a55",
+    "count": 4338
   },
   "schema": 1,
   "sources": {
@@ -389,7 +389,7 @@
     "crates/varlit-core/src/diagnostics/diagnose.rs": "053ce2e05b49c89f",
     "crates/varlit-core/src/diagnostics/tests.rs": "5a01d9adc2b14e5e",
     "crates/varlit-core/src/durability.rs": "f3a64e1df90843f6",
-    "crates/varlit-core/src/error.rs": "861adc4b2a28cf64",
+    "crates/varlit-core/src/error.rs": "4bb26a299677fcad",
     "crates/varlit-core/src/experimental_matrix.rs": "c964d2ab8af4c6d2",
     "crates/varlit-core/src/experimental_matrix/reader.rs": "f5caf46d4236dd16",
     "crates/varlit-core/src/experimental_matrix/reuse_writer.rs": "4d588514ef2d0b96",
@@ -480,7 +480,7 @@
     "crates/varlit-core/src/format/spec_log_storage.rs": "5c860d648851416e",
     "crates/varlit-core/src/format/spec_schema.rs": "ef319726a996006b",
     "crates/varlit-core/src/format/spec_settings.rs": "100b5bdc0c32887a",
-    "crates/varlit-core/src/format/spec_validation.rs": "f837d0dc62400043",
+    "crates/varlit-core/src/format/spec_validation.rs": "57d29c2ea2875a69",
     "crates/varlit-core/src/format/test_mods.rs": "46277cc4f58217e9",
     "crates/varlit-core/src/immediate.rs": "3d0704a88e138324",
     "crates/varlit-core/src/keyed_heap/cache.rs": "578d4a22ac600728",
@@ -500,11 +500,11 @@
     "crates/varlit-core/src/keyed_heap/tree.rs": "a328a8da1940b39d",
     "crates/varlit-core/src/layout.rs": "f586e4ff14395ce4",
     "crates/varlit-core/src/layout/entry_points.rs": "0207085acd67084b",
-    "crates/varlit-core/src/layout/fields.rs": "56e60cc01b1db6d6",
+    "crates/varlit-core/src/layout/fields.rs": "d9fd3b273cb9c7bf",
     "crates/varlit-core/src/layout/reader.rs": "0e11bd9adea9c4b6",
     "crates/varlit-core/src/layout/scan.rs": "85950bf74e1a94cb",
     "crates/varlit-core/src/layout/values.rs": "aa1a61ffd58046d7",
-    "crates/varlit-core/src/layout/writer.rs": "c8ca5c4df862d49d",
+    "crates/varlit-core/src/layout/writer.rs": "fb3f27fef6ad0f02",
     "crates/varlit-core/src/lib.rs": "34d6e4173c8b03d2",
     "crates/varlit-core/src/linked_commit.rs": "02b3fb9a2909e161",
     "crates/varlit-core/src/matrix.rs": "a3dff4e5c55ee4c6",
