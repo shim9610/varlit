@@ -11,7 +11,8 @@ Regenerate it only when the declaration or the records change:
 
 ```text
 VARLIT_WRITE_LOG_REGION_FIXTURE=1 cargo test -p varlit \
-    --features integrity,compression-zstd,mmap --test log_region the_fixture
+    --features integrity,compression-zstd,mmap --test log_region the_fixture \
+    -- --ignored
 ```
 
 ## What varlit 0.13.1 answers

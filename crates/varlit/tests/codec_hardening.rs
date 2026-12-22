@@ -335,13 +335,24 @@ fn built_in_allocations_share_a_finite_decoder_budget() {
 #[test]
 fn byte_derived_counts_are_rejected_before_loops_or_allocations() {
     let hostile = u64::MAX.to_le_bytes();
+    // A count the input cannot hold is refused from the count alone: the
+    // eight bytes hold no element to loop over.
     for result in [
         decode_from_slice::<Vec<u64>>(&hostile, Endian::Little).map(|_| ()),
         decode_from_slice::<Vec<String>>(&hostile, Endian::Little).map(|_| ()),
-        decode_from_slice::<HashMap<u64, u64>>(&hostile, Endian::Little).map(|_| ()),
     ] {
-        assert!(result.is_err());
+        assert!(matches!(result, Err(Error::UnexpectedEof)), "{result:?}");
     }
+    let result = decode_from_slice::<HashMap<u64, u64>>(&hostile, Endian::Little).map(|_| ());
+    assert!(
+        matches!(
+            result,
+            Err(Error::ResourceArithmeticOverflow {
+                resource: "HashMap entries"
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]

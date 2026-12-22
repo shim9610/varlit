@@ -8,10 +8,6 @@
 /// generation and checked over the XXH3-64 digest of what follows each
 /// header: what this build gives every ring it creates.
 pub const VERSION_DIGESTED: u16 = 4;
-/// The header version of a ring whose frames are chained within each
-/// generation, each checked by a CRC32 of its bytes: what builds of the
-/// 0.14 line wrote before issue #121 was fixed.
-pub const VERSION_CHAINED: u16 = 3;
 /// The header version of the rings 0.13 creates: each frame is checked
 /// alone. This build keeps it in a ring that has it.
 pub const VERSION_SEPARATE: u16 = 2;
@@ -19,7 +15,6 @@ pub const VERSION_SEPARATE: u16 = 2;
 pub const FRAME_COMMIT: u32 = 1;
 pub const FRAME_WRAP: u32 = 2;
 pub const FRAME_INDEX: u32 = 4;
-pub const FRAME_CHECKS: u32 = 8;
 
 const HEADER_SLOT: usize = 128;
 const FRAMES_AT: usize = 4096;
@@ -283,11 +278,6 @@ impl Ring {
             .into_iter()
             .max_by_key(|header| header.seq)
             .expect("a header slot that checks out")
-    }
-
-    /// The bytes of both header slots.
-    pub fn slot_bytes<'a>(&self, file: &'a [u8]) -> &'a [u8] {
-        &file[self.base..self.base + 2 * HEADER_SLOT]
     }
 
     /// Whether a build that knows header versions 1 and 2 (0.13.1)

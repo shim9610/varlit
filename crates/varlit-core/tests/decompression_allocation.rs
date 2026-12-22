@@ -122,11 +122,7 @@ fn untrusted_sizes_do_not_request_the_declared_maximum() {
         assert!(result.is_err());
         let denied = DENIED.load(Relaxed);
         println!("input_bytes={} denied_large_requests={denied}", input.len());
-        if std::env::var_os("VARLIT_BASELINE_PROBE").is_some() {
-            assert!(denied > 0);
-        } else {
-            assert_eq!(denied, 0, "invalid input requested the declared output");
-        }
+        assert_eq!(denied, 0, "invalid input requested the declared output");
     }
 }
 

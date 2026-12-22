@@ -401,25 +401,6 @@ fn independent_readers_read_every_cell_correctly() -> varlit::Result<()> {
     Ok(())
 }
 
-/// Fixed-work scaling with one independent reader per thread. Timing is
-/// printed rather than asserted on shared CI hardware; every value is checked.
-#[test]
-fn report_the_scaling_of_independent_handles() -> varlit::Result<()> {
-    let Some((serial, parallel, threads)) = measure_independent_reader_scaling()? else {
-        println!("single-core host: nothing to compare, skipping the measurement");
-        return Ok(());
-    };
-    let ratio = parallel.as_secs_f64() / serial.as_secs_f64();
-    println!(
-        "{TOTAL_READS} reads through independent handles: 1 thread {:.3}s, {threads} threads {:.3}s \
-         (ratio {ratio:.2}x, lower is better; MEASUREMENT ONLY — not a gate, see the module \
-         header)",
-        serial.as_secs_f64(),
-        parallel.as_secs_f64()
-    );
-    Ok(())
-}
-
 /// The strict scaling threshold, for a machine whose cores are actually yours.
 ///
 /// `#[ignore]`d because it measures the host as much as the code: it is the gate

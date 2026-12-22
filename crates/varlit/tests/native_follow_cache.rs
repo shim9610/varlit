@@ -94,21 +94,6 @@ varlit_format! {
     }
 }
 
-// The same declaration with no commit marker, so "visible" means "framed"
-// rather than "committed". The boundary rules differ and both are pinned.
-varlit_format! {
-    pub struct FollowNoMarker {
-        magic: b"VFOLLOW2";
-        version: 1;
-        endian: little;
-        schema_hash: computed;
-        integrity: crc32;
-        index: block_offset_chain;
-        commit: none;
-        blocks: [Reading, Label];
-    }
-}
-
 fn spec() -> varlit::FormatSpec {
     FollowFormat::spec()
 }

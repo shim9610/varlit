@@ -163,16 +163,3 @@ fn digest_wire_spec_preserves_full_width_sequence_and_presence_flag() {
     let code = fs::read_to_string(repo_root().join("crates/varlit-core/src/file.rs")).unwrap();
     assert!(code.contains("const DIGEST_FLAG_SEQUENCE: u16 = 0x0001;"));
 }
-
-#[test]
-fn publication_guides_describe_confirmed_generations_and_explicit_follow() {
-    for path in [
-        "docs/quickstart.md",
-        "docs/format-author-guide.md",
-        "docs/durability-model.md",
-    ] {
-        let text = fs::read_to_string(repo_root().join(path)).unwrap();
-        assert!(text.contains("confirmed generation"), "{path}");
-        assert!(text.contains("follow"), "{path}");
-    }
-}

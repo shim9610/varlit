@@ -113,9 +113,22 @@ fn a_regular_file_still_opens() -> varlit::Result<()> {
     writer.flush()?;
     drop(writer);
     let reader = Specials::open_readonly(&path)?;
-    assert!(reader.record_count()? >= 1);
+    assert_eq!(reader.record_count()?, 1);
+    drop(reader);
     let mut writer = Specials::open(&path)?;
     writer.push(&Sample { value: 8 })?;
     writer.flush()?;
+    drop(writer);
+    let reader = Specials::open_readonly(&path)?;
+    assert_eq!(reader.record_count()?, 2);
+    let mut samples: Vec<Sample> = Vec::new();
+    reader.decode_blocks_into(&mut samples)?;
+    assert_eq!(
+        samples
+            .iter()
+            .map(|sample| sample.value)
+            .collect::<Vec<_>>(),
+        [7, 8]
+    );
     Ok(())
 }

@@ -121,12 +121,15 @@ fn an_offset_outside_the_snapshot_is_refused() -> varlit::Result<()> {
     let reader = VarlitFile::open_readonly_lazy(ResumeFormat::spec(), &path)?;
     let begin = start(&reader)?;
     let mut buffer = Vec::new();
-    assert!(reader.record_map_from(&mut buffer, begin - 1).is_err());
-    assert!(
-        reader
-            .record_map_from(&mut buffer, end(&reader)? + 1)
-            .is_err()
-    );
+    for offset in [begin - 1, end(&reader)? + 1] {
+        assert!(
+            matches!(
+                reader.record_map_from(&mut buffer, offset).map(|_| ()),
+                Err(varlit::Error::InvalidFollowCursor(_))
+            ),
+            "offset {offset}"
+        );
+    }
     // The end itself is a boundary: an empty walk, not an error.
     assert!(
         reader
@@ -149,8 +152,10 @@ fn an_offset_inside_a_record_does_not_frame() -> varlit::Result<()> {
     let reader = VarlitFile::open_readonly_lazy(ResumeFormat::spec(), &path)?;
     let mut buffer = Vec::new();
     let mut map = reader.record_map_from(&mut buffer, start(&reader)? + 3)?;
+    // Three bytes into the first header: the bytes read as one name a
+    // record that does not fit the file.
     assert!(
-        map.advance().is_err(),
+        matches!(map.advance().map(|_| ()), Err(varlit::Error::UnexpectedEof)),
         "a mid-record offset must not read as a record"
     );
     Ok(())

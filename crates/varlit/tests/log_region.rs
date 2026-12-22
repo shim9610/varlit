@@ -1031,6 +1031,7 @@ fn fixture_path() -> std::path::PathBuf {
 /// Writes `fixtures/log-region/region.varlit` again when
 /// `VARLIT_WRITE_LOG_REGION_FIXTURE` is set; see the README beside it.
 #[test]
+#[ignore = "writes fixtures on request; checks nothing"]
 fn the_fixture_is_written_on_request() -> varlit::Result<()> {
     // A larger file of the `Sim` format, for the same check with an earlier
     // release: its keyed pages pass the first anchor, so an open that

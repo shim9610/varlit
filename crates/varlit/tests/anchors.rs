@@ -743,11 +743,22 @@ fn merge_and_compact_read_inputs_that_open_from_an_anchor() -> varlit::Result<()
     compact_keyed_file::<Account, _>(spec, &merged, &compacted)?;
     compact_keyed_files::<Account, _>(spec, &base, &[&delta], &direct)?;
 
-    let live = (RECORDS - RECORDS / 4) as usize;
+    // The first quarter carries its operation, the second is deleted, the
+    // rest is as written: in every output, not only as many keys.
+    let expected: std::collections::HashMap<u64, Account> = (0..RECORDS)
+        .filter(|id| !(RECORDS / 4..RECORDS / 2).contains(id))
+        .map(|id| {
+            let mut account = account(id);
+            if id < RECORDS / 4 {
+                account.note = vec![7; 16];
+            }
+            (id, account)
+        })
+        .collect();
     for path in [&merged, &compacted, &direct] {
         let file = spec.open_readonly(path)?;
         let values = file.materialized_keyed_blocks::<Account>()?;
-        assert_eq!(values.len(), live);
+        assert!(values == expected, "{}", path.display());
     }
     Ok(())
 }
