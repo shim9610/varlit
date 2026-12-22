@@ -63,17 +63,6 @@ pub fn diagnose_spec(spec: FormatSpec) -> FormatDiagnostics {
         );
     }
 
-    if spec.has_matrix_blocks() && spec.matrix_dimensions.is_empty() {
-        report.push(
-            Diagnostic::error(
-                DiagnosticDomain::FormatDefinition,
-                "matrix.dimensions.empty",
-                "matrix blocks require declared dimensions",
-            )
-            .with_hint("declare dims { ... } in the format or provide matrix descriptors manually"),
-        );
-    }
-
     report.push(Diagnostic::info(
         DiagnosticDomain::FormatDefinition,
         "format.schema_hash.computed",

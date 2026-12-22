@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::primary_file::PrimaryFile;
+#[cfg(test)]
 use crate::scalable_extent::{UntrustedRecordPointer, ValidatedRecordPointer};
 use crate::{
     Error, Result,
@@ -254,6 +255,7 @@ impl SnapshotFile {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn validate(
         &self,
         pointer: UntrustedRecordPointer,

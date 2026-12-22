@@ -43,6 +43,7 @@ pub(crate) const INTERNAL_BLOCK_IDS: [u32; 3] = [
     CREATION_NONCE_BLOCK_ID,
 ];
 
+#[cfg(feature = "__test-fault-injection")]
 thread_local! {
     /// Armed native-append write failures whose rollback also fails (round 12,
     /// F-05).

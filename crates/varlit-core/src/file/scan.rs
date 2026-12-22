@@ -42,6 +42,7 @@ pub(super) enum RecordRead {
     RecoverableTail(RecoverableTail),
 }
 
+#[cfg(any(test, feature = "__test-fault-injection"))]
 std::thread_local! {
     /// Bytes this thread has advanced over while scanning records, all opens
     /// summed. The single charge point for `ReadLimitKey::ScanBytes` is
@@ -1025,10 +1026,7 @@ impl NativeStreamScanner {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "the lookup path of bounded keyed storage; its indexed caller was removed"
-)]
+#[cfg(test)]
 pub(crate) fn read_stream_entry_at(
     spec: FormatSpec,
     snapshot: &SnapshotFile,
@@ -1054,6 +1052,7 @@ pub(crate) fn read_stream_entry_at(
     Ok(entry)
 }
 
+#[cfg(test)]
 pub(crate) fn read_stream_entry_at_file(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),

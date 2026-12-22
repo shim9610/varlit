@@ -565,13 +565,6 @@ impl FormatSpec {
                     "literal bytes length must match layout field length",
                 ));
             }
-            if matches!(field.source, LayoutFieldSource::LiteralBytes(_))
-                && !matches!(field.ty, LayoutFieldType::Bytes { .. })
-            {
-                return Err(Error::InvalidFormatSpec(
-                    "literal bytes require a bytes layout field",
-                ));
-            }
             if matches!(field.source, LayoutFieldSource::LiteralI64(_))
                 && !matches!(field.ty, LayoutFieldType::I64)
             {

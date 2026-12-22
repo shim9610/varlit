@@ -574,6 +574,7 @@ impl LogRegion {
 
     /// Writes the staged part of the area (everything after the fixed part)
     /// to the first [`LogLayout::staged_len`] bytes of `out`.
+    #[cfg(test)]
     pub(crate) fn encode_staged(&self, out: &mut [u8]) {
         out[0..8].copy_from_slice(&self.next_sequence.to_le_bytes());
         let tail = crate::width::small(self.layout.tail_len());
@@ -668,6 +669,7 @@ impl LogRegion {
     /// The file offset of published stream position `position` and how many
     /// published bytes from it on lie one after another in the file. `None`
     /// at or past the published end: those bytes are not there for anyone.
+    #[cfg(test)]
     pub(crate) fn file_offset(&self, position: u64) -> Result<Option<(u64, u64)>> {
         if position >= self.tail.end {
             return Ok(None);

@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::native_layout::{native_record_footer_len, native_record_header_len};
 use crate::{Error, Result};
 
@@ -33,6 +34,7 @@ impl FileOffset {
 pub(crate) struct ByteLength(u64);
 
 impl ByteLength {
+    #[cfg(test)]
     pub(crate) const ZERO: Self = Self(0);
 
     pub(crate) const fn new(value: u64) -> Self {
@@ -43,6 +45,7 @@ impl ByteLength {
         self.0
     }
 
+    #[cfg(test)]
     pub(crate) fn checked_add(self, other: Self) -> Result<Self> {
         self.checked_add_for(other, "byte length")
     }
@@ -51,6 +54,7 @@ impl ByteLength {
         usize::try_from(self.0).map_err(|_| Error::LengthOverflow { value: self.0 })
     }
 
+    #[cfg(test)]
     fn checked_add_for(self, other: Self, resource: &'static str) -> Result<Self> {
         let Some(len) = self.0.checked_add(other.0) else {
             return Err(Error::ResourceArithmeticOverflow { resource });
@@ -85,6 +89,7 @@ impl SnapshotBounds {
         Ok(end)
     }
 
+    #[cfg(test)]
     pub(crate) fn validate_native_record(
         self,
         pointer: UntrustedRecordPointer,
@@ -101,6 +106,7 @@ impl SnapshotBounds {
         )
     }
 
+    #[cfg(test)]
     fn validate(
         self,
         pointer: UntrustedRecordPointer,
@@ -125,6 +131,7 @@ impl SnapshotBounds {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct RecordSpan {
     record_offset: FileOffset,
@@ -136,6 +143,7 @@ pub(crate) struct RecordSpan {
     end: FileOffset,
 }
 
+#[cfg(test)]
 impl RecordSpan {
     fn from_physical_len(
         bounds: SnapshotBounds,
@@ -245,12 +253,14 @@ impl RecordSpan {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct UntrustedRecordPointer {
     record_offset: u64,
     physical_len: u64,
 }
 
+#[cfg(test)]
 impl UntrustedRecordPointer {
     pub(crate) const fn new(record_offset: u64, physical_len: u64) -> Self {
         Self {
@@ -265,17 +275,20 @@ impl UntrustedRecordPointer {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct ValidatedRecordPointer {
     span: RecordSpan,
 }
 
+#[cfg(test)]
 impl ValidatedRecordPointer {
     pub(crate) const fn span(self) -> RecordSpan {
         self.span
     }
 }
 
+#[cfg(test)]
 fn invalid_record_pointer() -> Error {
     Error::InvalidIndexCheckpoint
 }

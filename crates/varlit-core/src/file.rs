@@ -1081,7 +1081,7 @@ pub(crate) use scan::stream_io_counters;
 
 // Reads a record a pointer names, validated against the snapshot: the
 // lookup path of bounded keyed storage (docs/design/bounded-keyed-storage.md).
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use scan::read_stream_entry_at;
 
 pub(crate) use scan::PreparedStreamRecord;

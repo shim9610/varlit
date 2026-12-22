@@ -199,7 +199,6 @@ pub use merge::{
 pub use scan_control::{
     ScanCancellationToken, ScanOptions, ScanProgress, ScanProgressOptions, ScanProgressPhase,
 };
-#[allow(unused_imports)]
 pub(crate) use snapshot::SnapshotFile;
 
 pub use stream::{

@@ -43,9 +43,7 @@ pub(crate) mod geometry;
 pub(crate) mod host;
 pub(crate) mod index;
 pub(crate) mod log_io;
-// The format of a shared log region. Some of it (building a region to
-// encode, the chained tail entry) has no caller outside its tests yet.
-#[allow(dead_code)]
+// The format of a shared log region.
 pub(crate) mod log_region;
 mod reader_lock;
 pub(crate) mod ring_store;
@@ -58,13 +56,9 @@ pub(crate) mod writer;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub(crate) use geometry::{BlockGeom, Geometry, TileCoord};
-#[allow(unused_imports)]
-pub(crate) use store::TileStore;
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use view::TileReader;
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use writer::TileWriter;
 
 /// Kinds of internal record the engine appends.

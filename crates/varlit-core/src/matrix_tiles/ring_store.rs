@@ -1064,9 +1064,7 @@ impl RingStore {
 
 /// Where the first header goes in a new ring payload: the slot for sequence 1.
 const HEADER_SLOT_FOR_SEQ1: usize = crate::width::small(wal::HEADER_SLOT);
-#[allow(dead_code)]
 const _: () = assert!(FRAMES_AT >= 2 * wal::HEADER_SLOT);
-#[allow(dead_code)]
 const _: () = assert!(PAGE.is_multiple_of(8));
 
 // The implementation is split by concern across these files, included here
