@@ -827,6 +827,99 @@ This release has breaking API changes; see the
   step cut it from 245 to 94 ms at 4 GB
   ([benchmarks](docs/benchmarks.md#scaling-study)).
 
+## 0.13.7 - 2026-12-22
+
+- Fixed: a crash that left zeros where appended records should be (the file
+  grew and the bytes never reached the disk) could make a file no open
+  accepted. A zeroed header passed as an empty record whose sequence
+  collided with the first, so readers, writers and `open_recover` all
+  returned `InvalidCanonicalEncoding("duplicate native record sequence")`,
+  even under `recovery: truncate_tail`. No writer produces an all-zero
+  header, so it is now a torn tail under every commit policy. Under
+  `transaction_marker`, an uncommitted record whose footer did not decode
+  likewise failed every open with `InvalidRecordFooter`; it is now cut like
+  one whose checksum fails.
+- Fixed: a lock marker whose write kept only its later part, after zero bytes
+  where its beginning was, still returned `WriterLockMalformed` from every
+  writer open. Like a marker cut short (#219), it is now stale under any
+  `WriterLockBreakPolicy` other than `Refuse`. The bytes after the zeros must
+  be the rest of a marker line for line; other content is still reported and
+  kept.
+- Fixed: other shapes a crash leaves in the last record were reported as
+  whichever of its fields was read first, by readers, writers and
+  `open_recover` alike, even under `recovery: truncate_tail`. A header whose
+  first bytes were lost and whose rest reached the disk passed as a record
+  whose sequence collided with the first
+  (`InvalidCanonicalEncoding("duplicate native record sequence")`); a chunked
+  record whose payload did not reach the disk failed on its chunk header
+  (`InvalidCanonicalEncoding("chunked record header magic")`), and one whose
+  header kept only its first half as a compressed record of length zero
+  (`InvalidCompressionHeader`). A header with block version 0, which no
+  writer produces, now ends the walk like an all-zero one where nothing could
+  follow the record it names, and is damage anywhere else. A record whose
+  fields do not decode is checked against its stored checksum first, and a
+  mismatch is reported as `ChecksumMismatch` (cut past the latest marker under
+  `transaction_marker`), as it already was for a plain record. Only a tail is
+  cut: a header with block version 0 is a torn tail only when nothing intact
+  follows it (no record that frames and verifies, or under
+  `transaction_marker` no commit marker that does), and damage with intact
+  records after it is refused by every route, which cuts nothing. The
+  header of the last append lost while its payload reached the disk, and
+  the lost head of a large last header, are torn tails too. The checksum is
+  read only for a payload the read limits allow (`max_record_payload_len`);
+  a larger one keeps the record's own error and is not read. The bytes these
+  checks read, and the search for an intact record, are charged to
+  `max_scan_bytes`, and reading candidates back costs at most twice the bytes
+  searched; a search that reaches that bound refuses instead of cutting.
+- Fixed: a last record whose footer did not reach the disk was refused with
+  `InvalidRecordFooter` by every open, even under `commit: record_footer`,
+  where the footer is the record's commit, and under
+  `recovery: truncate_tail`. With nothing intact after it, it is now the torn
+  tail it is: readers under `record_footer` stop before it, a strict writer
+  reports `CorruptTail`, and `truncate_tail` cuts it. Only a footer that is
+  all zeros counts as one that did not reach the disk: a footer whose bytes
+  were written but do not decode, or one with intact records after it, is
+  still refused, and `transaction_marker` keeps its own terms.
+- Fixed: under `transaction_marker`, a record whose checksum failed between
+  two commit markers was cut back to the first of them under
+  `recovery: truncate_tail` and by writer opens that verify checksums at open
+  (`IntegrityVerification::AtOpen`), deleting the committed transactions
+  after it. Past the latest marker a walk
+  has met nothing need be committed, but a later marker in the file is; such
+  damage is now refused with `ChecksumMismatch` and the file is left
+  unchanged.
+- Fixed: a second writer could acquire the single-writer lock while the
+  first was alive, by opening the file through a hard link while a
+  copy-on-write replacement (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) was being published. The lock moved to the
+  published file only after the rename, and the first writer's next call
+  then failed with `PublishedButRebindFailed`. The lock is now taken on the
+  replacement before publication, and an open keeps the lock its probe took
+  instead of giving it back to lock its own handle. On Windows the
+  replacement is published by a rename through that locked handle instead
+  of `ReplaceFileW`, which needs it closed; volumes that cannot rename that
+  way still use `ReplaceFileW`. The published file no longer takes the
+  replaced file's security descriptor, attributes other than read-only, or
+  alternate data streams there. The writer takes the lock over before it
+  reopens the published file, so a reopen that fails leaves it locked.
+- Fixed: a reader's open or `follow()` racing a writer's recovery could
+  return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
+  uncommitted tail below the length the reader had measured, and the
+  reader's next read crossed the cut. The reader now ends where the file was
+  cut, as an open made then would; nothing it may adopt was in the tail.
+- Changed: a file that 0.14 created with its log in a shared region, or with
+  keyed storage metadata of version 9 or 10, is refused with
+  `StorageVersionMismatch` (`storage: "log region"` or `"keyed storage"`).
+  The first was refused with `SchemaHashMismatch`, as if the declaration had
+  changed (0.14 folds the region into the schema hash, and this build
+  recognises that hash under any recovery policy), and the second with
+  `InvalidCanonicalEncoding("keyed storage metadata is missing: the file's
+  creation did not finish; create it again")`, advice that would discard a
+  complete file. Both are still refused and left unchanged. The first needs
+  a spec whose schema hash is pinned (`schema_hash: computed` or a literal):
+  with the hash left 0 nothing in such a file tells this build its log is
+  elsewhere, and it is read as an empty append log, as before.
+
 ## 0.13.6 - 2026-12-19
 
 - Fixed: a writer killed while it wrote its lock marker (`<file>.lock`)
