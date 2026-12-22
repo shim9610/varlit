@@ -389,7 +389,7 @@
     "crates/varlit-core/src/diagnostics/diagnose.rs": "ae4983ef0b25a6d4",
     "crates/varlit-core/src/diagnostics/tests.rs": "5a01d9adc2b14e5e",
     "crates/varlit-core/src/durability.rs": "f3a64e1df90843f6",
-    "crates/varlit-core/src/error.rs": "4bb26a299677fcad",
+    "crates/varlit-core/src/error.rs": "45ff1d8e15328975",
     "crates/varlit-core/src/experimental_matrix.rs": "c964d2ab8af4c6d2",
     "crates/varlit-core/src/experimental_matrix/reader.rs": "f5caf46d4236dd16",
     "crates/varlit-core/src/experimental_matrix/reuse_writer.rs": "4d588514ef2d0b96",

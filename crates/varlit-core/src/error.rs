@@ -758,8 +758,8 @@ pub enum Error {
     BatchBufferNotLent,
 }
 
-/// An error of this crate that crossed an `std::io` interface
-/// ([`Error::into_io`]) comes back as itself, not wrapped in [`Error::Io`]:
+/// An error of this crate that crossed an `std::io` interface comes back
+/// as itself, not wrapped in [`Error::Io`]:
 /// a limit refused inside a `Write` is the same error as one refused
 /// outside it.
 impl From<io::Error> for Error {

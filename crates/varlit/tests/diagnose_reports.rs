@@ -240,21 +240,26 @@ fn a_format_without_blocks_is_a_warning_and_not_an_error() {
 }
 
 #[test]
-fn a_zstd_format_passes_where_the_zstd_feature_is_built_in() {
+fn a_zstd_format_is_an_error_only_where_the_zstd_feature_is_not_built_in() {
     let spec = Plain::spec()
         .with_compression_policy(CompressionPolicy::VariableBlocks(
             VariableCompression::zstd(CompressionHeaderMode::RecordExplicit),
         ))
         .with_computed_schema_hash();
     let report = spec.diagnostics();
-    assert!(report.passed(), "{report:#?}");
-    assert!(
-        report
-            .items
-            .iter()
-            .all(|item| item.domain != DiagnosticDomain::FeatureGate),
-        "{report:#?}"
-    );
+    let gate: Vec<_> = report
+        .items
+        .iter()
+        .filter(|item| item.domain == DiagnosticDomain::FeatureGate)
+        .map(|item| item.code)
+        .collect();
+    if cfg!(feature = "compression-zstd") {
+        assert!(report.passed(), "{report:#?}");
+        assert!(gate.is_empty(), "{report:#?}");
+    } else {
+        assert!(!report.passed(), "{report:#?}");
+        assert_eq!(gate, ["feature.compression_zstd.disabled"], "{report:#?}");
+    }
 }
 
 #[test]
