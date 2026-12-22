@@ -458,12 +458,13 @@ impl crate::matrix_tiles::store::TileSource for WalkedFile<'_> {
     }
 }
 
-/// Where the storage appends of a region file that no publication depends on
-/// start, when the walk of the file failed with `error` among them.
+/// Where the appends of a file that nothing acknowledged depends on start,
+/// when the walk of the file failed with `error` among them.
 ///
-/// A file whose log is a region appends storage only, and several appends may
-/// be pending when the power is lost: any of them can be torn, or lost with a
-/// later one kept. The ring says how much of the file its publications need
+/// A file whose log is a region appends storage only, and so does one whose
+/// ring bounds its log ([`FormatSpec::ring_bounds_the_log`]) but for the odd
+/// record of an application. Several appends may be pending when the power is
+/// lost: any of them can be torn, or lost with a later one kept. The ring says how much of the file its publications need
 /// (`acknowledged_len`). When every record before that length is whole, what
 /// follows is unpublished and is cut like the torn last append. Damage before
 /// it, or a ring that does not tell, leaves `error` standing.
@@ -476,7 +477,8 @@ fn unpublished_storage_start(
     end: u64,
     error: &Error,
 ) -> Result<Option<u64>> {
-    if !appends_only_storage(spec)
+    let region = appends_only_storage(spec);
+    if !(region || spec.ring_bounds_the_log())
         || matches!(error, Error::Io(_) | Error::LimitExceeded { .. })
     {
         return Ok(None);
@@ -500,7 +502,8 @@ fn unpublished_storage_start(
     let Some(ring) = ring else {
         return Ok(None);
     };
-    let needed = match crate::matrix_tiles::wal::acknowledged_len(&WalkedFile(&snapshot), ring) {
+    let needed = match crate::matrix_tiles::wal::acknowledged_len(&WalkedFile(&snapshot), ring, region)
+    {
         Ok(Some(needed)) => needed,
         Err(Error::Io(error)) => return Err(Error::Io(error)),
         Ok(None) | Err(_) => return Ok(None),
@@ -509,14 +512,20 @@ fn unpublished_storage_start(
     let checks = ScanChecks {
         partial_boundary: None,
         checksum_boundary: None,
-        verify_checksums: false,
+        // A record of an append log is checked: one that did not arrive
+        // whole is where the cut is.
+        verify_checksums: !region,
     };
     let mut offset = header_len;
-    while offset < needed {
+    // Past `needed` a region file has storage only, which nothing names. The
+    // log of any other file may hold whole records an application appended
+    // and did not sync: the cut is at the first that is not whole.
+    while offset < if region { needed } else { end } {
         match read_record_entry_at(spec, file, end, offset, checks, &mut accounting) {
             Ok(RecordRead::Entry(entry)) => offset = entry.checked_physical_end()?,
             Err(Error::Io(error)) => return Err(Error::Io(error)),
-            Ok(RecordRead::RecoverableTail(_)) | Err(_) => return Ok(None),
+            Ok(RecordRead::RecoverableTail(_)) | Err(_) if offset < needed => return Ok(None),
+            Ok(RecordRead::RecoverableTail(_)) | Err(_) => break,
         }
     }
     Ok((offset < end).then_some(offset))

@@ -244,6 +244,43 @@ impl VarlitFile {
         self.clear_keyed_ring_free_space()
     }
 
+    /// Records the file's length in the write-ahead ring when the log holds
+    /// records the ring does not know of, so that the sync that acknowledges
+    /// them leaves a ring header past them: recovery cuts what a power loss
+    /// tore past the length the ring names. Does nothing in a file whose ring
+    /// does not bound its log ([`FormatSpec::ring_bounds_the_log`]) or that
+    /// appended nothing but storage since. Costs one barrier when it writes.
+    pub(super) fn cover_log_records(&mut self) -> Result<()> {
+        let newest = self
+            .block_tails
+            .as_slice()
+            .iter()
+            .filter(|(block_id, _)| *block_id != MATRIX_TILE_BLOCK_ID)
+            .map(|(_, offset)| *offset)
+            .max();
+        let Some(newest) = newest else {
+            return Ok(());
+        };
+        if !self.spec.ring_bounds_the_log() {
+            return Ok(());
+        }
+        if self.spec.has_matrix_blocks() {
+            return self.with_tiles(|tiles, store| {
+                let ring = tiles.ring_mut()?;
+                if newest < ring.recorded_len() {
+                    return Ok(());
+                }
+                ring.record_len(store)
+            });
+        }
+        self.with_keyed_writer(|_, ring, store| {
+            if newest < ring.recorded_len() {
+                return Ok(());
+            }
+            ring.record_len(store)
+        })
+    }
+
     /// Opens the matrix as its writer, replaying the ring, when this is a
     /// writable handle that has not yet.
     pub(super) fn ensure_tiles_writer(&mut self) -> Result<()> {

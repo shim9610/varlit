@@ -1323,13 +1323,24 @@ fn scan_frames<S: TileSource + ?Sized>(
 /// appended for a publication that never committed, and nothing names them.
 /// `None` when the ring does not say, or does not read back whole.
 ///
+/// Outside a region file (`region` false) an application's records may lie
+/// beside the storage, and only writers that know this length record them in
+/// it: a ring earlier releases also write to does not say.
+///
 /// The newest header records the length as of its writing. The header is not
 /// durable when a publication is acknowledged, so the frames after the tail
 /// it names count too: an older header keeps every frame published since.
-pub(crate) fn acknowledged_len(source: &dyn TileSource, ring: (u64, u64)) -> Result<Option<u64>> {
+/// The header a ring is created with names no length, and until the next one
+/// is durable the frames alone tell.
+pub(crate) fn acknowledged_len(
+    source: &dyn TileSource,
+    ring: (u64, u64),
+    region: bool,
+) -> Result<Option<u64>> {
     let ring = Ring::within(ring.0, ring.1, source)?;
     let header = ring.read_header(source)?;
-    if header.durable == 0 || !header.fits(ring.area()) {
+    let said = region || header.rule == FrameRule::Digested;
+    if !said || !header.fits(ring.area()) {
         return Ok(None);
     }
     let mut source = source;
@@ -1347,7 +1358,8 @@ pub(crate) fn acknowledged_len(source: &dyn TileSource, ring: (u64, u64)) -> Res
     if end.published < header.published {
         return Ok(None);
     }
-    Ok(Some(header.durable.max(end.requires)))
+    let len = header.durable.max(end.requires);
+    Ok((len != 0).then_some(len))
 }
 
 /// Reads the frames of `generation` from `start` up to `end` again,

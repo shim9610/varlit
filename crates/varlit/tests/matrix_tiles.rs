@@ -1536,7 +1536,8 @@ fn an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varli
     // write, and a kill or power loss can keep only its leading part (#220):
     // four bytes name the reserved storage block id, so from there on the
     // record is known to be an unfinished storage append. Fewer name no
-    // block and stay ambiguous with a torn user record.
+    // block, but this format has no block that goes to the log, so its ring
+    // says that nothing acknowledged lies there.
     for kept in [1, 3, 4, 6, 8, 16, 31, RECORD_HEADER] {
         let killed = dir.path().join(format!("killed-{kept}"));
         let mut cut = before.clone();
@@ -1548,16 +1549,6 @@ fn an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varli
         assert_eq!(value(&reader, MatrixKey::new(ROWS - 1, COLS - 1))?, 0);
         drop(reader);
 
-        if kept < 4 {
-            assert!(
-                matches!(
-                    spec().open_writer(&killed),
-                    Err(varlit::Error::CorruptTail { .. })
-                ),
-                "{kept} bytes name no block"
-            );
-            continue;
-        }
         let mut writer = spec().open_writer(&killed)?;
         assert_eq!(value(&writer, MatrixKey::new(0, 0))?, 0);
         assert_eq!(

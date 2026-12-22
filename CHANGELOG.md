@@ -34,11 +34,16 @@ This release has breaking API changes; see the
   `transaction_marker` wrote the chain link after the barrier that precedes
   the marker, so a power loss could keep the marker without the link and
   leave a file no open accepted.
-- Fixed: in a file whose log is a region, a power loss with several storage
-  appends pending could lose one and keep a later one, and every open then
-  returned `ChecksumMismatch` though nothing acknowledged was damaged. The
-  ring header now records how long the file was at the last sync; records
-  past that length are cut, and damage before it is still refused.
+- Fixed: a power loss with several storage appends pending could lose one and
+  keep a later one, and every open then returned `ChecksumMismatch`, or a
+  writer `CorruptTail`, though nothing acknowledged was damaged. The ring
+  header now records how long the file was at the last sync; records past
+  that length are cut, and damage before it is still refused. This covers
+  files whose log is a region and files of a format with keyed storage or a
+  matrix and no block that goes to the log. A sync that covers metadata, a
+  tombstone or an operation in a file of the second kind pays one more
+  barrier. Releases up to 0.13.7 have this defect in files of the second
+  kind; files created by them keep it.
 - Fixed: in a format with matrix blocks and keyed storage, a crash before the
   first `sync` could show keyed and log records of the open step without its
   cells.

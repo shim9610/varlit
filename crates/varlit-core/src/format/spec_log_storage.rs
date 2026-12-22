@@ -53,6 +53,22 @@ impl FormatSpec {
         })
     }
 
+    /// Whether the write-ahead ring of a file with an append log says how much
+    /// of that log is acknowledged. The format has a ring and no block whose
+    /// records go to the log, and appends no record of its own beside
+    /// storage: only an application's metadata, tombstones and operations
+    /// can, and a sync that covers one records the file's length in the ring
+    /// first (`VarlitFile::cover_log_records`).
+    pub(crate) fn ring_bounds_the_log(&self) -> bool {
+        (self.keyed_storage.is_some() || self.has_matrix_blocks())
+            && !matches!(self.log_storage, LogStorage::Region)
+            && !self.has_log_blocks()
+            && self
+                .with_log_storage(LogStorage::Region)
+                .validate_log_storage()
+                .is_ok()
+    }
+
     /// The recovery policy the pinned schema hash was computed with: the
     /// declared one, which [`FormatSpec::with_recovery_policy`] replaces for
     /// one handle without changing the hash that names the format. `None`

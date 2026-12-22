@@ -274,7 +274,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:15af0f1ab7050300]",
+            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:49a4dfce4ab9ddbf]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -516,7 +516,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:15af0f1ab7050300]",
+            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:49a4dfce4ab9ddbf]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -2503,12 +2503,12 @@
       "callers": {
         "default": [
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64)) -> std::result::Result<Option<u64>, error::Error> [body:bfcf412ab4be7617]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:7e36f9ca0c8c2596]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64)) -> std::result::Result<Option<u64>, error::Error> [body:bfcf412ab4be7617]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:7e36f9ca0c8c2596]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
@@ -2645,12 +2645,12 @@
         ],
         "all": [
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64)) -> std::result::Result<Option<u64>, error::Error> [body:c0940cabd46b5939]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:f10297184f59d2c7]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64)) -> std::result::Result<Option<u64>, error::Error> [body:c0940cabd46b5939]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:f10297184f59d2c7]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },

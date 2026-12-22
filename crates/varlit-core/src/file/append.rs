@@ -885,6 +885,12 @@ impl VarlitFile {
             self.poison.poison();
             return Err(after_linked_marker(linked_commit, error));
         }
+        if self.mode == OpenMode::ReadWrite
+            && let Err(error) = self.cover_log_records()
+        {
+            self.poison.poison();
+            return Err(after_linked_marker(linked_commit, error));
+        }
         // A matrix publication ends in a full barrier of this same file, which
         // makes every record appended before it durable too: one barrier, not
         // a second one for the records alone.

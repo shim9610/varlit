@@ -700,6 +700,21 @@ impl RingStore {
         Ok(())
     }
 
+    /// The logical file length the newest header says is durable.
+    pub(crate) const fn recorded_len(&self) -> u64 {
+        self.header.durable
+    }
+
+    /// Makes everything in the file durable and records its length in the
+    /// ring header, which the caller's next barrier makes durable: records
+    /// appended to the log beside the ring are acknowledged with it, and
+    /// recovery keeps to what the header says.
+    pub(crate) fn record_len(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        self.space.requires = self.space.requires.max(store.len()?);
+        self.barrier(store)?;
+        self.write_header(store, self.header)
+    }
+
     /// Writes `header` as the next one. The first header written after a
     /// settling checkpoint's pages are durable also records that checkpoint.
     fn write_header(&mut self, store: &mut dyn TileStore, mut header: RingHeader) -> Result<()> {

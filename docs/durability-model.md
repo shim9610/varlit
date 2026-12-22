@@ -645,6 +645,19 @@ before that length is refused on every route and nothing is cut
 (`a_lost_header_of_published_storage_is_damage`), as is any damage when the
 ring does not read back or does not record the length.
 
+The same holds of an append log whose format has keyed storage or matrix
+blocks, no block that goes to the log, and no policy that a log region refuses:
+its ring speaks for the whole log
+(`a_storage_append_lost_before_an_intact_one_is_cut_from_an_append_log`). What
+an application can still append there beside storage (metadata, tombstones,
+operations) the ring does not publish, so the `sync` that acknowledges such a
+record first makes it durable and records the file's length in the ring header,
+which costs that `sync` one more barrier
+(`damage_to_acknowledged_metadata_of_a_storage_log_is_refused`). A whole record
+appended and not synced is kept: the cut is at the first record that is not
+whole. A file with a ring of header version 3 or below, which earlier releases
+also write to, keeps the older rule.
+
 The checksums detect accidental corruption, not deliberate rewriting. A ring
 header or metadata record whose checksum holds but whose fields are impossible
 (offsets outside the ring, unordered or saturated generations, a ring outside
