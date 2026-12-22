@@ -9,6 +9,24 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140).
 
+- Fixed: `verify_matrix_metadata` checked a tile's header against the
+  coordinates that header names, so whole tiles in the wrong place (a chunk
+  offset changed to another tile boundary) passed, and their cells read as
+  other cells' values. Each header is now checked against the place the tile
+  was read from. Releases up to 0.13.7 have this defect.
+- Fixed: a record whose damaged length names an end past the end of the file
+  was taken for the torn last append of a crash, whatever followed it. Under a
+  transaction marker a reader showed the commit point before it and a writer
+  open cut the file there, deleting the committed transactions after it;
+  `truncate_tail` cut the records after it in a file without a marker. With a
+  commit marker after it, under that policy, or otherwise a record whose
+  payload its checksum verifies, it is now refused with `ChecksumMismatch` on
+  every route and nothing is cut, as other damage inside the file is. A format
+  with `integrity: none` and no commit marker has nothing to tell the two
+  apart and is cut as before. Releases up to 0.13.7 have this defect.
+- Fixed: `write_matrix_run_bytes` from a key outside the block reported
+  `InvalidMatrixLayout`, the error of a damaged file, where the read of the
+  same run reports `MatrixKeyOutOfBounds`. It now reports the key.
 - Fixed: `create_layout_writer_with_header` checked the header values while
   it wrote them, after it had truncated the file. A missing, mistyped or
   out-of-range value was refused with an existing file at that path already

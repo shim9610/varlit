@@ -106,6 +106,16 @@ An entry changed to point at other well-formed tiles is not detected.
 <a id="3-streamindexed-api-status"></a>
 <a id="3-stream-api-status"></a>
 
+Nothing records which tiles of a matrix were written: a tile is there when
+its header carries the tile magic and a creation generation the handle admits.
+Damage to those bytes (4 and 8 of a tile's header; the generation is outside
+the header's CRC32) makes the tile read as never written. Its cells return
+`MatrixNotCommitted`, no open or read fails, and `verify_matrix_metadata`
+reports nothing, because it visits only tiles that are there. The same holds
+for a chunk offset in the metadata record changed to a place in the file that
+holds no tiles. Damage to any other byte of a tile's header or to its bitmap
+is reported. Releases up to 0.13.7 behave the same way.
+
 ## Shared log region
 
 - **A log-only format's region file carries a ring of its own.** A format

@@ -218,6 +218,64 @@ fn unpublished_and_torn_publications_never_reach_a_reopen() -> varlit::Result<()
 /// tile's commit bitmap makes the category's reads fail and is a finding
 /// of `verify_matrix_metadata`, and clearing the category recovers it.
 #[test]
+fn a_tile_header_that_names_another_tile_is_reported() -> varlit::Result<()> {
+    // A chunk offset or a page moved inside the file puts whole, valid tiles
+    // where others belong: every header still passes its own checksum. The
+    // verification pass checks each header against the place it was read
+    // from, not against the coordinates the header itself names.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("moved");
+    let (first, second) = (0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888u64);
+    {
+        let small = spec().with_ring_bytes(69_632);
+        let mut writer = small.create_writer_with_dims(&path, dims(128, 8))?;
+        put(&mut writer, MatrixKey::new(0, 0), first)?;
+        put(&mut writer, MatrixKey::new(100, 0), second)?;
+        writer.sync()?;
+        for round in 0..600 {
+            put(&mut writer, MatrixKey::new(50, 0), round)?;
+            writer.sync()?;
+        }
+    }
+    assert!(
+        spec()
+            .open_reader(&path)?
+            .verify_matrix_metadata()?
+            .findings
+            .is_empty()
+    );
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)?.read_to_end(&mut bytes)?;
+    // Each tile's header starts at the last tile magic before its cell.
+    let header_of = |marker: u64| {
+        let cell = bytes
+            .windows(8)
+            .position(|window| window == marker.to_le_bytes())
+            .expect("the cell is in place");
+        bytes[..cell]
+            .windows(4)
+            .rposition(|window| window == b"VTIL")
+            .expect("its tile has a header")
+    };
+    let (from, to) = (header_of(second), header_of(first));
+    assert_ne!(from, to);
+    // The checked part of a header: magic, version, block, coordinates, CRC.
+    let header = bytes[from..from + 36].to_vec();
+    let mut file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.seek(SeekFrom::Start(to as u64))?;
+    file.write_all(&header)?;
+    file.sync_all()?;
+    drop(file);
+    let report = spec().open_reader(&path)?.verify_matrix_metadata()?;
+    assert_eq!(report.findings.len(), 1, "{report:?}");
+    assert!(matches!(
+        report.recommended_actions[..],
+        [varlit::MatrixRecoveryAction::ClearCategory { .. }]
+    ));
+    Ok(())
+}
+
+#[test]
 fn damage_in_place_is_reported_and_a_category_clear_recovers() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("damage");

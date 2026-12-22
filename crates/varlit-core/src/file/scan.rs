@@ -268,6 +268,14 @@ pub(super) fn read_record_entry_at(
         else {
             return Err(Error::CorruptTail { offset });
         };
+        // The rest of a torn last append is its own bytes. A length damaged
+        // inside the file names an end past it too, and has intact records
+        // after it: under a transaction marker, committed ones.
+        if !unfinished_storage_append
+            && damage_follows(spec, file, file_len, offset, checksum_boundary, accounting)?
+        {
+            return Err(Error::ChecksumMismatch { offset });
+        }
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to,
@@ -489,8 +497,8 @@ fn undecoded_header(
 /// In a region file it is a storage append.
 ///
 /// A header that names a record running past the end of the file is cut
-/// short like any record that does. Anywhere else it is damage: the records
-/// after it are not hidden or cut.
+/// short like any record that does, when nothing whole follows it. Anywhere
+/// else it is damage: the records after it are not hidden or cut.
 #[cold]
 #[inline(never)]
 fn unwritten_header(
@@ -528,6 +536,18 @@ fn unwritten_header(
                 let Some(truncate_to) = checks.partial_boundary else {
                     return Err(Error::CorruptTail { offset });
                 };
+                // Cut short like any record that runs past the end: the last
+                // append of a crash, unless whole records follow it.
+                if damage_follows(
+                    spec,
+                    file,
+                    file_len,
+                    offset,
+                    checks.checksum_boundary,
+                    accounting,
+                )? {
+                    return Err(Error::ChecksumMismatch { offset });
+                }
                 return Ok(RecordRead::RecoverableTail(RecoverableTail {
                     offset,
                     truncate_to,
@@ -591,11 +611,52 @@ fn commit_marker_follows(
     )
 }
 
+/// Whether the record at `damaged`, which names an end past the end of the
+/// file, has whole records after it: then its length is damaged, and it is
+/// not the last append of a crash.
+///
+/// A record that runs past the end is what most crashes leave, and the bytes
+/// after its header are its own. They must not pass for a record by chance:
+/// under a transaction marker only a commit marker counts, and otherwise only
+/// a record whose payload a checksum verifies. A header read out of place
+/// with an empty payload verifies against nothing, and a format without
+/// checksums verifies nothing, so neither is evidence.
+#[cold]
+#[inline(never)]
+fn damage_follows(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    damaged: u64,
+    checksum_boundary: Option<u64>,
+    accounting: &mut ScanAccounting,
+) -> Result<bool> {
+    if checksum_boundary.is_some() {
+        return commit_marker_follows(spec, file, file_len, damaged, accounting);
+    }
+    if !matches!(
+        spec.integrity_policy,
+        IntegrityPolicy::Crc32 | IntegrityPolicy::Crc32WithHeader
+    ) {
+        return Ok(false);
+    }
+    intact_record_follows(
+        spec,
+        file,
+        file_len,
+        damaged,
+        accounting,
+        Following::CheckedRecord,
+    )
+}
+
 /// What [`intact_record_follows`] looks for after a damaged record.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Following {
     /// Any record.
     Record,
+    /// A record with a payload for its checksum to verify.
+    CheckedRecord,
     /// A commit marker that proves the damaged bytes were durable.
     CommitMarker,
 }
@@ -603,7 +664,11 @@ enum Following {
 impl Following {
     /// Whether a record whose header is `entry` may be one.
     fn may_be(self, entry: &RecordIndexEntry) -> bool {
-        self == Self::Record || entry.block_id == COMMIT_BLOCK_ID
+        match self {
+            Self::Record => true,
+            Self::CheckedRecord => entry.payload_len != 0,
+            Self::CommitMarker => entry.block_id == COMMIT_BLOCK_ID,
+        }
     }
 
     /// Whether the record `entry`, which verified whole, is one for damage
@@ -615,7 +680,7 @@ impl Following {
         entry: &RecordIndexEntry,
         damaged: u64,
     ) -> Result<bool> {
-        if self == Self::Record || !spec.commit_policy.single_barrier() {
+        if self != Self::CommitMarker || !spec.commit_policy.single_barrier() {
             return Ok(self.may_be(entry));
         }
         if entry.block_id != COMMIT_BLOCK_ID {

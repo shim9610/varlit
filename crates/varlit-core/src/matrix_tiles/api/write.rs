@@ -131,6 +131,9 @@ impl TiledMatrix {
         if cells == 0 {
             return Ok(());
         }
+        // The caller's key first: one outside the block is that error, as
+        // a read of it is, not the overflow its position would be.
+        self.geom.check_key(block, start)?;
         let width = self.geom.blocks[block].extent[1];
         let first = start
             .scan
@@ -140,11 +143,8 @@ impl TiledMatrix {
         let last = first
             .checked_add(cells - 1)
             .ok_or(Error::InvalidMatrixLayout)?;
-        self.geom.check_key(self.block_index(block_id)?, start)?;
-        self.geom.check_key(
-            self.block_index(block_id)?,
-            MatrixKey::new(last / width, last % width),
-        )?;
+        self.geom
+            .check_key(block, MatrixKey::new(last / width, last % width))?;
         let slot_len = crate::width::index(geom.slot_len())?;
         let piece_cells = (RUN_PIECE_BYTES / slot_len).max(1);
         self.with_scratch(|this, scratch| {

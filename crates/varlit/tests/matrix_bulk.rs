@@ -604,16 +604,27 @@ fn a_run_whose_end_overflows_is_refused_not_wrapped() -> varlit::Result<()> {
             MatrixKey::new(0, u64::MAX),
             MatrixKey::new(u64::MAX, u64::MAX),
         ] {
-            assert!(
-                w.write_matrix_run_bytes::<Cell>(start, &[0u8; 8 * 16])
-                    .is_err(),
-                "write at {start:?}"
-            );
-            assert!(
-                w.read_matrix_run_bytes_into::<Cell>(start, &mut [0u8; 8 * 16])
-                    .is_err(),
-                "read at {start:?}"
-            );
+            // A key outside the block is that error. A row of a growing
+            // dimension is inside it, however far: its position overflows.
+            let far_row = growing && start.col() < 10;
+            for (what, result) in [
+                (
+                    "write",
+                    w.write_matrix_run_bytes::<Cell>(start, &[0u8; 8 * 16]),
+                ),
+                (
+                    "read",
+                    w.read_matrix_run_bytes_into::<Cell>(start, &mut [0u8; 8 * 16]),
+                ),
+            ] {
+                match result {
+                    Err(Error::InvalidMatrixLayout) if far_row => {}
+                    Err(Error::MatrixKeyOutOfBounds { scan, ch }) if !far_row => {
+                        assert_eq!((scan, ch), (start.row(), start.col()));
+                    }
+                    other => panic!("{what} at {start:?}, growing {growing}: {other:?}"),
+                }
+            }
         }
     }
     Ok(())
@@ -713,11 +724,17 @@ fn a_bad_key_in_the_last_chunk_stages_nothing() -> varlit::Result<()> {
     let mut keys: Vec<MatrixKey> = (0..9000).map(|i| key(i, 200)).collect();
     keys[8999] = MatrixKey::new(300, 0);
     let values: Vec<Cell> = (0..9000).map(|value| Cell { value }).collect();
-    assert!(w.put_matrix_cells(&keys, &values).is_err());
+    assert!(matches!(
+        w.put_matrix_cells(&keys, &values),
+        Err(Error::MatrixKeyOutOfBounds { scan: 300, ch: 0 })
+    ));
     let mut one = Cell { value: 0 };
     for i in [0u64, 4095, 4096, 8998] {
         assert!(
-            w.read_matrix_cell(key(i, 200), &mut one).is_err(),
+            matches!(
+                w.read_matrix_cell(key(i, 200), &mut one),
+                Err(Error::MatrixNotCommitted)
+            ),
             "cell {i}"
         );
     }

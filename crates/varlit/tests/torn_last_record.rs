@@ -364,6 +364,28 @@ fn a_zeroed_header_with_records_after_it_is_damage() -> varlit::Result<()> {
 }
 
 #[test]
+fn a_length_naming_an_end_past_the_file_with_records_after_it_is_damage() -> varlit::Result<()> {
+    // A record that runs past the end of the file is the last append of a
+    // crash only when nothing whole follows it. One bit of the second
+    // record's length makes it name an end past the file: the records after
+    // it, committed ones under a marker, are not cut by any open.
+    for spec in [Log::spec(), Txn::spec()] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("f.varlit");
+        let starts = write_ticks(spec, &path, 5)?;
+        {
+            let mut file = OpenOptions::new().write(true).open(&path)?;
+            // The payload length is the u64 at byte 16 of the header.
+            file.seek(SeekFrom::Start(starts[1] + 16 + 2))?;
+            file.write_all(&[1])?;
+            file.sync_all()?;
+        }
+        expect_refused_everywhere(spec, &path)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn zeros_to_the_end_of_the_file_are_still_a_torn_tail() -> varlit::Result<()> {
     // The same header with nothing but zeros after it is the crash shape, and
     // is cut, under a transaction marker too.

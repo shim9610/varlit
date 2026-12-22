@@ -667,7 +667,14 @@ the file) is refused with `InvalidMatrixLayout`
 that cannot describe a region, or that puts a tile past `i64::MAX`, is refused
 the same way (`a_region_entry_that_cannot_be_a_region_is_refused`); one
 rewritten to another valid offset is detected only by `verify_matrix_metadata`,
-which checks each tile's header.
+which checks each tile's header against the place it was read from
+(`a_tile_header_that_names_another_tile_is_reported`), and only when tiles
+lie at that offset: where none do, the cells read as never written, as below.
+
+No stored object says which tiles were written. A tile whose header magic or
+creation generation is damaged is not there for any handle: its cells read
+`MatrixNotCommitted`, as cells never written do, and `verify_matrix_metadata`
+does not visit it.
 
 ### Compaction
 
@@ -839,7 +846,14 @@ later one reaches the disk; without a commit marker nothing tells that apart
 from damage, so it is refused too, as 0.13.6 refused it, and nothing is cut.
 A header naming a
 record that runs past the end of the file is cut short like any record that
-does. A record whose header
+does when nothing whole follows it. With a commit marker after it under this
+policy, or without one a record whose payload its checksum verifies, its
+length is damaged: it is refused with `ChecksumMismatch` and nothing is cut
+(`a_length_naming_an_end_past_the_file_with_records_after_it_is_damage`,
+`a_damaged_record_length_before_later_commits_is_reported`). The bytes after
+the header of a torn append are its own, so nothing weaker counts: a format
+with `integrity: none` and no commit marker is cut there as before.
+A record whose header
 reached the disk and whose payload did not is still a checksum mismatch, which
 only this policy can tell from damage to a committed record. That holds
 whichever field of the torn bytes an open reads first: a record whose fields do

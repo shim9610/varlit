@@ -265,6 +265,71 @@ fn damage_to_a_durable_link_followed_by_a_later_commit_is_reported() -> varlit::
 }
 
 #[test]
+fn a_damaged_record_length_before_later_commits_is_reported() -> varlit::Result<()> {
+    // Readers of a linked file check no record checksum, so a record whose
+    // length changed by a few bytes still frames, and the bytes after it are
+    // read as a header that names a record past the end of the file. That is
+    // the last append of a crash only when no commit follows: here two do,
+    // and no open shows the first commit alone or cuts the file back to it.
+    for (spec, explicit) in [(Linked::spec(), true), (LinkedOnFlush::spec(), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("length.vl");
+        let mut file = VarlitFile::create(spec, &path)?;
+        let commit = |file: &mut VarlitFile| {
+            if explicit {
+                file.commit_durable().map(|_| ())
+            } else {
+                file.sync().map(|_| ())
+            }
+        };
+        file.push(&sample(0))?;
+        commit(&mut file)?;
+        let damaged = file.push_info(&sample(1))?.payload_offset;
+        commit(&mut file)?;
+        file.push(&sample(2))?;
+        commit(&mut file)?;
+        drop(file);
+        assert_eq!(tags(&VarlitFile::open_readonly(spec, &path)?)?, [0, 1, 2]);
+        let len = std::fs::metadata(&path).unwrap().len();
+        {
+            // The payload length is the u64 at byte 16 of the 32-byte header.
+            let at = damaged - 32 + 16;
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let mut byte = [0u8; 1];
+            file.seek(SeekFrom::Start(at)).unwrap();
+            file.read_exact(&mut byte).unwrap();
+            byte[0] ^= 1;
+            file.seek(SeekFrom::Start(at)).unwrap();
+            file.write_all(&byte).unwrap();
+            file.sync_all().unwrap();
+        }
+        // What follows the record is its commit marker, read one byte late.
+        // With checksums its length field ends in a checksum byte and names
+        // an end past the file; without, it is zero and the header is refused
+        // as one no writer makes.
+        for error in [
+            VarlitFile::open_readonly(spec, &path).unwrap_err(),
+            VarlitFile::open(spec, &path).unwrap_err(),
+        ] {
+            if explicit {
+                assert!(matches!(error, Error::ChecksumMismatch { .. }), "{error:?}");
+            } else {
+                assert!(
+                    matches!(error, Error::InvalidCanonicalEncoding(_)),
+                    "{error:?}"
+                );
+            }
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_commit_larger_than_the_bound_opens_without_reading_it() -> varlit::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("large.vl");

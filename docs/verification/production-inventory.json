@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "7e1647510a485f11",
-    "count": 4319
+    "catalogue": "9f6894e042cd30e4",
+    "count": 4320
   },
   "schema": 1,
   "sources": {
@@ -448,7 +448,7 @@
     "crates/varlit-core/src/file/replacement_target.rs": "b33cd9e2bbc2f2bf",
     "crates/varlit-core/src/file/reports.rs": "8df8db4a67e377ad",
     "crates/varlit-core/src/file/rewrite.rs": "7f6a1121931c9085",
-    "crates/varlit-core/src/file/scan.rs": "e0113817f6dad921",
+    "crates/varlit-core/src/file/scan.rs": "a8a1c32c5023d140",
     "crates/varlit-core/src/file/scan/anchored.rs": "878fe33afe23e0ce",
     "crates/varlit-core/src/file/scan/checkpoint_tests.rs": "8ebad98838bc13d7",
     "crates/varlit-core/src/file/scan/commit_marker.rs": "e44ab1838ee74a66",
@@ -510,9 +510,9 @@
     "crates/varlit-core/src/matrix.rs": "a3dff4e5c55ee4c6",
     "crates/varlit-core/src/matrix_bulk.rs": "56ec114b0c38ea7b",
     "crates/varlit-core/src/matrix_tiles/api.rs": "6c82b656256114a2",
-    "crates/varlit-core/src/matrix_tiles/api/flags.rs": "aa0fb3ab28837ec4",
+    "crates/varlit-core/src/matrix_tiles/api/flags.rs": "822ab589268d4811",
     "crates/varlit-core/src/matrix_tiles/api/read.rs": "31cb77760fc560ca",
-    "crates/varlit-core/src/matrix_tiles/api/write.rs": "0779504f04e2371b",
+    "crates/varlit-core/src/matrix_tiles/api/write.rs": "524fe8795b448cf6",
     "crates/varlit-core/src/matrix_tiles/arena.rs": "b9cb4762859d403c",
     "crates/varlit-core/src/matrix_tiles/digest.rs": "b1c2e12b566a29bf",
     "crates/varlit-core/src/matrix_tiles/fresh.rs": "be801fe7c46234f7",

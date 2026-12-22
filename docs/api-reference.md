@@ -500,7 +500,8 @@ snapshot, an overlay of the ranges published since the last checkpoint (see
 No open runs a matrix verification pass.
 `verify_matrix_metadata()` on a reader, writer or `VarlitFile` is the
 verification pass. It visits every tile that exists in the handle's view,
-checks each tile's header and commit bitmap against their CRC32s, and returns
+checks the header of each tile that is there (against its CRC32 and the
+place it was read from) and its commit bitmap against its CRC32, and returns
 a `MatrixRecoveryReport` with a `Recoverable` `CommitMap` finding per damaged
 tile and a `ClearCategory` recommendation per affected category. It reports and
 changes nothing. `matrix_recovery_report()` was removed in 0.13.0. See
@@ -2178,8 +2179,7 @@ write-ahead ring holds gets `SnapshotExpired` instead of a mixed answer.
 
 `crates/varlit/tests/matrix_concurrent_reads.rs` checks the shared-borrow entry
 points, `Send` handle bounds and correct cell values through independent readers.
-`report_the_scaling_of_independent_handles` reports a timing comparison without
-asserting a speedup. The ignored
+The ignored
 `independent_reader_scaling_beats_one_thread_on_an_idle_host` is a manual
 benchmark, not a CI performance guarantee. Historical shared-handle throughput
 figures do not describe the current ownership model.

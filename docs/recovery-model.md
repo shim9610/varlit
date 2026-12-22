@@ -25,7 +25,8 @@ the code path named; nothing else is checked.
 | Ring header (two slots) | magic, version, CRC32 per slot; the valid slot with the higher sequence is used | every open, follow and read | `InvalidMatrixLayout` when neither slot is valid after retries |
 | Ring frame | magic, generation sequence, length, the file length it depends on, and a four-byte check: by ring version, a CRC32 over the frame (1, 2), also over the check of the frame before it in its generation (3), or a CRC32 over the link, the frame header and the XXH3-64 digest of the rest of the frame (4, what this build creates; [spec](spec.md#write-ahead-ring)) | every scan of the ring (writer open, reader open, follow, checkpoint) | the scan stops there; that generation and later ones are not adopted |
 | Tile commit bitmap | CRC32 over the bitmap | every read that consults it, every commit-bit change, `matrix_resume_signal` | `InvalidMatrixLayout` |
-| Tile header (magic, layout version, block id, tile coordinates) | CRC32 | `verify_matrix_metadata()` only | a `Recoverable` finding |
+| Tile header (layout version, block id, tile coordinates) of a tile that is there | CRC32, and the coordinates against the place the tile was read from | `verify_matrix_metadata()` only | a `Recoverable` finding |
+| Tile header magic and creation generation | none: they decide whether a tile is there, and one that is not reads as never written | — | — |
 | Cell slot (payload and its CRC32) | CRC32 of the payload | cell reads when the read-validation policy checks data CRCs (by default unless the format declares `integrity: none`); `commit_matrix_cell()` always | `MatrixChecksumMismatch` |
 | Region entries (tiles per record, stride, chunk offsets) | tiles per record and chunk 0 nonzero; a tile's end within `i64::MAX` | every matrix open; every tile lookup | `InvalidMatrixLayout` |
 | Fresh-tile area | CRC32 | every writer open, reader open and follow | `InvalidMatrixLayout` after eight reads |
