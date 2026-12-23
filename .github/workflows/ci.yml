@@ -632,6 +632,8 @@ jobs:
         run: cargo doc --locked --workspace --no-default-features --no-deps
       - name: Current documentation links and executable quickstart
         run: python3 scripts/check_docs.py --quickstart
+      - name: The self-check example the guide tells applications to copy
+        run: cargo run --locked -p varlit --example check_format
       # A documentation-only change skips the test jobs, so the tests that read
       # the documents run here instead.
       - name: Tests that read the documentation (documentation-only change)

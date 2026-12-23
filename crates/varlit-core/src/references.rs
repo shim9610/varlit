@@ -57,6 +57,8 @@ impl<T: VarlitBlock> RecordRef<T> {
         Self::from_parts(NULL_OFFSET, 0)
     }
 
+    /// Whether this is the reference [`RecordRef::null`] makes: it names no
+    /// record.
     pub const fn is_null(&self) -> bool {
         self.offset == NULL_OFFSET
     }

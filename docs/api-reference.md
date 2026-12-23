@@ -180,7 +180,7 @@ Generated typed methods depend on block names:
 | `fixed Point` | `push_point(&Point)`, `replace_point(index, &Point)` | `points_page(&mut payload, &mut out) -> Page`, `points_page_from(cursor, ..)` (see [paged reads](#reading-a-block-type-page-by-page)) |
 | `variable User(key=[id])` | `push_user(&User)`, `replace_user(index, &User)`, `delete_user(&key)` | `users_by_key() -> KeyedBlockVec<K, User>` |
 | `variable User(key=[id], keyed_storage = log)` in a `keyed_storage: in_place` format | as `variable User(key=[id])` without keyed storage: `push_user`, `delete_user` | `users_by_key()` |
-| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `put_user_many(&[User])`, `put_user_batch(&mut KeyedBatch<User>)`, `replace_user_range(range, &mut KeyedBatch<User>)`, `remove_user(&key)`, `get_user`, `range_user`, `read_user_value_parts` | `get_user(&key, &mut out)`, `range_user(..)`, `read_user_value_parts(&key, offset, &mut buf, visit)` (see [keyed storage](#keyed-storage)) |
+| `variable User(key=[id])` in a `keyed_storage: in_place` format | `put_user(&User)`, `put_user_many(&[User])`, `put_user_batch(&mut KeyedBatch<User>)`, `replace_user_range(range, &mut KeyedBatch<User>)`, `remove_user(&key)`, `remove_user_many(&[key])`, `get_user`, `range_user`, `read_user_value_parts` | `get_user(&key, &mut out)`, `range_user(..)`, `read_user_value_parts(&key, offset, &mut buf, visit)` (see [keyed storage](#keyed-storage)) |
 | `matrix Cell` | `put_cell(key, &Cell)`, `write_cell(key, &Cell)`, `commit_cell(key)`, `clear_cell(key)`, `rebuild_cell_commit_from_crc()` | `cell(key, &mut out)`, `cell_status(key)`, and bulk reads such as `cell_run_into` and `cell_row_into` |
 | `aux { thumbnail: 16 }` | `write_thumbnail_aux(offset, bytes)` | `read_thumbnail_aux_into(offset, len, &mut out)`, `thumbnail_aux_len()` |
 
@@ -228,7 +228,7 @@ does:
 | API | Use |
 | --- | --- |
 | `FormatSpec::new(...)` | manual/derive-first spec construction |
-| `FormatSpec::builder()` | builder-style construction; every `with_*` setting has a builder method of the setting's name (`keyed_storage`, `ring_bytes`, `ring_growth_percent`, `anchors`, `device_flush`, `read_limits`, ...) |
+| `FormatSpec::builder()` | builder-style construction; a `with_*` setting has a builder method of the setting's name (`keyed_storage`, `ring_bytes`, `ring_growth_percent`, `anchors`, `device_flush`, `read_limits`, `transaction_limit`, ...), except `log_storage` and `hash_chain`, which are set on the built spec with `with_log_storage` and `with_hash_chain` |
 | `with_extension(ext)` | recommended file extension metadata |
 | `with_commit_policy(policy)` | append-log commit policy |
 | `with_compression_policy(policy)` | global variable-block compression |
@@ -1439,7 +1439,7 @@ let report = reader.inner().file().verify_chain(None, head)?;
 | --- | --- | --- |
 | `hash_chain: sha256;` (`HashChain::SHA256`) | SHA-256, computed by the handle itself | the `hash-chain` cargo feature |
 | `hash_chain: hmac_sha256;` (`HashChain::HMAC_SHA256`) | HMAC-SHA-256 under a 32-byte key the application lends (`HmacSha256Chain::new(&key)`); a rewrite without the key cannot produce verifying heads | the `hash-chain` feature |
-| `hash_chain: custom(N);` (`HashChain::custom(N)`, `N` from 128, `CHAIN_FUNCTION_CUSTOM_FIRST`, to 255) | the application's own `ChainHash` (`function_id`, `keyed`, `reset`, `update`, `finish` returning 32 bytes) | no feature |
+| `hash_chain: custom(N);` (`HashChain::custom(N)`, `N` from 128, `CHAIN_FUNCTION_CUSTOM_FIRST`, to 255; ids below are varlit's: `CHAIN_FUNCTION_SHA256` is 1, `CHAIN_FUNCTION_HMAC_SHA256` is 2) | the application's own `ChainHash` (`function_id`, `keyed`, `reset`, `update`, `finish` returning 32 bytes) | no feature |
 
 A build without the `hash-chain` feature refuses a handle of a format that
 declares SHA-256 or HMAC-SHA-256 with `Error::HashChainFeatureDisabled`.
@@ -1981,7 +1981,8 @@ measurement, such as the scaling study in
 [benchmarks](benchmarks.md#scaling-study); what each counts may change with
 the implementation. Reading them does no I/O, allocates nothing and opens no
 engine the handle has not opened (an engine not opened yet counts nothing).
-All are zero for a format with neither matrix nor keyed storage.
+All are zero for a format with neither matrix, keyed storage nor a log
+region.
 
 | Field | Counts |
 | --- | --- |
@@ -2920,7 +2921,7 @@ survives.
 | `integrity` | nothing | **deprecated** since 0.14.0: kept for one release so that `features = ["integrity"]` still builds; delete it from dependency feature lists |
 
 Record, chunk, matrix and keyed-storage CRC checks, and the sync-marker and
-published-end checksums, are compiled into every build. Until 0.13.2 the CRC
+published-end checksums, are compiled into every build. Through 0.13.7 the CRC
 checks needed the `integrity` feature, and a build without it refused a format
 that declared `integrity: crc32` with `IntegrityFeatureDisabled`.
 All optional features are off by default. Resident, matrix, stream and
@@ -2944,7 +2945,8 @@ minor-version policy as the rest of the library.
 | `MatrixNotCommitted` | slot bytes exist but commit bit is clear |
 | `SnapshotExpired { snapshot, checkpointed }` | a matrix reader's snapshot fell further behind than the write-ahead ring keeps; a checkpoint has written newer values in place. `follow()` or reopen, then read again |
 | `FileRecreated` | `follow()` on a reader whose file was emptied and created again at the same path (the same file object): its matrix or keyed storage is another one than the reader opened. `is_current()` answers `false` for it. Open a new reader (`reopen`) |
-| `StorageVersionMismatch { storage, expected, actual }` | the file's matrix or keyed storage metadata is intact but was laid out by another library version than this build reads |
+| `UnsupportedContainer` | the file's container marker is not one this build and this format read: a 0.13 build given a file whose blocks are framed by the positional rule of 0.14 (`VARVF`), or a marker whose footer family disagrees with the format. Checked before the schema hash; the file is left unchanged |
+| `StorageVersionMismatch { storage, expected, actual }` | the file's matrix, keyed storage or log region metadata is intact but was laid out by another library version than this build reads |
 | `MatrixChecksumMismatch { offset, expected, actual }` | a cell's slot bytes do not match their stored CRC32 |
 | `MatrixCellNotWritten` | `commit_matrix_cell` on a cell whose slot was never written |
 | `InvalidMatrixLayout` | matrix metadata, ring header or a tile commit bitmap failed its check, or the geometry does not fit this spec. A damaged commit bitmap is cleared with `clear_matrix_category`; see [recovery](recovery-model.md) |

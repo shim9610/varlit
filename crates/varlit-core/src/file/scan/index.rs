@@ -435,14 +435,31 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
     // verifies. If it does not, the file ends where the last transaction known
     // to be durable ends: rescan to there, so every open (and a writer's tail
     // truncation) sees exactly that prefix.
-    let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {
-        return Ok(scanned);
-    };
-    match verify_single_barrier_commit(spec, file, header_len, end, marker)? {
-        None => Ok(scanned),
-        Some(durable_end) => {
-            load_generation_index_to(spec, file, header_len, intent, out, durable_end)
+    //
+    // A newest marker that is itself torn commits nothing: the file is read
+    // as ending where that marker starts, and the marker before it is the
+    // one to verify. A crash tears the markers of the transactions it
+    // interrupted, which are few; more of them in a row than this is damage.
+    const LOST_MARKERS: usize = 16;
+    let (mut scanned, mut end) = (scanned, end);
+    for _ in 0..LOST_MARKERS {
+        let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {
+            return Ok(scanned);
+        };
+        match verify_single_barrier_commit(spec, file, header_len, end, marker)? {
+            SingleBarrierCommit::Whole => return Ok(scanned),
+            SingleBarrierCommit::Until(durable_end) => {
+                return load_generation_index_to(spec, file, header_len, intent, out, durable_end);
+            }
+            SingleBarrierCommit::MarkerLost => {
+                end = marker;
+                scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
+            }
         }
+    }
+    match scanned.block_tails()?.tail(COMMIT_BLOCK_ID) {
+        Some(offset) => Err(Error::ChecksumMismatch { offset }),
+        None => Ok(scanned),
     }
 }
 

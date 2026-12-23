@@ -4,7 +4,7 @@ Varlit migrations are explicit. Normal typed reads reject block version
 mismatches; migration code names both the source and target block types and
 performs semantic conversion in Rust.
 
-## Upgrading from 0.13.2 to 0.14
+## Upgrading from 0.13 to 0.14
 
 0.14 is not released yet; this describes its integration branch. Once it is,
 set the requirement to `varlit = "0.14"`. The

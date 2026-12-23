@@ -594,7 +594,8 @@ pub(super) fn read_lazy_block_tails(
     // fallback decides where the file really ends.
     if spec.commit_policy.single_barrier()
         && let Some(marker) = digest.block_tails.tail(COMMIT_BLOCK_ID)
-        && verify_single_barrier_commit(spec, file, append_start, file_len, marker)?.is_some()
+        && verify_single_barrier_commit(spec, file, append_start, file_len, marker)?
+            != SingleBarrierCommit::Whole
     {
         return Err(Error::InvalidIndexSegment);
     }

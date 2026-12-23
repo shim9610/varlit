@@ -119,6 +119,9 @@ fn macro_compile_contracts() {
     // never denote a fixed-stride type.
     tests.compile_fail("tests/ui/fail_matrix_tuple_field.rs");
     tests.compile_fail("tests/ui/fail_duplicate_format_key.rs");
+    // `index: [];` names no index at all; leaving the key out is how a
+    // format takes the default.
+    tests.compile_fail("tests/ui/fail_empty_index_list.rs");
     tests.compile_fail("tests/ui/fail_generic_derive.rs");
     tests.compile_fail("tests/ui/fail_unknown_limit_key.rs");
     tests.compile_fail("tests/ui/fail_duplicate_limit_key.rs");

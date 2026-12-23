@@ -331,8 +331,8 @@ pub enum Error {
     #[error("format version mismatch: expected {expected}, got {actual}")]
     FormatVersionMismatch { expected: u16, actual: u16 },
 
-    /// The file's matrix or keyed storage was laid out by another version of
-    /// the library than this build reads. Its metadata record is intact (its
+    /// The file's matrix, keyed storage or log region was laid out by another
+    /// version of the library than this build reads. Its metadata record is intact (its
     /// checksum holds); only the layout version differs.
     #[error(
         "{storage} layout version mismatch: this build reads {expected}, the file has {actual}"

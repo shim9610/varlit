@@ -413,7 +413,18 @@ impl VarlitFile {
                 return Err(after_linked_marker(linked_commit, error));
             }
         }
-        // The barrier above covers every record appended before it.
+        // The barrier above covers every record appended before it. With
+        // nothing uncommitted behind the newest single-barrier marker, that
+        // marker is durable and the next one is anchored at it, as after
+        // `commit_durable`: a later tear then takes back only what was
+        // written after this sync.
+        if self.mode == OpenMode::ReadWrite
+            && self.spec.commit_policy.single_barrier()
+            && !self.has_uncommitted_since_last_commit()
+            && let Some(marker) = self.block_tails.tail(COMMIT_BLOCK_ID)
+        {
+            self.anchor_after_barrier(marker);
+        }
         if self.mode == OpenMode::ReadWrite && self.spec.commit_policy.linked() {
             match linked_commit {
                 Some(info) => self.publish_linked_end(durable_before, info.sequence)?,

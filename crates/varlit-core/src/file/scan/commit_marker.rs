@@ -77,22 +77,45 @@ fn read_commit_marker_v2(
     CommitMarkerV2::decode(&payload, crate::Endian::Little).ok_or(invalid)
 }
 
+/// What [`verify_single_barrier_commit`] found of a single-barrier marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SingleBarrierCommit {
+    /// Every record the marker names arrived whole: it is a commit point.
+    Whole,
+    /// The marker's transaction is torn. The newest commit point that
+    /// verifies ends here: the marker's anchor, or a later marker of the
+    /// same anchor whose own records all arrived.
+    Until(u64),
+    /// The marker itself does not frame or verify: it commits nothing, and
+    /// says nothing of the markers before it.
+    MarkerLost,
+}
+
 /// Verifies the transaction a single-barrier marker commits.
 ///
-/// Returns `None` when every record after the marker's durable anchor (past
-/// that anchor's own segment/digest suffix) up to the marker frames, passes
-/// its full checksum, and matches the marker's count and checksum chain.
-/// Otherwise returns `Some(end)`: the offset where the anchor's commit point
-/// ends, which is the newest prefix known to have reached storage whole. Only
-/// the transactions after the anchor can have been torn: the anchor was
-/// written before a completed storage barrier.
+/// [`SingleBarrierCommit::Whole`] when every record after the marker's
+/// durable anchor (past that anchor's own segment/digest suffix) up to the
+/// marker frames, passes its full checksum, and matches the marker's count
+/// and checksum chain.
+///
+/// Otherwise the transactions after the anchor were torn, and only they can
+/// have been: the anchor was written before a completed storage barrier.
+/// Not all of them need be. A marker between the anchor and this one names
+/// the same anchor and its own count and chain, so one whose records all
+/// verify is a commit point whatever came of the later ones, and the answer
+/// is the end of the newest such marker rather than of the anchor: a tear of
+/// the last transaction does not take back the ones committed before it.
+///
+/// A marker that is whole and names an anchor that is not a whole marker
+/// before it is not a torn append, which leaves the anchor alone: the file
+/// is damaged, and the error says so instead of an end to cut at.
 pub(super) fn verify_single_barrier_commit(
     spec: FormatSpec,
     file: &mut crate::primary_file::PrimaryFile,
     append_start: u64,
     file_len: u64,
     marker_offset: u64,
-) -> Result<Option<u64>> {
+) -> Result<SingleBarrierCommit> {
     let checks = ScanChecks {
         partial_boundary: None,
         checksum_boundary: None,
@@ -100,44 +123,49 @@ pub(super) fn verify_single_barrier_commit(
         follows_writer: false,
     };
     let mut accounting = ScanAccounting::default();
-    let mut read = |file: &mut crate::primary_file::PrimaryFile,
-                    offset: u64|
-     -> Result<Option<RecordIndexEntry>> {
-        match read_record_entry_at(spec, file, file_len, offset, checks, &mut accounting) {
-            Ok(RecordRead::Entry(entry)) => Ok(Some(entry)),
-            Ok(_) => Ok(None),
-            // I/O and resource refusals are reported; every other failure is
-            // bytes that do not frame or verify, which is the torn
-            // transaction this exists to find.
-            Err(
-                error @ (Error::Io(_)
-                | Error::LimitExceeded { .. }
-                | Error::AllocationFailed { .. }
-                | Error::ResourceArithmeticOverflow { .. }),
-            ) => Err(error),
-            Err(_) => Ok(None),
+    let mut read_whole = |file: &mut crate::primary_file::PrimaryFile,
+                          offset: u64|
+     -> Result<RecordIndexEntry> {
+        match read_record_entry_at(spec, file, file_len, offset, checks, &mut accounting)? {
+            RecordRead::Entry(entry) => Ok(entry),
+            _ => Err(Error::CorruptTail { offset }),
         }
     };
-    let Some(marker) = read(file, marker_offset)? else {
-        return Ok(Some(append_start));
+    // I/O and resource refusals are reported; every other failure is bytes
+    // that do not frame or verify, which is the torn transaction this exists
+    // to find.
+    let reported = |error: &Error| {
+        matches!(
+            error,
+            Error::Io(_)
+                | Error::LimitExceeded { .. }
+                | Error::AllocationFailed { .. }
+                | Error::ResourceArithmeticOverflow { .. }
+        )
+    };
+    let marker = match read_whole(file, marker_offset) {
+        Ok(marker) => marker,
+        Err(error) if reported(&error) => return Err(error),
+        Err(_) => return Ok(SingleBarrierCommit::MarkerLost),
     };
     let summary = read_commit_marker_v2(file, &marker)?;
     // Where the anchor's commit point ends: its marker, then the segment and
     // digest a commit point writes behind it.
     let mut start = append_start;
     if let Some(anchor) = summary.anchor {
-        if anchor >= marker_offset {
-            return Ok(Some(append_start));
-        }
-        let Some(entry) = read(file, anchor)? else {
-            return Ok(Some(append_start));
+        let invalid = Error::InvalidCommitMarker {
+            offset: marker_offset,
         };
+        if anchor < append_start || anchor >= marker_offset {
+            return Err(invalid);
+        }
+        let entry = read_whole(file, anchor)?;
         if entry.block_id != COMMIT_BLOCK_ID {
-            return Ok(Some(append_start));
+            return Err(invalid);
         }
         start = entry.checked_physical_end()?;
         while start < marker_offset {
-            let Some(entry) = read(file, start)? else {
+            let Ok(entry) = read_whole(file, start) else {
                 break;
             };
             if !matches!(entry.block_id, SEGMENT_BLOCK_ID | OPEN_DIGEST_BLOCK_ID) {
@@ -146,20 +174,36 @@ pub(super) fn verify_single_barrier_commit(
             start = entry.checked_physical_end()?;
         }
     }
-    let durable_end = start;
+    // The end of the newest commit point that verifies, and whether the
+    // records being walked are still the suffix written behind it.
+    let (mut verified_end, mut in_suffix) = (start, false);
     let (mut cursor, mut count, mut chain) = (start, 0u64, 0u64);
     while cursor < marker_offset {
-        let Some(entry) = read(file, cursor)? else {
-            return Ok(Some(durable_end));
+        let entry = match read_whole(file, cursor) {
+            Ok(entry) => entry,
+            Err(error) if reported(&error) => return Err(error),
+            Err(_) => return Ok(SingleBarrierCommit::Until(verified_end)),
         };
+        let end = entry.checked_physical_end()?;
+        if entry.block_id == COMMIT_BLOCK_ID
+            && read_commit_marker_v2(file, &entry).is_ok_and(|earlier| {
+                earlier.anchor == summary.anchor && earlier.count == count && earlier.chain == chain
+            })
+        {
+            (verified_end, in_suffix) = (end, true);
+        } else if in_suffix && matches!(entry.block_id, SEGMENT_BLOCK_ID | OPEN_DIGEST_BLOCK_ID) {
+            verified_end = end;
+        } else {
+            in_suffix = false;
+        }
         chain = fold_commit_chain(chain, entry.record_offset, entry.sequence, entry.checksum);
         count += 1;
-        cursor = entry.checked_physical_end()?;
+        cursor = end;
     }
     if cursor != marker_offset || count != summary.count || chain != summary.chain {
-        return Ok(Some(durable_end));
+        return Ok(SingleBarrierCommit::Until(verified_end));
     }
-    Ok(None)
+    Ok(SingleBarrierCommit::Whole)
 }
 
 pub(super) fn read_open_digest(

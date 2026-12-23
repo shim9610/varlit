@@ -9,6 +9,22 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140).
 
+- Fixed: a torn transaction of a `single_barrier` format took back
+  transactions a `sync()` had made durable. A single-barrier marker names
+  the newest marker a completed barrier covered, and an open takes a torn
+  transaction back to it. Only `commit_durable` moved that anchor: a writer
+  that committed with `flush()` or `commit()` and then called `sync()` kept
+  the anchor it opened with, so one page lost from its newest transaction, or
+  a newest marker that did not verify, ended the file at that anchor, and a
+  writer open truncated it there. On a file the handle created, that was the
+  whole log. `sync()` now moves the anchor as `commit_durable` does. An open
+  also keeps what it can prove of files written before: a marker between the
+  anchor and the torn one whose own records all verify stays committed, and
+  a newest marker that does not verify is the torn append it is instead of
+  the end of everything since the anchor. A whole marker whose anchor no
+  longer verifies is refused (`ChecksumMismatch` or `InvalidCommitMarker`)
+  with the file unchanged, where it emptied the log. No format change.
+  Releases up to 0.13.7 have this defect.
 - Fixed: `verify_matrix_metadata` checked a tile's header against the
   coordinates that header names, so whole tiles in the wrong place (a chunk
   offset changed to another tile boundary) passed, and their cells read as
@@ -568,7 +584,7 @@ This release has breaking API changes; see the
   the CRC32 of the frame before it, so a commit frame is accepted only
   after the frames it was written after. Publishing pays the same barriers
   as before. **Format:** files created by this release have ring header
-  version 4 (see the next entry); 0.13.2 and earlier refuse them with
+  version 4 (see the next entry); 0.13.7 and earlier refuse them with
   `InvalidMatrixLayout` on every open and leave them unchanged. Files created by earlier releases
   keep their ring version (1 or 2): they open, read and write as before,
   the ring stays one 0.13 reads after this release wrote to it, and they stay
@@ -605,7 +621,7 @@ This release has breaking API changes; see the
   Publishing pays the same barriers and writes the same ring bytes as before;
   the writer digests each frame's body instead of taking its CRC32.
   **Format:** files created by this release have ring header version 4,
-  which builds that know no version past 3 (0.13.2 and earlier, and earlier
+  which builds that know no version past 3 (0.13.7 and earlier, and earlier
   builds of the 0.14 line) refuse with `InvalidMatrixLayout`. Rings of
   version 1 to 3 keep their version and rule and stay exposed to this case
   ([limitations](docs/known-limitations.md#concurrency-and-publication),

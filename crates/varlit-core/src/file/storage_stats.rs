@@ -23,7 +23,7 @@ impl VarlitFile {
     /// in-place writes and segments and the keyed storage writer's splits,
     /// shifts, merges, rounds and checkpoints (a writer), or the tiles a
     /// matrix reader located (a reader). All zero for a format with neither
-    /// matrix nor keyed storage. Counts are cumulative; take differences
+    /// matrix, keyed storage nor a log region. Counts are cumulative; take differences
     /// across an operation to measure it.
     pub fn storage_stats(&self) -> Result<StorageStats> {
         let mut stats = StorageStats::default();

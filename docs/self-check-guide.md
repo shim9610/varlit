@@ -217,6 +217,34 @@ for condition in report.checks() {
 assert!(report.passed(), "{report:#?}");
 ```
 
+`passed()` holds for a file whose every byte the check can account for: a
+format with `log_storage: linear` and neither matrix nor keyed storage. A
+file with a log region (what a new file of a format with log blocks and a
+computed schema hash gets by default), a matrix or keyed storage reports
+`file.published_extent` as `Unverified`, so `passed()` is `false` for it
+however sound the file is. For such a file, require that nothing is
+`Violated` and that the extent is the only condition left `Unverified`:
+
+```rust
+use varlit::FileCheckStatus;
+
+for condition in report.checks() {
+    let unverified_extent = condition.code == "file.published_extent"
+        && condition.status == FileCheckStatus::Unverified;
+    assert!(
+        unverified_extent
+            || matches!(
+                condition.status,
+                FileCheckStatus::Passed | FileCheckStatus::NotApplicable
+            ),
+        "{condition:#?}"
+    );
+}
+```
+
+The [`check_format` example](../crates/varlit/examples/check_format.rs) does
+this.
+
 The macro registers every declared block type automatically, including
 user-derived types. This read-only check validates native structure, schema
 pinning, embedded manifest identity when present, stored cyclic redundancy

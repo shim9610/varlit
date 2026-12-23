@@ -20,7 +20,7 @@
 //!   A chunk's offset is written once and never changes, so a map that
 //!   learns of a new chunk stays right for every reader of the old ones.
 //!
-//! Experimental; see `docs/design/log-as-matrix.md`.
+//! See `docs/design/log-as-matrix.md`.
 
 use super::RecordKind;
 use super::log_region::{

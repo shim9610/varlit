@@ -31,7 +31,7 @@ To keep a stream file as it is for now, allow the lint where it is opened:
 
 The CRC code behind `integrity: crc32` and `integrity: crc32_with_header`,
 the per-chunk CRCs of `ChunkedBytes`, the `header_tails` index and the
-verified copy of `defragment` is now part of every build. Until 0.13.2 it
+verified copy of `defragment` is now part of every build. Through 0.13.7 it
 needed the `integrity` cargo feature, and a build without it refused these
 operations with `Error::IntegrityFeatureDisabled`: whether a format could be
 used depended on the features chosen elsewhere in the dependency graph.
@@ -56,7 +56,7 @@ What to change:
   crate's own feature, not to varlit's, and is unaffected.
 
 Files are unchanged: the bytes written and the checks made for a given format
-are the ones a 0.13.2 build with the feature wrote and made. No dependency is
+are the ones a 0.13 build with the feature wrote and made. No dependency is
 added, because `crc32fast` was already compiled in every configuration for the
 matrix, keyed-storage and sync-marker checksums.
 

@@ -932,15 +932,29 @@ manifest, and files written under one limit open under any other.
 are written and made durable by one `sync_all`. Storage may then persist the
 marker without some bytes before it, so the marker (v2 payload `VCM2`) names
 what it commits: the newest marker known durable when it was written (its
-*anchor*, the last marker a completed `commit_durable` barrier covered), and
+*anchor*, the last marker a completed `commit_durable` or `sync` barrier
+covered), and
 the count and order-sensitive checksum chain of every record after the
 anchor's commit point. Every open route (scan, segment chain, header tails,
 open digest) verifies the newest marker's run of records with full checksums
 before treating it as a commit point; `crates/varlit/tests/single_barrier_commit.rs`
 covers the scan, lazy-or-scan, header-tails and anchored routes. A run that does not verify is not
-committed: the file ends at the anchor's commit point, a read-only open shows
-exactly that prefix without changing the file, and a writer open truncates the
-rest. Non-durable `commit()` markers after the anchor roll back with it.
+committed: the file ends at the newest commit point that does verify, a
+read-only open shows exactly that prefix without changing the file, and a
+writer open truncates the rest. That commit point is the anchor's, or that of
+a non-durable `commit()` marker after it whose own records all arrived: such a
+marker names the same anchor and its own count and chain, so a tear of a later
+transaction does not take it back
+(`a_tear_of_the_newest_transaction_keeps_the_whole_ones_before_it`), and a
+tear of an earlier one takes back every marker after the tear. A newest
+marker that does not itself verify commits nothing and the marker before it
+is judged in its place
+(`a_torn_newest_marker_commits_nothing_and_takes_nothing_back`). Only what
+was written after the anchor can be torn: a whole marker whose anchor no
+longer verifies is damage, and the open is refused with the file unchanged
+(`a_damaged_anchor_is_refused_and_nothing_is_cut`), as is a record before
+the anchor when it is read
+(`damage_before_a_synced_marker_is_not_a_torn_transaction`).
 Whatever part of a record was lost, header and footer included, a marker
 proves it was durable only when its anchor lies past the record
 (`any_part_of_a_record_lost_beside_its_marker_uncommits_the_transaction`).
@@ -1174,4 +1188,3 @@ verified without depending on real crash behavior:
 
 The injectable recorder verifies that a fresh reader still sees the previous
 generation during both barrier callbacks, and sees the new generation after success.
-- verified sidecar envelopes can be rejected before resume signal publication
