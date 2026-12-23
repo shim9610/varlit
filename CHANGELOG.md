@@ -14,6 +14,15 @@ This release has breaking API changes; see the
   offset changed to another tile boundary) passed, and their cells read as
   other cells' values. Each header is now checked against the place the tile
   was read from. Releases up to 0.13.7 have this defect.
+- Fixed: a torn last append whose header write was lost and whose payload
+  reached the disk was refused with `ChecksumMismatch` on every open, a
+  `truncate_tail` recovery included, when the payload was a few dozen
+  kilobytes of small integers (a table of timestamps, ids and counts): its
+  bytes read as one record header after another, and reading each back spent
+  the allowance of the search that tells a torn tail from damage. A run of
+  bytes is now read back only when what follows the record it names is a
+  record, the end of the file or a torn append. Damage with records after it
+  is refused as before. Releases up to 0.13.7 have this defect.
 - Fixed: a record whose damaged length names an end past the end of the file
   was taken for the torn last append of a crash, whatever followed it. Under a
   transaction marker a reader showed the commit point before it and a writer

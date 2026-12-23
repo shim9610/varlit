@@ -856,6 +856,11 @@ with `integrity: none` and no commit marker is cut there as before.
 Bytes of the torn record that merely read as headers are read back and fail
 their checksum, at any length of it that reached the disk
 (`a_torn_record_whose_first_bytes_resemble_headers_is_cut_at_any_length`).
+A run of bytes is read back only when what follows the record it names is a
+record, the end of the file or a torn append, so a payload that is a table of
+small integers, which reads as a header every few bytes, costs the search a
+header read each (`a_lost_header_before_a_table_of_small_integers_is_a_torn_tail`,
+`a_lost_header_before_a_table_with_records_after_it_is_damage`).
 Reading them back is bounded, as every such search is; a torn record with
 more of them than the bound reads is cut as the torn tail it is, where a
 search for records after a lost header refuses instead

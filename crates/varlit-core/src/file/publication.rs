@@ -393,7 +393,14 @@ fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
     let total_u32 = u32::try_from(total).map_err(|_| too_long())?;
     let name_length = u32::try_from(name_bytes).map_err(|_| too_long())?;
     // Whole `u64` words: zeroed, and aligned for the structure on every target.
-    let mut buffer = vec![0u64; total.div_ceil(size_of::<u64>())];
+    // Reserved fallibly: a path can be 64 KiB, and a rename that cannot have
+    // its buffer fails like any other rename, with both names unchanged.
+    let words = total.div_ceil(size_of::<u64>());
+    let mut buffer = Vec::<u64>::new();
+    buffer
+        .try_reserve_exact(words)
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+    buffer.resize(words, 0);
     let base = buffer.as_mut_ptr().cast::<u8>();
     // SAFETY: `buffer` holds at least `total` zeroed bytes and is aligned to 8,
     // at least `FILE_RENAME_INFO`'s alignment. The header is written whole at

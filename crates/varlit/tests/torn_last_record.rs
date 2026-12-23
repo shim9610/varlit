@@ -752,7 +752,8 @@ fn a_torn_record_of_more_header_like_bytes_than_are_read_back_is_cut() -> varlit
         what.extend_from_slice(&1u16.to_le_bytes());
         what.extend_from_slice(&0u16.to_le_bytes());
         what.extend_from_slice(&(1_000 + index).to_le_bytes());
-        what.extend_from_slice(&2_000u64.to_le_bytes());
+        // A length that puts the next "record" on the next run but 63.
+        what.extend_from_slice(&1_984u64.to_le_bytes());
         what.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
         what.extend_from_slice(&0u32.to_le_bytes());
     }
@@ -782,5 +783,77 @@ fn a_torn_record_of_more_header_like_bytes_than_are_read_back_is_cut() -> varlit
         }
     }
     assert_eq!(outcomes.truncate?, (TICKS as usize, start));
+    Ok(())
+}
+
+/// Rows of (millisecond timestamp, id, count), each a `u64`: an ordinary
+/// table, whose bytes read as a record header every few bytes.
+fn table(rows: u64) -> Vec<u8> {
+    let mut what = Vec::new();
+    for row in 0..rows {
+        what.extend_from_slice(&(1_766_000_000_000 + row * 17).to_le_bytes());
+        what.extend_from_slice(&(row + 1).to_le_bytes());
+        what.extend_from_slice(&(100 + row % 900).to_le_bytes());
+    }
+    what
+}
+
+#[test]
+fn a_lost_header_before_a_table_of_small_integers_is_a_torn_tail() -> varlit::Result<()> {
+    // The header write of the last append was lost and its payload reached
+    // the disk. Thousands of runs of that payload read as headers of small
+    // records; each was once read back whole, which spent the search's
+    // allowance, and every open refused the file as damaged. What follows
+    // each of them is not a record, so none is read back.
+    for rows in [100, 2_500, 10_000, 40_000] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("log.varlit");
+        let starts = write_ticks(Log::spec(), &path, TICKS)?;
+        let start = *starts.last().expect("the end of the ticks");
+        let mut writer = Log::spec().open_writer(&path)?;
+        writer.push(&Event {
+            step: TICKS,
+            what: table(rows),
+        })?;
+        writer.flush()?;
+        writer.sync()?;
+        drop(writer);
+        zero(&path, start, RECORD_HEADER_LEN)?;
+        let outcomes = open_every_way(Log::spec(), &path)?;
+        assert_eq!(outcomes.reader?, TICKS as usize, "{rows} rows");
+        for (route, result) in [("writer", outcomes.writer), ("recover", outcomes.recover)] {
+            match result {
+                Err(Error::CorruptTail { offset }) => assert_eq!(offset, start, "{route}"),
+                other => panic!("{rows} rows, {route}: expected CorruptTail, got {other:?}"),
+            }
+        }
+        assert_eq!(outcomes.truncate?, (TICKS as usize, start), "{rows} rows");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lost_header_before_a_table_with_records_after_it_is_damage() -> varlit::Result<()> {
+    // The same lost header inside the file: the records after the table are
+    // found past everything in it that reads as a header, and nothing is cut.
+    for rows in [100, 10_000] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("log.varlit");
+        let starts = write_ticks(Log::spec(), &path, TICKS)?;
+        let start = *starts.last().expect("the end of the ticks");
+        let mut writer = Log::spec().open_writer(&path)?;
+        writer.push(&Event {
+            step: TICKS,
+            what: table(rows),
+        })?;
+        for step in 0..2 {
+            writer.push(&Tick { step, at: step })?;
+        }
+        writer.flush()?;
+        writer.sync()?;
+        drop(writer);
+        zero(&path, start, RECORD_HEADER_LEN)?;
+        expect_refused_everywhere(Log::spec(), &path)?;
+    }
     Ok(())
 }

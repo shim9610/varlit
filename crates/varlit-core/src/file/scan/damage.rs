@@ -258,7 +258,8 @@ impl Following {
 /// The torn last append of a crash is followed by nothing but its own bytes;
 /// damage inside the file is followed by intact records, which a cut would
 /// delete and a reader stopping there would hide. A record is looked for at
-/// every offset, first by its header alone, which costs no read, and then by
+/// every offset, first by its header alone, which costs no read, then by the
+/// headers of what follows it ([`records_continue_after`]), and then by
 /// reading it back whole, checksum included, so bytes of a payload that merely
 /// resemble a header do not count. A payload holding a whole valid record
 /// makes a torn tail refused, as it was before torn tails were cut here. The
@@ -314,6 +315,7 @@ fn intact_record_follows(
                 && validate_record_entry(&spec, &entry).is_ok()
                 && wanted.may_be(&entry)
                 && let Some(extent) = whole_record_extent(spec, &entry, file_len)
+                && records_continue_after(spec, file, file_len, &entry, accounting)?
             {
                 if extent > read_back_allowance {
                     return Ok(wanted.unsearched_counts());
@@ -335,6 +337,75 @@ fn intact_record_follows(
         at += (len - (header_len - 1)) as u64;
     }
     Ok(false)
+}
+
+/// Whether the bytes after the record a candidate header names are what
+/// follows a record: by their headers alone, read without their payloads.
+///
+/// A record in a file ends where the next one starts, or the file ends, or a
+/// torn append begins. Bytes of a payload that read as a header name an end
+/// somewhere inside that payload, where a header is found by chance again
+/// only now and then, and three times in a row hardly ever. A table of small
+/// integers reads as a header every few bytes; without this each of those
+/// was read back whole, and a torn record of a few dozen kilobytes spent the
+/// search's allowance and was refused as damage.
+///
+/// A record after damage is turned away only when what follows it, within
+/// three records, is neither a record nor an end; the records after that one
+/// are candidates of their own.
+fn records_continue_after(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    candidate: &RecordIndexEntry,
+    accounting: &mut ScanAccounting,
+) -> Result<bool> {
+    const RECORDS: usize = 3;
+    let footer_len = record_footer_len(spec);
+    let end_of = |entry: &RecordIndexEntry| {
+        entry
+            .payload_offset
+            .checked_add(entry.payload_len)?
+            .checked_add(footer_len)
+    };
+    let Some(mut at) = end_of(candidate) else {
+        return Ok(false);
+    };
+    for _ in 0..RECORDS {
+        // The end of the file, or less than a header before it: the last
+        // record, or one with the head of a torn header after it.
+        if file_len.saturating_sub(at) < RECORD_HEADER_LEN {
+            return Ok(at <= file_len);
+        }
+        accounting.advance(spec, RECORD_HEADER_LEN)?;
+        file.seek(SeekFrom::Start(at))?;
+        let next = match read_record_header(file, spec, at) {
+            Ok(next) => next,
+            Err(Error::Io(error)) => return Err(Error::Io(error)),
+            Err(_) => return Ok(false),
+        };
+        // A header that was never written: the lost head of a torn append.
+        if is_unwritten_record_header(&next) {
+            return Ok(true);
+        }
+        if next.block_version == 0
+            || validate_record_entry(&spec, &next).is_err()
+            || spec
+                .read_limits
+                .check(ReadLimitKey::RecordPayloadLen, next.payload_len)
+                .is_err()
+        {
+            return Ok(false);
+        }
+        match end_of(&next) {
+            // A record that runs past the end: a torn append, or the next
+            // record of a writer still inside it.
+            Some(end) if end > file_len => return Ok(true),
+            Some(end) => at = end,
+            None => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The bytes a candidate header names, from its first byte to the end of its
