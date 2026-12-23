@@ -869,8 +869,6 @@ impl KeyedHeap {
 mod consistency;
 #[cfg(test)]
 mod identity_tests;
-#[cfg(test)]
-mod measure;
 mod pages;
 mod rebalance;
 

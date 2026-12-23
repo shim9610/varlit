@@ -97,7 +97,7 @@ publishes.
 ### The native append log
 
 Records are appended to the end of the file. What commits them depends on the
-commit policy (`format.rs:751`):
+commit policy (`format/commit.rs:104`):
 
 - `none` and `record_footer`: a record is committed by being framed. There is
   no published end: a native writer that opens such a file withdraws it

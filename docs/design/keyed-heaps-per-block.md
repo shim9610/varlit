@@ -63,10 +63,10 @@ So which block or free list a page came from never matters to a reader.
 
 | Setting | Where it lives | Where it is enforced | Acts per |
 | --- | --- | --- | --- |
-| `free_space` (1 to 5 %) | `KeyedStorage` (`format.rs:1056`); metadata bytes 6..8 (`mod.rs:150`); folded into the schema hash (`format/spec_schema.rs:178`) | Range-checked at create and open (`mod.rs:128`, `mod.rs:180`). **Read by no write path** (see below) | nothing today |
-| `change_budget` (1 MiB to 1 TiB, default 64 MiB) | `KeyedStorage` (`format.rs:1060`); metadata bytes 40..48 (`mod.rs:154`); not in the schema hash | `KeyedHeap::after_change` ends the round when the bytes written since the last publication reach it (`heap.rs:436` to `heap.rs:445`). Not applied when the ring is the matrix's (`heap.rs:438`) | ring publication |
-| `ring_bytes` (default 2 MiB keyed alone, `mod.rs:95`; matrix default otherwise, `matrix_tiles/api.rs:380`) | `FormatSpec` (`format.rs:1030`); the ring's place and length in the metadata (`mod.rs:152`) | `RingStore::create` (`matrix_tiles/ring_store.rs:483`); against the record limit in `format/spec_validation.rs:277` | ring |
-| `ring_growth` (default 12 %) | `FormatSpec` only (`format.rs:1036`); not stored | `RingStore::max_segments` (`ring_store.rs:721`) | ring, per writer handle |
+| `free_space` (1 to 5 %) | `KeyedStorage` (`format/storage.rs:67`); metadata bytes 6..8 (`mod.rs:150`); folded into the schema hash (`format/spec_schema.rs:178`) | Range-checked at create and open (`mod.rs:128`, `mod.rs:180`). **Read by no write path** (see below) | nothing today |
+| `change_budget` (1 MiB to 1 TiB, default 64 MiB) | `KeyedStorage` (`format/storage.rs:71`); metadata bytes 40..48 (`mod.rs:154`); not in the schema hash | `KeyedHeap::after_change` ends the round when the bytes written since the last publication reach it (`heap.rs:436` to `heap.rs:445`). Not applied when the ring is the matrix's (`heap.rs:438`) | ring publication |
+| `ring_bytes` (default 2 MiB keyed alone, `mod.rs:95`; matrix default otherwise, `matrix_tiles/api.rs:380`) | `FormatSpec` (`format.rs:140`); the ring's place and length in the metadata (`mod.rs:152`) | `RingStore::create` (`matrix_tiles/ring_store.rs:483`); against the record limit in `format/spec_validation.rs:277` | ring |
+| `ring_growth` (default 12 %) | `FormatSpec` only (`format.rs:146`); not stored | `RingStore::max_segments` (`ring_store.rs:721`) | ring, per writer handle |
 | Checkpoint trigger | no setting | After a publication, when published frames fill half of what the ring may grow to, everything is put in place in one pass (`heap.rs:395`, `ring_store.rs:732`) | ring |
 | Round end on a full ring | no setting | `heap.rs:440`, `ring_store/staging.rs:64` | ring |
 | Record payload limit (`max_record_payload_len`) | `ReadLimits` in the spec; not stored | The longest keyed value a writer stores and a reader accepts (`file/keyed_access.rs:1157`, `keyed_access.rs:1179`); the read buffer reserved at open (`keyed_access.rs:1192`); the largest page block (`heap/pages.rs:205`, `mod.rs:87`) and the ring record (`spec_validation.rs:277`) | value; handle; page space; ring |
@@ -74,7 +74,7 @@ So which block or free list a page came from never matters to a reader.
 | Bytes of a record kept in its leaf (1024, then 256 plus whole overflow pages) | constants (`keyed_heap/tree.rs:24` to `tree.rs:27`) | chosen at put (`heap.rs:689`); a reader recomputes it from the lengths and refuses a cell laid out otherwise (`tree.rs:519` to `tree.rs:532`) | layout |
 | Leaf fill | no setting | A full leaf first shifts cells to a sibling, else splits at half its used bytes; a key past the leaf's last starts a new page, so keys put in order leave full pages (`heap/rebalance.rs:21`, `rebalance.rs:208`, `rebalance.rs:631`). A leaf under a quarter full merges (`heap.rs:746`). The limit is `Tuning::node_bytes`, which only tests lower (`heap.rs:72`) | page operation, so per tree if wanted |
 | Block growth (16 pages, doubling, up to the larger of 1 MiB and an eighth of the pages held, 16 MiB at most) | constants (`mod.rs:65` to `mod.rs:81`) | `carve` (`pages.rs:201`) | page space |
-| Batch order (default 16 384 entries) | `KeyedStorage` (`format.rs:1064`); not stored | buffer reserved at open (`keyed_access.rs:42`) | writer handle |
+| Batch order (default 16 384 entries) | `KeyedStorage` (`format/storage.rs:75`); not stored | buffer reserved at open (`keyed_access.rs:42`) | writer handle |
 | Writer page buffers (64 pages and a scratch page) | constants (`keyed_heap/nodes.rs:18`) | allocated at open (`nodes.rs:77`) | writer handle, shared by all trees |
 | Reader page cache (512 pages) | constants (`keyed_heap/cache.rs:16`) | allocated at open (`cache.rs:39`) | reader handle, shared by all trees |
 | 64 keyed block types | the roots array (`mod.rs:54`) | `format/spec_validation.rs:268`, `heap.rs:312` | metadata record |
@@ -92,7 +92,7 @@ finds no other reader of it. `fixed.budget`, `fixed.ring` and
 
 The documentation says otherwise: "5 % free space per page"
 (`docs/format-author-guide.md:193`) and "free space allowed in the heap
-before the writer compacts" (`format.rs:1054`). The setting still changes the
+before the writer compacts" (`format/storage.rs:65`). The setting still changes the
 schema hash, so two formats that differ only in it refuse each other's files
 although the files are laid out identically.
 

@@ -1168,49 +1168,6 @@ fn the_state_layout_is_the_same_bytes_on_every_platform() {
     assert_eq!(State::decode(&encoded).unwrap(), state);
 }
 
-#[test]
-#[ignore = "profiling"]
-fn profile_updates() {
-    let mut store = MemStore::new();
-    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
-    for key in 0..200_000u64 {
-        heap.put(&mut store, 1, &key.to_le_bytes(), &value(44, key))
-            .unwrap();
-    }
-    heap.publish(&mut store).unwrap();
-    let mut state = 3u64;
-    let t = std::time::Instant::now();
-    let (mut puts, mut publishes) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
-    for txn in 0..1000u64 {
-        let p = std::time::Instant::now();
-        for _ in 0..20 {
-            let key = random(&mut state) % 200_000;
-            heap.put(&mut store, 1, &key.to_le_bytes(), &value(44, txn))
-                .unwrap();
-        }
-        puts += p.elapsed();
-        let p = std::time::Instant::now();
-        heap.publish(&mut store).unwrap();
-        publishes += p.elapsed();
-    }
-    eprintln!(
-        "puts {puts:?} publishes {publishes:?} ring {:?}",
-        heap.ring.stats
-    );
-    eprintln!(
-        "1000 txns of 20 puts {:?}: {:?} {:?}",
-        t.elapsed(),
-        heap.stats,
-        heap.state()
-    );
-    let t = std::time::Instant::now();
-    for _ in 0..20_000 {
-        let key = random(&mut state) % 200_000;
-        assert!(heap.find(&store, 1, &key.to_le_bytes()).unwrap().is_some());
-    }
-    eprintln!("20 000 lookups {:?}", t.elapsed());
-}
-
 /// Each block type has its own tree under the first branch: the same key
 /// bytes in two types are two records, and a file holds up to 64 types.
 #[test]
