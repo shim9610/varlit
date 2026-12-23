@@ -249,6 +249,19 @@ impl VarlitFile {
             &header_extensions,
             source,
         )?;
+        // A writer continues past whole records only. What the newest
+        // marker does not name proven is read back here as on the scan
+        // route, and a record that does not verify sends the open there,
+        // which cuts it.
+        if spec.commit_policy.is_transaction_marker()
+            && !spec.commit_policy.single_barrier()
+            && !spec.commit_policy.linked()
+            && let Some(marker) = digest.block_tails.tail(COMMIT_BLOCK_ID)
+            && scan::unproven_records_end(spec, &mut file, append_start, captured_len, marker)?
+                .is_some()
+        {
+            return Err(Error::InvalidIndexSegment);
+        }
         // The digest names every block's tail but not how many records the
         // file holds, which every anchor this writer writes records in its
         // summary. One bounded walk from the newest usable anchor supplies

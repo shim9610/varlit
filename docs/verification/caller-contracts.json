@@ -269,6 +269,11 @@
             "result": "model/caller-specific"
           },
           {
+            "caller": "unproven_records_end(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<u64>, error::Error> [body:d8a89a67d54ea522]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
             "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:518ca6fecf5d8d6e]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
@@ -502,6 +507,11 @@
           },
           {
             "caller": "sync_marker::<impl at crates/varlit-core/src/sync_marker.rs>::advance(_1: &mut MarkedTail, _2: format::FormatSpec, _3: &snapshot::SnapshotFile) -> std::result::Result<bool, error::Error> [body:691ee3d176500f52]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "unproven_records_end(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<u64>, error::Error> [body:7061092769a77bc6]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },

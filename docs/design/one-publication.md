@@ -104,7 +104,7 @@ commit policy (`format/commit.rs:104`):
   (`file/append/durability.rs:256`), and a follower frames whatever the file
   holds (`file/follow.rs:243`, `follow.rs:315`).
 - `transaction_marker`: a record is committed when a commit marker follows it
-  (`VCMT`, or `VCM2` under `single_barrier`). The file carries a `VPUB` block
+  (`VCM4`, or `VCM2` under `single_barrier`). The file carries a `VPUB` block
   (`published_end.rs:47`), and a reader treats the file as ending at the
   published end (`file/lifecycle.rs:514`, `primary_file.rs:365`). The writer
   moves it with one 24-byte write and no barrier: after the barrier for

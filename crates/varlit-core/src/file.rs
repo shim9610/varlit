@@ -132,7 +132,23 @@ pub(crate) const RECORD_FOOTER_FLAG_PREV_SAME_BLOCK: u16 = 0x0001;
 pub(crate) const RECORD_FOOTER_FLAG_PREV_SAME_KEY: u16 = 0x0002;
 pub(crate) const RECORD_FOOTER_KNOWN_FLAGS: u16 =
     RECORD_FOOTER_FLAG_PREV_SAME_BLOCK | RECORD_FOOTER_FLAG_PREV_SAME_KEY;
+/// The payload of the commit marker of releases up to 0.13: the magic alone.
+/// A writer keeps to it in a file whose newest marker has it.
 const COMMIT_PAYLOAD_MAGIC: &[u8; 4] = b"VCMT";
+/// The magic of the marker a file created since writes, which names how much
+/// of the file a completed barrier had covered (`scan::PlainMarker`).
+const COMMIT_PAYLOAD_PROVEN_MAGIC: &[u8; 4] = b"VCM4";
+const COMMIT_PAYLOAD_PROVEN_LEN: usize = 12;
+/// How far the end of a file may run past its proven end before the writer
+/// completes a barrier of its own. A writer open reads back what the newest
+/// marker does not name proven, so this bounds that read for a writer that
+/// commits with `flush()` or `commit()` and never syncs.
+const PROVEN_BOUND: u64 = 64 << 20;
+/// How much a writer may find unproven in the file it opens before it
+/// completes a barrier ahead of its first marker. A `sync()` after the last
+/// marker of a handle proves what that marker could not name, and nothing
+/// records it; without this every later open would read the same bytes back.
+const PROVEN_REOPEN_BOUND: u64 = 1 << 20;
 const INDEX_CHECKPOINT_MAGIC: &[u8; 4] = b"VIDX";
 const INDEX_CHECKPOINT_VERSION: u16 = 3;
 const SEGMENT_MAGIC: &[u8; 4] = b"VSEG";

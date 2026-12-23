@@ -657,6 +657,14 @@ pub(crate) struct CommitScope {
     anchor: Option<u64>,
     count: u64,
     chain: u64,
+    /// The marker a format that is neither single-barrier nor linked writes
+    /// next (`scan::PlainMarker`): unknown until the handle first needs it,
+    /// then the form of the newest marker in the file, and for the form that
+    /// names one the end of what this handle's barriers have covered.
+    plain: Option<scan::PlainMarker>,
+    /// How much of the file its newest marker did not name proven when this
+    /// handle first read it, until the handle completes a barrier.
+    unproven_at_open: u64,
 }
 
 impl CommitScope {
@@ -665,6 +673,8 @@ impl CommitScope {
         anchor: None,
         count: 0,
         chain: 0,
+        plain: None,
+        unproven_at_open: 0,
     };
 
     fn note(&mut self, entry: &RecordIndexEntry) {
@@ -677,12 +687,19 @@ impl CommitScope {
         );
     }
 
+    fn forget_plain_marker(&mut self) {
+        self.plain = None;
+        self.unproven_at_open = 0;
+    }
+
     fn anchor_at(&mut self, marker_offset: Option<u64>) {
         *self = Self {
             initialized: true,
             anchor: marker_offset,
             count: 0,
             chain: 0,
+            plain: self.plain,
+            unproven_at_open: self.unproven_at_open,
         };
     }
 

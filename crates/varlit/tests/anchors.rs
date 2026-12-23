@@ -66,7 +66,10 @@ fn write(path: &std::path::Path, records: u64) -> varlit::Result<()> {
             file.flush()?;
         }
     }
-    file.flush()?;
+    // A barrier before the last marker, so that the marker names the file
+    // proven: a writer open reads back what its newest marker does not
+    // (`tests/marker_proven_end.rs`), and these tests measure the anchors.
+    file.commit_durable()?;
     Ok(())
 }
 
@@ -423,7 +426,7 @@ fn an_in_place_replacement_keeps_the_summaries_after_it_current() -> varlit::Res
                 other: !1_000,
             },
         )?;
-        file.flush()?;
+        file.commit_durable()?;
     }
     // The later summaries count the replaced record's new sequence instead of
     // being withdrawn, so the open still starts at the newest anchor.
@@ -521,7 +524,7 @@ fn a_default_spec_open_reads_about_one_spacing() -> varlit::Result<()> {
                 file.flush()?;
             }
         }
-        file.flush()?;
+        file.commit_durable()?;
     }
     let total = VarlitFile::open_readonly_scan(spec, &path)?.record_count()?;
     let reader = framed_by(|| VarlitFile::open_readonly(spec, &path).map(drop))?;

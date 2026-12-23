@@ -49,6 +49,137 @@ impl CommitMarkerV2 {
     }
 }
 
+/// The marker of a `transaction_marker` format that is neither
+/// `single_barrier` nor `linked`.
+///
+/// `commit()` and `flush()` write a marker with no barrier between it and
+/// the records it commits, so storage may keep the marker and lose part of
+/// a record before it: a marker by itself proves nothing of what precedes
+/// it. A marker therefore names the *proven end*: every byte before that
+/// offset was whole and under a completed storage barrier when the marker
+/// was written (`commit_durable` completes one before its marker, so its
+/// marker names its own offset). A record that does not verify before the
+/// proven end of a whole marker after it is damage; one past the proven end
+/// of every marker is what a crash leaves, and is cut with the transactions
+/// after it.
+///
+/// A marker of 0.13 and earlier carries no proven end and is taken for the
+/// proof it always was: everything before it counts as durable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlainMarker {
+    /// `VCMT`: the magic alone.
+    Legacy,
+    /// `VCM4`: the magic and the proven end.
+    Proven(u64),
+}
+
+impl PlainMarker {
+    pub(crate) fn encode(proven_end: u64) -> [u8; COMMIT_PAYLOAD_PROVEN_LEN] {
+        let mut out = [0u8; COMMIT_PAYLOAD_PROVEN_LEN];
+        out[..4].copy_from_slice(COMMIT_PAYLOAD_PROVEN_MAGIC);
+        out[4..].copy_from_slice(&proven_end.to_le_bytes());
+        out
+    }
+
+    /// The marker `payload` is, when it is one.
+    pub(crate) fn decode(payload: &[u8]) -> Option<Self> {
+        if payload == COMMIT_PAYLOAD_MAGIC {
+            return Some(Self::Legacy);
+        }
+        let payload: &[u8; COMMIT_PAYLOAD_PROVEN_LEN] = payload.try_into().ok()?;
+        if &payload[..4] != COMMIT_PAYLOAD_PROVEN_MAGIC {
+            return None;
+        }
+        let end: [u8; 8] = payload[4..].try_into().expect("8 bytes");
+        Some(Self::Proven(u64::from_le_bytes(end)))
+    }
+
+    /// Whether this marker, at `marker_offset`, shows that the record at
+    /// `damaged` before it had reached storage.
+    fn proves(self, marker_offset: u64, damaged: u64) -> bool {
+        match self {
+            Self::Legacy => true,
+            Self::Proven(end) => end.min(marker_offset) > damaged,
+        }
+    }
+}
+
+pub(super) fn read_plain_marker(
+    file: &mut (impl Read + Seek),
+    entry: &RecordIndexEntry,
+) -> Result<PlainMarker> {
+    let invalid = Error::InvalidCommitMarker {
+        offset: entry.record_offset,
+    };
+    let mut payload = [0; COMMIT_PAYLOAD_PROVEN_LEN];
+    let Some(payload) = usize::try_from(entry.payload_len)
+        .ok()
+        .and_then(|len| payload.get_mut(..len))
+    else {
+        return Err(invalid);
+    };
+    file.seek(SeekFrom::Start(entry.payload_offset))?;
+    file.read_exact(payload)?;
+    PlainMarker::decode(payload).ok_or(invalid)
+}
+
+/// Where the records a plain marker does not prove stop verifying.
+///
+/// A writer continues a file only past records that are whole: a barrier it
+/// completes later makes everything before it proven, and a record torn by
+/// an earlier crash would be proven with the rest. So a writer open reads
+/// every record between the newest marker's proven end and that marker with
+/// its full checksum. `None` when they all verify, or when the marker is one
+/// of 0.13 and earlier, which proves everything before it. `Some(offset)`
+/// for the first record that does not, or for the marker itself: the file
+/// is read as ending there.
+pub(super) fn unproven_records_end(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    append_start: u64,
+    file_len: u64,
+    marker_offset: u64,
+) -> Result<Option<u64>> {
+    let checks = ScanChecks {
+        partial_boundary: None,
+        checksum_boundary: None,
+        verify_checksums: true,
+        follows_writer: false,
+    };
+    let mut accounting = ScanAccounting::default();
+    let mut whole = |file: &mut WindowedReader<'_>, offset: u64| -> Result<Option<RecordIndexEntry>> {
+        match read_record_entry_at(spec, file, file_len, offset, checks, &mut accounting) {
+            Ok(RecordRead::Entry(entry)) => Ok(Some(entry)),
+            Ok(_) => Ok(None),
+            Err(
+                error @ (Error::Io(_)
+                | Error::LimitExceeded { .. }
+                | Error::AllocationFailed { .. }
+                | Error::ResourceArithmeticOverflow { .. }),
+            ) => Err(error),
+            Err(_) => Ok(None),
+        }
+    };
+    // The records are read in file order, most of them small: through one
+    // window instead of a read per header and payload.
+    let mut window = ScanWindow::new()?;
+    let file = &mut WindowedReader::new(file, &mut window);
+    let Some(marker) = whole(file, marker_offset)? else {
+        return Ok(Some(marker_offset));
+    };
+    let PlainMarker::Proven(proven_end) = read_plain_marker(file, &marker)? else {
+        return Ok(None);
+    };
+    let mut cursor = proven_end.clamp(append_start, marker_offset);
+    while cursor < marker_offset {
+        let Some(entry) = whole(file, cursor)? else {
+            return Ok(Some(cursor));
+        };
+        cursor = entry.checked_physical_end()?;
+    }
+    Ok((cursor != marker_offset).then_some(marker_offset))
+}
+
 /// Folds one record into a transaction's checksum chain. Order-sensitive, so
 /// a reordered, missing, repeated or substituted record changes the result.
 pub(crate) fn fold_commit_chain(chain: u64, offset: u64, sequence: u64, checksum: u32) -> u64 {

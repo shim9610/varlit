@@ -263,6 +263,33 @@ the build does not read now answers `StorageVersionMismatch { storage:
 "keyed storage", .. }` instead of `InvalidCanonicalEncoding`, which stays
 the answer for a missing or damaged record.
 
+### New `transaction_marker` files are refused by 0.13
+
+A `transaction_marker` format that is neither `single_barrier` nor `linked`
+writes a new commit marker in a file this release creates: 12 bytes,
+`"VCM4"` and the offset up to which the file was under a completed storage
+barrier, in place of the 4-byte `"VCMT"`. It is what lets an open tell a
+transaction torn by a power loss from damage
+([What a marker proves](durability-model.md#what-a-marker-proves)). 0.13
+releases refuse a file that holds one with `InvalidCommitMarker` and write
+nothing to it. No setting creates the earlier marker: a file that 0.13 must
+read has to be created by 0.13, and this release keeps writing `"VCMT"` to a
+file whose newest marker is one.
+
+What changes for such a format:
+
+- After a power loss, a writer open or `open_recover` with `truncate_tail`
+  ends the file before the first record that did not reach storage and keeps
+  everything the last `sync()`, `commit_durable` or checkpoint covered.
+  Earlier releases refused the file on every route when the marker of a
+  `flush()` or `commit()` had arrived and part of a record before it had not.
+- A writer open reads back, with their checksums, the records the newest
+  marker does not name proven: at most what was written since the last
+  barrier.
+- A writer that commits with `flush()` or `commit()` and never syncs gets a
+  `sync_data` before a marker once per 64 MiB written, and before its first
+  marker when it opened a file with more than 1 MiB unproven.
+
 ### A log block can have a region of its own
 
 New, nothing to change in existing code: `log_region = own` on a plain log

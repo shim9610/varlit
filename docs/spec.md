@@ -71,7 +71,7 @@ and compile-time schema validation.
   | `0xFFFF_FFFC` | application metadata entry (`write_metadata(key, value)`) |
   | `0xFFFF_FFFB` | index checkpoint |
   | `0xFFFF_FFFA` | embedded manifest |
-  | `0xFFFF_FFF9` | commit marker (`VCMT` or `VCM2`, see [Commit markers](#commit-markers)) |
+  | `0xFFFF_FFF9` | commit marker (`VCM4`, `VCMT`, `VCM2` or `VCM3`, see [Commit markers](#commit-markers)) |
   | `0xFFFF_FFF8` | stream creation nonce (see [Stream records](#stream-records)) |
   | `0xFFFF_FFF7` | internal segment |
   | `0xFFFF_FFF6` | reserved: the removed whole-chunk matrix record; refused |
@@ -171,8 +171,14 @@ fixed.
 
 ### Commit markers
 
-- A `transaction_marker` commit marker (`0xFFFF_FFF9`) has payload `"VCMT"`
-  (4 bytes). Under `single_barrier` it is the 28-byte `VCM2` payload instead,
+- A `transaction_marker` commit marker (`0xFFFF_FFF9`) has the 12-byte
+  payload `"VCM4" | proven_end u64` (little-endian): every byte before
+  `proven_end` was under a completed storage barrier when the marker was
+  written; a reader clamps it to the marker's own offset. The 4-byte payload
+  `"VCMT"` of 0.13 and earlier is read as a marker that proves everything
+  before it, and a writer keeps to the form of the file's newest marker. See
+  [What a marker proves](durability-model.md#what-a-marker-proves).
+  Under `single_barrier` it is the 28-byte `VCM2` payload instead,
   in the format's endianness: `"VCM2" | anchor u64 | count u64 | chain u64`.
   `anchor` is the offset of the newest marker known durable when this one was
   written (`u64::MAX` for none); `count` and `chain` cover every record from

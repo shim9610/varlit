@@ -185,6 +185,8 @@ impl VarlitFile {
         // CRC of every byte it commits, and a writer open checks it.
         if !self.spec.commit_policy.single_barrier() && !self.spec.commit_policy.linked() {
             self.file.sync_data()?;
+            // The marker below names everything before it proven.
+            self.proven_after_barrier();
         }
         let info = self.write_commit_marker_for(true)?;
         // The segment closes the commit point, so it is appended after the
@@ -282,6 +284,7 @@ impl VarlitFile {
         if self.spec.commit_policy.single_barrier() {
             self.commit_scope.anchor_at(Some(marker_offset));
         }
+        self.proven_after_barrier();
     }
 
     /// Flushes the buffered writer and syncs the file contents.
@@ -425,6 +428,7 @@ impl VarlitFile {
         {
             self.anchor_after_barrier(marker);
         }
+        self.proven_after_barrier();
         if self.mode == OpenMode::ReadWrite && self.spec.commit_policy.linked() {
             match linked_commit {
                 Some(info) => self.publish_linked_end(durable_before, info.sequence)?,

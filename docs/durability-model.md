@@ -893,6 +893,56 @@ and never when intact records do
 written but do not decode is damage even on the last record, and nothing is
 cut (`a_written_but_invalid_last_footer_is_damage`).
 
+### What a marker proves
+
+`commit()` and `flush()` write the marker with no barrier between it and the
+records it commits, so after a power loss the marker can be in the file while
+part of a record before it is not. A marker by itself therefore proves nothing
+about the bytes before it. Each marker of a format that is neither
+`single_barrier` nor `linked` names a *proven end*: every byte before that
+offset was whole and under a completed storage barrier of the writing handle
+when the marker was written. `commit_durable` completes its barrier before
+the marker, so its marker names its own offset; a marker written by `flush()`
+or `commit()` names the end of the file at the handle's last `sync()`,
+`commit_durable` or checkpoint, and `0` in a file no barrier has covered.
+
+A record that does not verify is then one of two things
+(`crates/varlit/tests/marker_proven_end.rs`):
+
+- **Before the proven end of a whole marker after it: damage.** A crash
+  cannot tear what a barrier covered. Recovery refuses it
+  (`ChecksumMismatch`), no open cuts it, and the transactions after it stay.
+- **Past the proven end of every marker: a torn transaction.** A writer open
+  and `open_recover` with `truncate_tail` end the file before it, with every
+  transaction after it: none of those was under a barrier either. What the
+  last barrier covered is kept.
+
+A read-only open does not verify payloads and does not change the file: it
+shows the transactions up to the newest marker, and reading the torn record
+reports `ChecksumMismatch`. A record whose header is lost is found by every
+open: a reader shows what precedes it.
+
+A writer continues only past whole records, because its next barrier proves
+everything before it. A writer open therefore reads, with their checksums,
+the records between the newest marker's proven end and that marker. Two rules
+keep that read short without adding a barrier to every commit: a marker is
+preceded by a `sync_data` once the file runs 64 MiB past its proven end, and
+a writer that found more than 1 MiB unproven when it opened completes one
+before its first marker. A workload that commits with `flush()` and never
+syncs pays one barrier per 64 MiB written; one that calls `sync()` or
+`commit_durable` pays none of its own. The read costs about what the open's
+scan of the same records costs: measured on 20,200 records of 80 bytes
+committed with `flush()` alone, a writer open ran 93 M instructions where
+0.13.7 ran 40 M; the same file committed with `commit_durable` opens in
+41 M.
+
+A file whose newest marker is the bare `VCMT` of 0.13 and earlier keeps that
+marker, so those releases still read it, and its markers are taken for what
+they were: proof of everything before them. Such a file has the behaviour of
+0.13: a page lost before an unsynced marker is refused on every route. A file
+created by this release writes the new marker from its first commit, and a
+0.13 release refuses it (`InvalidCommitMarker`) and leaves it unchanged.
+
 ### Transaction limit
 
 A transaction is everything appended since the last marker, and a writer

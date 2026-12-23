@@ -129,9 +129,9 @@ mod commit_markers {
     }
 
     const COMMIT_BLOCK_ID: u32 = 0xFFFF_FFF9;
-    /// The payloads of the three markers: `"VCMT"`, the 28-byte `VCM2` and
-    /// the 32-byte `VCM3`.
-    const PLAIN_MARKER_LEN: usize = 4;
+    /// The payloads of the three markers: the 12-byte `VCM4`, the 28-byte
+    /// `VCM2` and the 32-byte `VCM3`.
+    const PLAIN_MARKER_LEN: usize = 12;
     const SINGLE_BARRIER_MARKER_LEN: usize = 28;
     const LINKED_MARKER_LEN: usize = 32;
 
@@ -179,10 +179,7 @@ mod commit_markers {
         let mut bytes = committed(spec)?;
         let end = bytes.len();
         let at = last_marker(&bytes, PLAIN_MARKER_LEN, RECORD_FOOTER_LEN);
-        assert_eq!(
-            &bytes[at + RECORD_HEADER_LEN..][..PLAIN_MARKER_LEN],
-            b"VCMT"
-        );
+        assert_eq!(&bytes[at + RECORD_HEADER_LEN..][..4], b"VCM4");
         bytes[at + RECORD_HEADER_LEN + 3] = b'X';
         reseal_record(&mut bytes, at, end, false);
         expect_invalid_marker(spec, &bytes, at)
@@ -192,7 +189,7 @@ mod commit_markers {
     fn a_marker_of_the_wrong_length_is_an_invalid_commit_marker() -> varlit::Result<()> {
         // The marker is rewritten one byte shorter, its footer moved up
         // behind it: a record that frames and passes its checksum, with a
-        // three-byte payload where the magic is four.
+        // payload one byte short of the magic and the proven end.
         let spec = Plain::spec();
         let good = committed(spec)?;
         let at = last_marker(&good, PLAIN_MARKER_LEN, RECORD_FOOTER_LEN);

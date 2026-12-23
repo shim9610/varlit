@@ -290,6 +290,7 @@ impl VarlitFile {
                         .with_len_limit(self.spec.read_limits.file_len_limit()),
                 );
                 self.snapshot = snapshot;
+                self.forget_proven_end();
                 let Some(new_index) = new_index else {
                     // Same-size, same-place: offsets, tails and the segment
                     // cursor all stand; the count is unchanged.
@@ -439,6 +440,7 @@ impl VarlitFile {
                         .with_len_limit(self.spec.read_limits.file_len_limit()),
                 );
                 self.snapshot = snapshot;
+                self.forget_proven_end();
                 let last_resident_block_id = new_index.last().map(|entry| entry.block_id);
                 // Rebinding succeeded and the complete new directory is ready.
                 // Release the old private rows before optional compaction; an

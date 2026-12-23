@@ -236,11 +236,20 @@ impl Following {
         entry: &RecordIndexEntry,
         damaged: u64,
     ) -> Result<bool> {
-        if self != Self::CommitMarker || !spec.commit_policy.single_barrier() {
+        if self != Self::CommitMarker || spec.commit_policy.linked() {
             return Ok(self.may_be(entry));
         }
         if entry.block_id != COMMIT_BLOCK_ID {
             return Ok(false);
+        }
+        if !spec.commit_policy.single_barrier() {
+            // A marker written with no barrier before it proves what it
+            // names proven, not everything before it.
+            return match read_plain_marker(file, entry) {
+                Ok(marker) => Ok(marker.proves(entry.record_offset, damaged)),
+                Err(Error::Io(error)) => Err(Error::Io(error)),
+                Err(_) => Ok(true),
+            };
         }
         match read_commit_marker_v2(file, entry) {
             Ok(marker) => Ok(marker.anchor.is_some_and(|anchor| anchor > damaged)),

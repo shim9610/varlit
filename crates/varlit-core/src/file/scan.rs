@@ -450,16 +450,7 @@ fn check_commit_marker_payload(
         }
         return Ok(());
     }
-    if entry.payload_len != COMMIT_PAYLOAD_MAGIC.len() as u64 {
-        return Err(Error::InvalidCommitMarker { offset });
-    }
-    let mut payload = [0; COMMIT_PAYLOAD_MAGIC.len()];
-    file.seek(SeekFrom::Start(entry.payload_offset))?;
-    file.read_exact(&mut payload)?;
-    if &payload != COMMIT_PAYLOAD_MAGIC {
-        return Err(Error::InvalidCommitMarker { offset });
-    }
-    Ok(())
+    read_plain_marker(file, entry).map(|_| ())
 }
 
 /// Whether a file appends nothing but storage records: one whose log is a

@@ -473,7 +473,9 @@ fn defragment_refuses_payload_damage_without_republishing() -> varlit::Result<()
             .with_computed_schema_hash();
         let mut writer = spec.create(&path)?;
         let offset = writer.push_info(&Reading { value: 42 })?.record_offset;
-        writer.flush()?;
+        // A barrier before the marker: the damage below is to a record the
+        // marker names proven, which no open takes for a torn append.
+        writer.commit_durable()?;
         drop(writer);
         let mut raw = std::fs::OpenOptions::new().write(true).open(&path)?;
         raw.seek(SeekFrom::Start(offset + 32))?;

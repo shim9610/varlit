@@ -572,14 +572,98 @@ impl VarlitFile {
                 None,
             );
         }
+        if let scan::PlainMarker::Proven(end) = self.plain_marker()?
+            && (self.snapshot.len().saturating_sub(end) > PROVEN_BOUND
+                || self.commit_scope.unproven_at_open > PROVEN_REOPEN_BOUND)
+        {
+            // Nothing is committed yet, so a failure here is an ordinary one.
+            self.file.flush()?;
+            self.file.sync_data()?;
+            self.proven_after_barrier();
+        }
+        let proven = match self.plain_marker()? {
+            scan::PlainMarker::Legacy => None,
+            scan::PlainMarker::Proven(end) => Some(scan::PlainMarker::encode(end)),
+        };
+        let payload: &[u8] = match &proven {
+            Some(payload) => payload,
+            None => COMMIT_PAYLOAD_MAGIC,
+        };
         self.ensure_write()?.write_record_with_prev_key(
             COMMIT_BLOCK_ID,
             1,
             RECORD_FLAG_INTERNAL,
             0,
-            COMMIT_PAYLOAD_MAGIC,
+            payload,
             None,
         )
+    }
+
+    /// The marker this handle writes next in a format that is neither
+    /// single-barrier nor linked. A file keeps the form of its newest
+    /// marker, so one written by 0.13 stays readable there; a file with no
+    /// marker yet gets the form that names its proven end.
+    fn plain_marker(&mut self) -> Result<scan::PlainMarker> {
+        if let Some(marker) = self.commit_scope.plain {
+            return Ok(marker);
+        }
+        let marker = match self.newest_commit_marker()? {
+            None => scan::PlainMarker::Proven(0),
+            Some(entry) => {
+                let invalid = Error::InvalidCommitMarker {
+                    offset: entry.record_offset,
+                };
+                let mut payload = [0; COMMIT_PAYLOAD_PROVEN_LEN];
+                let Some(payload) = usize::try_from(entry.payload_len)
+                    .ok()
+                    .and_then(|len| payload.get_mut(..len))
+                else {
+                    return Err(invalid);
+                };
+                self.snapshot
+                    .read_exact_at(entry.payload_offset, payload)?;
+                match scan::PlainMarker::decode(payload).ok_or(invalid)? {
+                    scan::PlainMarker::Legacy => scan::PlainMarker::Legacy,
+                    scan::PlainMarker::Proven(end) => {
+                        // A marker proves nothing past itself, whatever it
+                        // names: one copied into a rewritten generation
+                        // names an offset of the file it was written to.
+                        let end = end.min(entry.record_offset);
+                        self.commit_scope.unproven_at_open = entry.record_offset - end;
+                        scan::PlainMarker::Proven(end)
+                    }
+                }
+            }
+        };
+        self.commit_scope.plain = Some(marker);
+        Ok(marker)
+    }
+
+    /// A completed storage barrier covers every byte written before it. The
+    /// records before this handle were verified when it opened
+    /// (`scan::unproven_records_end`) and it wrote the rest, so all of it is
+    /// whole: the next marker names it proven.
+    fn proven_after_barrier(&mut self) {
+        if self.mode != OpenMode::ReadWrite
+            || !self.spec.commit_policy.is_transaction_marker()
+            || self.spec.commit_policy.single_barrier()
+            || self.spec.commit_policy.linked()
+        {
+            return;
+        }
+        // A marker that cannot be read leaves the form unknown and the
+        // proven end where the file has it, which claims less, not more.
+        if let Ok(scan::PlainMarker::Proven(_)) = self.plain_marker() {
+            self.commit_scope.plain = Some(scan::PlainMarker::Proven(self.snapshot.len()));
+            self.commit_scope.unproven_at_open = 0;
+        }
+    }
+
+    /// A rewrite moved every record: what this handle knew proven was an
+    /// offset of the generation it replaced. The next marker reads the
+    /// newest one of the new generation again.
+    fn forget_proven_end(&mut self) {
+        self.commit_scope.forget_plain_marker();
     }
 
     /// Appends a linked commit marker closing the link from the previous

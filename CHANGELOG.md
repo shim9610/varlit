@@ -9,6 +9,26 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140).
 
+- Fixed: a `transaction_marker` file was refused by every open, recovery
+  included, after a power loss that kept a `flush()` or `commit()` marker and
+  lost part of a record before it. Those calls put no barrier between the
+  records and the marker, and every marker was read as proof that what
+  preceded it was durable, so the lost page was reported as damage inside
+  committed transactions (`ChecksumMismatch`). A marker now names how much of
+  the file a completed barrier had covered when it was written (payload
+  `VCM4`, 12 bytes, in place of the 4-byte `VCMT`). A record that does not
+  verify past that end is a torn transaction: a writer open and
+  `open_recover` with `truncate_tail` end the file before it and keep what
+  the last barrier covered. One before it is still damage, refused with the
+  file unchanged. A writer open reads back the records its newest marker does
+  not name proven, and a writer adds a `sync_data` before a marker once the
+  file runs 64 MiB past its proven end, or before its first marker when it
+  opened a file with more than 1 MiB unproven. **Format change:** a file
+  created by this release with such a format is refused by 0.13 releases
+  (`InvalidCommitMarker`, file unchanged). A file whose newest marker is a
+  `VCMT` keeps that form and the 0.13 behaviour. `single_barrier` and
+  `linked` formats are unchanged. Releases up to 0.13.7 have this defect. See
+  [What a marker proves](docs/durability-model.md#what-a-marker-proves).
 - Fixed: a torn transaction of a `single_barrier` format took back
   transactions a `sync()` had made durable. A single-barrier marker names
   the newest marker a completed barrier covered, and an open takes a torn

@@ -401,6 +401,11 @@ pub(super) fn load_generation_index<B: ScanBuffer>(
     load_generation_index_until(spec, file, header_len, intent, out, None)
 }
 
+/// How many newest markers in a row an open takes for torn appends before
+/// it takes them for damage. A crash tears the markers of the transactions
+/// it interrupted, which are few.
+const LOST_MARKERS: usize = 16;
+
 /// [`load_generation_index`] ending at `until` instead of the file's
 /// length when it is given: a linked-commit writer's committed end, which it
 /// finds before it loads anything (see `linked_commit::committed_end`).
@@ -429,7 +434,43 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
         }
     };
     if !spec.commit_policy.single_barrier() {
-        return Ok(scanned);
+        if intent.reads_only()
+            || !spec.commit_policy.is_transaction_marker()
+            || spec.commit_policy.linked()
+        {
+            return Ok(scanned);
+        }
+        // A writer continues past whole records only: what the newest marker
+        // does not name proven is read back, and the file ends before the
+        // first record that does not verify (`unproven_records_end`). A
+        // newest marker that is itself torn leaves the one before it to say
+        // what is proven.
+        let (mut scanned, mut end) = (scanned, end);
+        for _ in 0..LOST_MARKERS {
+            let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {
+                return Ok(scanned);
+            };
+            let Some(torn) = unproven_records_end(spec, file, header_len, end, marker)? else {
+                return Ok(scanned);
+            };
+            end = torn;
+            if spec.recovery_policy == RecoveryPolicy::MarkTail {
+                // `mark_tail` keeps the records after the last commit that
+                // frame. What starts at a record that does not verify is not
+                // such a tail: it is cut here, where every other policy cuts
+                // it with the uncommitted tail, so that the marking walk and
+                // the next open meet the same file.
+                file.cut(torn)?;
+            }
+            scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
+            if torn != marker {
+                return Ok(scanned);
+            }
+        }
+        return match scanned.block_tails()?.tail(COMMIT_BLOCK_ID) {
+            Some(offset) => Err(Error::ChecksumMismatch { offset }),
+            None => Ok(scanned),
+        };
     }
     // A single-barrier commit is only a commit point once its transaction
     // verifies. If it does not, the file ends where the last transaction known
@@ -440,7 +481,6 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
     // as ending where that marker starts, and the marker before it is the
     // one to verify. A crash tears the markers of the transactions it
     // interrupted, which are few; more of them in a row than this is damage.
-    const LOST_MARKERS: usize = 16;
     let (mut scanned, mut end) = (scanned, end);
     for _ in 0..LOST_MARKERS {
         let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {

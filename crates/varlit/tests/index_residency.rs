@@ -75,7 +75,7 @@ fn write(spec: FormatSpec, path: &Path, lines: u32, per_summary: u32) -> varlit:
             })?;
         }
     }
-    file.flush()?;
+    file.commit_durable()?;
     Ok(())
 }
 
