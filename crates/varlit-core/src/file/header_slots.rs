@@ -620,8 +620,7 @@ impl VarlitFile {
                 else {
                     return Err(invalid);
                 };
-                self.snapshot
-                    .read_exact_at(entry.payload_offset, payload)?;
+                self.snapshot.read_exact_at(entry.payload_offset, payload)?;
                 match scan::PlainMarker::decode(payload).ok_or(invalid)? {
                     scan::PlainMarker::Legacy => scan::PlainMarker::Legacy,
                     scan::PlainMarker::Proven(end) => {
