@@ -114,10 +114,14 @@ pub enum CommitPolicy {
 }
 
 impl CommitPolicy {
+    /// Returns `true` when the policy needs a footer after each record: every policy except
+    /// `None` and the linked transaction-marker modes.
     pub const fn requires_record_footer(self) -> bool {
         !matches!(self, Self::None) && !self.linked()
     }
 
+    /// Returns `true` when a flush writes the transaction marker, that is, for the `OnFlush*`
+    /// marker modes.
     pub const fn marker_on_flush(self) -> bool {
         matches!(
             self,
@@ -179,6 +183,7 @@ impl CommitPolicy {
         )
     }
 
+    /// Returns `true` for any `TransactionMarker` policy.
     pub const fn is_transaction_marker(self) -> bool {
         matches!(self, Self::TransactionMarker(_))
     }

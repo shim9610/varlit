@@ -18,6 +18,7 @@ pub struct MatrixDimensions {
 }
 
 impl MatrixDimensions {
+    /// Creates the dimensions from `(name, extent)` pairs, in the order given.
     pub fn from_pairs<const N: usize>(pairs: [(&'static str, u64); N]) -> Self {
         let values = pairs
             .into_iter()
@@ -29,6 +30,7 @@ impl MatrixDimensions {
         Self { values }
     }
 
+    /// Returns the extent of the dimension `name`, or `None` when there is none.
     pub fn get(&self, name: &str) -> Option<u64> {
         self.values
             .iter()
@@ -36,6 +38,7 @@ impl MatrixDimensions {
             .map(|value| value.value)
     }
 
+    /// Returns the dimensions in the order they were given.
     pub fn values(&self) -> &[MatrixDimensionValue] {
         &self.values
     }
@@ -118,6 +121,9 @@ fn packed_bitmap_bytes(bit_len: u64) -> Result<u64> {
 }
 
 impl PackedBitmap {
+    /// Creates a bitmap of `bit_len` bits, all clear.
+    ///
+    /// Fails when the byte length overflows or the bytes cannot be allocated.
     pub fn new(bit_len: u64) -> Result<Self> {
         Ok(Self {
             bit_len,
@@ -125,10 +131,13 @@ impl PackedBitmap {
         })
     }
 
+    /// Returns the number of bits.
     pub fn bit_len(&self) -> u64 {
         self.bit_len
     }
 
+    /// Returns bit `ordinal`. Fails with [`Error::InvalidCanonicalEncoding`] when `ordinal` is
+    /// not below [`Self::bit_len`].
     pub fn get(&self, ordinal: u64) -> Result<bool> {
         if ordinal >= self.bit_len {
             return Err(Error::InvalidCanonicalEncoding(
@@ -138,6 +147,8 @@ impl PackedBitmap {
         get_bit(&self.bytes, ordinal)
     }
 
+    /// Sets bit `ordinal` to `value`. Fails with [`Error::InvalidCanonicalEncoding`] when
+    /// `ordinal` is not below [`Self::bit_len`].
     pub fn set(&mut self, ordinal: u64, value: bool) -> Result<()> {
         if ordinal >= self.bit_len {
             return Err(Error::InvalidCanonicalEncoding(
@@ -147,6 +158,7 @@ impl PackedBitmap {
         set_bit(&mut self.bytes, ordinal, value)
     }
 
+    /// Returns the packed bytes, `bit_len` rounded up to whole bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -269,6 +281,8 @@ pub struct MatrixRegion {
 }
 
 impl MatrixRegion {
+    /// Creates the region of rows `rows` and columns `cols`. The ranges are not checked; see
+    /// [`Self::is_empty`].
     pub const fn new(rows: std::ops::Range<u64>, cols: std::ops::Range<u64>) -> Self {
         Self {
             row_start: rows.start,
@@ -288,10 +302,12 @@ impl MatrixRegion {
         Self::new(rows, col..col + 1)
     }
 
+    /// Returns `true` when the region has no rows or no columns.
     pub const fn is_empty(&self) -> bool {
         self.row_start >= self.row_end || self.col_start >= self.col_end
     }
 
+    /// Returns `true` when the cell at `key` lies in the region.
     pub const fn contains(&self, key: MatrixKey) -> bool {
         key.scan >= self.row_start
             && key.scan < self.row_end

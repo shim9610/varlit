@@ -64,6 +64,12 @@ impl VarlitStreamWriter {
         self.writer_permit(context)
     }
 
+    /// Creates a stream file at `path` and syncs it and its parent directory before returning.
+    ///
+    /// Fails with [`Error::StreamingUnsupported`] when the format declares matrix blocks, keyed
+    /// storage, a hash chain or a log region, when
+    /// another writer holds the lock, and with the I/O error. With
+    /// [`Error::PublishedButParentSyncPending`] the file itself is complete and durable.
     #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
     pub fn create(
         spec: FormatSpec,
@@ -304,6 +310,10 @@ impl VarlitStreamWriter {
         Ok(writer)
     }
 
+    /// Appends one record of block `T` and returns where it was written and its sequence.
+    ///
+    /// Fails with [`Error::StreamingUnsupported`] for a keyed block of a format with the keyed
+    /// offset chain, and as [`Self::push_with_prev_key_info`] does.
     pub fn push_info<T: VarlitBlock>(&mut self, value: &T) -> Result<AppendInfo> {
         if self.spec.index_policy.keyed_offset_chain && T::IS_KEYED {
             return Err(Error::StreamingUnsupported);
@@ -311,6 +321,11 @@ impl VarlitStreamWriter {
         self.push_with_prev_key_info(value, None)
     }
 
+    /// Appends the records of `values` in batches bounded by `options` and returns what was
+    /// written.
+    ///
+    /// On failure the error carries what had been written before it. If any record was
+    /// written, the writer then refuses further writes.
     pub fn push_iter<T, I>(
         &mut self,
         values: I,
@@ -348,6 +363,12 @@ impl VarlitStreamWriter {
         Ok(written)
     }
 
+    /// Appends one record of block `T` with `previous` stored as the offset of the previous
+    /// record of the same key, when given.
+    ///
+    /// Fails when `T` is not a block of the format or has a reserved id, with
+    /// [`Error::StreamingUnsupported`] for a matrix block and for a keyed block of a format
+    /// with the keyed offset chain, and when the writer is refusing after an earlier failure.
     pub fn push_with_prev_key_info<T: VarlitBlock>(
         &mut self,
         value: &T,
@@ -397,6 +418,12 @@ impl VarlitStreamWriter {
         Ok(info)
     }
 
+    /// Appends a tombstone for `key` of keyed block `T`, with `previous` stored as the offset
+    /// of the previous record of the key, when given.
+    ///
+    /// Fails when `T` is not a block of the format, with [`Error::StreamingUnsupported`] for a
+    /// format with the keyed offset chain, and when the writer is refusing after an earlier
+    /// failure.
     pub fn delete_with_prev_key_info<T: VarlitKeyedBlock>(
         &mut self,
         key: &T::Key,
@@ -429,6 +456,7 @@ impl VarlitStreamWriter {
         Ok(info)
     }
 
+    /// Flushes the file handle's buffered writes. Does not sync to the storage device.
     pub fn flush(&mut self) -> Result<()> {
         self.check_mutation(STREAM_WRITER_POISON_CONTEXT)?;
         self.file.flush()?;
@@ -495,6 +523,10 @@ impl VarlitStreamWriter {
         self.sync()
     }
 
+    /// Installs the conditions under which an append or deletion is persisted at once.
+    ///
+    /// Fails with [`Error::InvalidImmediatePolicy`] for a zero record or byte threshold, and
+    /// then leaves the installed policy unchanged.
     pub fn set_immediate_policy(&mut self, policy: crate::ImmediatePolicy) -> Result<()> {
         let _permit = self.ensure_writable()?;
         self.immediate_state.policy = policy.validate()?;
@@ -525,6 +557,7 @@ impl VarlitStreamWriter {
         self.spec
     }
 
+    /// Returns the counts of what this handle keeps in memory.
     pub fn resident_state(&self) -> StreamResidentState {
         resident_state(self.spec)
     }

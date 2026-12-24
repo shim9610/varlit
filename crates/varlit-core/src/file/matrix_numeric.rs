@@ -4,10 +4,15 @@
 // Included by `file.rs`, whose module it shares.
 
 // Sealed: the supertrait is crate-private, so only this crate implements it.
+/// A fixed-width number that can be read from the bytes of a matrix cell. Implemented by this
+/// crate for its numeric element types, and for no type outside it.
 #[allow(private_bounds)]
 pub trait MatrixNumeric: Copy + crate::sealed::Numeric {
+    /// The encoded width in bytes.
     const BYTE_LEN: usize;
 
+    /// Reads a value from `bytes` in `endian` order. `bytes` must be exactly
+    /// [`Self::BYTE_LEN`] long; another length can panic.
     fn read_matrix_numeric(bytes: &[u8], endian: Endian) -> Self;
 }
 
@@ -87,7 +92,9 @@ impl MatrixNumeric for f64 {
 /// Both callbacks run before the write is published. The notification hook
 /// runs only after publication and sync.
 pub trait MatrixDurabilityBarrier {
+    /// Called after the cell is written and before it is committed, to sync the cell data.
     fn sync_matrix_data(&mut self, file: &mut File) -> Result<()>;
+    /// Called after the cell is committed, to sync the commit.
     fn sync_matrix_commit(&mut self, file: &mut File) -> Result<()>;
 }
 

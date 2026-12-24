@@ -68,6 +68,10 @@ pub struct ReplacementInfo {
 }
 
 impl ReplacementInfo {
+    /// Translates a record offset from before the replacement to after it: offsets up to the
+    /// replaced record are unchanged, later ones move by the change in its physical length.
+    ///
+    /// Fails with [`Error::ResourceArithmeticOverflow`] when the result is out of range.
     pub fn translate_record_offset(&self, old: u64) -> Result<u64> {
         if old <= self.record_offset {
             return Ok(old);

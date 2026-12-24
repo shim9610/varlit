@@ -68,6 +68,7 @@ impl AnchorPolicy {
         }
     }
 
+    /// Returns `true` when the policy places anchors, that is, when it is not [`Self::NONE`].
     pub const fn is_anchored(self) -> bool {
         self.flags & ANCHORED != 0
     }
@@ -93,6 +94,10 @@ impl AnchorPolicy {
         Some((block, hole))
     }
 
+    /// Returns the policy when its spacing is usable.
+    ///
+    /// Fails with [`Error::InvalidFormatSpec`] when the spacing exceeds 2^40 bytes or does not
+    /// satisfy the rule of [`AnchorLayout::new`].
     pub fn validate(self) -> Result<Self> {
         if self.is_anchored() && (self.flags & BLOCK_SHIFT_MASK) as u32 + BLOCK_SHIFT_BASE > 40 {
             return Err(Error::InvalidFormatSpec(
@@ -135,6 +140,11 @@ pub struct AnchorLayout {
 }
 
 impl AnchorLayout {
+    /// Creates a layout for a file whose append log starts at `start`, with spacing `block` and
+    /// anchors of `hole` bytes.
+    ///
+    /// Fails with [`Error::InvalidFormatSpec`] unless `hole` is at least 64 and `block` is at
+    /// least twice `hole`.
     pub fn new(start: u64, block: u64, hole: u64) -> Result<Self> {
         if hole < MIN_ANCHOR_HOLE || block <= hole || block - hole < hole {
             return Err(Error::InvalidFormatSpec(
@@ -144,12 +154,15 @@ impl AnchorLayout {
         Ok(Self { start, block, hole })
     }
 
+    /// Returns the offset at which the file's append log starts.
     pub const fn start(&self) -> u64 {
         self.start
     }
+    /// Returns the anchor spacing in bytes.
     pub const fn block(&self) -> u64 {
         self.block
     }
+    /// Returns the length of each anchor in bytes.
     pub const fn hole(&self) -> u64 {
         self.hole
     }

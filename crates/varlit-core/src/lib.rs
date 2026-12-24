@@ -1,3 +1,10 @@
+//! Runtime, codecs and storage primitives for Varlit binary formats.
+//!
+//! A format is described by a [`FormatSpec`]: its magic, version, byte order, blocks and
+//! policies. Record types implement [`VarlitBlock`] and are encoded with [`VarlitEncode`]
+//! and [`VarlitDecode`]. [`VarlitFile`] reads and writes files of a format in the native
+//! container; [`LayoutReader`] and [`LayoutWriter`] handle formats that declare a custom
+//! physical layout.
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![deny(unsafe_code)]
 // A narrowing `as` keeps the low bits of a value that does not fit, so a

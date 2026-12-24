@@ -29,6 +29,10 @@ pub enum LayoutValue {
 }
 
 impl LayoutValue {
+    /// Returns a copy of a `Bytes` value.
+    ///
+    /// Fails with [`Error::LayoutFieldTypeMismatch`] naming `field` for any other variant, and
+    /// when the copy cannot be allocated.
     pub fn to_bytes(&self, field: &'static str) -> Result<Vec<u8>> {
         match self {
             Self::Bytes(bytes) => bytes.try_clone(),
@@ -36,6 +40,10 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as a `u8`.
+    ///
+    /// Fails with [`Error::LayoutFieldTypeMismatch`] naming `field` when the value is `Bytes` or
+    /// does not fit.
     pub fn to_u8(&self, field: &'static str) -> Result<u8> {
         match self {
             Self::U8(value) => Ok(*value),
@@ -55,6 +63,7 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as a `u16`; fails as [`Self::to_u8`] does.
     pub fn to_u16(&self, field: &'static str) -> Result<u16> {
         match self {
             Self::U8(value) => Ok(u16::from(*value)),
@@ -72,6 +81,7 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as a `u32`; fails as [`Self::to_u8`] does.
     pub fn to_u32(&self, field: &'static str) -> Result<u32> {
         match self {
             Self::U8(value) => Ok(u32::from(*value)),
@@ -87,6 +97,7 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as a `u64`; fails as [`Self::to_u8`] does.
     pub fn to_u64(&self, field: &'static str) -> Result<u64> {
         match self {
             Self::U8(value) => Ok(u64::from(*value)),
@@ -100,6 +111,7 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as an `i64`; fails as [`Self::to_u8`] does.
     pub fn to_i64(&self, field: &'static str) -> Result<i64> {
         match self {
             Self::U8(value) => Ok(i64::from(*value)),
@@ -238,6 +250,7 @@ pub struct LayoutScanReport {
 }
 
 impl LayoutScanReport {
+    /// Returns `true` when the scan ended without an incomplete tail.
     pub fn is_complete(&self) -> bool {
         self.tail.is_none()
     }
@@ -298,6 +311,7 @@ impl LayoutSegmentInfo {
         }
     }
 
+    /// Returns the value of the header field `name`, or `None` when there is none.
     pub fn field(&self, name: &str) -> Option<&LayoutValue> {
         self.fields
             .iter()
@@ -305,6 +319,7 @@ impl LayoutSegmentInfo {
             .map(|field| &field.value)
     }
 
+    /// Returns the value of the footer field `name`, or `None` when there is none.
     pub fn footer_field(&self, name: &str) -> Option<&LayoutValue> {
         self.footer_fields
             .iter()

@@ -1,8 +1,13 @@
 // `ReadLimits` presets, setters and resolution. Included by `format.rs`,
 // whose module it shares.
 impl ReadLimits {
+    /// Every limit undeclared ([`ReadLimit::Missing`]). This is the `Default`.
     pub const MISSING: Self = Self::all(ReadLimit::Missing);
+    /// Every limit [`ReadLimit::TrustedUnbounded`].
     pub const TRUSTED_UNBOUNDED: Self = Self::all(ReadLimit::TrustedUnbounded);
+    /// The limits that undeclared ones resolve to; see [`Self::resolve`]. Held memory is finite
+    /// (for example 1 GiB of index and of materialized bytes, 64 MiB per record payload), while
+    /// file length, record and segment counts and scan bytes are `u64::MAX`.
     pub const STANDARD: Self = Self {
         max_file_len: ReadLimit::Finite(u64::MAX),
         max_records: ReadLimit::Finite(u64::MAX),
@@ -133,22 +138,27 @@ impl ReadLimits {
         }
     }
 
+    /// Returns [`Self::MISSING`].
     pub const fn missing() -> Self {
         Self::MISSING
     }
 
+    /// Returns [`Self::TRUSTED_UNBOUNDED`].
     pub const fn trusted_unbounded() -> Self {
         Self::TRUSTED_UNBOUNDED
     }
 
+    /// Returns limits with every limit set to the finite ceiling `value`.
     pub const fn finite_all(value: u64) -> Self {
         Self::all(ReadLimit::Finite(value))
     }
 
+    /// Returns [`Self::STANDARD`].
     pub const fn standard() -> Self {
         Self::STANDARD
     }
 
+    /// Returns [`Self::UNTRUSTED`].
     pub const fn untrusted() -> Self {
         Self::UNTRUSTED
     }
@@ -173,6 +183,9 @@ impl ReadLimits {
         (with_max_file_header_extension_len, max_file_header_extension_len),
     }
 
+    /// Combines these limits with `runtime` so that no limit becomes looser: a limit `runtime`
+    /// leaves undeclared keeps its value, and otherwise the result is [`ReadLimit::meet`] of the
+    /// two. The read validation of `self` wins when declared.
     pub const fn tighten(self, runtime: Self) -> Self {
         Self {
             integrity_verification: self
@@ -275,6 +288,7 @@ impl ReadLimits {
         }
     }
 
+    /// Returns these limits with every undeclared one replaced by its [`Self::STANDARD`] value.
     pub const fn resolve(self) -> Self {
         Self::STANDARD.overlay(self)
     }

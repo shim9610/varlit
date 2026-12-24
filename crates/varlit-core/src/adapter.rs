@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::{Endian, Error, LayoutScanReport, LayoutSegmentInfo, LayoutTailInfo, Result};
 
+/// Default cap, in bytes (256 MiB), on the size of a main file that
+/// [`SidecarIdentity::from_main_file`] fingerprints.
 pub const DEFAULT_SIDECAR_FINGERPRINT_SCAN_LIMIT: u64 = 256 * 1024 * 1024;
 
 /// A bounds-checked, endian-aware reader over a byte slice, for the metadata and raw bytes of
@@ -21,12 +23,16 @@ pub struct BinaryCursor<'a> {
 }
 
 impl<'a> BinaryCursor<'a> {
+    /// Default cap, in bytes (256 MiB), on what one cursor copies into owned values.
     pub const DEFAULT_MATERIALIZATION_LIMIT: usize = 256 * 1024 * 1024;
 
+    /// Creates a cursor at the start of `bytes` with [`Self::DEFAULT_MATERIALIZATION_LIMIT`].
     pub const fn new(bytes: &'a [u8], endian: Endian) -> Self {
         Self::with_materialization_limit(bytes, endian, Self::DEFAULT_MATERIALIZATION_LIMIT)
     }
 
+    /// Creates a cursor at the start of `bytes` that copies at most `materialization_limit` bytes
+    /// into owned values ([`Self::array_f64`], [`Self::len_prefixed_string`]).
     pub const fn with_materialization_limit(
         bytes: &'a [u8],
         endian: Endian,
@@ -41,31 +47,41 @@ impl<'a> BinaryCursor<'a> {
         }
     }
 
+    /// Returns the byte order used for multi-byte values.
     pub const fn endian(&self) -> Endian {
         self.endian
     }
 
+    /// Returns the offset of the next unread byte.
     pub const fn position(&self) -> usize {
         self.position
     }
 
+    /// Returns the cap on bytes copied into owned values.
     pub const fn materialization_limit(&self) -> usize {
         self.materialization_limit
     }
 
+    /// Returns how many more bytes may be copied into owned values before the cap is reached.
     pub const fn materialization_remaining(&self) -> usize {
         self.materialization_limit
             .saturating_sub(self.materialized_bytes)
     }
 
+    /// Returns the number of unread bytes.
     pub fn remaining(&self) -> usize {
         self.bytes.len().saturating_sub(self.position)
     }
 
+    /// Returns `true` when no unread bytes remain.
     pub fn is_empty(&self) -> bool {
         self.remaining() == 0
     }
 
+    /// Returns the next `len` bytes as a borrowed slice and advances past them.
+    ///
+    /// Fails with [`Error::UnexpectedEof`] when fewer than `len` bytes remain, leaving the position
+    /// unchanged.
     pub fn bytes(&mut self, len: usize) -> Result<&'a [u8]> {
         let end = self
             .position
@@ -79,6 +95,7 @@ impl<'a> BinaryCursor<'a> {
         Ok(bytes)
     }
 
+    /// Succeeds when every byte has been read, and fails with [`Error::TrailingBytes`] otherwise.
     pub fn finish(&self) -> Result<()> {
         let remaining = self.remaining();
         if remaining == 0 {
@@ -88,14 +105,18 @@ impl<'a> BinaryCursor<'a> {
         }
     }
 
+    /// Reads one byte. Fails with [`Error::UnexpectedEof`] at the end of the input.
     pub fn u8(&mut self) -> Result<u8> {
         self.bytes(1)?.first().copied().ok_or(Error::UnexpectedEof)
     }
 
+    /// Reads one byte as an `i8`. Fails with [`Error::UnexpectedEof`] at the end of the input.
     pub fn i8(&mut self) -> Result<i8> {
         Ok(i8::from_ne_bytes([self.u8()?]))
     }
 
+    /// Reads a `u16` in the cursor's byte order. Fails with [`Error::UnexpectedEof`] when fewer
+    /// than 2 bytes remain.
     pub fn u16(&mut self) -> Result<u16> {
         let mut value = [0; 2];
         value.copy_from_slice(self.bytes(2)?);
@@ -105,6 +126,8 @@ impl<'a> BinaryCursor<'a> {
         })
     }
 
+    /// Reads an `i16` in the cursor's byte order. Fails with [`Error::UnexpectedEof`] when fewer
+    /// than 2 bytes remain.
     pub fn i16(&mut self) -> Result<i16> {
         let mut value = [0; 2];
         value.copy_from_slice(self.bytes(2)?);
@@ -114,6 +137,8 @@ impl<'a> BinaryCursor<'a> {
         })
     }
 
+    /// Reads a `u32` in the cursor's byte order. Fails with [`Error::UnexpectedEof`] when fewer
+    /// than 4 bytes remain.
     pub fn u32(&mut self) -> Result<u32> {
         let mut value = [0; 4];
         value.copy_from_slice(self.bytes(4)?);
@@ -123,6 +148,8 @@ impl<'a> BinaryCursor<'a> {
         })
     }
 
+    /// Reads an `i32` in the cursor's byte order. Fails with [`Error::UnexpectedEof`] when fewer
+    /// than 4 bytes remain.
     pub fn i32(&mut self) -> Result<i32> {
         let mut value = [0; 4];
         value.copy_from_slice(self.bytes(4)?);
@@ -132,6 +159,8 @@ impl<'a> BinaryCursor<'a> {
         })
     }
 
+    /// Reads a `u64` in the cursor's byte order. Fails with [`Error::UnexpectedEof`] when fewer
+    /// than 8 bytes remain.
     pub fn u64(&mut self) -> Result<u64> {
         let mut value = [0; 8];
         value.copy_from_slice(self.bytes(8)?);
@@ -141,6 +170,8 @@ impl<'a> BinaryCursor<'a> {
         })
     }
 
+    /// Reads an `i64` in the cursor's byte order. Fails with [`Error::UnexpectedEof`] when fewer
+    /// than 8 bytes remain.
     pub fn i64(&mut self) -> Result<i64> {
         let mut value = [0; 8];
         value.copy_from_slice(self.bytes(8)?);
@@ -150,14 +181,21 @@ impl<'a> BinaryCursor<'a> {
         })
     }
 
+    /// Reads an `f32` from the bit pattern of a `u32`; see [`Self::u32`].
     pub fn f32(&mut self) -> Result<f32> {
         Ok(f32::from_bits(self.u32()?))
     }
 
+    /// Reads an `f64` from the bit pattern of a `u64`; see [`Self::u64`].
     pub fn f64(&mut self) -> Result<f64> {
         Ok(f64::from_bits(self.u64()?))
     }
 
+    /// Reads `count` consecutive `f64` values into a new vector and advances past them.
+    ///
+    /// The `count * 8` bytes count against the materialization limit. Fails with
+    /// [`Error::LimitExceeded`] when they exceed what remains of it, [`Error::UnexpectedEof`] when
+    /// the input is shorter, and [`Error::AllocationFailed`] when the vector cannot be reserved.
     pub fn array_f64(&mut self, count: usize) -> Result<Vec<f64>> {
         let byte_len = count
             .checked_mul(8)
@@ -187,11 +225,20 @@ impl<'a> BinaryCursor<'a> {
         Ok(values)
     }
 
+    /// Reads a length of type `P`, then returns that many bytes as a borrowed slice.
+    ///
+    /// Fails as [`LengthPrefix::read`] and [`Self::bytes`] do.
     pub fn len_prefixed_bytes<P: LengthPrefix>(&mut self) -> Result<&'a [u8]> {
         let len = P::read(self)?;
         self.bytes(len)
     }
 
+    /// Reads a length of type `P`, then that many bytes as an owned UTF-8 string.
+    ///
+    /// The bytes count against the materialization limit. Fails with [`Error::LimitExceeded`] when
+    /// they exceed what remains of it, [`Error::UnexpectedEof`] when the input is shorter (both
+    /// leave the position before the length), and [`Error::InvalidUtf8`] when the bytes are not
+    /// valid UTF-8.
     pub fn len_prefixed_string<P: LengthPrefix>(&mut self) -> Result<String> {
         let prefix_position = self.position;
         let len = P::read(self)?;
@@ -251,6 +298,7 @@ pub struct BinaryWriter {
 }
 
 impl BinaryWriter {
+    /// Creates an empty writer that emits multi-byte values in `endian` order.
     pub const fn new(endian: Endian) -> Self {
         Self {
             bytes: Vec::new(),
@@ -258,6 +306,7 @@ impl BinaryWriter {
         }
     }
 
+    /// Creates an empty writer with room for `capacity` bytes.
     pub fn with_capacity(endian: Endian, capacity: usize) -> Self {
         Self {
             bytes: Vec::with_capacity(capacity),
@@ -265,37 +314,45 @@ impl BinaryWriter {
         }
     }
 
+    /// Returns the byte order used for multi-byte values.
     pub const fn endian(&self) -> Endian {
         self.endian
     }
 
+    /// Returns the number of bytes written so far.
     pub fn position(&self) -> usize {
         self.bytes.len()
     }
 
+    /// Returns the bytes written so far.
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes
     }
 
+    /// Consumes the writer and returns the bytes written.
     pub fn into_inner(self) -> Vec<u8> {
         self.bytes
     }
 
+    /// Appends `bytes` unchanged.
     pub fn bytes(&mut self, bytes: &[u8]) -> Result<()> {
         self.bytes.extend_from_slice(bytes);
         Ok(())
     }
 
+    /// Appends one byte.
     pub fn u8(&mut self, value: u8) -> Result<()> {
         self.bytes.push(value);
         Ok(())
     }
 
+    /// Appends an `i8` as one byte.
     pub fn i8(&mut self, value: i8) -> Result<()> {
         self.bytes.extend_from_slice(&value.to_ne_bytes());
         Ok(())
     }
 
+    /// Appends a `u16` in the writer's byte order.
     pub fn u16(&mut self, value: u16) -> Result<()> {
         self.bytes.extend_from_slice(&match self.endian {
             Endian::Little => value.to_le_bytes(),
@@ -304,6 +361,7 @@ impl BinaryWriter {
         Ok(())
     }
 
+    /// Appends an `i16` in the writer's byte order.
     pub fn i16(&mut self, value: i16) -> Result<()> {
         self.bytes.extend_from_slice(&match self.endian {
             Endian::Little => value.to_le_bytes(),
@@ -312,6 +370,7 @@ impl BinaryWriter {
         Ok(())
     }
 
+    /// Appends a `u32` in the writer's byte order.
     pub fn u32(&mut self, value: u32) -> Result<()> {
         self.bytes.extend_from_slice(&match self.endian {
             Endian::Little => value.to_le_bytes(),
@@ -320,6 +379,7 @@ impl BinaryWriter {
         Ok(())
     }
 
+    /// Appends an `i32` in the writer's byte order.
     pub fn i32(&mut self, value: i32) -> Result<()> {
         self.bytes.extend_from_slice(&match self.endian {
             Endian::Little => value.to_le_bytes(),
@@ -328,6 +388,7 @@ impl BinaryWriter {
         Ok(())
     }
 
+    /// Appends a `u64` in the writer's byte order.
     pub fn u64(&mut self, value: u64) -> Result<()> {
         self.bytes.extend_from_slice(&match self.endian {
             Endian::Little => value.to_le_bytes(),
@@ -336,6 +397,7 @@ impl BinaryWriter {
         Ok(())
     }
 
+    /// Appends an `i64` in the writer's byte order.
     pub fn i64(&mut self, value: i64) -> Result<()> {
         self.bytes.extend_from_slice(&match self.endian {
             Endian::Little => value.to_le_bytes(),
@@ -344,14 +406,17 @@ impl BinaryWriter {
         Ok(())
     }
 
+    /// Appends the bit pattern of an `f32`; see [`Self::u32`].
     pub fn f32(&mut self, value: f32) -> Result<()> {
         self.u32(value.to_bits())
     }
 
+    /// Appends the bit pattern of an `f64`; see [`Self::u64`].
     pub fn f64(&mut self, value: f64) -> Result<()> {
         self.u64(value.to_bits())
     }
 
+    /// Appends each value of `values` as [`Self::f64`] does, with no count before them.
     pub fn array_f64(&mut self, values: &[f64]) -> Result<()> {
         for value in values {
             self.f64(*value)?;
@@ -359,20 +424,30 @@ impl BinaryWriter {
         Ok(())
     }
 
+    /// Appends the length of `bytes` as a `P`, then `bytes`.
+    ///
+    /// Fails with [`Error::LengthOverflow`] when the length does not fit in `P`.
     pub fn len_prefixed_bytes<P: LengthPrefix>(&mut self, bytes: &[u8]) -> Result<()> {
         P::write(self, bytes.len())?;
         self.bytes(bytes)
     }
 
+    /// Appends the UTF-8 bytes of `value` as [`Self::len_prefixed_bytes`] does.
     pub fn len_prefixed_string<P: LengthPrefix>(&mut self, value: &str) -> Result<()> {
         self.len_prefixed_bytes::<P>(value.as_bytes())
     }
 }
 
 // Sealed: the supertrait is crate-private, so only this crate implements it.
+/// An unsigned integer type that can hold a length written before a run of bytes. Implemented
+/// for `u8`, `u16`, `u32` and `u64`, and for no type outside this crate.
 #[allow(private_bounds)]
 pub trait LengthPrefix: Sized + crate::sealed::LengthPrefix {
+    /// Reads a length of this type from `cursor`. Fails with [`Error::LengthOverflow`] when the
+    /// value does not fit in `usize`, or as the cursor's read does.
     fn read(cursor: &mut BinaryCursor<'_>) -> Result<usize>;
+    /// Appends `len` to `writer` as this type. Fails with [`Error::LengthOverflow`] when `len`
+    /// does not fit.
     fn write(writer: &mut BinaryWriter, len: usize) -> Result<()>;
 }
 
@@ -402,11 +477,17 @@ impl_length_prefix!(u16, u16, u16);
 impl_length_prefix!(u32, u32, u32);
 impl_length_prefix!(u64, u64, u64);
 
+/// A codec for a format that stores a type id next to each value: `decode` reads the value a
+/// type id announces, and `encode` writes a value and reports its type id.
 pub trait TaggedValueCodec {
+    /// The decoded value type.
     type Value;
+    /// The type id the format stores for a value.
     type TypeId;
 
+    /// Reads from `cursor` the value that `type_id` announces.
     fn decode(type_id: Self::TypeId, cursor: &mut BinaryCursor<'_>) -> Result<Self::Value>;
+    /// Appends `value` to `writer` and returns the type id to store for it.
     fn encode(value: &Self::Value, writer: &mut BinaryWriter) -> Result<Self::TypeId>;
 }
 
@@ -460,6 +541,9 @@ pub struct ChunkIndexEntry<K> {
 }
 
 impl<K> ChunkIndexEntry<K> {
+    /// Returns the file offset of the chunk: `raw_offset + byte_offset`.
+    ///
+    /// Fails with [`Error::AdapterBounds`] when the sum overflows `u64`.
     pub fn absolute_offset(&self) -> Result<u64> {
         self.raw_offset
             .checked_add(self.byte_offset)
@@ -478,20 +562,24 @@ pub struct ChunkIndex<K> {
 }
 
 impl<K> ChunkIndex<K> {
+    /// Returns the number of entries.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Returns `true` when the index has no entries.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    /// Returns the entries in the order they were pushed.
     pub fn entries(&self) -> &[ChunkIndexEntry<K>] {
         &self.entries
     }
 }
 
 impl<K: PartialEq> ChunkIndex<K> {
+    /// Returns the entries whose key equals `key`, in the order they were pushed.
     pub fn entries_for<'a>(&'a self, key: &'a K) -> impl Iterator<Item = &'a ChunkIndexEntry<K>> {
         self.entries.iter().filter(move |entry| &entry.key == key)
     }
@@ -505,12 +593,18 @@ pub struct ChunkIndexBuilder<K> {
 }
 
 impl<K> ChunkIndexBuilder<K> {
+    /// Creates a builder with no entries.
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
         }
     }
 
+    /// Adds `entry`, recording the raw offset of `segment` with it.
+    ///
+    /// Fails with [`Error::AdapterBounds`] when the entry's byte range does not fit in the raw
+    /// region of `segment`. Whether `segment` is the one `entry.segment_index` names is not
+    /// checked.
     pub fn push(&mut self, entry: ChunkEntry<K>, segment: &LayoutSegmentInfo) -> Result<&mut Self> {
         let end = entry
             .byte_offset
@@ -539,6 +633,7 @@ impl<K> ChunkIndexBuilder<K> {
         Ok(self)
     }
 
+    /// Returns the index of the entries pushed so far. Currently always succeeds.
     pub fn finish(self) -> Result<ChunkIndex<K>> {
         Ok(ChunkIndex {
             entries: self.entries,
@@ -546,11 +641,17 @@ impl<K> ChunkIndexBuilder<K> {
     }
 }
 
+/// A fold over the segments of a layout: a state, and a step that updates it from one segment
+/// and the metadata an adapter read for it. Run by [`reduce_segments`].
 pub trait SegmentReducer {
+    /// What the adapter supplies with each segment.
     type Metadata;
+    /// The accumulated state.
     type State;
 
+    /// Returns the state before any segment is applied.
     fn initial() -> Self::State;
+    /// Updates `state` from one segment and its metadata. An error stops the reduction.
     fn apply_segment(
         state: &mut Self::State,
         segment: &LayoutSegmentInfo,
@@ -566,6 +667,10 @@ pub struct SegmentReductionReport<S> {
     pub segments_applied: usize,
 }
 
+/// Applies each `(segment, metadata)` pair to a fresh state of `R`, in iteration order.
+///
+/// Returns the final state and the number of segments applied, or the first error
+/// [`SegmentReducer::apply_segment`] returns.
 pub fn reduce_segments<R, I>(segments: I) -> Result<SegmentReductionReport<R::State>>
 where
     R: SegmentReducer,
@@ -583,6 +688,7 @@ where
     })
 }
 
+/// [`reduce_segments`] over borrowed segments.
 pub fn reduce_segments_by_ref<'a, R, I>(segments: I) -> Result<SegmentReductionReport<R::State>>
 where
     R: SegmentReducer,
@@ -622,6 +728,7 @@ pub struct SidecarPolicy {
 }
 
 impl SidecarPolicy {
+    /// Returns the sidecar path: `main` with its extension replaced by the policy's.
     pub fn sidecar_path<P: AsRef<Path>>(&self, main: P) -> PathBuf {
         let main = main.as_ref();
         let mut path = main.to_path_buf();
@@ -629,6 +736,8 @@ impl SidecarPolicy {
         path
     }
 
+    /// Checks only whether the sidecar of `main` exists: `Passed` when it does, `Failed` when it
+    /// is missing and required, `Warning` when it is missing otherwise. Currently never fails.
     pub fn check_presence<P: AsRef<Path>>(&self, main: P) -> Result<AdapterCheckStatus> {
         let path = self.sidecar_path(main);
         let exists = path.exists();
@@ -788,10 +897,16 @@ pub struct SidecarIdentity {
 }
 
 impl SidecarIdentity {
+    /// Reads the length and fingerprint of the file at `main`, refusing files longer than
+    /// [`DEFAULT_SIDECAR_FINGERPRINT_SCAN_LIMIT`]; see [`Self::from_main_file_with_scan_limit`].
     pub fn from_main_file<P: AsRef<Path>>(main: P) -> Result<Self> {
         Self::from_main_file_with_scan_limit(main, DEFAULT_SIDECAR_FINGERPRINT_SCAN_LIMIT)
     }
 
+    /// Reads the length of the file at `main` and fingerprints all of its bytes.
+    ///
+    /// Fails with [`Error::LimitExceeded`] when the file is longer than `max_scan_bytes`, and with
+    /// the I/O error when it cannot be opened or read.
     pub fn from_main_file_with_scan_limit<P: AsRef<Path>>(
         main: P,
         max_scan_bytes: u64,
@@ -868,10 +983,13 @@ pub struct AdapterCheckReport {
 }
 
 impl AdapterCheckReport {
+    /// Creates a report with no findings and no tail.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Creates a report from a physical layout scan: it copies the scan's tail and, when there is
+    /// one, adds a warning in the `PhysicalLayout` domain that names it.
     pub fn from_layout_report(report: &LayoutScanReport) -> Self {
         let mut check = Self::new();
         check.physical_tail = report.tail.clone();
@@ -888,6 +1006,7 @@ impl AdapterCheckReport {
         check
     }
 
+    /// Adds a finding.
     pub fn push(
         &mut self,
         status: AdapterCheckStatus,
@@ -901,6 +1020,8 @@ impl AdapterCheckReport {
         });
     }
 
+    /// Returns the overall verdict: `Failed` when any finding failed, otherwise `Warning` when
+    /// there is a physical tail or a warning, otherwise `Passed`.
     pub fn status(&self) -> AdapterCheckStatus {
         if self
             .diagnostics
@@ -920,6 +1041,7 @@ impl AdapterCheckReport {
         }
     }
 
+    /// Returns `true` when [`Self::status`] is `Passed`.
     pub fn passed(&self) -> bool {
         self.status() == AdapterCheckStatus::Passed
     }
@@ -938,6 +1060,8 @@ pub struct AdapterTailStatus {
 }
 
 impl AdapterTailStatus {
+    /// Creates a tail status, computing `available_len` as the file length minus the tail's
+    /// offset (zero when the offset is past the end).
     pub fn new(tail: LayoutTailInfo, expected_end: Option<u64>, evidence: Option<String>) -> Self {
         let available_len = tail.file_len.saturating_sub(tail.offset);
         Self {
@@ -958,6 +1082,8 @@ pub struct AdapterInputFile {
 }
 
 impl AdapterInputFile {
+    /// Refers to an existing file at `path`. The file is not opened or checked, and is never
+    /// removed.
     pub fn from_path<P: AsRef<Path>>(path: P) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -965,6 +1091,13 @@ impl AdapterInputFile {
         }
     }
 
+    /// Writes `bytes` to a new temporary file whose name ends in `extension` (a leading `.` is
+    /// optional).
+    ///
+    /// Fails with [`Error::InvalidAdapterExtension`] when the extension is empty, longer than 32
+    /// bytes, contains `..`, or has characters other than ASCII letters, digits, `.`, `-` and
+    /// `_`, or does not start and end with a letter or digit; and with the I/O error when the
+    /// file cannot be created or written.
     pub fn from_bytes(extension: &str, bytes: &[u8]) -> Result<Self> {
         let extension = normalize_adapter_extension(extension)?;
         // The guard exists before any byte is written, so a failed write or
@@ -980,10 +1113,12 @@ impl AdapterInputFile {
         })
     }
 
+    /// Returns the path of the input file.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Returns `true` when the file was created by [`Self::from_bytes`].
     pub fn is_temporary(&self) -> bool {
         self.temporary.is_some()
     }

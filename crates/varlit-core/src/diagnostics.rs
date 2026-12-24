@@ -45,6 +45,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    /// Creates an informational finding with no hint.
     pub fn info(domain: DiagnosticDomain, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             severity: DiagnosticSeverity::Info,
@@ -55,6 +56,7 @@ impl Diagnostic {
         }
     }
 
+    /// Creates a warning with no hint.
     pub fn warning(
         domain: DiagnosticDomain,
         code: &'static str,
@@ -69,6 +71,7 @@ impl Diagnostic {
         }
     }
 
+    /// Creates an error finding with no hint.
     pub fn error(domain: DiagnosticDomain, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             severity: DiagnosticSeverity::Error,
@@ -79,6 +82,7 @@ impl Diagnostic {
         }
     }
 
+    /// Sets the hint text and returns the finding.
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
@@ -96,6 +100,8 @@ pub struct FormatDiagnostics {
 }
 
 impl FormatDiagnostics {
+    /// Creates a report with no findings for `subject`, recording the schema hash computed from
+    /// `spec`.
     pub fn new(subject: impl Into<String>, spec: FormatSpec) -> Self {
         Self {
             subject: subject.into(),
@@ -104,6 +110,7 @@ impl FormatDiagnostics {
         }
     }
 
+    /// Returns `true` when no finding has error severity.
     pub fn passed(&self) -> bool {
         !self
             .items
@@ -111,12 +118,14 @@ impl FormatDiagnostics {
             .any(|item| item.severity == DiagnosticSeverity::Error)
     }
 
+    /// Returns the findings with warning severity.
     pub fn warnings(&self) -> impl Iterator<Item = &Diagnostic> {
         self.items
             .iter()
             .filter(|item| item.severity == DiagnosticSeverity::Warning)
     }
 
+    /// Returns the findings with error severity.
     pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {
         self.items
             .iter()
@@ -196,6 +205,7 @@ pub struct FormatSelfTestReport {
 }
 
 impl FormatSelfTestReport {
+    /// Returns `true` when the diagnostics hold no error and no step failed.
     pub fn passed(&self) -> bool {
         self.diagnostics.passed()
             && self
@@ -204,6 +214,7 @@ impl FormatSelfTestReport {
                 .all(|step| step.status != SelfTestStepStatus::Failed)
     }
 
+    /// Returns the steps that failed.
     pub fn failures(&self) -> impl Iterator<Item = &SelfTestStepReport> {
         self.steps
             .iter()
@@ -233,6 +244,8 @@ pub struct FormatSelfTest {
 }
 
 impl FormatSelfTest {
+    /// Creates a self-test of `spec` that will create its file at `path`, with no samples, no
+    /// matrix dimensions and cleanup disabled.
     pub fn new<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Self {
         Self {
             spec,
@@ -244,16 +257,20 @@ impl FormatSelfTest {
         }
     }
 
+    /// Sets the matrix dimensions for the created file. A format with matrix blocks needs them;
+    /// without them the run reports a failed step.
     pub fn with_dims(mut self, dims: MatrixDimensions) -> Self {
         self.dims = Some(dims);
         self
     }
 
+    /// Sets whether the run removes the files it created when it ends. Disabled by default.
     pub fn cleanup(mut self, enabled: bool) -> Self {
         self.cleanup = enabled;
         self
     }
 
+    /// Adds a sample record of block `T`: the run appends it, reads it back and compares.
     pub fn with_block<T>(mut self, value: T) -> Self
     where
         T: VarlitBlock + Clone + PartialEq + Debug + 'static,
@@ -302,6 +319,7 @@ impl FormatSelfTest {
         self
     }
 
+    /// Adds a sample record of keyed block `T`: the run writes it, reads it back and compares.
     pub fn with_keyed_block<T>(mut self, value: T) -> Self
     where
         T: VarlitKeyedBlock + Clone + PartialEq + Debug + 'static,
@@ -348,6 +366,8 @@ impl FormatSelfTest {
         self
     }
 
+    /// Adds a sample matrix cell: the run writes `value` at `key`, commits the cell, reads it
+    /// back and compares.
     pub fn with_matrix_cell<T>(mut self, key: MatrixKey, value: T) -> Self
     where
         T: VarlitMatrixBlock + Clone + PartialEq + Debug + 'static,
@@ -381,6 +401,8 @@ impl FormatSelfTest {
         self
     }
 
+    /// Adds a matrix cell that is written at `key` but not committed: the run checks that its
+    /// status is not committed and that reading it fails with [`Error::MatrixNotCommitted`].
     pub fn with_uncommitted_matrix_cell<T>(mut self, key: MatrixKey, value: T) -> Self
     where
         T: VarlitMatrixBlock + Clone + Debug + 'static,
@@ -413,6 +435,8 @@ impl FormatSelfTest {
         self
     }
 
+    /// Adds a write of `payload` at `offset` of the matrix auxiliary region `name`: the run
+    /// reads the range back and compares.
     pub fn with_matrix_aux(
         mut self,
         name: impl Into<String>,
@@ -446,6 +470,8 @@ impl FormatSelfTest {
         self
     }
 
+    /// Runs the self-test and returns its report. Failures are reported as steps, not as an
+    /// error. See [`Self::run_strict`] for the stricter form.
     pub fn run(self) -> FormatSelfTestReport {
         self.run_inner(false)
     }

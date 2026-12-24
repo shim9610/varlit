@@ -426,6 +426,7 @@ pub enum LayoutFieldType {
 }
 
 impl LayoutFieldType {
+    /// Returns the stored width of the field in bytes.
     pub const fn byte_len(self) -> u64 {
         match self {
             Self::Bytes { len } => len,
@@ -598,6 +599,7 @@ pub enum LayoutPlanFieldSource {
 }
 
 impl LayoutSpec {
+    /// Returns the native varlit layout with no declared parts. This is the default layout.
     pub const fn varlit_native() -> Self {
         Self {
             preset: LayoutPreset::VarlitNative,
@@ -605,6 +607,7 @@ impl LayoutSpec {
         }
     }
 
+    /// Returns a layout with the `None` preset and no parts.
     pub const fn none() -> Self {
         Self {
             preset: LayoutPreset::None,
@@ -612,6 +615,7 @@ impl LayoutSpec {
         }
     }
 
+    /// Returns a layout with the `Custom` preset made of `parts`.
     pub const fn custom(parts: &'static [LayoutPartDescriptor]) -> Self {
         Self {
             preset: LayoutPreset::Custom,
@@ -619,6 +623,7 @@ impl LayoutSpec {
         }
     }
 
+    /// Returns a layout with the `None` preset that still carries `parts`.
     pub const fn none_with_parts(parts: &'static [LayoutPartDescriptor]) -> Self {
         Self {
             preset: LayoutPreset::None,
@@ -626,10 +631,12 @@ impl LayoutSpec {
         }
     }
 
+    /// Returns `true` for the native varlit layout with no declared parts.
     pub const fn is_varlit_native_default(self) -> bool {
         matches!(self.preset, LayoutPreset::VarlitNative) && self.parts.is_empty()
     }
 
+    /// Returns the first segment part of the layout, or `None` when it has none.
     pub fn first_segment(self) -> Option<SegmentDescriptor> {
         self.parts.iter().find_map(|part| match part.kind {
             LayoutPartKind::Segment(segment) => Some(segment),
@@ -637,6 +644,7 @@ impl LayoutSpec {
         })
     }
 
+    /// Returns the first file header part of the layout, or `None` when it has none.
     pub fn file_header(self) -> Option<FileHeaderDescriptor> {
         self.parts.iter().find_map(|part| match part.kind {
             LayoutPartKind::FileHeader(header) => Some(header),

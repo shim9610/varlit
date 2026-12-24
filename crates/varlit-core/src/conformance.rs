@@ -79,10 +79,12 @@ pub struct FileCheckReport {
 }
 
 impl FileCheckReport {
+    /// Returns the individual check results.
     pub fn checks(&self) -> &[FileCheck] {
         &self.checks
     }
 
+    /// Returns the conditions under which the results hold, as text.
     pub fn preconditions(&self) -> &'static [&'static str] {
         self.preconditions
     }

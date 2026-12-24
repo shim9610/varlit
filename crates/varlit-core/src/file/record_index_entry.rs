@@ -387,6 +387,10 @@ impl RecordIndexEntry {
         self.mutable_flags & RECORD_MUTABLE_FLAG_DEAD != 0
     }
 
+    /// Returns the offset one past the record's last byte: the end of the payload, plus the
+    /// footer when the record has one.
+    ///
+    /// Fails with [`Error::LengthOverflow`] when the sum overflows `u64`.
     pub fn checked_physical_end(&self) -> Result<u64> {
         self.payload_offset
             .checked_add(self.payload_len)
@@ -398,6 +402,7 @@ impl RecordIndexEntry {
             })
     }
 
+    /// [`Self::checked_physical_end`] that saturates at `u64::MAX` instead of failing.
     pub fn physical_end(&self) -> u64 {
         self.payload_offset
             .saturating_add(self.payload_len)

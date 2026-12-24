@@ -17,6 +17,8 @@ pub enum CompressionLevel {
 }
 
 impl CompressionLevel {
+    /// Returns the zstd level: 1 for `Fast`, 3 for `Default`, 19 for `Best`, and the given
+    /// level for `Exact`.
     pub const fn to_zstd_level(self) -> i32 {
         match self {
             Self::Fast => 1,
@@ -76,8 +78,11 @@ impl VariableCompression {
 }
 
 impl VariableCompression {
+    /// Default `max_uncompressed_len` of [`Self::zstd`]: 64 MiB.
     pub const DEFAULT_MAX_UNCOMPRESSED_LEN: u64 = 64 * 1024 * 1024;
 
+    /// Returns zstd settings with the default level, no minimum length, `only_if_smaller` set
+    /// and [`Self::DEFAULT_MAX_UNCOMPRESSED_LEN`].
     pub const fn zstd(header_mode: CompressionHeaderMode) -> Self {
         Self {
             algorithm: CompressionAlgorithm::Zstd,

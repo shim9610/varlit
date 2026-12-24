@@ -36,6 +36,7 @@ impl Endian {
         Self::Big
     };
 
+    /// Returns the byte that stores this byte order: 1 for little-endian, 2 for big-endian.
     pub const fn to_byte(self) -> u8 {
         match self {
             Self::Little => 1,
@@ -43,6 +44,7 @@ impl Endian {
         }
     }
 
+    /// Returns the byte order stored as `value`, or `None` when `value` is neither 1 nor 2.
     pub const fn from_byte(value: u8) -> Option<Self> {
         match value {
             1 => Some(Self::Little),

@@ -68,6 +68,7 @@ impl<T: VarlitBlock> RecordRef<T> {
         self.offset
     }
 
+    /// Returns the sequence of the record.
     pub const fn sequence(&self) -> u64 {
         self.sequence
     }
@@ -169,10 +170,12 @@ impl<T: VarlitBlock> RecordRange<T> {
         }
     }
 
+    /// Returns the first record of the range.
     pub const fn first(&self) -> RecordRef<T> {
         self.first
     }
 
+    /// Returns the last record of the range.
     pub const fn last(&self) -> RecordRef<T> {
         self.last
     }
@@ -281,10 +284,12 @@ pub struct KeyRef<T: VarlitKeyedBlock> {
 }
 
 impl<T: VarlitKeyedBlock> KeyRef<T> {
+    /// Creates a reference to the record of `key`.
     pub const fn new(key: T::Key) -> Self {
         Self { key }
     }
 
+    /// Returns the key.
     pub const fn key(&self) -> &T::Key {
         &self.key
     }
@@ -378,6 +383,7 @@ pub struct MatrixRef<T: VarlitMatrixBlock> {
 }
 
 impl<T: VarlitMatrixBlock> MatrixRef<T> {
+    /// Creates a reference to the cells of `region`.
     pub const fn new(region: MatrixRegion) -> Self {
         Self {
             region,
@@ -385,6 +391,7 @@ impl<T: VarlitMatrixBlock> MatrixRef<T> {
         }
     }
 
+    /// Returns the region.
     pub const fn region(&self) -> MatrixRegion {
         self.region
     }

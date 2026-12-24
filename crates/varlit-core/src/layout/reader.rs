@@ -3,12 +3,20 @@
 // Included by `layout.rs`, whose module it shares.
 
 impl LayoutReader {
+    /// Opens the custom-layout file at `path` for reading: reads the file header and locates
+    /// the segments.
+    ///
+    /// Fails when `spec` is not valid or does not declare a custom layout, when the file
+    /// exceeds the format's resource limits, when the header does not match the declaration,
+    /// and with the I/O error when the file cannot be opened or read.
     pub fn open<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         let spec = spec.resolve_entrypoint();
         spec.validate()?;
         Self::open_inner(spec, path)
     }
 
+    /// [`Self::open`] with the format's limits tightened by `limits`; see
+    /// [`FormatSpec::tighten_read_limits`].
     pub fn open_with_limits<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -17,6 +25,8 @@ impl LayoutReader {
         Self::open(spec.tighten_read_limits(limits), path)
     }
 
+    /// [`Self::open`] with `limits` overlaid on the format's; see
+    /// [`FormatSpec::with_resource_limits`].
     pub fn open_with_resource_limits<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -25,6 +35,8 @@ impl LayoutReader {
         Self::open(spec.with_resource_limits(limits), path)
     }
 
+    /// [`Self::open`] that accepts limits declared [`crate::ReadLimit::TrustedUnbounded`]. For
+    /// files from a trusted source only.
     pub fn open_trusted_unbounded<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         let spec = spec.authorize_trusted_read();
         spec.validate()?;
@@ -52,22 +64,27 @@ impl LayoutReader {
         })
     }
 
+    /// Returns the format this reader was opened with, with its resolved limits.
     pub fn spec(&self) -> FormatSpec {
         self.spec.ordinary_read()
     }
 
+    /// Returns the path the reader was opened with.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Returns the length of the file header in bytes.
     pub fn file_header_len(&self) -> u64 {
         self.file_header_len
     }
 
+    /// Returns the fields read from the file header.
     pub fn file_header_fields(&self) -> &[LayoutFieldValue] {
         &self.file_header_fields
     }
 
+    /// Returns the value of the file header field `name`, or `None` when there is none.
     pub fn file_header_field(&self, name: &str) -> Option<&LayoutValue> {
         self.file_header_fields
             .iter()

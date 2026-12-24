@@ -40,6 +40,7 @@ pub enum WireType {
 }
 
 impl WireType {
+    /// Returns the wire type with the numeric value `value`, or `None` when no wire type has it.
     pub const fn from_u16(value: u16) -> Option<Self> {
         match value {
             0 => Some(Self::Unit),
@@ -143,7 +144,9 @@ pub(crate) const fn reference_schema_id(
     schema_id_u64(schema_id_u64(acc, block_id as u64), block_version as u64)
 }
 
+/// A value that can be written in the varlit encoding.
 pub trait VarlitEncode {
+    /// The wire type recorded for a field holding this value.
     const WIRE_TYPE: WireType;
 
     /// Structural identity of the bytes this codec emits.
@@ -191,6 +194,7 @@ pub trait VarlitEncode {
     #[doc(hidden)]
     const __VARLIT_POSITIONAL_UNDELIMITED: bool = false;
 
+    /// Appends the encoding of `self` to `encoder`.
     fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()>;
 
     /// Encode consecutive values exactly as repeated [`encode_positional`]
@@ -212,6 +216,7 @@ pub trait VarlitEncode {
 /// caller-owned value. It need not be meaningful, only valid and cheap.
 /// Derived blocks implement it field by field.
 pub trait VarlitEmpty {
+    /// Returns a valid, cheap value for a decode to overwrite.
     fn empty() -> Self;
 }
 
@@ -432,12 +437,14 @@ fn fill_numeric_from_storage<T: RawNumeric>(
     field.finish(bytes as u64)
 }
 
+/// A value that can be read from the varlit encoding.
 pub trait VarlitDecode: Sized {
     #[doc(hidden)]
     const __VARLIT_BUILTIN: Option<BuiltinCodec<Self>> = None;
     /// Set by the builtin codecs that can fill their value from storage.
     #[doc(hidden)]
     const __VARLIT_BULK: Option<BulkCodec<Self>> = None;
+    /// The wire type a field holding this value must have.
     const WIRE_TYPE: WireType;
 
     /// Structural identity of the bytes this codec accepts; see
@@ -451,6 +458,7 @@ pub trait VarlitDecode: Sized {
     #[doc(hidden)]
     const __VARLIT_UNDELIMITED: bool = false;
 
+    /// Reads one value from `decoder`.
     fn decode_varlit(decoder: &mut Decoder<'_>) -> Result<Self>;
 
     /// Decode into an existing value. Codecs that own heap storage override
@@ -534,6 +542,8 @@ impl EncoderFailure {
 }
 
 impl Encoder {
+    /// Creates an encoder with an empty buffer and no length limit that writes multi-byte values
+    /// in `endian` order.
     pub fn new(endian: Endian) -> Self {
         Self {
             endian,
@@ -640,10 +650,13 @@ impl Encoder {
         }
     }
 
+    /// Returns the byte order used for multi-byte values.
     pub fn endian(&self) -> Endian {
         self.endian
     }
 
+    /// Consumes the encoder and returns the bytes written. A failure the encoder recorded is not
+    /// reported here.
     pub fn into_inner(self) -> Vec<u8> {
         self.output
     }
@@ -674,6 +687,11 @@ impl Encoder {
         encode_to_vec_limited(value, self.endian, remaining, self.limit_resource, false)
     }
 
+    /// Appends `bytes` unchanged.
+    ///
+    /// An encoder with a length limit does not return an error here: when the bytes would pass
+    /// the limit or cannot be reserved it records the failure, writes nothing more, and the
+    /// function that created it reports the error.
     pub fn write_all(&mut self, bytes: &[u8]) {
         if self.max_len.is_none() {
             self.output.extend_from_slice(bytes);
@@ -703,6 +721,7 @@ impl Encoder {
         self.output.extend_from_slice(bytes);
     }
 
+    /// Appends one byte; see [`Self::write_all`].
     pub fn write_u8(&mut self, value: u8) {
         self.write_all(&[value]);
     }
@@ -777,6 +796,7 @@ impl Encoder {
         }
     }
 
+    /// Appends a `u16` in the encoder's byte order; see [`Self::write_all`].
     pub fn write_u16(&mut self, value: u16) {
         match self.endian {
             Endian::Little => self.write_all(&value.to_le_bytes()),
@@ -784,6 +804,7 @@ impl Encoder {
         }
     }
 
+    /// Appends a `u32` in the encoder's byte order; see [`Self::write_all`].
     pub fn write_u32(&mut self, value: u32) {
         match self.endian {
             Endian::Little => self.write_all(&value.to_le_bytes()),
@@ -791,6 +812,7 @@ impl Encoder {
         }
     }
 
+    /// Appends a `u64` in the encoder's byte order; see [`Self::write_all`].
     pub fn write_u64(&mut self, value: u64) {
         match self.endian {
             Endian::Little => self.write_all(&value.to_le_bytes()),
@@ -798,6 +820,7 @@ impl Encoder {
         }
     }
 
+    /// Appends a `u128` in the encoder's byte order; see [`Self::write_all`].
     pub fn write_u128(&mut self, value: u128) {
         match self.endian {
             Endian::Little => self.write_all(&value.to_le_bytes()),
@@ -815,6 +838,10 @@ pub struct FieldHeader {
     pub payload_len: u64,
 }
 
+/// Appends one variable field: the field id, the wire type, zero flags, the payload length
+/// and the payload.
+///
+/// Fails with [`Error::InvalidCanonicalEncoding`] when `field_id` is zero.
 pub fn write_field(
     encoder: &mut Encoder,
     field_id: u32,
@@ -1025,6 +1052,10 @@ pub fn decode_positional_into<T: VarlitDecode>(
     decoder.decode_nested_into(bytes, out)
 }
 
+/// Reads the header of one variable field and leaves the decoder at its payload.
+///
+/// Fails when the flags are not zero, the wire type is unknown, the payload is longer than
+/// the remaining input, or the field id is zero or was already read by this decoder.
 pub fn read_field_header(decoder: &mut Decoder<'_>) -> Result<FieldHeader> {
     let field_id = decoder.read_u32()?;
     let wire_type = decoder.read_u16()?;
@@ -1050,6 +1081,9 @@ pub fn read_field_header(decoder: &mut Decoder<'_>) -> Result<FieldHeader> {
     })
 }
 
+/// Encodes `value` into a new vector in `endian` order.
+///
+/// Fails with the error the value's encoder returns or the encoder recorded.
 pub fn encode_to_vec<T: VarlitEncode>(value: &T, endian: Endian) -> Result<Vec<u8>> {
     let mut encoder = Encoder::new_limited(endian, u64::MAX, "encoded payload");
     value.encode_varlit(&mut encoder)?;
@@ -1102,6 +1136,8 @@ pub fn decode_from_slice_into<T: VarlitDecode>(
     decoder.decode_complete_into(out)
 }
 
+/// Decodes one `T` from `bytes`, which must hold exactly one value, with
+/// [`Decoder::STANDARD_MATERIALIZATION_LIMIT`]; see [`Decoder::decode_from_slice_limited`].
 pub fn decode_from_slice<T: VarlitDecode>(bytes: &[u8], endian: Endian) -> Result<T> {
     Decoder::decode_from_slice_limited(bytes, endian, Decoder::STANDARD_MATERIALIZATION_LIMIT)
 }

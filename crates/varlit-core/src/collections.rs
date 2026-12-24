@@ -162,10 +162,12 @@ where
         }
     }
 
+    /// Returns the number of records of the block type.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Returns `true` when the snapshot holds no record of the block type.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -275,10 +277,12 @@ where
         Self { inner, by_key }
     }
 
+    /// Returns the number of distinct keys.
     pub fn len(&self) -> usize {
         self.by_key.len()
     }
 
+    /// Returns `true` when there are no keys.
     pub fn is_empty(&self) -> bool {
         self.by_key.is_empty()
     }
@@ -310,10 +314,12 @@ where
         Ok(true)
     }
 
+    /// Returns the keys, in no particular order.
     pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.by_key.keys()
     }
 
+    /// Returns the underlying collection of the block type's records.
     pub fn as_blocks(&self) -> &BlockVec<T> {
         &self.inner
     }

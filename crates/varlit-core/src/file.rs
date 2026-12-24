@@ -35,11 +35,17 @@ use crate::{
     writer_permit::{GuardedWriter, MutationPermit, PoisonFlag},
 };
 
+/// Reserved block id of the internal tombstone records.
 pub const TOMBSTONE_BLOCK_ID: u32 = 0xFFFF_FFFE;
+/// Reserved block id of the internal merge-operation records.
 pub const OP_BLOCK_ID: u32 = 0xFFFF_FFFD;
+/// Reserved block id of the internal metadata records.
 pub const METADATA_BLOCK_ID: u32 = 0xFFFF_FFFC;
+/// Reserved block id of the internal index checkpoint records.
 pub const INDEX_BLOCK_ID: u32 = 0xFFFF_FFFB;
+/// Reserved block id of the internal schema manifest records.
 pub const MANIFEST_BLOCK_ID: u32 = 0xFFFF_FFFA;
+/// Reserved block id of the internal commit marker records.
 pub const COMMIT_BLOCK_ID: u32 = 0xFFFF_FFF9;
 /// Carries the per-create nonce of a stream primary.
 pub const CREATION_NONCE_BLOCK_ID: u32 = 0xFFFF_FFF8;

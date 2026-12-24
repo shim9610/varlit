@@ -506,10 +506,12 @@ impl<'a> RecordMap<'a> {
         self.entries
     }
 
+    /// Returns the number of records framed so far.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Returns `true` when no records are held.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -977,10 +979,12 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
         self.directory.record_count()
     }
 
+    /// See [`VarlitFile::scan`]; iterates over the records the supplied directory describes.
     pub fn scan(&self) -> impl Iterator<Item = Result<BlockEvent>> + '_ {
         VarlitFile::scan_in(self.directory)
     }
 
+    /// See [`VarlitFile::metadata`]; answered from the supplied directory.
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
         let Some(entry) = self.file.metadata_in(self.directory, key)? else {
             return Ok(None);
@@ -1005,18 +1009,23 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
         Ok(true)
     }
 
+    /// See [`VarlitFile::all_metadata_into`]; answered from the supplied directory.
     pub fn all_metadata_into(&self, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
         self.file.all_metadata_into_in(self.directory, out)
     }
 
+    /// See [`VarlitFile::schema_manifest`]; answered from the supplied directory.
     pub fn schema_manifest(&self) -> Result<Option<SchemaManifest>> {
         self.file.schema_manifest_in(self.directory)
     }
 
+    /// Returns the records of block `T` that the supplied directory describes, as a
+    /// [`BlockVec`].
     pub fn blocks<T: VarlitBlock>(&self) -> Result<BlockVec<T>> {
         self.file.blocks_in(self.directory)
     }
 
+    /// See [`VarlitFile::block_entries_into`]; answered from the supplied directory.
     pub fn block_entries_into<T: VarlitBlock>(
         &self,
         out: &mut Vec<RecordIndexEntry>,
@@ -1024,10 +1033,12 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
         self.file.block_entries_into_in::<T, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::decode_blocks_into`]; answered from the supplied directory.
     pub fn decode_blocks_into<T: VarlitBlock>(&self, out: &mut Vec<T>) -> Result<()> {
         self.file.decode_blocks_into_in::<T, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::blocks_migrated_into`]; answered from the supplied directory.
     pub fn blocks_migrated_into<From, To, M>(&self, out: &mut Vec<To>) -> Result<()>
     where
         From: VarlitBlock,
@@ -1038,6 +1049,7 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
             .blocks_migrated_into_in::<From, To, M, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::keyed_blocks_into`]; answered from the supplied directory.
     pub fn keyed_blocks_into<T>(
         &self,
         entries: &mut Vec<RecordIndexEntry>,
@@ -1051,6 +1063,7 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
             .keyed_blocks_into_in::<T, _>(self.directory, entries, by_key)
     }
 
+    /// See [`VarlitFile::materialized_keyed_blocks_into`]; answered from the supplied directory.
     pub fn materialized_keyed_blocks_into<T>(&self, out: &mut HashMap<T::Key, T>) -> Result<()>
     where
         T: VarlitMerge,
@@ -1060,6 +1073,7 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
             .materialized_keyed_blocks_into_in::<T, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::key_tail_offsets_into`]; answered from the supplied directory.
     pub fn key_tail_offsets_into<T>(&self, out: &mut HashMap<T::Key, u64>) -> Result<()>
     where
         T: VarlitKeyedBlock,
@@ -1069,10 +1083,12 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
             .key_tail_offsets_into_in::<T, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::index_entries_into`]; answered from the supplied directory.
     pub fn index_entries_into(&self, out: &mut Vec<RecordIndexEntry>) -> Result<()> {
         self.file.index_entries_into_in(self.directory, out)
     }
 
+    /// See [`VarlitFile::verify_all`]; verifies the records the supplied directory describes.
     pub fn verify_all(&self) -> Result<usize> {
         self.file.verify_all_in_directory(self.directory)
     }

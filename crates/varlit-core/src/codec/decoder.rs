@@ -133,13 +133,17 @@ impl Drop for CallbackGuard<'_, '_> {
 }
 
 impl<'a> Decoder<'a> {
+    /// Default cap, in bytes (1 GiB), on what the values decoded by one decoder may own.
     pub const STANDARD_MATERIALIZATION_LIMIT: u64 = 1024 * 1024 * 1024;
 
+    /// Creates a decoder at the start of `input` with [`Self::STANDARD_MATERIALIZATION_LIMIT`].
     #[inline]
     pub fn new(input: &'a [u8], endian: Endian) -> Self {
         Self::new_limited(input, endian, Self::STANDARD_MATERIALIZATION_LIMIT)
     }
 
+    /// Creates a decoder at the start of `input` whose decoded values may own at most
+    /// `materialization_limit` bytes.
     #[inline]
     pub fn new_limited(input: &'a [u8], endian: Endian, materialization_limit: u64) -> Self {
         Self {
@@ -154,6 +158,10 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// Decodes one `T` from `input` under `materialization_limit`.
+    ///
+    /// Fails with [`Error::TrailingBytes`] when input remains after the value, and with the
+    /// error the value's decoder returns.
     #[inline(always)]
     pub fn decode_from_slice_limited<T: VarlitDecode>(
         input: &'a [u8],
@@ -164,6 +172,9 @@ impl<'a> Decoder<'a> {
         decoder.decode_complete()
     }
 
+    /// [`Self::decode_from_slice_limited`] with a budget shared across calls: the limit is
+    /// `*materialization_remaining`, which is set to what the decode left. A decode that panics
+    /// leaves it at zero.
     pub fn decode_from_slice_accounted<T: VarlitDecode>(
         input: &'a [u8],
         endian: Endian,
@@ -228,18 +239,24 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    /// Returns the byte order used for multi-byte values.
     pub fn endian(&self) -> Endian {
         self.endian
     }
 
+    /// Returns the number of unread input bytes.
     pub fn remaining(&self) -> usize {
         self.input.len().saturating_sub(self.position)
     }
 
+    /// Returns how many more bytes decoded values may own before the limit is reached.
     pub fn materialization_remaining(&self) -> u64 {
         self.materialization_remaining
     }
 
+    /// Decodes one `T` from `input`, which must hold exactly one value, in this decoder's byte
+    /// order. What the value owns is charged against this decoder's remaining materialization
+    /// budget.
     pub fn decode_nested<T: VarlitDecode>(&mut self, input: &[u8]) -> Result<T> {
         let mut nested = Decoder::new_limited(input, self.endian, self.materialization_remaining);
         self.materialization_remaining = 0;
@@ -258,6 +275,10 @@ impl<'a> Decoder<'a> {
         result
     }
 
+    /// Deducts `bytes` from the remaining materialization budget.
+    ///
+    /// Fails with [`Error::LimitExceeded`] naming `resource` when fewer than `bytes` remain; the
+    /// budget is then unchanged.
     #[inline]
     pub fn charge_materialization(&mut self, bytes: u64, resource: &'static str) -> Result<()> {
         if let Some(next) = crate::decode_state::charge(self.materialization_remaining, bytes) {
@@ -411,6 +432,9 @@ impl<'a> Decoder<'a> {
         Ok(value)
     }
 
+    /// Returns the next `len` input bytes as a borrowed slice and advances past them.
+    ///
+    /// Fails with [`Error::UnexpectedEof`] when fewer than `len` bytes remain.
     #[inline]
     pub fn read_exact(&mut self, len: usize) -> Result<&'a [u8]> {
         let end = crate::decode_state::read_end(self.position, len, self.input.len())
@@ -420,11 +444,13 @@ impl<'a> Decoder<'a> {
         Ok(bytes)
     }
 
+    /// Reads one byte. Fails with [`Error::UnexpectedEof`] at the end of the input.
     #[inline]
     pub fn read_u8(&mut self) -> Result<u8> {
         Ok(self.read_exact(1)?[0])
     }
 
+    /// Reads a `u16` in the decoder's byte order; fails as [`Self::read_exact`] does.
     #[inline]
     pub fn read_u16(&mut self) -> Result<u16> {
         let mut bytes = [0; 2];
@@ -435,6 +461,7 @@ impl<'a> Decoder<'a> {
         })
     }
 
+    /// Reads a `u32` in the decoder's byte order; fails as [`Self::read_exact`] does.
     #[inline]
     pub fn read_u32(&mut self) -> Result<u32> {
         let mut bytes = [0; 4];
@@ -445,6 +472,7 @@ impl<'a> Decoder<'a> {
         })
     }
 
+    /// Reads a `u64` in the decoder's byte order; fails as [`Self::read_exact`] does.
     #[inline]
     pub fn read_u64(&mut self) -> Result<u64> {
         let mut bytes = [0; 8];
@@ -455,6 +483,7 @@ impl<'a> Decoder<'a> {
         })
     }
 
+    /// Reads a `u128` in the decoder's byte order; fails as [`Self::read_exact`] does.
     #[inline]
     pub fn read_u128(&mut self) -> Result<u128> {
         let mut bytes = [0; 16];
@@ -490,6 +519,9 @@ impl<'a> Decoder<'a> {
         self.read_exact(len)
     }
 
+    /// Reads a `u64` length and converts it to `usize`.
+    ///
+    /// Fails with [`Error::LengthOverflow`] when it does not fit, and as [`Self::read_u64`] does.
     pub fn read_len(&mut self) -> Result<usize> {
         let value = self.read_u64()?;
         usize::try_from(value).map_err(|_| Error::LengthOverflow { value })

@@ -171,10 +171,17 @@ impl VarlitStreamReader {
         self.snapshot.len()
     }
 
+    /// Verifies every record of the snapshot this reader holds and returns the number of
+    /// records; see [`Self::verify_all_with_progress`].
     pub fn verify_all(&self) -> Result<u64> {
         self.verify_all_with_progress(silent_scan_options(), |_| {})
     }
 
+    /// Verifies every record of the snapshot with strict read validation, reporting progress to
+    /// `observer`, and returns the number of records.
+    ///
+    /// Fails with the first record error, with [`Error::CorruptTail`] when the records end
+    /// before the snapshot does, and when the scan is cancelled through `scan`.
     pub fn verify_all_with_progress<F>(&self, scan: ScanOptions<'_>, mut observer: F) -> Result<u64>
     where
         F: FnMut(ScanProgress),
@@ -207,6 +214,7 @@ impl VarlitStreamReader {
         Ok(records)
     }
 
+    /// Returns a cursor over the records of the snapshot, from the first.
     pub fn events(&self) -> Result<StreamEvents> {
         Ok(StreamEvents {
             scanner: NativeStreamScanner::from_snapshot(self.spec, self.snapshot.clone())?,
@@ -216,6 +224,10 @@ impl VarlitStreamReader {
         })
     }
 
+    /// Returns a cursor that decodes the records of block `T` and skips the others.
+    ///
+    /// Fails when `T` is not a block of the format, and with [`Error::StreamingUnsupported`]
+    /// for a matrix block.
     pub fn blocks<T: VarlitBlock>(&self) -> Result<StreamingBlocks<T>> {
         ensure_registered_block::<T>(self.spec)?;
         if T::KIND == BlockKind::Matrix {
@@ -242,6 +254,7 @@ impl VarlitStreamReader {
         })
     }
 
+    /// Returns the counts of what this handle keeps in memory.
     pub fn resident_state(&self) -> StreamResidentState {
         resident_state(self.spec)
     }

@@ -9,6 +9,8 @@ pub enum ReadLimit {
 }
 
 impl ReadLimit {
+    /// Returns the tighter of two limits: the smaller of two finite values, the finite one when
+    /// only one is finite, and otherwise `Missing` unless both are `TrustedUnbounded`.
     pub const fn meet(self, other: Self) -> Self {
         match (self, other) {
             (Self::Finite(left), Self::Finite(right)) => {
@@ -20,6 +22,11 @@ impl ReadLimit {
         }
     }
 
+    /// Returns the finite ceiling.
+    ///
+    /// Fails with [`Error::MissingResourceLimit`] for `Missing` and with
+    /// [`Error::TrustedUnboundedRequiresExplicitApi`] for `TrustedUnbounded`, both naming
+    /// `resource`.
     pub fn require_finite(self, resource: &'static str) -> Result<u64> {
         match self {
             Self::Finite(value) => Ok(value),
@@ -28,6 +35,7 @@ impl ReadLimit {
         }
     }
 
+    /// Returns the finite ceiling, or `None` for `Missing` and `TrustedUnbounded`.
     pub const fn trusted_ceiling(self) -> Option<u64> {
         match self {
             Self::Finite(value) => Some(value),
@@ -164,14 +172,17 @@ impl ReadValidation {
         }
     }
 
+    /// Both checks enabled.
     pub const FULL: Self = Self {
         data_crc: true,
         structure: true,
     };
+    /// Checksums are recomputed; the structure checks are skipped.
     pub const CRC_ONLY: Self = Self {
         data_crc: true,
         structure: false,
     };
+    /// The structure checks run; checksums are not recomputed.
     pub const STRUCTURE_ONLY: Self = Self {
         data_crc: false,
         structure: true,
@@ -245,6 +256,7 @@ pub struct ReadLimits {
 macro_rules! read_limit_setters {
     ($(($method:ident, $field:ident)),+ $(,)?) => {
         $(
+            /// Sets this limit to the finite ceiling `value`.
             pub const fn $method(mut self, value: u64) -> Self {
                 self.$field = ReadLimit::Finite(value);
                 self

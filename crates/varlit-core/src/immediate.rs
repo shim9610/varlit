@@ -39,6 +39,7 @@ pub struct ImmediatePolicy {
 }
 
 impl ImmediatePolicy {
+    /// Creates a policy with no automatic condition.
     pub const fn new() -> Self {
         Self {
             records: None,
