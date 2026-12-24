@@ -5,7 +5,7 @@
 //! `fixtures/v0.13.7/README.md`): a matrix published through the ring, a
 //! `single_barrier` transaction log and a plain `transaction_marker` log.
 //! This build must compute the schema hashes 0.13.7 computed, read every
-//! record, and write to the same files in the form they have.
+//! record, and write to the same files.
 
 #[path = "support/compat_0_13_7.rs"]
 mod formats;
@@ -186,11 +186,11 @@ fn marker_steps(file: &varlit::VarlitFile) -> varlit::Result<Vec<(u64, String)>>
         .collect())
 }
 
-/// A file whose markers are the bare `VCMT` of 0.13 keeps that marker when
-/// this build writes to it, so 0.13 still reads it: the marker that names a
-/// proven end is for files this build creates.
+/// A file whose markers are the bare `VCMT` of 0.13 is continued with the
+/// marker that names a proven end: the bare one says nothing of what a
+/// barrier covered. The markers 0.13 wrote stay as they are.
 #[test]
-fn a_transaction_marker_log_is_read_and_continued_with_its_marker() -> varlit::Result<()> {
+fn a_transaction_marker_log_is_read_and_continued_with_proven_ends() -> varlit::Result<()> {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = copied(&dir, marker::NAME);
     let total = marker::TRANSACTIONS * marker::PER_TRANSACTION;
@@ -229,6 +229,10 @@ fn a_transaction_marker_log_is_read_and_continued_with_its_marker() -> varlit::R
     drop(reader);
     let after = marker_magics(&std::fs::read(&path).expect("read"));
     assert_eq!(after.len(), before.len() + 2);
-    assert!(after.iter().all(|magic| magic == b"VCMT"), "{after:?}");
+    assert_eq!(after[..before.len()], before[..]);
+    assert!(
+        after[before.len()..].iter().all(|magic| magic == b"VCM4"),
+        "{after:?}"
+    );
     Ok(())
 }

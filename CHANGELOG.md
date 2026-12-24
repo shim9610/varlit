@@ -37,9 +37,11 @@ This release has breaking API changes; see the
   not name proven, and a writer adds a `sync_data` before a marker once the
   file runs 64 MiB past its proven end, or before its first marker when it
   opened a file with more than 1 MiB unproven. **Format change:** a file
-  created by this release with such a format is refused by 0.13 releases
-  (`InvalidCommitMarker`, file unchanged). A file whose newest marker is a
-  `VCMT` keeps that form and the 0.13 behaviour. `single_barrier` and
+  this release writes a marker to with such a format is refused by 0.13
+  releases (`InvalidCommitMarker`, file unchanged). That includes a file
+  0.13 created: its first marker from this release follows a `sync_data` and
+  names the whole file, so the transactions written from then on are
+  recovered too. `single_barrier` and
   `linked` formats are unchanged. Releases up to 0.13.7 have this defect. See
   [What a marker proves](docs/durability-model.md#what-a-marker-proves).
 - Fixed: a torn transaction of a `single_barrier` format took back

@@ -600,9 +600,10 @@ impl VarlitFile {
     }
 
     /// The marker this handle writes next in a format that is neither
-    /// single-barrier nor linked. A file keeps the form of its newest
-    /// marker, so one written by 0.13 stays readable there; a file with no
-    /// marker yet gets the form that names its proven end.
+    /// single-barrier nor linked: always the form that names a proven end.
+    /// A file whose newest marker is the bare one of 0.13 or earlier gets a
+    /// barrier before the first marker written here, so that marker names
+    /// the whole file; 0.13 refuses the file from then on.
     fn plain_marker(&mut self) -> Result<scan::PlainMarker> {
         if let Some(marker) = self.commit_scope.plain {
             return Ok(marker);
@@ -622,7 +623,18 @@ impl VarlitFile {
                 };
                 self.snapshot.read_exact_at(entry.payload_offset, payload)?;
                 match scan::PlainMarker::decode(payload).ok_or(invalid)? {
-                    scan::PlainMarker::Legacy => scan::PlainMarker::Legacy,
+                    // A bare marker of 0.13 or earlier says nothing of what
+                    // a barrier covered, and a later marker of the same
+                    // form would repeat the defect: a page lost before it
+                    // would read as damage inside committed transactions.
+                    // This handle proves the file with a barrier before its
+                    // first marker and names that end from then on. What
+                    // the earlier release wrote stays as it was read: its
+                    // markers are still taken for proof.
+                    scan::PlainMarker::Legacy => {
+                        self.commit_scope.unproven_at_open = u64::MAX;
+                        scan::PlainMarker::Proven(0)
+                    }
                     scan::PlainMarker::Proven(end) => {
                         // A marker proves nothing past itself, whatever it
                         // names: one copied into a rewritten generation

@@ -513,33 +513,86 @@ fn a_marker_after_a_rewrite_names_no_offset_of_the_old_generation() -> varlit::R
     Ok(())
 }
 
-/// A file keeps the marker it has. One written by 0.12.1 carries the bare
-/// `VCMT` marker, which 0.13 reads and the new one it would refuse: this
-/// build continues it with the same marker, and takes its markers for the
-/// proof they always were.
+/// A file written by 0.12.1 carries the bare `VCMT` marker, which says
+/// nothing of what a barrier covered. This build puts a barrier before the
+/// first marker it writes to such a file and names the proven end from then
+/// on, so a page lost before one of its unsynced markers is a torn
+/// transaction here too. What the earlier release wrote keeps its markers.
 #[test]
-fn a_file_of_an_earlier_release_keeps_its_marker() -> varlit::Result<()> {
+fn a_file_of_an_earlier_release_is_continued_with_proven_ends() -> varlit::Result<()> {
     use compat::txn::Compat;
+    use varlit::VarlitEmpty;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("txn.varlit");
     std::fs::copy(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0.12.1/txn.varlit"),
         &path,
     )?;
-    let before = markers(&std::fs::read(&path)?);
+    let fixture = std::fs::read(&path)?;
+    let before = markers(&fixture);
     assert!(!before.is_empty());
     assert!(before.iter().all(|(_, end)| end.is_none()));
+    let points = |path: &Path| -> varlit::Result<usize> {
+        let reader = Compat::spec().open_readonly(path)?;
+        reader.verify_all()?;
+        let (mut payload, mut out) = (Vec::new(), vec![compat::txn::Point::empty(); 4096]);
+        Ok(reader
+            .blocks::<compat::txn::Point>(&mut payload, &mut out)?
+            .filled)
+    };
+    let written = points(&path)?;
 
+    // The first marker follows a barrier and names the whole file before
+    // it; the next one, written with no barrier since, names the same end.
     let mut writer = Compat::open_writer(&path)?;
     writer.push_point(&compat::txn::point(1000))?;
     writer.flush()?;
-    writer.sync()?;
+    let proven = std::fs::metadata(&path)?.len();
+    let second_record = std::fs::metadata(&path)?.len();
     writer.push_point(&compat::txn::point(1001))?;
-    writer.commit_durable()?;
+    writer.flush()?;
     drop(writer);
 
-    let after = markers(&std::fs::read(&path)?);
+    let whole = std::fs::read(&path)?;
+    let after = markers(&whole);
     assert_eq!(after.len(), before.len() + 2);
-    assert!(after.iter().all(|(_, end)| end.is_none()), "{after:?}");
+    assert_eq!(after[..before.len()], before[..], "an old marker changed");
+    let first_marker = after[before.len()].0;
+    assert!(first_marker < proven);
+    assert_eq!(after[before.len()].1, Some(first_marker));
+    assert_eq!(after[before.len() + 1].1, Some(first_marker));
+    assert_eq!(points(&path)?, written + 2);
+
+    // The page of the second record never reached the disk; its marker did.
+    let mut torn = whole.clone();
+    torn[second_record as usize + 32..][..8].fill(0xFF);
+    std::fs::write(&path, &torn)?;
+    drop(Compat::open_writer(&path)?);
+    assert_eq!(std::fs::metadata(&path)?.len(), second_record);
+    assert_eq!(points(&path)?, written + 1);
+
+    // Damage to what the earlier release wrote lies before the proven end:
+    // no open cuts it, and verification reports it.
+    let first_payload = {
+        let reader = Compat::spec().open_readonly(&path)?;
+        let mut buffer = Vec::new();
+        let mut walk = reader.record_map(&mut buffer)?;
+        let mut found = None;
+        while let Some(entry) = walk.advance()? {
+            if entry.block_id() != varlit::__private::COMMIT_BLOCK_ID && found.is_none() {
+                found = Some(entry.payload_offset());
+            }
+        }
+        found.expect("a record") as usize
+    };
+    let mut damaged = whole;
+    damaged[first_payload] ^= 0xFF;
+    std::fs::write(&path, &damaged)?;
+    drop(Compat::open_writer(&path)?);
+    assert_eq!(std::fs::read(&path)?, damaged);
+    assert!(matches!(
+        Compat::spec().open_readonly(&path)?.verify_all(),
+        Err(Error::ChecksumMismatch { .. })
+    ));
     Ok(())
 }

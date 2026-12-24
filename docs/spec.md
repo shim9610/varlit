@@ -176,7 +176,8 @@ fixed.
   `proven_end` was under a completed storage barrier when the marker was
   written; a reader clamps it to the marker's own offset. The 4-byte payload
   `"VCMT"` of 0.13 and earlier is read as a marker that proves everything
-  before it, and a writer keeps to the form of the file's newest marker. See
+  before it; a writer never writes it, and runs `sync_data` before the first
+  marker it adds to a file whose newest marker has that form. See
   [What a marker proves](durability-model.md#what-a-marker-proves).
   Under `single_barrier` it is the 28-byte `VCM2` payload instead,
   in the format's endianness: `"VCM2" | anchor u64 | count u64 | chain u64`.

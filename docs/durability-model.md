@@ -936,12 +936,16 @@ committed with `flush()` alone, a writer open ran 93 M instructions where
 0.13.7 ran 40 M; the same file committed with `commit_durable` opens in
 41 M.
 
-A file whose newest marker is the bare `VCMT` of 0.13 and earlier keeps that
-marker, so those releases still read it, and its markers are taken for what
-they were: proof of everything before them. Such a file has the behaviour of
-0.13: a page lost before an unsynced marker is refused on every route. A file
-created by this release writes the new marker from its first commit, and a
-0.13 release refuses it (`InvalidCommitMarker`) and leaves it unchanged.
+A file whose newest marker is the bare `VCMT` of 0.13 and earlier is read
+with its markers taken for what they were: proof of everything before them.
+What 0.13 left in it cannot be told apart afterwards, so a page that release
+lost before one of its unsynced markers is still refused on every route. A
+writer of this release does not add to that: before the first marker it
+writes to such a file it runs `sync_data`, and that marker names the whole
+file before it as proven. Every transaction written from then on is
+recovered as in a file this release created. A 0.13 release refuses a file
+that holds the new marker (`InvalidCommitMarker`) and leaves it unchanged,
+whether this release created the file or continued it.
 
 ### Transaction limit
 

@@ -358,7 +358,7 @@
     }
   },
   "functions": {
-    "catalogue": "c8a6df45829fbdc5",
+    "catalogue": "367aaaa26d5a6b0f",
     "count": 4331
   },
   "schema": 1,
@@ -415,7 +415,7 @@
     "crates/varlit-core/src/file/header_codec/manifest.rs": "50298a53eb505e55",
     "crates/varlit-core/src/file/header_codec/payloads.rs": "cbc79f9e8a9b71db",
     "crates/varlit-core/src/file/header_codec/slots.rs": "f3c905f68938965d",
-    "crates/varlit-core/src/file/header_slots.rs": "05e75dc7f5e2130c",
+    "crates/varlit-core/src/file/header_slots.rs": "4388303a659514c9",
     "crates/varlit-core/src/file/key_payloads.rs": "9ede9222415affe6",
     "crates/varlit-core/src/file/keyed_access.rs": "a35f863ecff8d430",
     "crates/varlit-core/src/file/keyed_access/read.rs": "b517dc011bfe617e",

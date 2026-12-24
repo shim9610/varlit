@@ -263,7 +263,7 @@ the build does not read now answers `StorageVersionMismatch { storage:
 "keyed storage", .. }` instead of `InvalidCanonicalEncoding`, which stays
 the answer for a missing or damaged record.
 
-### New `transaction_marker` files are refused by 0.13
+### `transaction_marker` files this release writes to are refused by 0.13
 
 A `transaction_marker` format that is neither `single_barrier` nor `linked`
 writes a new commit marker in a file this release creates: 12 bytes,
@@ -272,9 +272,11 @@ barrier, in place of the 4-byte `"VCMT"`. It is what lets an open tell a
 transaction torn by a power loss from damage
 ([What a marker proves](durability-model.md#what-a-marker-proves)). 0.13
 releases refuse a file that holds one with `InvalidCommitMarker` and write
-nothing to it. No setting creates the earlier marker: a file that 0.13 must
-read has to be created by 0.13, and this release keeps writing `"VCMT"` to a
-file whose newest marker is one.
+nothing to it. No setting writes the earlier marker. A file created by 0.13
+is continued with the new one too: the first marker this release writes to
+it follows a `sync_data` and names the whole file before it, and from then on
+0.13 refuses the file. Reading such a file with this release changes nothing
+in it; a file that 0.13 must go on reading has to be written by 0.13 alone.
 
 What changes for such a format:
 
