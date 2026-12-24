@@ -372,7 +372,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-15]
-    timeout-minutes: 60
+    # The Intel runner needs 54 to 60 minutes for the two test passes and the
+    # I/O check; 60 cancelled a run in which every step so far had passed.
+    timeout-minutes: 90
     env:
       VARLIT_SKIP_UI_SNAPSHOTS: 1
     steps:
