@@ -460,6 +460,64 @@ fn a_writer_that_finds_much_unproven_proves_it_before_its_first_marker() -> varl
     Ok(())
 }
 
+/// A handle that commits with no barrier of its own does not let the file
+/// run on unproven without end: once it is more than 64 MiB past its proven
+/// end, the next marker follows a barrier and names its own offset. The
+/// ones before it name nothing, and the one after names that same end.
+#[test]
+fn a_file_far_past_its_proven_end_gets_a_barrier_before_the_next_marker() -> varlit::Result<()> {
+    const BODY: usize = 4 << 20;
+    const BOUND: u64 = 64 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    // Without anchors a record's offset in the file is its offset in the
+    // log, which is what a marker names; an anchor every 64 MiB would shift
+    // the two apart exactly where this test looks.
+    let spec = OnFlush::spec()
+        .with_anchors(varlit::AnchorPolicy::NONE)
+        .with_computed_schema_hash();
+    let path = dir.path().join("far");
+    let mut writer = VarlitFile::create(spec, &path)?;
+    // The length of the file as each marker is written.
+    let mut before_marker = Vec::new();
+    for tag in 1..=18u64 {
+        writer.push(&Sample {
+            tag,
+            body: vec![tag as u8; BODY],
+        })?;
+        writer.flush()?;
+        before_marker.push(std::fs::metadata(&path)?.len());
+    }
+    drop(writer);
+
+    let found = markers(&std::fs::read(&path)?);
+    assert_eq!(found.len(), 18);
+    // The first marker written with more than the bound before it.
+    let crossing = found
+        .iter()
+        .position(|(offset, _)| *offset > BOUND)
+        .expect("the file passes the bound");
+    assert_eq!(crossing, 15, "sixteen bodies of 4 MiB pass 64 MiB");
+    for (index, (offset, end)) in found.iter().enumerate() {
+        let expected = if index < crossing {
+            0
+        } else {
+            found[crossing].0
+        };
+        assert_eq!(*end, Some(expected), "marker {index} at {offset}");
+    }
+
+    // What the barrier covered is proven: a page lost after it is a torn
+    // transaction, cut with what follows; the sixteen before it stay.
+    let mut bytes = std::fs::read(&path)?;
+    let torn_record = before_marker[crossing] as usize;
+    bytes[torn_record + 4096..][..512].fill(0);
+    std::fs::write(&path, &bytes)?;
+    let writer = VarlitFile::open(spec, &path)?;
+    assert_eq!(std::fs::metadata(&path)?.len(), torn_record as u64);
+    assert_eq!(tags(&writer)?, (1..=16).collect::<Vec<u64>>());
+    Ok(())
+}
+
 /// A rewrite moves every record, so an offset the handle knew proven means
 /// nothing in the new generation. A marker written after `defragment` names
 /// no more than what precedes the newest marker of the rewritten file, and
