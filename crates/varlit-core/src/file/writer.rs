@@ -1,6 +1,8 @@
 // `VarlitWriter`, the writable handle over a `VarlitFile`.
 // Included by `file.rs`, whose module it shares.
 
+/// A write-capable handle on a native file: a wrapper over a [`VarlitFile`] opened
+/// for reading and writing.
 #[derive(Debug)]
 pub struct VarlitWriter {
     file: VarlitFile,
@@ -11,6 +13,8 @@ impl VarlitWriter {
         self.file.matrix_generation()
     }
 
+    /// Creates the file at `path`, truncating an existing one. See [`VarlitFile::create`];
+    /// [`Self::create_new`] refuses an existing path instead.
     pub fn create<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         Ok(Self {
             file: VarlitFile::create(spec, path)?,
@@ -49,6 +53,7 @@ impl VarlitWriter {
         })
     }
 
+    /// Opens an existing file for reading and writing. See [`VarlitFile::open`].
     pub fn open<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         Ok(Self {
             file: VarlitFile::open(spec, path)?,
@@ -491,10 +496,13 @@ impl VarlitWriter {
     // a `HashMap<Vec<u8>, u64>` insert into a slot reserved beforehand. No
     // user-defined trait method can run there.
     //
+    /// Appends `block` and returns the record's sequence. See [`VarlitFile::push_info`]
+    /// for what is refused.
     pub fn push<T: VarlitBlock>(&mut self, block: &T) -> Result<u64> {
         self.file.push(block)
     }
 
+    /// Appends `block` and returns where the record went. See [`VarlitFile::push_info`].
     pub fn push_info<T: VarlitBlock>(&mut self, block: &T) -> Result<AppendInfo> {
         self.file.push_info(block)
     }
@@ -574,6 +582,7 @@ impl VarlitWriter {
             .push_with_prev_key_info(block, prev_same_key_offset)
     }
 
+    /// Appends a tombstone for `key` and returns its sequence. See [`VarlitFile::delete`].
     pub fn delete<T>(&mut self, key: &T::Key) -> Result<u64>
     where
         T: VarlitKeyedBlock,
@@ -777,10 +786,15 @@ impl VarlitWriter {
         self.file.close()
     }
 
+    /// Persists all preceding writes without appending a commit marker. See
+    /// [`VarlitFile::immediate`].
     pub fn immediate(&mut self) -> Result<()> {
         self.file.immediate()
     }
 
+    /// Installs the conditions under which an append or deletion is persisted at once.
+    /// A zero record or byte threshold is refused with [`Error::InvalidImmediatePolicy`]
+    /// and leaves the installed policy unchanged.
     pub fn set_immediate_policy(&mut self, policy: crate::ImmediatePolicy) -> Result<()> {
         self.file.set_immediate_policy(policy)
     }

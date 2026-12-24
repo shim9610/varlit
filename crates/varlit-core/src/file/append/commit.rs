@@ -3,6 +3,10 @@
 // Included by `append.rs`, whose module it shares.
 
 impl VarlitFile {
+    /// Hands buffered bytes to the operating system and closes a commit point. A
+    /// read-write handle of a format that commits on flush first appends a commit marker
+    /// over the records appended since the last one. Requests no storage barrier; see
+    /// [`Self::sync`].
     pub fn flush(&mut self) -> Result<crate::CommitOutcome> {
         let _permit = self.ensure_not_poisoned()?;
         self.write_embedded_manifest_if_needed()?;

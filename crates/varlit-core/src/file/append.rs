@@ -7,6 +7,7 @@ impl VarlitFile {
         self.spec.ordinary_read()
     }
 
+    /// The path this handle was opened or created with.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -15,10 +16,13 @@ impl VarlitFile {
         &self.snapshot
     }
 
+    /// Whether this handle is read-only or read-write.
     pub fn mode(&self) -> OpenMode {
         self.mode
     }
 
+    /// Appends `block` and returns the record's sequence. See [`Self::push_info`] for
+    /// what is refused.
     pub fn push<T: VarlitBlock>(&mut self, block: &T) -> Result<u64> {
         Ok(self.push_info(block)?.sequence)
     }

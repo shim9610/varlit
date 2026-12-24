@@ -1025,9 +1025,52 @@ mod option_values {
         }
     }
 
-    // No file is written here: the layout reader and writer take
-    // `preset: none` only, so there is no route that writes the declared
-    // parts of a `preset: custom` format.
+    /// The layout writer and reader take `preset: custom` as they take
+    /// `preset: none`: both declare a layout that owns byte zero, and the
+    /// same parts written under either are the same bytes.
+    #[test]
+    fn preset_custom_writes_and_reads_its_declared_layout() -> varlit::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let parts: [(&[u8], &[u8]); 2] = [(b"meta", b"raw bytes"), (b"", b"second")];
+        let custom = dir.path().join("custom.cust");
+        let mut writer = CustomPreset::create_layout_writer(&custom)?;
+        for (metadata, raw) in parts {
+            writer.write_segment(SegmentWrite::new("Part", &[], &[], metadata, raw))?;
+        }
+        writer.flush()?;
+        drop(writer);
+        let none = dir.path().join("none.cust");
+        let mut writer = NoPreset::create_layout_writer(&none)?;
+        for (metadata, raw) in parts {
+            writer.write_segment(SegmentWrite::new("Part", &[], &[], metadata, raw))?;
+        }
+        writer.flush()?;
+        drop(writer);
+        assert_eq!(std::fs::read(&custom)?, std::fs::read(&none)?);
+
+        let reader = CustomPreset::open_layout_reader(&custom)?;
+        assert_eq!(reader.segment_count(), parts.len());
+        let mut out = Vec::new();
+        for (index, (metadata, raw)) in parts.into_iter().enumerate() {
+            reader.read_metadata_into(index, &mut out)?;
+            assert_eq!(out, metadata);
+            reader.read_raw_into(index, &mut out)?;
+            assert_eq!(out, raw);
+        }
+        drop(reader);
+
+        // A writer reopened on the file appends to it.
+        let mut writer = CustomPreset::open_layout_writer(&custom)?;
+        writer.write_segment(SegmentWrite::new("Part", &[], &[], b"m", b"third"))?;
+        writer.flush()?;
+        drop(writer);
+        assert_eq!(
+            CustomPreset::open_layout_reader(&custom)?.segment_count(),
+            3
+        );
+        Ok(())
+    }
+
     #[test]
     fn preset_custom_is_a_valid_format_of_its_own() -> varlit::Result<()> {
         let spec = CustomPreset::spec();

@@ -643,6 +643,49 @@ fn indeterminate_merge_publication_still_retains_its_rewrite_temp() -> varlit::R
     Ok(())
 }
 
+/// A rename that fails before the file system is asked (on Windows, the
+/// rename through a handle could not reserve the buffer for the target
+/// name) publishes nothing: no output, no temp, and the same job succeeds
+/// next time.
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn a_failed_rename_publishes_nothing_and_leaves_no_temp() -> varlit::Result<()> {
+    let _gate = fault_gate();
+    let directory = tempfile::tempdir()?;
+    let input = directory.path().join("rename-input.varlit");
+    let output = directory.path().join("rename-output.varlit");
+    write_keyed_merge_input(&input, 8)?;
+    let before = std::fs::read(&input)?;
+
+    varlit::VarlitFile::inject_rename_failures(1);
+    let error = varlit::compact_keyed_file::<StorageKeyedValue, _>(
+        StorageKeyedFormat::spec(),
+        input.as_path(),
+        output.as_path(),
+    )
+    .expect_err("the injected rename failure must fail the compact");
+    varlit::VarlitFile::inject_rename_failures(0);
+    assert!(
+        matches!(&error, Error::Io(source) if source.kind() == std::io::ErrorKind::OutOfMemory),
+        "expected the rename's own error, got {error:?}"
+    );
+    assert!(!output.exists(), "a failed rename published an output");
+    assert_eq!(rewrite_leftovers(directory.path())?, Vec::<String>::new());
+    assert_eq!(std::fs::read(&input)?, before);
+
+    varlit::compact_keyed_file::<StorageKeyedValue, _>(
+        StorageKeyedFormat::spec(),
+        input.as_path(),
+        output.as_path(),
+    )?;
+    let compacted = StorageKeyedFormat::open(&output)?;
+    assert_eq!(
+        crate::pages::all_blocks!(compacted, StorageKeyedValue)?.len(),
+        8
+    );
+    Ok(())
+}
+
 // the diagnostic `<target>.lock` marker is truncated and rewritten on
 // acquisition and truncated again on drop. Those writes must never reach an
 // object the marker path merely aliases. Both aliasing shapes are refused

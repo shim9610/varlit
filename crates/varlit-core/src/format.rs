@@ -10,6 +10,9 @@ const RESERVED_BLOCK_ID_START: u32 = 0xFFFF_FF00;
 include!("format/read_policy.rs");
 include!("format/read_limits.rs");
 
+/// Byte order of the multi-byte values a format stores. The file header records it as
+/// one byte ([`Self::to_byte`]), and an open refuses a file whose order differs from
+/// the format's ([`Error::EndianMismatch`](crate::Error::EndianMismatch)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Endian {
@@ -49,6 +52,10 @@ impl Endian {
     }
 }
 
+/// The storage kind a block is registered with. `Fixed` blocks have a positional
+/// payload whose encoded size stays stable, `Variable` blocks a payload that varies
+/// by record, `Matrix` blocks are cells addressed by a matrix key, and `Internal`
+/// blocks are records the library writes for itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Not `#[non_exhaustive]`: generated code matches on it in the user's crate,
 // and a new block kind is a format change the macros ship in lockstep with.
@@ -105,6 +112,12 @@ pub struct GrowingMatrixDimension {
     pub rows_per_chunk: u64,
 }
 
+/// The static description of a file format: magic, version, byte order, schema hash,
+/// policies and the registered blocks.
+///
+/// `Copy`. `varlit_format!` generates one; [`FormatSpec::builder`] and
+/// [`FormatSpec::new`] build one by hand. The create and open entry points on this
+/// type call [`FormatSpec::validate`] before they touch a file.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct FormatSpec {
@@ -176,6 +189,8 @@ pub struct FormatSpec {
 
 include!("format/storage.rs");
 
+/// Builds a [`FormatSpec`] setting by setting. Start with [`FormatSpec::builder`] and
+/// finish with [`Self::build`], which validates the result.
 #[derive(Clone, Copy, Debug)]
 pub struct FormatSpecBuilder {
     magic: Option<&'static [u8]>,

@@ -79,6 +79,10 @@ matrix declarations, and required feature gates. Each diagnostic has:
 - `code`: stable machine-readable category
 - `message` and optional `hint`
 
+The codes of `diagnostics()`, `diagnose_file`, the strict self-test and
+`check_file` are listed in the
+[API reference](api-reference.md#diagnostic-and-check-codes).
+
 ## File Diagnostics
 
 Use file diagnostics when a real file fails to open or read:

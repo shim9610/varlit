@@ -2,6 +2,8 @@
 
 // Included by `diagnostics.rs`, whose module it shares.
 
+/// Checks a format declaration without touching a file: validation, registered
+/// blocks, schema hash pinning and the compression feature the format needs.
 pub fn diagnose_spec(spec: FormatSpec) -> FormatDiagnostics {
     let mut report = FormatDiagnostics::new("format spec", spec);
     match spec.validate() {
@@ -74,6 +76,9 @@ pub fn diagnose_spec(spec: FormatSpec) -> FormatDiagnostics {
     report
 }
 
+/// Runs [`diagnose_spec`] and, if it reports no error, opens `path` read-only and
+/// reports on the writer lock, the records' payloads, the embedded manifest and the
+/// matrix metadata. Decodes no application type.
 pub fn diagnose_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> FormatDiagnostics {
     let path = path.as_ref();
     let mut report = diagnose_spec(spec);
@@ -574,6 +579,7 @@ fn diagnose_log_region_refusal(report: &mut FormatDiagnostics, spec: FormatSpec,
     }
 }
 
+/// The [`DiagnosticDomain`] an error belongs to: where to look first.
 pub fn classify_error(error: &Error) -> DiagnosticDomain {
     match error {
         // A spec that declares an index policy a lazy writer cannot serve is a
@@ -737,6 +743,8 @@ pub fn classify_error(error: &Error) -> DiagnosticDomain {
     }
 }
 
+/// A one-line first action for an error, chosen by its [`classify_error`] domain
+/// (the two lazy-open errors have a hint of their own).
 pub fn error_hint(error: &Error) -> &'static str {
     if matches!(
         error,

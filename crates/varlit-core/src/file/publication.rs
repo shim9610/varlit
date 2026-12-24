@@ -304,6 +304,10 @@ pub(super) fn publish_replacement(
                 replacement,
             )?)?;
             crate::scalable_fault_point("replace.atomic");
+            #[cfg(feature = "__test-fault-injection")]
+            let renamed =
+                take_injected_rename_failure().and_then(|()| rename_through_handle(mover, target));
+            #[cfg(not(feature = "__test-fault-injection"))]
             let renamed = rename_through_handle(mover, target);
             crate::scalable_fault_point("replace.atomic");
             if !matches!(&renamed, Err(error) if !handle_rename_unsupported(error)) {
@@ -331,6 +335,35 @@ pub(super) fn publish_replacement(
     #[cfg(not(windows))]
     let _ = published;
     replace_path_atomically(replacement, target, flush)
+}
+
+#[cfg(feature = "__test-fault-injection")]
+std::thread_local! {
+    /// Armed rename failures.
+    pub(super) static INJECTED_RENAME_FAILURES: std::cell::Cell<u64> = const {
+        std::cell::Cell::new(0)
+    };
+}
+
+/// Consumes one armed rename failure.
+///
+/// Models a rename that fails before it reaches the file system, with both
+/// names unchanged: on Windows the rename through a handle reserves a buffer
+/// for the target name, and a refused reservation cannot be produced on
+/// demand. The error is the one that reservation returns.
+#[cfg(feature = "__test-fault-injection")]
+fn take_injected_rename_failure() -> std::io::Result<()> {
+    let armed = INJECTED_RENAME_FAILURES.with(|count| {
+        let current = count.get();
+        if current != 0 {
+            count.set(current - 1);
+        }
+        current != 0
+    });
+    if armed {
+        return Err(std::io::Error::from(std::io::ErrorKind::OutOfMemory));
+    }
+    Ok(())
 }
 
 /// Whether a failed handle rename means the volume cannot rename that way at
@@ -744,6 +777,8 @@ pub(crate) fn replace_path_atomically(
 ) -> Result<ReplaceDurability> {
     #[cfg(feature = "__test-fault-injection")]
     take_injected_replace_indeterminate(replacement, target)?;
+    #[cfg(feature = "__test-fault-injection")]
+    take_injected_rename_failure()?;
     crate::scalable_fault_point("replace.atomic");
     let replace = std::fs::rename(replacement, target);
     crate::scalable_fault_point("replace.atomic");
@@ -766,6 +801,8 @@ pub(crate) fn replace_path_atomically(
 
     #[cfg(feature = "__test-fault-injection")]
     take_injected_replace_indeterminate(replacement, target)?;
+    #[cfg(feature = "__test-fault-injection")]
+    take_injected_rename_failure()?;
 
     if !target.exists() {
         crate::scalable_fault_point("replace.atomic");

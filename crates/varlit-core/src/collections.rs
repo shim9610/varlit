@@ -123,6 +123,9 @@ impl MaterializationBudget {
     }
 }
 
+/// The records of one block type in a handle's snapshot. It holds index entries, not
+/// decoded values: [`Self::get`] and [`Self::cursor`] read and decode a record when
+/// asked.
 #[derive(Debug)]
 pub struct BlockVec<T> {
     spec: FormatSpec,
@@ -249,6 +252,8 @@ where
     }
 }
 
+/// The records of one keyed block type, addressed by key: [`Self::get`] decodes the
+/// latest record of a key. [`Self::as_blocks`] gives the underlying [`BlockVec`].
 #[derive(Debug)]
 pub struct KeyedBlockVec<K, T> {
     inner: BlockVec<T>,

@@ -35,6 +35,8 @@ fn ensure_lazy_writer_policy(spec: FormatSpec) -> Result<()> {
 }
 
 impl VarlitFile {
+    /// Creates the file at `path` and returns a read-write handle. An existing file is
+    /// truncated; [`Self::create_new`] refuses an existing path instead.
     pub fn create<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         Self::create_impl(spec, path.as_ref(), false)
     }

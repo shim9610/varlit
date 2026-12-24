@@ -14,6 +14,7 @@ impl VarlitReader {
         self.file.matrix_generation()
     }
 
+    /// Opens `path` read-only. See [`VarlitFile::open_readonly`].
     pub fn open<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         Ok(Self {
             file: VarlitFile::open_readonly(spec, path)?,
@@ -29,7 +30,6 @@ impl VarlitReader {
         self.file.follow()
     }
 
-    /// See [`VarlitFile::is_current`].
     /// See [`VarlitFile::snapshot_status`].
     pub fn snapshot_status(&mut self) -> Result<crate::SnapshotStatus> {
         self.file.snapshot_status()
@@ -40,6 +40,8 @@ impl VarlitReader {
         self.file.committed_len()
     }
 
+    /// Whether the path still names the file this reader holds. See
+    /// [`VarlitFile::is_current`].
     pub fn is_current(&self) -> Result<bool> {
         self.file.is_current()
     }
@@ -314,6 +316,8 @@ impl VarlitReader {
         self.file.materialized_keyed_blocks_into::<T>(out)
     }
 
+    /// Iterates lazily over the records of the snapshot; each item can fail. See
+    /// [`VarlitFile::scan`].
     pub fn scan(&self) -> impl Iterator<Item = Result<BlockEvent>> + '_ {
         self.file.scan()
     }

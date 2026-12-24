@@ -1,6 +1,9 @@
 // `FormatSpec::validate` and the checks it runs on layouts, segments,
 // matrices and compression. Included by `format.rs`, whose module it shares.
 impl FormatSpec {
+    /// Checks that the declaration is consistent and returns the first rule it breaks,
+    /// in most cases as [`Error::InvalidFormatSpec`] with the rule as its text. The
+    /// create and open entry points of this type call it before they touch a file.
     pub fn validate(self) -> Result<()> {
         if self.read_limits.read_validation.is_some_and(|p| p.data_crc)
             && self.integrity_policy == IntegrityPolicy::None

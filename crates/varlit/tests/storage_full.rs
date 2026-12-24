@@ -7,7 +7,12 @@
 //! while readers keep reading the inputs. Every job must fail with an error,
 //! leave no published output and no scratch behind, and leave the inputs
 //! unchanged; the same jobs must then succeed once space is available again.
-#![cfg(target_os = "linux")]
+//!
+//! Linux and macOS, whose shells both set the limit with `ulimit -S -f`.
+//! Windows has no per-process file-size limit; what it can be given is a
+//! rename that fails (`a_failed_rename_*` in `storage_hardening.rs` and
+//! `record_liveness.rs`).
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

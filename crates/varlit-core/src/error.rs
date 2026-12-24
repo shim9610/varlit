@@ -2,8 +2,13 @@ use std::io;
 
 use thiserror::Error;
 
+/// The result type of this crate: `Ok(T)` or an [`enum@Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Every error the library returns.
+///
+/// `#[non_exhaustive]`: match with a wildcard arm. [`crate::classify_error`] gives the
+/// part of the system an error points at, and [`crate::error_hint`] a first action.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {

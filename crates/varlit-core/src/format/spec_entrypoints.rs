@@ -5,6 +5,8 @@ impl FormatSpec {
         FormatSpecBuilder::new()
     }
 
+    /// Validates the format, then creates the file at `path`, truncating an existing one,
+    /// and returns a read-write [`VarlitFile`].
     pub fn create<P: AsRef<Path>>(self, path: P) -> Result<VarlitFile> {
         let self_ = self.ordinary_read();
         self_.validate()?;
@@ -33,6 +35,7 @@ impl FormatSpec {
         VarlitFile::create(self_, path)
     }
 
+    /// As [`Self::create`], returning a [`VarlitWriter`].
     pub fn create_writer<P: AsRef<Path>>(self, path: P) -> Result<VarlitWriter> {
         let self_ = self.ordinary_read();
         self_.validate()?;
@@ -141,6 +144,9 @@ impl FormatSpec {
         VarlitWriter::create_with_dims(self_, path, dims)
     }
 
+    /// Validates the format, then opens the existing file at `path` for reading and
+    /// writing. A writer lock held for the file is refused with
+    /// [`Error::WriterLockHeld`](crate::Error::WriterLockHeld).
     pub fn open<P: AsRef<Path>>(self, path: P) -> Result<VarlitFile> {
         let self_ = self.ordinary_read();
         self_.validate()?;
@@ -169,6 +175,7 @@ impl FormatSpec {
         VarlitFile::open(self_, path)
     }
 
+    /// As [`Self::open`], returning a [`VarlitWriter`].
     pub fn open_writer<P: AsRef<Path>>(self, path: P) -> Result<VarlitWriter> {
         let self_ = self.ordinary_read();
         self_.validate()?;
@@ -227,6 +234,7 @@ impl FormatSpec {
         crate::clear_stale_writer_lock(path, policy)
     }
 
+    /// Validates the format, then opens the file at `path` read-only as a [`VarlitFile`].
     pub fn open_readonly<P: AsRef<Path>>(self, path: P) -> Result<VarlitFile> {
         let self_ = self.ordinary_read();
         self_.validate()?;
@@ -255,6 +263,8 @@ impl FormatSpec {
         VarlitFile::open_readonly(self_, path)
     }
 
+    /// Validates the format, then opens the file at `path` read-only as a
+    /// [`VarlitReader`].
     pub fn open_reader<P: AsRef<Path>>(self, path: P) -> Result<VarlitReader> {
         let self_ = self.ordinary_read();
         self_.validate()?;
@@ -283,6 +293,9 @@ impl FormatSpec {
         VarlitReader::open(self_, path)
     }
 
+    /// Validates the format, then opens the file at `path` for reading and writing
+    /// through the recovery open. See [`VarlitFile::open_recover_with_report`] for the
+    /// variant that also returns what recovery did.
     pub fn open_recover<P: AsRef<Path>>(self, path: P) -> Result<VarlitFile> {
         let self_ = self.ordinary_read();
         self_.validate()?;
@@ -419,18 +432,24 @@ impl FormatSpec {
         VarlitFile::inspect_writer_lock(path)
     }
 
+    /// Reports on the declaration without touching a file. See [`crate::diagnose_spec`].
     pub fn diagnostics(self) -> crate::FormatDiagnostics {
         crate::diagnose_spec(self)
     }
 
+    /// Reports on the declaration and on the file at `path`, opened read-only. See
+    /// [`crate::diagnose_file`].
     pub fn diagnose_file<P: AsRef<Path>>(self, path: P) -> crate::FormatDiagnostics {
         crate::diagnose_file(self, path)
     }
 
+    /// Starts an end-to-end self-test that will create a new file at `path`. See
+    /// [`crate::FormatSelfTest`].
     pub fn self_test<P: AsRef<Path>>(self, path: P) -> crate::FormatSelfTest {
         crate::FormatSelfTest::new(self, path)
     }
 
+    /// The descriptor of the registered block with this id, if the format has one.
     pub fn block(self, id: u32) -> Option<BlockDescriptor> {
         self.blocks.iter().copied().find(|block| block.id == id)
     }

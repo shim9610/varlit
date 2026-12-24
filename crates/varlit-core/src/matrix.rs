@@ -544,3 +544,90 @@ mod commit_event_tests {
         assert_eq!(slot_len, 4);
     }
 }
+
+/// `ensure_matrix_block` against a spec `FormatSpec::validate` would refuse:
+/// a matrix block in the block table with no entry in the matrix table.
+/// Every open validates first, so no handle carries such a spec; the check
+/// is what keeps a cell from being read or written without its geometry.
+#[cfg(test)]
+mod block_check_tests {
+    use super::*;
+    use crate::{
+        BlockDescriptor, Decoder, Encoder, Endian, IndexPolicy, IntegrityPolicy, ManifestPolicy,
+        RecoveryPolicy, VarlitDecode, VarlitEncode, WireType,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Cell(u64);
+
+    impl VarlitEncode for Cell {
+        const WIRE_TYPE: WireType = WireType::U64;
+
+        fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
+            self.0.encode_varlit(encoder)
+        }
+    }
+
+    impl VarlitDecode for Cell {
+        const WIRE_TYPE: WireType = WireType::U64;
+
+        fn decode_varlit(decoder: &mut Decoder<'_>) -> Result<Self> {
+            Ok(Self(u64::decode_varlit(decoder)?))
+        }
+    }
+
+    impl crate::VarlitBlock for Cell {
+        const ID: u32 = 23;
+        const VERSION: u16 = 1;
+        const KIND: BlockKind = BlockKind::Matrix;
+        const ENDIAN: Option<Endian> = None;
+        const IS_KEYED: bool = false;
+        const SCHEMA_FINGERPRINT: u64 = 0x4D41_5452_4958_0023;
+    }
+
+    impl VarlitMatrixBlock for Cell {
+        const DIMENSIONS: [&'static str; 2] = ["row", "col"];
+        const CATEGORY: &'static str = "cell";
+        const SLOT_STRIDE: u64 = 8;
+    }
+
+    const BLOCKS: &[BlockDescriptor] =
+        &[BlockDescriptor::new(23, "Cell", 1, BlockKind::Matrix, &[])];
+
+    const IDENTITIES: &[crate::BlockIdentity] = &[crate::BlockIdentity::new(
+        23,
+        None,
+        false,
+        0x4D41_5452_4958_0023,
+    )];
+
+    fn spec(blocks: &'static [BlockDescriptor]) -> FormatSpec {
+        FormatSpec::new(
+            b"MTXCHECK",
+            1,
+            Endian::Little,
+            0,
+            IndexPolicy::ScanOnOpen,
+            IntegrityPolicy::None,
+            RecoveryPolicy::Strict,
+            ManifestPolicy::None,
+            blocks,
+        )
+        .with_block_identities(IDENTITIES)
+    }
+
+    #[test]
+    fn a_matrix_block_without_a_matrix_descriptor_is_missing() {
+        assert!(matches!(
+            ensure_matrix_block::<Cell>(spec(BLOCKS)),
+            Err(Error::MatrixBlockMissing(23))
+        ));
+        // And one the block table does not hold at all is not registered.
+        assert!(matches!(
+            ensure_matrix_block::<Cell>(spec(&[])),
+            Err(Error::UnregisteredBlock(23))
+        ));
+        // Validation is what keeps a handle from carrying the first spec.
+        assert!(spec(BLOCKS).validate().is_err());
+    }
+}

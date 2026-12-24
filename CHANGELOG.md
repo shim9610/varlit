@@ -9,6 +9,19 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140).
 
+- Fixed: a format declared with `preset: custom` was accepted by
+  `varlit_format!` and `FormatSpec::validate` and then refused by every layout
+  reader and writer entry point ("layout reader/writer requires preset:
+  none"). The layout reader and writer now take both presets; the two write
+  the same bytes and differ in the schema hash.
+- Tests: files written by the published 0.13.7 (a matrix, a `single_barrier`
+  log and a plain `transaction_marker` log) are read and continued by this
+  build; the kernel short-write and full-storage tests also run on macOS; a
+  rename that fails before it reaches the file system is injected on every
+  platform; `LayoutAmbiguousSegment` and `MatrixBlockMissing`, which
+  validation keeps every handle from reaching, have unit tests.
+- Docs: the API reference lists every `Error` variant and every diagnostic
+  and `check_file` code.
 - Fixed: a `transaction_marker` file was refused by every open, recovery
   included, after a power loss that kept a `flush()` or `commit()` marker and
   lost part of a record before it. Those calls put no barrier between the

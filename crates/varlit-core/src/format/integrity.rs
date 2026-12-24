@@ -1,3 +1,6 @@
+/// Which checksum a format stores with each log record: `None`, a CRC32 over the
+/// stored payload (`Crc32`), or a CRC32 that also covers the record header
+/// (`Crc32WithHeader`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IntegrityPolicy {

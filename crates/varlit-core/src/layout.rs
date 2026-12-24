@@ -568,3 +568,6 @@ include!("layout/reader.rs");
 include!("layout/fields.rs");
 include!("layout/scan.rs");
 include!("layout/values.rs");
+
+#[cfg(test)]
+mod dispatch_tests;

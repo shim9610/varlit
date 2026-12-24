@@ -115,6 +115,87 @@ fn marking_embedded_record_bytes_refuses_without_writing() -> varlit::Result<()>
     Ok(())
 }
 
+/// A rename that fails before the file system is asked (on Windows, the
+/// rename through a handle could not reserve the buffer for the target
+/// name) leaves the rewritten file with every byte it had and no temp
+/// beside it; the writer goes on reading and writing, and the rewrite
+/// succeeds when asked again.
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn a_failed_rename_leaves_the_file_and_its_writer_as_they_were() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("rename-in-place.varlit");
+    let spec = On::spec();
+    let mut writer = spec.create(&path)?;
+    let mut offsets = Vec::new();
+    for value in 0..40u64 {
+        offsets.push(writer.push_info(&Reading { value })?.record_offset);
+    }
+    writer.commit_durable()?;
+    for offset in offsets.iter().step_by(2) {
+        writer.mark_record_dead(*offset)?;
+    }
+    writer.sync()?;
+    let before = std::fs::read(&path)?;
+    let names = |directory: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.ends_with(".lock"))
+            .collect();
+        names.sort();
+        names
+    };
+
+    varlit::VarlitFile::inject_rename_failures(1);
+    let error = writer
+        .defragment()
+        .expect_err("the injected rename failure must fail the rewrite");
+    varlit::VarlitFile::inject_rename_failures(0);
+    assert!(
+        matches!(&error, varlit::Error::Io(source)
+            if source.kind() == std::io::ErrorKind::OutOfMemory),
+        "expected the rename's own error, got {error:?}"
+    );
+    assert_eq!(
+        std::fs::read(&path)?,
+        before,
+        "a failed rename changed the file"
+    );
+    assert_eq!(names(directory.path()), ["rename-in-place.varlit"]);
+    for (value, offset) in offsets
+        .iter()
+        .enumerate()
+        .filter(|(value, _)| value % 2 == 1)
+    {
+        assert_eq!(
+            read_reading(&writer, *offset)?,
+            Reading {
+                value: value as u64
+            }
+        );
+    }
+
+    writer.defragment()?;
+    writer.push(&Reading { value: 99 })?;
+    writer.commit_durable()?;
+    drop(writer);
+    assert!(std::fs::metadata(&path)?.len() < before.len() as u64);
+    assert_eq!(names(directory.path()), ["rename-in-place.varlit"]);
+    let reader = spec.open_readonly(&path)?;
+    reader.verify_all()?;
+    let (mut payload, mut out) = (Vec::new(), vec![Reading::empty(); 64]);
+    let page = reader.blocks::<Reading>(&mut payload, &mut out)?;
+    let values: Vec<u64> = out[..page.filled]
+        .iter()
+        .map(|reading| reading.value)
+        .collect();
+    let mut expected: Vec<u64> = (0..40).filter(|value| value % 2 == 1).collect();
+    expected.push(99);
+    assert_eq!(values, expected);
+    Ok(())
+}
+
 #[test]
 fn lazy_writer_can_mark_a_real_historical_record() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

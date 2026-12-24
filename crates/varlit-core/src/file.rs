@@ -461,6 +461,9 @@ const WRITER_LOCK_MAX_LEN: u64 = 16 * 1024;
 const PHYSICAL_PAYLOAD_RESOURCE: &str = "payload";
 const WRITER_POISON_CONTEXT: &str = "file";
 
+/// The schema description a format with [`ManifestPolicy::Embedded`] writes into its
+/// files, as `schema_manifest()` reads it back. It is diagnostic data: typed access
+/// follows the [`FormatSpec`] the handle was opened with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SchemaManifest {
@@ -497,6 +500,7 @@ pub struct SchemaFieldDescriptor {
     pub presence: crate::FieldPresence,
 }
 
+/// Whether a handle was opened for reading only or for reading and writing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OpenMode {

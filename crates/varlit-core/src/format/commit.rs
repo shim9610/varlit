@@ -99,6 +99,10 @@ pub enum TransactionMarkerMode {
     ExplicitLinked,
 }
 
+/// How a format marks records as committed: not at all (`None`), by a footer after
+/// each record (`RecordFooter`), or by an internal marker record that commits the
+/// records before it (`TransactionMarker`), written on `flush` or on `commit`
+/// according to its [`TransactionMarkerMode`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CommitPolicy {
@@ -178,6 +182,11 @@ impl CommitPolicy {
     }
 }
 
+/// What an open does with the records a crashed writer left past the last commit
+/// point. `Strict` and `TruncateTail` remove them at the next read-write open; on a
+/// half-written record a recovery open truncates under `TruncateTail` and returns
+/// [`Error::CorruptTail`](crate::Error::CorruptTail) under `Strict`. `MarkTail`
+/// keeps the records, marked dead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RecoveryPolicy {
@@ -212,6 +221,8 @@ pub enum RecoveryPolicy {
     MarkTail,
 }
 
+/// Whether files of the format carry an embedded schema manifest record (`Embedded`)
+/// or none (`None`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ManifestPolicy {

@@ -60,9 +60,11 @@ fn ensure_layout_writer_open_limits(spec: FormatSpec) -> Result<()> {
 }
 
 fn ensure_custom_layout_spec(spec: FormatSpec) -> Result<()> {
-    if spec.layout.preset != LayoutPreset::None {
+    // `none` and `custom` both declare a layout that owns byte zero; they
+    // are validated alike and differ in the schema hash alone.
+    if spec.layout.preset == LayoutPreset::VarlitNative {
         return Err(Error::InvalidFormatSpec(
-            "layout reader/writer requires preset: none",
+            "layout reader/writer requires preset: none or preset: custom",
         ));
     }
     if spec.layout.first_segment().is_none() {

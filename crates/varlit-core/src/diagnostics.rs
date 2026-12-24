@@ -9,6 +9,8 @@ use crate::{
     VarlitFile, VarlitKeyedBlock, VarlitMatrixBlock, collections::MaterializationBudget,
 };
 
+/// How serious a [`Diagnostic`] is. A [`FormatDiagnostics`] report passes when it
+/// holds no `Error`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DiagnosticSeverity {
@@ -17,6 +19,8 @@ pub enum DiagnosticSeverity {
     Error,
 }
 
+/// The part of the system a diagnostic or an error points at. [`classify_error`]
+/// maps an [`Error`] to one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DiagnosticDomain {
@@ -28,6 +32,8 @@ pub enum DiagnosticDomain {
     LibraryInvariant,
 }
 
+/// One finding of a diagnostics report: its severity, its domain, a stable `code`, a
+/// message and an optional hint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Diagnostic {
@@ -79,6 +85,8 @@ impl Diagnostic {
     }
 }
 
+/// The report of [`diagnose_spec`] or [`diagnose_file`]: the findings in the order
+/// they were made, and the schema hash computed from the format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FormatDiagnostics {
@@ -120,6 +128,7 @@ impl FormatDiagnostics {
     }
 }
 
+/// The outcome of one self-test step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SelfTestStepStatus {
@@ -128,6 +137,8 @@ pub enum SelfTestStepStatus {
     Skipped,
 }
 
+/// One step of a [`FormatSelfTest`] run: its name, status and message and, for a
+/// failed or skipped step, the domain and an optional hint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SelfTestStepReport {
@@ -175,6 +186,8 @@ impl SelfTestStepReport {
     }
 }
 
+/// The result of a [`FormatSelfTest`] run: the format diagnostics and the steps.
+/// [`Self::passed`] requires diagnostics without an error and no failed step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FormatSelfTestReport {
@@ -207,6 +220,9 @@ struct SelfTestCase {
     read: Option<Probe>,
 }
 
+/// Builder of an end-to-end self-test: the run creates a new file at the path, writes
+/// the supplied samples, reads them back and compares. A path that already exists is
+/// reported as a failed step and is neither truncated nor deleted.
 pub struct FormatSelfTest {
     spec: FormatSpec,
     path: PathBuf,

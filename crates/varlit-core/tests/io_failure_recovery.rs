@@ -1,6 +1,10 @@
 //! Real kernel short writes, isolated in a child so file-size/signal limits
 //! cannot affect other tests. This is not a simulated power failure.
-#![cfg(target_os = "linux")]
+//!
+//! Linux and macOS: both stop a write at `RLIMIT_FSIZE` after the prefix
+//! that fits and fail the next with `EFBIG` once `SIGXFSZ` is ignored.
+//! Windows has no per-process file-size limit.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![allow(deprecated)] // exercises the deprecated stream handles
 
 use std::{
@@ -82,7 +86,7 @@ impl FileLimit {
             unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut previous) },
             0
         );
-        #[allow(clippy::useless_conversion)] // rlim_t differs across Linux ABIs.
+        #[allow(clippy::useless_conversion)] // rlim_t differs across targets.
         let soft_limit = bytes.try_into().expect("test limit fits rlim_t");
         let next = libc::rlimit {
             rlim_cur: soft_limit,

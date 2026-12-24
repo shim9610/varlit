@@ -2457,6 +2457,7 @@ metadata and raw regions.
 | --- | --- |
 | `preset: varlit_native` | explicit native container preset; also the default |
 | `preset: none` | custom layout owns byte zero |
+| `preset: custom` | the same as `none` for the layout reader and writer; a distinct schema hash |
 | `layout { file_header ... segment ... }` | declare file header, segment lead-in, metadata region, raw region, optional footer |
 | `Format::create_layout_writer(path)` | create a generated `FormatLayoutWriter` for format-first layout declarations |
 | `Format::create_layout_writer_with_header(path, fields)` | low-level header-field creation path |
@@ -2908,6 +2909,73 @@ created, and the `.lock` marker only after re-acquiring it through the writer
 lock protocol, so a swapped-in foreign file or a foreign-owned marker
 survives.
 
+### Diagnostic and check codes
+
+`diagnostics()` reports these codes. Where the domain column says "by error",
+the domain is the one `classify_error` gives the underlying error.
+
+| Code | Severity | Domain | Meaning |
+| --- | --- | --- | --- |
+| `format.spec.valid` | info | `FormatDefinition` | `FormatSpec::validate` accepted the format |
+| `format.spec.invalid` | error | by error | `FormatSpec::validate` refused the format; the message is the error. The report ends here |
+| `format.blocks.empty` | warning | `FormatDefinition` | the format registers no user block and no matrix block |
+| `format.schema_hash.unpinned` | warning | `FormatDefinition` | `schema_hash` is 0, so the file header does not pin the schema |
+| `format.schema_hash.literal_mismatch` | warning | `FormatDefinition` | a literal `schema_hash` differs from the hash computed from the declaration |
+| `feature.compression_zstd.disabled` | error | `FeatureGate` | the format can write zstd-compressed records and the build lacks `compression-zstd` |
+| `format.schema_hash.computed` | info | `FormatDefinition` | the message carries the computed schema hash |
+
+`diagnose_file(path)` reports the codes above first and stops there if any is
+an error. It then adds:
+
+| Code | Severity | Domain | Meaning |
+| --- | --- | --- | --- |
+| `file.writer_lock.present` | warning | `Environment` | a writer lock marker exists for the file; the message names its process id |
+| `file.writer_lock.inspect_failed` | warning | by error | the writer lock marker could not be inspected |
+| `file.open_readonly.failed` | error | by error | the read-only open failed. The report ends with it, or with the `file.log_region.*` code that follows it to name the damaged part |
+| `file.open_readonly.ok` | info | `FileData` | the file opened with the supplied format |
+| `file.index_entries.refused` | error | by error | the record directory, or one entry of it, could not be read. The record walk stops and the report ends with it, or, for a file with a log region, with the `file.log_region.*` code that follows it |
+| `file.record.payload_invalid` | error | by error | one record's logical payload could not be read under the format's read policy; the message names the block and the offset, and the walk continues |
+| `file.records.scanned` | info | `FileData` | the number of records the walk covered |
+| `file.manifest.ok` | info | `FileData` | the embedded manifest's format version, byte order and schema hash equal the supplied format's |
+| `file.manifest.mismatch` | warning | `FileData` | the embedded manifest differs from the supplied format in one of those three |
+| `file.manifest.missing` | warning | `FileData` | the format requests an embedded manifest and the file holds none |
+| `file.manifest.invalid` | error | by error | the manifest record could not be read or decoded |
+
+The `file.matrix.*` codes are listed under
+[matrix file diagnostics](#matrix-file-diagnostics) and the
+`file.log_region.*` codes under
+[a file with a shared log region](#a-file-with-a-shared-log-region).
+
+`FormatSelfTest::run_strict()` adds failed steps under these names
+(`SelfTestStepReport::name`). The first two are checked before any file is
+created, and a run that fails either creates none; the third is added after
+the run:
+
+| Step name | Domain | Meaning |
+| --- | --- | --- |
+| `coverage.block.<id>` | `CallerUsage` | no value roundtrip sample was supplied for the declared block `<id>` |
+| `coverage.format` | `FormatDefinition` | the format registers no block, or its diagnostics hold a warning |
+| `coverage.skipped` | `CallerUsage` | a step of the run was skipped, which a strict run does not accept |
+
+`check_file` reports one `FileCheck` per code below, in this order, and one
+`block.typed_payloads` per declared block. Every check starts as `Unverified`
+("check did not complete"), so a check the inspection did not reach stays
+`Unverified`. A check that stops on an error is `Violated`, except that a
+resource-limit error or an error of the `Environment` or `FeatureGate` domain
+leaves it `Unverified`.
+
+| Code | Condition |
+| --- | --- |
+| `spec.valid` | `FormatSpec::validate` accepts the format. On failure no other check runs |
+| `file.structure` | the file opens read-only and its record directory, including the chains of non-resident blocks, can be walked. For a custom physical layout: `inspect_layout_file` succeeds |
+| `file.integrity` | every stored data CRC verifies (`verify_all`). `NotApplicable` for a format that stores no data CRC; `Unverified` for a custom physical layout |
+| `registry.complete` | exactly one typed validator is registered for every declared block and each agrees with the declaration. `Unverified` for a format without blocks, when a merge-operation record is met (its codec is not registered), and for a manual keyed block without a typed key checker; `Violated` when a record's block has no validator |
+| `schema.pinned` | the format's schema hash is nonzero and equals the computed one; `Unverified` otherwise |
+| `file.writer_marker_absent` | no writer lock marker exists for the file. If one exists the check stays `Unverified` and the inspection stops |
+| `file.manifest` | the embedded manifest equals the supplied format in format version, byte order and schema hash. `NotApplicable` when the format requests no manifest and the file holds none; `Unverified` when a requested manifest is missing; `Violated` when it differs |
+| `file.published_extent` | the inspected records end exactly at the physical end of the file. `Unverified` for a file with a log region or a matrix, and whenever the file holds bytes past the last inspected record |
+| `block.typed_payloads` | every record of the block (`block_id`) decodes as its registered type; `records_checked` counts them. `Unverified` when no record of the block was inspected, for a matrix block, when a codec or key callback panicked, and for a manual keyed block in a format with a keyed offset chain |
+
 ## Feature Flags
 
 | Feature | Enables | Stability |
@@ -2982,6 +3050,87 @@ minor-version policy as the rest of the library.
 | `ChainMismatch { kind, link_index, offset }` | `verify_chain` found the log and its hash chain disagree; `kind` says how |
 | `BatchBufferNotLent` | `push_iter` / generated `push_<blocks>` was called with no buffer lent; nothing was appended |
 | `ErrorContextAllocationFailed { context }` | detailed error storage was refused; inspect `AllocationFailureContext` for completed or uncertain publication before retrying |
+
+### Further error variants
+
+The tables below list the remaining variants by the part of the API that
+returns them. `classify_error(&error)` gives the report domain of any variant
+and `error_hint(&error)` a first action.
+
+Decoding and file contents:
+
+| Error | Returned when | What to do |
+| --- | --- | --- |
+| `UnsupportedEndian(byte)` | an open reads a file header whose endian byte is not a byte order the library defines. Checked before the comparison with the format's byte order (`EndianMismatch`) | the file was not written with this format, or its header is damaged |
+| `InvalidUtf8` | a string payload, a metadata key or a `BinaryCursor::len_prefixed_string` value is not valid UTF-8 | the bytes are damaged or were written by another codec; with a custom codec, check that the writer and the reader agree |
+| `TrailingBytes { remaining }` | a decode produced a complete value and `remaining` bytes of the payload were left over; also `BinaryCursor::finish()` with unread bytes | the reading type does not match the type that wrote the record (block version, field list or custom codec), or the payload is damaged |
+| `SnapshotRangeOutOfBounds { offset, len, snapshot_len }` | a read asked for a byte range that ends past the length of the handle's snapshot: an offset that points beyond the bytes the handle opened, or a file truncated under the handle | check where the offset came from; a handle does not read past the length it opened or last followed to |
+| `InvalidIndexCheckpoint` | `replace_block` or `defragment` checked the generation it had built, before publishing it, and an index checkpoint record in it did not match the records it covers (magic, version, record count, row contents or offsets) | nothing was published: the temporary file is removed and the original file is unchanged |
+| `InvalidIndexSegment` | an index segment or digest record does not describe the file it was found in. An ordinary open does not return it: a scanning open falls back to the full record scan, and a lazy open reports `LazyOpenMetadataUnavailable` | use a scanning open; the record is derived data |
+| `UnsupportedCompressionAlgorithm(byte)` | a stored compression algorithm byte is not one this build defines (only `1`, zstd) | the file was written by another version or is damaged |
+| `InvalidChunkedBytes` | a `ChunkedBytes` envelope or the zstd frame of a compressed payload fails its structural checks; also `ChunkedBytes::from_zstd_chunks` with a chunk length of zero or above `u32::MAX` | for stored data, treat the value as damaged; for `from_zstd_chunks`, pass a chunk length in range |
+| `ChunkChecksumMismatch { chunk_index, expected, actual }` | a chunk of a `ChunkedBytes` value decompressed to bytes whose CRC32 differs from the stored one | the chunk is damaged |
+| `UnknownRecordFlags(bits)` | a record header carries flag bits this build does not define | the file was written by a later version or is damaged |
+| `DecompressedLengthMismatch { expected, actual }` | a compressed record or chunk decompressed to a different length than the one stored with it | the record is damaged |
+| `InvalidSchemaManifest` | the embedded schema manifest record cannot be decoded (unknown payload version or enum byte, or a malformed entry). `diagnose_file` reports it as `file.manifest.invalid` | the manifest record is damaged or was written by a later version |
+
+API usage:
+
+| Error | Returned when | What to do |
+| --- | --- | --- |
+| `InvalidImmediatePolicy` | `set_immediate_policy` was given an `ImmediatePolicy` whose record or byte threshold is zero | pass nonzero thresholds; the installed policy is unchanged |
+| `DirectoryDoesNotDescribeThisFile { position, offset }` | `with_directory` checked the first and the last entry of the supplied directory and the record header at `offset` is not the record the entry describes, or the entry lies outside the handle's snapshot. Typical cause: a directory built before a replacement publication and used after it | rebuild the directory from the handle being read. The check covers two entries and is not a proof for the entries between them |
+| `BlockNotResident { block_id }` | a read that resolves through the resident index (`blocks::<T>()`, the paged and buffer-filling block reads, `read_record_range`) was asked for a block the format declares non-resident | read the block through its [offset chain](#walking-a-chain) |
+| `BlockKindMismatch { expected, actual }` | the block type's kind differs from the kind the format registers for its id; also `push` and the batch appends with a matrix block type, `replace_fixed` with a block that is not fixed, and a matrix call with a block that is not a matrix block | use the API of the block's kind, or correct the declaration |
+| `ReplacementKeyMismatch` | `replace_block` on a derived keyed block was given a value whose key differs from the key of the record it replaces | nothing was written; a replacement keeps the key of the record it replaces |
+| `MissingMergeTarget` | a merge or compaction met a merge-operation record (`push_op`) for a key that has no value at that point: never written, or deleted | write the value before the operations that apply to it |
+| `MigrationBlockIdMismatch { from, to }` | `blocks_migrated::<From, To, M>()` was called with two block types of different ids | a migration maps one block id from an older version to a newer one |
+
+Matrix:
+
+| Error | Returned when | What to do |
+| --- | --- | --- |
+| `MatrixLayoutMissing` | a matrix call that takes a name and no block type (such as `matrix_aux_len`) reached a format without matrix blocks, or the handle's matrix storage is absent where an operation needs it. `classify_error` reports `LibraryInvariant` | check that the format declares matrix blocks; otherwise report it |
+| `MatrixDimensionMissing(name)` | `create_with_dims` was given `MatrixDimensions` without a value for a dimension the format declares | supply every declared dimension |
+| `MatrixBlockMissing(id)` | a block registered with the matrix kind has no entry in the format's matrix block list, or the opened matrix holds no block of that id. `FormatSpec::validate` refuses such a format ("matrix block missing matrix descriptor") and every open validates first | correct the format declaration |
+| `MatrixCommitMissing(name)` | the name is not a commit category, single commit or per-channel commit the format declares, or the channel index is not below the declared channel count | use a declared name and channel |
+| `MatrixAuxMissing(name)` | the format declares no aux region of that name | use a declared aux region |
+| `MatrixAuxOutOfBounds { name, offset, len, byte_len }` | an aux read or write of `len` bytes at `offset` ends past the region's `byte_len` | keep the range inside the region |
+| `MatrixNumericOutOfBounds { offset, len, payload_len }` | `MmapMatrix::cell_numeric_at` was asked for a value of `len` bytes at a byte offset that ends past the cell payload | keep the offset inside the slot |
+
+Mmap and zero-copy:
+
+| Error | Returned when | What to do |
+| --- | --- | --- |
+| `MmapEntryNotInSnapshot` | `MmapPayloads::payload_window(entry)` was given an entry that is not in the mapped index; `mmap_payload_window(entry)` was given an entry that starts before the append log or differs from the record at its offset | take entries from the same handle and snapshot as the mapping |
+| `MmapPayloadOutOfBounds { offset, len }` | a payload window would lie outside the mapped bytes | take the entry from the handle the mapping was made from |
+| `ZeroCopyBlockKindMismatch { actual }` | `raw_fixed` with a block that is not fixed, or `raw_cell` with a block that is not a matrix block | use the decoding accessors for other kinds |
+| `ZeroCopyPayloadSizeMismatch { expected, actual }` | the stored payload or slot length differs from `size_of::<T>()` | the raw type does not match the stored layout; decode instead |
+
+Physical layout:
+
+| Error | Returned when | What to do |
+| --- | --- | --- |
+| `LayoutFieldMissing(name)` | a field the layout needs is absent: a caller-sourced field not passed to the layout writer, a field a generated accessor looks up, or one of the record header fields a native header declaration must contain | pass every caller field, or complete the declaration |
+| `LayoutFieldUnexpected(name)` | a field was passed that the layout does not declare as caller-sourced, or header fields were passed to a layout without a file header | pass only declared caller fields |
+| `LayoutFieldTypeMismatch(name)` | a field value has another `LayoutValue` type than the declared one, or does not fit the declared width | pass a value of the declared type and range |
+| `LayoutLiteralMismatch { field, offset }` | a literal field of the file does not hold its declared bytes or number, or a finalized offset or length field does not hold the value computed from the segment | the file was not written with this layout, or is damaged |
+| `LayoutTruncatedHeader { offset }` | the file is shorter than the declared file header | an incomplete file; `inspect_layout_file_report` returns it as `LayoutTailKind::TruncatedHeader` |
+| `LayoutTruncatedLeadIn { offset }` | the file ends inside a segment's lead-in | an incomplete last segment; the report APIs return it as `LayoutTailKind::TruncatedLeadIn` |
+| `LayoutInvalidSegmentBounds { offset }` | a segment's offsets are inconsistent, overflow, or place its end past the file | the segment at `offset` is damaged or incomplete |
+| `LayoutSegmentMissing(name)` | a segment was written under a name the layout does not declare | use a declared segment name |
+| `LayoutAmbiguousSegment { offset }` | more than one segment descriptor's dispatch key matched at `offset`. `FormatSpec::validate` refuses a layout in which one segment key is a prefix of another, and every open validates first | correct the layout declaration |
+| `LayoutNoMatchingSegment { offset }` | no descriptor's dispatch key matched at `offset` and the layout has no fallback descriptor | the file was not written with this layout, or is damaged |
+| `LayoutRepeatedOnceSegment { segment, offset }` | a segment declared `repeat: once` was written a second time, or a scan found a second one | write it once; on read, the file does not follow the layout |
+| `LayoutSegmentIndexOutOfBounds { segment, index }` | a generated layout reader accessor was asked for an occurrence of `segment` the file does not have | check the segment count first |
+
+Adapter toolkit:
+
+| Error | Returned when | What to do |
+| --- | --- | --- |
+| `AdapterBounds { offset, len, available }` | `ChunkIndexBuilder::push` was given an entry whose byte range ends past the segment's raw region; `ChunkIndexEntry::absolute_offset` overflowed | the chunk description does not fit the segment it names |
+| `InvalidAdapterExtension(extension)` | `AdapterInputFile::from_bytes` was given an extension that is not 1 to 32 ASCII letters, digits, `.`, `-` or `_`, starting and ending with a letter or digit and without `..` (one leading `.` is ignored) | pass a plain extension such as `tdms` |
+| `AdapterUnsupportedType { type_id }`, `AdapterInvalidLength { value }`, `AdapterDiagnostic(message)` | the library does not construct these. They are provided for adapter code to return, as the `tdms_physical` example does, and `classify_error` reports the first two as `FileData` and the third as `CallerUsage` | see the adapter that returned it |
 
 ## Matrix file diagnostics
 

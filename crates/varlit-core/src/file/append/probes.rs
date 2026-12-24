@@ -36,6 +36,20 @@ impl VarlitFile {
         INJECTED_REPLACE_INDETERMINATE_FAILURES.store(count, std::sync::atomic::Ordering::Release);
     }
 
+    /// Arms `count` injected rename failures.
+    ///
+    /// Fault-testing hook only: each armed failure makes the next rename of
+    /// a finished replacement onto its target fail with
+    /// [`std::io::ErrorKind::OutOfMemory`] before the file system is asked,
+    /// as the Windows rename through a handle does when the buffer for the
+    /// target name cannot be reserved. Both names are unchanged.
+    /// Thread-local.
+    #[cfg(feature = "__test-fault-injection")]
+    #[doc(hidden)]
+    pub fn inject_rename_failures(count: u64) {
+        INJECTED_RENAME_FAILURES.with(|armed| armed.set(count));
+    }
+
     /// Arms `count` injected rewrite-temp preparation failures (STO4-P2).
     ///
     /// Fault-testing hook only: each armed failure makes the next internal
