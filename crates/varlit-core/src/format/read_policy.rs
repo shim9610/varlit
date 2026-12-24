@@ -256,7 +256,6 @@ pub struct ReadLimits {
 macro_rules! read_limit_setters {
     ($(($method:ident, $field:ident)),+ $(,)?) => {
         $(
-            /// Sets this limit to the finite ceiling `value`.
             pub const fn $method(mut self, value: u64) -> Self {
                 self.$field = ReadLimit::Finite(value);
                 self
