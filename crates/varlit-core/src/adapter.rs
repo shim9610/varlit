@@ -8,6 +8,9 @@ use crate::{Endian, Error, LayoutScanReport, LayoutSegmentInfo, LayoutTailInfo, 
 
 pub const DEFAULT_SIDECAR_FINGERPRINT_SCAN_LIMIT: u64 = 256 * 1024 * 1024;
 
+/// A bounds-checked, endian-aware reader over a byte slice, for the metadata and raw bytes of
+/// external formats. Arrays and strings it copies out are charged against a cumulative
+/// materialization limit, 256 MiB unless given.
 #[derive(Clone, Debug)]
 pub struct BinaryCursor<'a> {
     bytes: &'a [u8],
@@ -239,6 +242,8 @@ fn usize_to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
+/// An endian-aware byte builder over a growable buffer: the writing counterpart of
+/// [`BinaryCursor`].
 #[derive(Clone, Debug)]
 pub struct BinaryWriter {
     bytes: Vec<u8>,
@@ -405,6 +410,8 @@ pub trait TaggedValueCodec {
     fn encode(value: &Self::Value, writer: &mut BinaryWriter) -> Result<Self::TypeId>;
 }
 
+/// A value of a format that tags each value with a type id: a scalar, a string or bytes. Usable as
+/// the `Value` of a [`TaggedValueCodec`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TaggedValue {
@@ -416,6 +423,8 @@ pub enum TaggedValue {
     Bytes(Vec<u8>),
 }
 
+/// How the values of a chunk are arranged in its bytes, as an adapter describes it. The crate
+/// carries it in chunk index entries and does not interpret it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ChunkLayout {
@@ -425,6 +434,8 @@ pub enum ChunkLayout {
     User(&'static str),
 }
 
+/// One chunk an adapter found in a segment's raw region: its key, the index of the segment, and its
+/// byte range relative to the start of that raw region. Input to [`ChunkIndexBuilder::push`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkEntry<K> {
     pub key: K,
@@ -435,6 +446,8 @@ pub struct ChunkEntry<K> {
     pub layout: ChunkLayout,
 }
 
+/// A [`ChunkEntry`] accepted into a [`ChunkIndex`], with the file offset of its segment's raw
+/// region (`raw_offset`) added. [`Self::absolute_offset`] is the file offset of the chunk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkIndexEntry<K> {
     pub key: K,
@@ -458,6 +471,7 @@ impl<K> ChunkIndexEntry<K> {
     }
 }
 
+/// The chunks an adapter indexed, in the order they were pushed. Built with [`ChunkIndexBuilder`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChunkIndex<K> {
     entries: Vec<ChunkIndexEntry<K>>,
@@ -483,6 +497,8 @@ impl<K: PartialEq> ChunkIndex<K> {
     }
 }
 
+/// Collects [`ChunkEntry`] values into a [`ChunkIndex`]. A chunk that does not fit its segment's
+/// raw region is refused with [`Error::AdapterBounds`].
 #[derive(Clone, Debug, Default)]
 pub struct ChunkIndexBuilder<K> {
     entries: Vec<ChunkIndexEntry<K>>,
@@ -542,6 +558,7 @@ pub trait SegmentReducer {
     ) -> Result<()>;
 }
 
+/// The result of [`reduce_segments`]: the final reducer state and the number of segments applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SegmentReductionReport<S> {
@@ -583,6 +600,8 @@ where
     })
 }
 
+/// Whether the sidecar file of a format must exist. A missing sidecar fails the check under
+/// `Required` and is a warning under the other modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SidecarMode {
@@ -591,6 +610,9 @@ pub enum SidecarMode {
     GeneratedOnFlush,
 }
 
+/// Where the sidecar of a main file is (the main path with `extension`) and what is checked about
+/// it: its presence, and optionally the main file's length and fingerprint against an expected
+/// [`SidecarIdentity`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SidecarPolicy {
     pub extension: &'static str,
@@ -757,6 +779,8 @@ impl SidecarPolicy {
     }
 }
 
+/// The length of a main file and a 64-bit FNV-1a fingerprint of its bytes, for a sidecar to record
+/// and a later check to compare.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SidecarIdentity {
     pub main_len: u64,
@@ -793,6 +817,8 @@ impl SidecarIdentity {
     }
 }
 
+/// What [`SidecarPolicy::inspect`] found: the sidecar path, whether it exists, the verdict, and the
+/// main file's identity when the sidecar exists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SidecarReport {
@@ -802,6 +828,7 @@ pub struct SidecarReport {
     pub actual: Option<SidecarIdentity>,
 }
 
+/// The verdict of an adapter check: passed, passed with a warning, or failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AdapterCheckStatus {
@@ -810,6 +837,7 @@ pub enum AdapterCheckStatus {
     Failed,
 }
 
+/// One finding of an adapter check: its status, the area it concerns and a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdapterDiagnostic {
     pub status: AdapterCheckStatus,
@@ -817,6 +845,7 @@ pub struct AdapterDiagnostic {
     pub message: String,
 }
 
+/// The area of an adapter that an [`AdapterDiagnostic`] concerns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AdapterDiagnosticDomain {
@@ -829,6 +858,8 @@ pub enum AdapterDiagnosticDomain {
     Domain,
 }
 
+/// The findings of an adapter check, with the incomplete tail of the physical layout scan when
+/// there was one. [`Self::status`] is the worst finding; a tail alone makes it a warning.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AdapterCheckReport {
@@ -894,6 +925,9 @@ impl AdapterCheckReport {
     }
 }
 
+/// An incomplete layout tail together with what an adapter knows about it: where the data was
+/// expected to end, how many bytes the file holds from the tail's offset, and optional evidence
+/// text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AdapterTailStatus {
@@ -915,6 +949,8 @@ impl AdapterTailStatus {
     }
 }
 
+/// The input of an adapter as a path: an existing file, or a temporary file holding bytes the
+/// caller supplied, which is removed when the last clone is dropped.
 #[derive(Clone, Debug)]
 pub struct AdapterInputFile {
     path: PathBuf,

@@ -227,6 +227,8 @@ where
     }
 }
 
+/// A forward cursor over the records of a [`BlockVec`] that decodes each record into a value the
+/// caller owns. Created by [`BlockVec::cursor`].
 pub struct BlockCursor<'a, T> {
     collection: &'a BlockVec<T>,
     index: usize,

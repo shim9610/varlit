@@ -3,10 +3,18 @@
 // Included by `lifecycle.rs`, whose module it shares.
 
 impl VarlitFile {
+    /// Opens the file for reading and writing through a recovery scan. See
+    /// [`Self::open_recover_with_report`], which also returns what recovery did.
     pub fn open_recover<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         Ok(Self::open_recover_with_report(spec, path)?.0)
     }
 
+    /// Opens the file for reading and writing through a recovery scan, which verifies the checksums
+    /// the format stores, and returns the handle with a [`RecoveryReport`]. A damaged or incomplete
+    /// tail is cut off under [`RecoveryPolicy::TruncateTail`](crate::RecoveryPolicy::TruncateTail).
+    /// With a transaction-marker commit policy, records after the last commit marker are cut off,
+    /// or kept and marked under [`RecoveryPolicy::MarkTail`](crate::RecoveryPolicy::MarkTail) when
+    /// the previous writer did not close the file.
     pub fn open_recover_with_report<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,

@@ -98,6 +98,8 @@ impl<'a, W: GuardedWriter> MutationInFlight<'a, W> {
     }
 }
 
+/// A writer's refusal state: poisoned for good once a failure leaves the writer unusable, or marked
+/// while a mutation is in flight. In either state the writer refuses further mutations.
 #[derive(Debug)]
 pub struct PoisonFlag {
     poisoned: bool,

@@ -10,6 +10,7 @@ pub struct VarlitReader {
 }
 
 impl VarlitReader {
+    /// See [`VarlitFile::matrix_generation`].
     pub fn matrix_generation(&self) -> Option<u64> {
         self.file.matrix_generation()
     }
@@ -78,14 +79,17 @@ impl VarlitReader {
         })
     }
 
+    /// Returns the underlying read-only [`VarlitFile`].
     pub fn into_inner(self) -> VarlitFile {
         self.file
     }
 
+    /// See [`VarlitFile::spec`].
     pub fn spec(&self) -> FormatSpec {
         self.file.spec()
     }
 
+    /// See [`VarlitFile::path`].
     pub fn path(&self) -> &Path {
         self.file.path()
     }
@@ -205,10 +209,12 @@ impl VarlitReader {
         self.file.header_slots_sealed()
     }
 
+    /// See [`VarlitFile::mode`]. A reader is read-only.
     pub fn mode(&self) -> OpenMode {
         self.file.mode()
     }
 
+    /// See [`VarlitFile::metadata`].
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
         self.file.metadata(key)
     }
@@ -218,6 +224,7 @@ impl VarlitReader {
         self.file.metadata_into(key, out)
     }
 
+    /// See [`VarlitFile::all_metadata`].
     pub fn all_metadata(&self) -> Result<Vec<(String, Vec<u8>)>> {
         self.file.all_metadata()
     }
@@ -227,6 +234,7 @@ impl VarlitReader {
         self.file.all_metadata_into(out)
     }
 
+    /// See [`VarlitFile::schema_manifest`].
     pub fn schema_manifest(&self) -> Result<Option<SchemaManifest>> {
         self.file.schema_manifest()
     }
@@ -260,6 +268,7 @@ impl VarlitReader {
         self.file.decode_blocks_into::<T>(out)
     }
 
+    /// See [`VarlitFile::blocks_migrated`].
     pub fn blocks_migrated<From, To, M>(&self) -> Result<Vec<To>>
     where
         From: VarlitBlock,
@@ -279,6 +288,7 @@ impl VarlitReader {
         self.file.blocks_migrated_into::<From, To, M>(out)
     }
 
+    /// See [`VarlitFile::keyed_blocks`].
     pub fn keyed_blocks<T>(&self) -> Result<KeyedBlockVec<T::Key, T>>
     where
         T: VarlitKeyedBlock,
@@ -299,6 +309,7 @@ impl VarlitReader {
         self.file.keyed_blocks_into::<T>(entries, by_key)
     }
 
+    /// See [`VarlitFile::materialized_keyed_blocks`].
     pub fn materialized_keyed_blocks<T>(&self) -> Result<HashMap<T::Key, T>>
     where
         T: VarlitMerge,
@@ -454,6 +465,7 @@ impl VarlitReader {
         self.file.decode_block_into::<T>(entry, scratch, out)
     }
 
+    /// See [`VarlitFile::key_tail_offsets`].
     pub fn key_tail_offsets<T>(&self) -> Result<HashMap<T::Key, u64>>
     where
         T: VarlitKeyedBlock,
@@ -471,6 +483,7 @@ impl VarlitReader {
         self.file.key_tail_offsets_into::<T>(out)
     }
 
+    /// See [`VarlitFile::read_matrix_cell`].
     pub fn read_matrix_cell<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
@@ -587,6 +600,7 @@ impl VarlitReader {
         self.file.matrix_cell_payload_into::<T>(key, out)
     }
 
+    /// See [`VarlitFile::matrix_aux_len`].
     pub fn matrix_aux_len(&self, name: &str) -> Result<u64> {
         self.file.matrix_aux_len(name)
     }
@@ -602,6 +616,7 @@ impl VarlitReader {
         self.file.read_matrix_aux_into(name, offset, len, out)
     }
 
+    /// See [`VarlitFile::matrix_cell_status`].
     pub fn matrix_cell_status<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
@@ -609,14 +624,17 @@ impl VarlitReader {
         self.file.matrix_cell_status::<T>(key)
     }
 
+    /// See [`VarlitFile::is_matrix_single_committed`].
     pub fn is_matrix_single_committed(&self, name: &str) -> Result<bool> {
         self.file.is_matrix_single_committed(name)
     }
 
+    /// See [`VarlitFile::is_matrix_channel_committed`].
     pub fn is_matrix_channel_committed(&self, name: &str, channel: u64) -> Result<bool> {
         self.file.is_matrix_channel_committed(name, channel)
     }
 
+    /// See [`VarlitFile::matrix_resume_signal`].
     pub fn matrix_resume_signal(&self, category: &str) -> Result<MatrixResumeSignal> {
         self.file.matrix_resume_signal(category)
     }

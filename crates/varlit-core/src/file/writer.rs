@@ -9,6 +9,7 @@ pub struct VarlitWriter {
 }
 
 impl VarlitWriter {
+    /// See [`VarlitFile::matrix_generation`].
     pub fn matrix_generation(&self) -> Option<u64> {
         self.file.matrix_generation()
     }
@@ -30,6 +31,9 @@ impl VarlitWriter {
         })
     }
 
+    /// Creates a matrix file at `path`, truncating an existing one. See
+    /// [`VarlitFile::create_with_dims`]; [`Self::create_new_with_dims`] refuses an existing path
+    /// instead.
     pub fn create_with_dims<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -110,6 +114,7 @@ impl VarlitWriter {
         })
     }
 
+    /// See [`VarlitFile::open_with_lock_policy`].
     pub fn open_with_lock_policy<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -120,12 +125,14 @@ impl VarlitWriter {
         })
     }
 
+    /// See [`VarlitFile::open_recover`].
     pub fn open_recover<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         Ok(Self {
             file: VarlitFile::open_recover(spec, path)?,
         })
     }
 
+    /// See [`VarlitFile::open_recover_with_report`].
     pub fn open_recover_with_report<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -134,18 +141,22 @@ impl VarlitWriter {
         Ok((Self { file }, report))
     }
 
+    /// Returns the underlying [`VarlitFile`].
     pub fn into_inner(self) -> VarlitFile {
         self.file
     }
 
+    /// See [`VarlitFile::spec`].
     pub fn spec(&self) -> FormatSpec {
         self.file.spec()
     }
 
+    /// See [`VarlitFile::path`].
     pub fn path(&self) -> &Path {
         self.file.path()
     }
 
+    /// See [`VarlitFile::mode`]. A writer is read-write.
     pub fn mode(&self) -> OpenMode {
         self.file.mode()
     }
@@ -459,6 +470,7 @@ impl VarlitWriter {
         self.file.decode_block_into::<T>(entry, scratch, out)
     }
 
+    /// See [`VarlitFile::key_tail_offsets`].
     pub fn key_tail_offsets<T>(&self) -> Result<HashMap<T::Key, u64>>
     where
         T: VarlitKeyedBlock,
@@ -573,6 +585,7 @@ impl VarlitWriter {
         self.file.push_keyed_info(block)
     }
 
+    /// See [`VarlitFile::push_with_prev_key_info`].
     pub fn push_with_prev_key_info<T: VarlitBlock>(
         &mut self,
         block: &T,
@@ -614,6 +627,7 @@ impl VarlitWriter {
         self.file.prime_keyed_tails::<T>()
     }
 
+    /// See [`VarlitFile::delete_with_prev_key_info`].
     pub fn delete_with_prev_key_info<T>(
         &mut self,
         key: &T::Key,
@@ -626,6 +640,7 @@ impl VarlitWriter {
             .delete_with_prev_key_info::<T>(key, prev_same_key_offset)
     }
 
+    /// See [`VarlitFile::push_op`].
     pub fn push_op<T>(&mut self, key: &T::Key, op: &T::Op) -> Result<u64>
     where
         T: VarlitMerge,
@@ -633,6 +648,7 @@ impl VarlitWriter {
         self.file.push_op::<T>(key, op)
     }
 
+    /// See [`VarlitFile::write_metadata`].
     pub fn write_metadata(&mut self, key: &str, value: &[u8]) -> Result<u64> {
         self.file.write_metadata(key, value)
     }
@@ -686,6 +702,7 @@ impl VarlitWriter {
         self.file.opened_after_crash()
     }
 
+    /// See [`VarlitFile::replace_fixed`].
     pub fn replace_fixed<T: VarlitBlock>(&mut self, index: usize, block: &T) -> Result<u64> {
         self.file.replace_fixed(index, block)
     }
@@ -799,6 +816,7 @@ impl VarlitWriter {
         self.file.set_immediate_policy(policy)
     }
 
+    /// See [`VarlitFile::write_matrix_cell`].
     pub fn write_matrix_cell<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,
@@ -877,6 +895,7 @@ impl VarlitWriter {
             .write_matrix_cell_durable_with_barrier(key, value, barrier, hook)
     }
 
+    /// See [`VarlitFile::read_matrix_cell`].
     pub fn read_matrix_cell<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
@@ -993,6 +1012,7 @@ impl VarlitWriter {
         self.file.matrix_cell_payload_into::<T>(key, out)
     }
 
+    /// See [`VarlitFile::matrix_aux_len`].
     pub fn matrix_aux_len(&self, name: &str) -> Result<u64> {
         self.file.matrix_aux_len(name)
     }
@@ -1008,10 +1028,12 @@ impl VarlitWriter {
         self.file.read_matrix_aux_into(name, offset, len, out)
     }
 
+    /// See [`VarlitFile::write_matrix_aux`].
     pub fn write_matrix_aux(&mut self, name: &str, offset: u64, payload: &[u8]) -> Result<()> {
         self.file.write_matrix_aux(name, offset, payload)
     }
 
+    /// See [`VarlitFile::matrix_cell_status`].
     pub fn matrix_cell_status<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
@@ -1028,6 +1050,7 @@ impl VarlitWriter {
         self.file.write_matrix_run_bytes::<T>(start, payloads)
     }
 
+    /// See [`VarlitFile::commit_matrix_cell`].
     pub fn commit_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         self.file.commit_matrix_cell::<T>(key)
     }
@@ -1068,38 +1091,47 @@ impl VarlitWriter {
         self.file.put_matrix_region(region, values)
     }
 
+    /// See [`VarlitFile::clear_matrix_cell`].
     pub fn clear_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         self.file.clear_matrix_cell::<T>(key)
     }
 
+    /// See [`VarlitFile::clear_matrix_cell_by_category`].
     pub fn clear_matrix_cell_by_category(&mut self, category: &str, key: MatrixKey) -> Result<()> {
         self.file.clear_matrix_cell_by_category(category, key)
     }
 
+    /// See [`VarlitFile::clear_matrix_category`].
     pub fn clear_matrix_category(&mut self, category: &str) -> Result<u64> {
         self.file.clear_matrix_category(category)
     }
 
+    /// See [`VarlitFile::apply_matrix_recovery_action`].
     pub fn apply_matrix_recovery_action(&mut self, action: &MatrixRecoveryAction) -> Result<()> {
         self.file.apply_matrix_recovery_action(action)
     }
 
+    /// See [`VarlitFile::rebuild_matrix_commit_from_crc`].
     pub fn rebuild_matrix_commit_from_crc<T: VarlitMatrixBlock>(&mut self) -> Result<u64> {
         self.file.rebuild_matrix_commit_from_crc::<T>()
     }
 
+    /// See [`VarlitFile::is_matrix_single_committed`].
     pub fn is_matrix_single_committed(&self, name: &str) -> Result<bool> {
         self.file.is_matrix_single_committed(name)
     }
 
+    /// See [`VarlitFile::set_matrix_single_committed`].
     pub fn set_matrix_single_committed(&mut self, name: &str, value: bool) -> Result<()> {
         self.file.set_matrix_single_committed(name, value)
     }
 
+    /// See [`VarlitFile::is_matrix_channel_committed`].
     pub fn is_matrix_channel_committed(&self, name: &str, channel: u64) -> Result<bool> {
         self.file.is_matrix_channel_committed(name, channel)
     }
 
+    /// See [`VarlitFile::set_matrix_channel_committed`].
     pub fn set_matrix_channel_committed(
         &mut self,
         name: &str,
@@ -1109,6 +1141,7 @@ impl VarlitWriter {
         self.file.set_matrix_channel_committed(name, channel, value)
     }
 
+    /// See [`VarlitFile::matrix_resume_signal`].
     pub fn matrix_resume_signal(&self, category: &str) -> Result<MatrixResumeSignal> {
         self.file.matrix_resume_signal(category)
     }

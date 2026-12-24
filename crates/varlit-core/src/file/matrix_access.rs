@@ -16,6 +16,9 @@ impl VarlitFile {
         self.finish_matrix_mutation(result)
     }
 
+    /// Encodes `value` and stores it as `key`'s cell, clearing the cell's commit bit: the cell is
+    /// not readable until [`Self::commit_matrix_cell`] commits it. [`Self::put_matrix_cell`] does
+    /// both.
     pub fn write_matrix_cell<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,
@@ -264,6 +267,8 @@ impl VarlitFile {
         result
     }
 
+    /// As [`Self::write_matrix_cell`], from an already encoded payload of exactly `T::SLOT_STRIDE`
+    /// bytes ([`Error::MatrixSizeMismatch`] otherwise).
     pub fn write_matrix_cell_payload<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,
@@ -447,6 +452,8 @@ impl VarlitFile {
         decoded
     }
 
+    /// The byte length of the aux region `name`; [`Error::MatrixAuxMissing`] when the format
+    /// declares none by that name.
     pub fn matrix_aux_len(&self, name: &str) -> Result<u64> {
         self.tiles_read()?.0.aux_len(name)
     }
@@ -488,10 +495,14 @@ impl VarlitFile {
         ScratchLoan::new(&self.record_cache)
     }
 
+    /// Writes `payload` into the aux region `name` at `offset`. A range past the end of the region
+    /// is [`Error::MatrixAuxOutOfBounds`].
     pub fn write_matrix_aux(&mut self, name: &str, offset: u64, payload: &[u8]) -> Result<()> {
         self.matrix_mutation(|tiles, store| tiles.write_aux(store, name, offset, payload))
     }
 
+    /// Whether `key`'s cell of block `T` is committed. A cell in a tile that was never written is
+    /// `NotCommitted`.
     pub fn matrix_cell_status<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
@@ -518,16 +529,22 @@ impl VarlitFile {
         self.matrix_mutation(|tiles, store| tiles.write_run(store, T::ID, start, payloads))
     }
 
+    /// Sets `key`'s commit bit, which makes the cell readable. The cell must hold a written slot
+    /// whose checksum holds: [`Error::MatrixCellNotWritten`] or [`Error::MatrixChecksumMismatch`]
+    /// otherwise.
     pub fn commit_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         crate::matrix::ensure_matrix_block::<T>(self.spec)?;
         self.matrix_mutation(|tiles, store| tiles.commit_cell(store, T::ID, key))
     }
 
+    /// Clears `key`'s commit bit. The cell's bytes stay, so committing it again without a new write
+    /// brings back the value it held.
     pub fn clear_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         crate::matrix::ensure_matrix_block::<T>(self.spec)?;
         self.matrix_mutation(|tiles, store| tiles.clear_cell(store, T::ID, key))
     }
 
+    /// As [`Self::clear_matrix_cell`], naming the block by its cell commit category.
     pub fn clear_matrix_cell_by_category(&mut self, category: &str, key: MatrixKey) -> Result<()> {
         self.matrix_mutation(|tiles, store| tiles.clear_cell_by_category(store, category, key))
     }
@@ -538,6 +555,9 @@ impl VarlitFile {
         self.matrix_mutation(|tiles, store| tiles.clear_category(store, category))
     }
 
+    /// Carries out one action a [`MatrixRecoveryReport`] recommends. `ClearCell` and
+    /// `ClearCategory` clear commit bits; `Resume` and `Restart` change nothing; `RebuildCommitMap`
+    /// is refused, because it needs the block type: call [`Self::rebuild_matrix_commit_from_crc`].
     pub fn apply_matrix_recovery_action(&mut self, action: &MatrixRecoveryAction) -> Result<()> {
         match action {
             MatrixRecoveryAction::ClearCell { category, key } => {
@@ -561,20 +581,26 @@ impl VarlitFile {
         self.matrix_mutation(|tiles, store| tiles.rebuild_commit_from_crc(store, T::ID))
     }
 
+    /// Whether the single commit flag `name` is set; [`Error::MatrixCommitMissing`] when the format
+    /// declares no such flag.
     pub fn is_matrix_single_committed(&self, name: &str) -> Result<bool> {
         let (tiles, source) = self.tiles_read()?;
         tiles.is_single_committed(&source, name)
     }
 
+    /// Sets or clears the single commit flag `name`.
     pub fn set_matrix_single_committed(&mut self, name: &str, value: bool) -> Result<()> {
         self.matrix_mutation(|tiles, store| tiles.set_single_committed(store, name, value))
     }
 
+    /// Whether `channel`'s bit of the per-channel commit `name` is set. An undeclared name or a
+    /// channel out of range is [`Error::MatrixCommitMissing`].
     pub fn is_matrix_channel_committed(&self, name: &str, channel: u64) -> Result<bool> {
         let (tiles, source) = self.tiles_read()?;
         tiles.is_channel_committed(&source, name, channel)
     }
 
+    /// Sets or clears `channel`'s bit of the per-channel commit `name`.
     pub fn set_matrix_channel_committed(
         &mut self,
         name: &str,

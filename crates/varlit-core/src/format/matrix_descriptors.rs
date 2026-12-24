@@ -1,3 +1,5 @@
+/// Declares one named matrix dimension. Its extent is given when a file is created, in a
+/// [`MatrixDimensions`](crate::MatrixDimensions).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixDimensionDescriptor {
@@ -12,6 +14,8 @@ impl MatrixDimensionDescriptor {
     }
 }
 
+/// What a matrix commit category tracks: one bit per cell of a block (`Cell`), one flag (`Single`),
+/// or one bit per channel (`PerChannel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixCommitKind {
@@ -20,6 +24,7 @@ pub enum MatrixCommitKind {
     PerChannel,
 }
 
+/// Declares a named matrix commit category and its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixCommitDescriptor {
@@ -35,6 +40,8 @@ impl MatrixCommitDescriptor {
     }
 }
 
+/// Declares a matrix block: its id, the two dimensions that address its cells, its cell commit
+/// category, the encoded size of one cell (`slot_stride`) and its tile shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixBlockDescriptor {
@@ -112,6 +119,7 @@ pub const fn matrix_default_tile(slot_stride: u64) -> [u64; 2] {
     [cells / cols, cols]
 }
 
+/// Declares a named auxiliary byte region of fixed length, stored with the matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixAuxDescriptor {

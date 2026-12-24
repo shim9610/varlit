@@ -4,12 +4,14 @@
 
 use crate::{BlockKind, Error, FormatSpec, Result, TryClone, VarlitMatrixBlock};
 
+/// The extent of one named matrix dimension.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixDimensionValue {
     pub name: String,
     pub value: u64,
 }
 
+/// The extents of the dimensions of a matrix, by name. Given when a matrix file is created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixDimensions {
     values: Vec<MatrixDimensionValue>,
@@ -75,6 +77,7 @@ impl MatrixKey {
     }
 }
 
+/// Whether a matrix cell is committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixCellStatus {
@@ -82,6 +85,8 @@ pub enum MatrixCellStatus {
     NotCommitted,
 }
 
+/// A bit vector of fixed length, packed eight bits to a byte. It has a codec, so it can be a field
+/// value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackedBitmap {
     bit_len: u64,
@@ -201,6 +206,7 @@ impl crate::VarlitDecode for PackedBitmap {
     }
 }
 
+/// How serious a [`MatrixRecoveryFinding`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixCorruptionSeverity {
@@ -209,6 +215,7 @@ pub enum MatrixCorruptionSeverity {
     Advisory,
 }
 
+/// Which part of a matrix a [`MatrixRecoveryFinding`] concerns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixCorruptionKind {
@@ -218,6 +225,8 @@ pub enum MatrixCorruptionKind {
     Slot,
 }
 
+/// One problem found in the metadata of a matrix: what is affected, how serious it is and a
+/// message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixRecoveryFinding {
@@ -226,6 +235,9 @@ pub struct MatrixRecoveryFinding {
     pub message: String,
 }
 
+/// A step that a [`MatrixRecoveryReport`] recommends.
+/// [`VarlitFile::apply_matrix_recovery_action`](crate::VarlitFile::apply_matrix_recovery_action)
+/// carries out the clearing ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixRecoveryAction {
@@ -236,6 +248,7 @@ pub enum MatrixRecoveryAction {
     Restart,
 }
 
+/// The findings of a matrix metadata check and the actions recommended for them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixRecoveryReport {
@@ -332,6 +345,8 @@ pub struct MatrixPage {
     pub next: Option<MatrixCursor>,
 }
 
+/// How far a commit category got: `Clean` when none or all of it is committed, `Partial` with the
+/// counts otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixResumeSignal {
@@ -339,6 +354,9 @@ pub enum MatrixResumeSignal {
     Partial { committed: u64, total: u64 },
 }
 
+/// Describes a cell that was written and durably committed: its block, commit category and key, and
+/// the file offset and length of its slot. Passed to the hook of
+/// [`VarlitFile::write_matrix_cell_durable`](crate::VarlitFile::write_matrix_cell_durable).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixCommitEvent {

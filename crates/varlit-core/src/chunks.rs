@@ -6,6 +6,9 @@ const CHUNKED_HEADER_LEN: usize = 32;
 const CHUNK_ENTRY_LEN: usize = 16;
 const ALGORITHM_ZSTD: u8 = 1;
 
+/// A byte payload stored as zstd-compressed chunks, each with its lengths and a CRC32, after a
+/// header that gives the chunk length and the total decoded length. This type holds the encoded
+/// form; a byte range can be decoded without decoding the other chunks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkedBytes {
     encoded: Vec<u8>,

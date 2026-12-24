@@ -2,6 +2,8 @@
 
 // Included by `format.rs`, whose module it shares.
 
+/// Whether a block field must be present in a record (`Required`) or was declared with a default
+/// (`Defaulted`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FieldPresence {
@@ -9,6 +11,7 @@ pub enum FieldPresence {
     Defaulted,
 }
 
+/// Describes one field of a block: its id, name, wire type and presence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FieldDescriptor {
@@ -180,6 +183,7 @@ impl BlockIdentity {
     }
 }
 
+/// Describes one block type of a format: its id, name, version, kind and fields.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct BlockDescriptor {
@@ -210,6 +214,9 @@ impl BlockDescriptor {
     }
 }
 
+/// Which physical layout a format uses: the varlit-native container (`VarlitNative`), or a declared
+/// layout that owns the file from byte zero (`None` and `Custom`, which are validated alike and
+/// differ in the schema hash only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutPreset {
@@ -218,6 +225,8 @@ pub enum LayoutPreset {
     Custom,
 }
 
+/// How often a kind of segment may occur in a file: once, or any number of times up to the end of
+/// the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SegmentRepeat {
@@ -225,6 +234,7 @@ pub enum SegmentRepeat {
     UntilEof,
 }
 
+/// The kind of a declared layout part, with its descriptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutPartKind {
@@ -236,6 +246,7 @@ pub enum LayoutPartKind {
     Footer(FooterDescriptor),
 }
 
+/// One named part of a declared layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutPartDescriptor {
@@ -251,6 +262,7 @@ impl LayoutPartDescriptor {
     }
 }
 
+/// Declares the fields at the start of a custom-layout file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FileHeaderDescriptor {
@@ -266,6 +278,8 @@ impl FileHeaderDescriptor {
     }
 }
 
+/// Declares one kind of segment of a custom layout: its lead-in fields, a metadata region, a raw
+/// region and an optional footer, and how often it may occur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SegmentDescriptor {
@@ -299,6 +313,7 @@ impl SegmentDescriptor {
     }
 }
 
+/// Declares the fields that open a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LeadInDescriptor {
@@ -314,6 +329,7 @@ impl LeadInDescriptor {
     }
 }
 
+/// Declares the metadata region of a segment and where its bytes come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MetadataDescriptor {
@@ -329,6 +345,7 @@ impl MetadataDescriptor {
     }
 }
 
+/// Declares the raw data region of a segment and where its bytes come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RawRegionDescriptor {
@@ -344,6 +361,7 @@ impl RawRegionDescriptor {
     }
 }
 
+/// Declares the fields that close a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FooterDescriptor {
@@ -359,12 +377,15 @@ impl FooterDescriptor {
     }
 }
 
+/// Where the bytes of a metadata or raw region come from. The caller supplies them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutBytesSource {
     Caller,
 }
 
+/// Declares one field of a file header, lead-in or footer: its name, type, value source and an
+/// optional byte-order override.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutFieldDescriptor {
@@ -392,6 +413,7 @@ impl LayoutFieldDescriptor {
     }
 }
 
+/// The stored type of a layout field: a byte string of fixed length or an integer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutFieldType {
@@ -415,6 +437,8 @@ impl LayoutFieldType {
     }
 }
 
+/// Where the value of a layout field comes from: a literal in the declaration, the caller at write
+/// time, or a distance computed when the segment is finished (`Finalize`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutFieldSource {
@@ -425,6 +449,8 @@ pub enum LayoutFieldSource {
     Finalize(LayoutFinalize),
 }
 
+/// A computed layout field value: the offset of `target` minus the offset of `relative_to`, both
+/// positions in the segment being written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutFinalize {
@@ -443,6 +469,7 @@ impl LayoutFinalize {
     }
 }
 
+/// A position in a segment that a [`LayoutFinalize`] field measures from or to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutAnchor {
@@ -455,6 +482,7 @@ pub enum LayoutAnchor {
     FooterEnd,
 }
 
+/// A format's physical layout declaration: a preset and, for a declared layout, its parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutSpec {
@@ -470,18 +498,22 @@ impl LayoutSpec {
     }
 }
 
+/// The resolved layout of a format in owned form: the declared parts, or for the varlit-native
+/// preset the container's own file header and record structure. For introspection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutPlan {
     pub preset: LayoutPreset,
     pub parts: Vec<LayoutPlanPartDescriptor>,
 }
 
+/// One named part of a [`LayoutPlan`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutPlanPartDescriptor {
     pub name: String,
     pub kind: LayoutPlanPartKind,
 }
 
+/// The kind of a [`LayoutPlan`] part, with its description.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutPlanPartKind {
     FileHeader(LayoutPlanFieldGroup),
@@ -492,6 +524,7 @@ pub enum LayoutPlanPartKind {
     Footer(LayoutPlanFieldGroup),
 }
 
+/// A segment of a [`LayoutPlan`]: the owned counterpart of [`SegmentDescriptor`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutPlanSegment {
     pub name: String,
@@ -502,24 +535,29 @@ pub struct LayoutPlanSegment {
     pub footer: Option<LayoutPlanFieldGroup>,
 }
 
+/// A named group of fields in a [`LayoutPlan`]: a file header, a lead-in or a footer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutPlanFieldGroup {
     pub name: String,
     pub fields: Vec<LayoutPlanField>,
 }
 
+/// A named byte region of a [`LayoutPlan`] segment and its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutPlanRegion {
     pub name: String,
     pub source: LayoutPlanRegionSource,
 }
 
+/// Where the bytes of a [`LayoutPlan`] region come from: the caller, or a named part of the native
+/// container.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutPlanRegionSource {
     Caller,
     Native(&'static str),
 }
 
+/// One field of a [`LayoutPlan`]: the owned counterpart of [`LayoutFieldDescriptor`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutPlanField {
     pub name: String,
@@ -528,6 +566,7 @@ pub struct LayoutPlanField {
     pub endian: Option<Endian>,
 }
 
+/// The stored type of a [`LayoutPlan`] field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutPlanFieldType {
     Bytes { len: LayoutPlanLen },
@@ -538,12 +577,16 @@ pub enum LayoutPlanFieldType {
     I64,
 }
 
+/// The length of a byte field in a [`LayoutPlan`]: fixed by the declaration, or not fixed by it
+/// (`Dynamic`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutPlanLen {
     Fixed(u64),
     Dynamic,
 }
 
+/// Where the value of a [`LayoutPlan`] field comes from: as [`LayoutFieldSource`], plus `Native`
+/// for a value the native container writes itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutPlanFieldSource {
     LiteralBytes(Vec<u8>),

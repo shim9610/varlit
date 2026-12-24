@@ -193,6 +193,10 @@ impl VarlitFile {
         Ok(file)
     }
 
+    /// As [`Self::create`], for a format with matrix blocks: `dims` gives the extent of each
+    /// declared matrix dimension, and a growing dimension must be given its `rows_per_chunk`. An
+    /// existing file is truncated; [`Self::create_new_with_dims`] refuses one instead. A format
+    /// without matrix blocks is created as by [`Self::create`].
     pub fn create_with_dims<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -538,6 +542,8 @@ impl VarlitFile {
         Ok(opened)
     }
 
+    /// As [`Self::open`], except that an existing writer lock is handled as `policy` says (see
+    /// [`WriterLockBreakPolicy`]) instead of always being refused.
     pub fn open_with_lock_policy<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,

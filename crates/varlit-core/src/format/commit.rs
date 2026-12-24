@@ -82,6 +82,8 @@ impl CommitOutcome {
     }
 }
 
+/// When a `TransactionMarker` commit policy writes its marker: on every flush (`OnFlush`) or only
+/// on an explicit commit (`Explicit`). Each has a single-barrier and a linked variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TransactionMarkerMode {

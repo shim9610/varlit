@@ -1,3 +1,5 @@
+/// One resource limit: not declared (`Missing`), a finite ceiling, or explicitly unbounded, which
+/// only the `*_trusted_unbounded` entry points accept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReadLimit {
@@ -182,6 +184,10 @@ impl ReadValidation {
     };
 }
 
+/// The resource ceilings a handle enforces when it opens, scans and reads a file: file and scan
+/// length, record and segment counts, payload and materialized sizes, matrix sizes and mapping
+/// length. Also carries the integrity-verification and read-validation choices. Limits left unset
+/// resolve to those of [`ReadLimits::STANDARD`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReadLimits {

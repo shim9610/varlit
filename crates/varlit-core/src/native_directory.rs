@@ -43,6 +43,8 @@ pub(super) fn rewrite_buffer_bytes(spec: FormatSpec) -> usize {
     bytes / 10 * 7 + bytes % 10 * 7 / 10
 }
 
+/// Proof that room for one record's index entry was reserved before the record is appended.
+/// Consumed when the entry is installed.
 #[derive(Debug)]
 #[must_use = "reserve before appending the authoritative record"]
 pub struct ReservedIndexSlot(());
@@ -73,6 +75,9 @@ impl ReservedIndexRows {
     }
 }
 
+/// A handle's own directory of the records in its file: one compact row per record, spilled to a
+/// private temporary file past its memory budget. A handle that keeps no directory holds only a
+/// record count here.
 #[derive(Debug)]
 pub struct ResidentIndex {
     slots: SpillRows<RESIDENT_ROW_BYTES>,

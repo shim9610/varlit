@@ -10,6 +10,8 @@ pub trait VarlitMerge: VarlitKeyedBlock + Clone {
     fn apply_op(&mut self, op: Self::Op) -> Result<()>;
 }
 
+/// One change to a keyed block in a merge: store a value, delete a key, or apply an operation to a
+/// key's value.
 #[non_exhaustive]
 pub enum MergeAction<T>
 where
@@ -20,6 +22,7 @@ where
     Op { key: T::Key, op: T::Op },
 }
 
+/// A [`MergeAction`] with the sequence number that orders it.
 pub struct SequencedMergeAction<T>
 where
     T: VarlitMerge,

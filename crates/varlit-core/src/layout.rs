@@ -16,6 +16,7 @@ use crate::{
 /// Names this writer in [`Error::WriterPoisoned`].
 const LAYOUT_WRITER_POISON_CONTEXT: &str = "layout";
 
+/// The value of a layout field: bytes or an integer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutValue {
@@ -113,6 +114,8 @@ impl LayoutValue {
     }
 }
 
+/// The name of a layout field with its value: supplied by the caller when writing, returned when
+/// reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutFieldValue {
@@ -128,6 +131,8 @@ impl LayoutFieldValue {
     }
 }
 
+/// One segment to write with [`LayoutWriter::write_segment`]: the name of its kind, the
+/// caller-supplied lead-in and footer field values, and the metadata and raw bytes.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct SegmentWrite<'a> {
@@ -158,6 +163,8 @@ impl<'a> SegmentWrite<'a> {
     }
 }
 
+/// As [`SegmentWrite`], with the metadata and the raw bytes produced by callbacks that write them
+/// into the file. For [`LayoutWriter::write_segment_streamed`].
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct SegmentWriteStream<'a, M, R> {
@@ -188,6 +195,8 @@ impl<'a, M, R> SegmentWriteStream<'a, M, R> {
     }
 }
 
+/// One segment found in, or written to, a custom-layout file: its kind, its field values, and the
+/// file offsets and lengths of its lead-in, metadata, raw region and footer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutSegmentInfo {
@@ -205,6 +214,8 @@ pub struct LayoutSegmentInfo {
     pub segment_end: u64,
 }
 
+/// What [`FormatSpec::inspect_layout_file`] read: the layout plan, the file header and every
+/// segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutFileInfo {
@@ -214,6 +225,8 @@ pub struct LayoutFileInfo {
     pub segments: Vec<LayoutSegmentInfo>,
 }
 
+/// As [`LayoutFileInfo`], for a file that may be incomplete: `tail` says where and why the scan
+/// stopped before the end of the file, and is `None` for a complete file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutScanReport {
@@ -230,6 +243,7 @@ impl LayoutScanReport {
     }
 }
 
+/// Where a layout scan stopped before the end of the file, the length of the file and the reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutTailInfo {
@@ -250,6 +264,7 @@ impl LayoutTailInfo {
     }
 }
 
+/// Why a layout scan stopped before the end of the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutTailKind {
@@ -298,6 +313,8 @@ impl LayoutSegmentInfo {
     }
 }
 
+/// Writes a custom-layout file one segment at a time and holds its writer lock. The format must
+/// declare `preset: none` or `preset: custom`.
 #[derive(Debug)]
 pub struct LayoutWriter {
     spec: FormatSpec,
@@ -339,6 +356,8 @@ impl SegmentSlot {
     }
 }
 
+/// Reads a custom-layout file: its header fields and, by index, each segment's fields, metadata and
+/// raw bytes. The segments are located when the reader is opened.
 #[derive(Debug)]
 pub struct LayoutReader {
     spec: FormatSpec,

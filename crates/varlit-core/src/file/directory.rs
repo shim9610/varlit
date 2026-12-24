@@ -197,6 +197,7 @@ impl VarlitFile {
         Ok(())
     }
 
+    /// The newest schema manifest stored in the file, decoded, or `None` when the file holds none.
     pub fn schema_manifest(&self) -> Result<Option<SchemaManifest>> {
         // The newest manifest is the newest record of its block, which the
         // handle already knows the offset of: one record read, not a walk.

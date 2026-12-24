@@ -1,6 +1,9 @@
 // `FormatSpec` schema views: the debug dump, the computed schema hash and
 // block identities. Included by `format.rs`, whose module it shares.
 impl FormatSpec {
+    /// A multi-line text description of the spec: version, endian, schema hashes, policies, layout
+    /// parts, the matrix declaration and every block with its fields. For debugging and for
+    /// comparing two specs.
     pub fn schema_debug_dump(&self) -> String {
         let mut output = String::new();
         output.push_str("varlit schema\n");

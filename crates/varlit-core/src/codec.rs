@@ -13,6 +13,8 @@ use std::mem::{align_of, size_of};
 
 use crate::{Endian, Error, Result};
 
+/// The encoding class of a field value. Stored as a `u16` in the field headers of variable blocks
+/// and recorded in schema descriptors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 #[non_exhaustive]
@@ -482,6 +484,9 @@ pub trait VarlitDecode: Sized {
     }
 }
 
+/// Writes values in a given byte order into a growable buffer. The write methods return nothing: a
+/// size-limit or allocation failure is recorded in the encoder and returned by the encode call that
+/// owns it.
 #[derive(Debug)]
 pub struct Encoder {
     endian: Endian,
@@ -801,6 +806,8 @@ impl Encoder {
     }
 }
 
+/// The header of one field of a variable block: the field id, the wire type and the length of the
+/// payload in bytes. Returned by [`read_field_header`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldHeader {
     pub field_id: u32,

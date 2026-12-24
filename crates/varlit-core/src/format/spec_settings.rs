@@ -18,6 +18,9 @@ impl FormatSpec {
     /// a hash. Values computed by v1 or v2 do not match v3 for any spec.
     pub const SCHEMA_HASH_ALGORITHM_VERSION: u16 = 3;
 
+    /// Builds a spec from its required parts. Everything else starts at its default (no commit
+    /// policy, no compression, the varlit-native layout, no declared read limits) and is set with
+    /// the `with_*` methods.
     #[allow(clippy::too_many_arguments)]
     pub const fn new(
         magic: &'static [u8],
@@ -143,6 +146,7 @@ impl FormatSpec {
         self
     }
 
+    /// Sets the format's declared file extension; `None` declares none.
     pub const fn with_extension(mut self, extension: Option<&'static str>) -> Self {
         self.extension = extension;
         self
@@ -186,11 +190,13 @@ impl FormatSpec {
         self
     }
 
+    /// Sets the format's [`IndexPolicy`].
     pub const fn with_index_policy(mut self, index_policy: IndexPolicy) -> Self {
         self.index_policy = index_policy;
         self
     }
 
+    /// Sets the format's [`CommitPolicy`]; the default is [`CommitPolicy::None`].
     pub const fn with_commit_policy(mut self, commit_policy: CommitPolicy) -> Self {
         self.commit_policy = commit_policy;
         self
@@ -203,26 +209,32 @@ impl FormatSpec {
         self
     }
 
+    /// Sets the format's [`IntegrityPolicy`].
     pub const fn with_integrity_policy(mut self, integrity_policy: IntegrityPolicy) -> Self {
         self.integrity_policy = integrity_policy;
         self
     }
 
+    /// Sets the format's [`RecoveryPolicy`].
     pub const fn with_recovery_policy(mut self, recovery_policy: RecoveryPolicy) -> Self {
         self.recovery_policy = recovery_policy;
         self
     }
 
+    /// Sets the format's [`ManifestPolicy`].
     pub const fn with_manifest_policy(mut self, manifest_policy: ManifestPolicy) -> Self {
         self.manifest_policy = manifest_policy;
         self
     }
 
+    /// Sets the format's [`CompressionPolicy`]; the default is [`CompressionPolicy::None`].
     pub const fn with_compression_policy(mut self, compression_policy: CompressionPolicy) -> Self {
         self.compression_policy = compression_policy;
         self
     }
 
+    /// Sets per-block compression: a block listed here uses its descriptor's settings instead of
+    /// the format's [`CompressionPolicy`].
     pub const fn with_block_compression(
         mut self,
         block_compression: &'static [BlockCompressionDescriptor],
@@ -372,6 +384,7 @@ impl FormatSpec {
             .any(|descriptor| !descriptor.resident)
     }
 
+    /// Declares the format's matrix: its dimensions, its commit categories and its matrix blocks.
     pub const fn with_matrix_spec(
         mut self,
         dimensions: &'static [MatrixDimensionDescriptor],
@@ -384,11 +397,13 @@ impl FormatSpec {
         self
     }
 
+    /// Declares the matrix's auxiliary byte regions.
     pub const fn with_matrix_aux(mut self, aux: &'static [MatrixAuxDescriptor]) -> Self {
         self.matrix_aux = aux;
         self
     }
 
+    /// Sets the physical layout; the default is [`LayoutSpec::varlit_native`].
     pub const fn with_layout(mut self, layout: LayoutSpec) -> Self {
         self.layout = layout;
         self
@@ -410,6 +425,7 @@ impl FormatSpec {
         self
     }
 
+    /// Replaces the format's declared read limits with `read_limits`.
     pub const fn with_read_limits(mut self, read_limits: ReadLimits) -> Self {
         self.read_limits = read_limits.without_unbounded_opt_in();
         self
@@ -427,6 +443,9 @@ impl FormatSpec {
         self
     }
 
+    /// Resolves the format's limits against [`ReadLimits::STANDARD`], then tightens them with
+    /// `read_limits`: for each limit set there, the smaller finite value is kept, and a finite
+    /// value replaces an unbounded one. Limits unset in `read_limits` are left as they are.
     pub const fn tighten_read_limits(mut self, read_limits: ReadLimits) -> Self {
         self.read_limits = self.read_limits.resolve().tighten(read_limits);
         self

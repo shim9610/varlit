@@ -481,6 +481,8 @@ pub struct SchemaManifest {
     pub blocks: Vec<SchemaBlockDescriptor>,
 }
 
+/// One block of a [`SchemaManifest`]: the owned form of a
+/// [`BlockDescriptor`](crate::BlockDescriptor), as stored in a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SchemaBlockDescriptor {
@@ -491,6 +493,8 @@ pub struct SchemaBlockDescriptor {
     pub fields: Vec<SchemaFieldDescriptor>,
 }
 
+/// One field of a [`SchemaBlockDescriptor`]: the owned form of a
+/// [`FieldDescriptor`](crate::FieldDescriptor).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SchemaFieldDescriptor {

@@ -13,6 +13,8 @@ impl Drop for VarlitStreamWriter {
     }
 }
 
+/// An append-only writer for the native container that keeps no per-record index in memory. Records
+/// are staged in one fixed buffer and written from it.
 pub struct VarlitStreamWriter {
     spec: FormatSpec,
     file: PrimaryFile,

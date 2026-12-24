@@ -1,9 +1,12 @@
+/// The algorithm of a compressed payload. Zstandard is the only one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CompressionAlgorithm {
     Zstd,
 }
 
+/// The compression level. `Fast`, `Default` and `Best` are zstd levels 1, 3 and 19; `Exact` gives
+/// the zstd level directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CompressionLevel {
@@ -24,6 +27,9 @@ impl CompressionLevel {
     }
 }
 
+/// Where the facts needed to decompress a record are kept: in an envelope in each record
+/// (`RecordExplicit`), in the file header (`FileExplicit`), or not in the file at all, the reading
+/// spec being the contract (`FormatContract`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CompressionHeaderMode {
@@ -32,6 +38,10 @@ pub enum CompressionHeaderMode {
     FormatContract,
 }
 
+/// Compression settings for variable blocks: algorithm, level, header mode and size rules. A
+/// payload shorter than `min_uncompressed_len` is stored uncompressed, and so is one that
+/// compression does not shrink when `only_if_smaller` is set. One longer than
+/// `max_uncompressed_len` is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VariableCompression {
@@ -80,6 +90,7 @@ impl VariableCompression {
     }
 }
 
+/// Whether a format compresses the payloads of its variable blocks, and with which settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CompressionPolicy {
@@ -87,6 +98,7 @@ pub enum CompressionPolicy {
     VariableBlocks(VariableCompression),
 }
 
+/// Compression settings for one block, used for it instead of the format's [`CompressionPolicy`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BlockCompressionDescriptor {

@@ -2,6 +2,8 @@
 
 // Included by `codec.rs`, whose module it shares.
 
+/// Reads values in a given byte order from a byte slice. Bytes that decoded values own are charged
+/// against a materialization limit, 1 GiB unless given.
 #[derive(Debug)]
 pub struct Decoder<'a> {
     endian: Endian,

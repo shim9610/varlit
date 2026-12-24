@@ -384,10 +384,13 @@ impl FormatSpec {
         Ok(())
     }
 
+    /// Whether records of this format carry a footer: true when the commit policy or the index
+    /// policy requires one.
     pub const fn spec_needs_record_footer(self) -> bool {
         self.commit_policy.requires_record_footer() || self.index_policy.requires_record_footer()
     }
 
+    /// Whether the format declares any matrix block.
     pub const fn has_matrix_blocks(self) -> bool {
         !self.matrix_blocks.is_empty()
     }

@@ -3,6 +3,8 @@
 // Included into `file.rs` with `include!`, so it shares that module's scope.
 
 impl VarlitFile {
+    /// The format this handle operates under, with its read limits resolved against the standard
+    /// defaults.
     pub fn spec(&self) -> FormatSpec {
         self.spec.ordinary_read()
     }
@@ -241,6 +243,10 @@ impl VarlitFile {
         }
     }
 
+    /// Appends `block` with a caller-supplied link to the previous record of the same key
+    /// (`prev_same_key_offset`, a record offset) and returns its [`AppendInfo`]. A `Some` link is
+    /// refused with [`Error::KeyedChainNotDeclared`] unless the format declares
+    /// `keyed_offset_chain`. Drops the tail map [`Self::push_keyed`] keeps for this block id.
     pub fn push_with_prev_key_info<T: VarlitBlock>(
         &mut self,
         block: &T,
@@ -382,6 +388,8 @@ impl VarlitFile {
         Ok(())
     }
 
+    /// Appends a tombstone for `key` with a caller-supplied link to the previous record of that
+    /// key. The link is refused, and the tail map dropped, as in [`Self::push_with_prev_key_info`].
     pub fn delete_with_prev_key_info<T>(
         &mut self,
         key: &T::Key,
@@ -466,6 +474,9 @@ impl VarlitFile {
         Ok(info)
     }
 
+    /// Appends the merge operation `op` for `key` as an internal record and returns its sequence.
+    /// `T` must be a block of the format. Merging applies it to the key's value with
+    /// [`VarlitMerge::apply_op`](crate::VarlitMerge::apply_op).
     pub fn push_op<T>(&mut self, key: &T::Key, op: &T::Op) -> Result<u64>
     where
         T: VarlitMerge,
@@ -478,6 +489,8 @@ impl VarlitFile {
         self.write_record(OP_BLOCK_ID, 1, RECORD_FLAG_INTERNAL, &payload)
     }
 
+    /// Appends the metadata entry `key` = `value` as an internal record and returns its sequence.
+    /// The entry's size is checked against the logical payload limit before it is encoded.
     pub fn write_metadata(&mut self, key: &str, value: &[u8]) -> Result<u64> {
         // Encoded as (String, Vec<u8>): an 8-byte length prefix per part.
         const METADATA_ENVELOPE_LEN: u64 = 16;
@@ -564,6 +577,9 @@ impl VarlitFile {
         }
     }
 
+    /// Reads the writer lock marker of the file at `path` without opening the file. `None` when
+    /// there is no marker or it is empty; [`Error::WriterLockMalformed`] when the marker cannot be
+    /// read.
     pub fn inspect_writer_lock<P: AsRef<Path>>(path: P) -> Result<Option<WriterLockInfo>> {
         read_writer_lock_info(path.as_ref())
     }
