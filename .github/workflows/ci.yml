@@ -940,7 +940,9 @@ jobs:
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
     name: test (all-features, s390x big-endian, QEMU, ${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Unoptimized s390x binaries under QEMU took 65 to 77 minutes with Rust
+    # 1.100 and 109 to 114 minutes with Rust 1.101, on the same sources.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
