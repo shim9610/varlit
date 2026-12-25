@@ -45,7 +45,6 @@ pub(crate) const DELETE: u32 = 0x0001_0000;
 pub(crate) const SYNCHRONIZE: u32 = 0x0010_0000;
 pub(crate) const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 pub(crate) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x0000_1000;
-pub(crate) const READ_CONTROL: u32 = 0x0002_0000;
 pub(crate) const WRITE_DAC: u32 = 0x0004_0000;
 
 // `SECURITY_INFORMATION` and `SECURITY_DESCRIPTOR_CONTROL` bits (`winnt.h`).
@@ -438,7 +437,6 @@ mod tests {
             [0x8000_0000, 0x4000_0000, 3]
         );
         assert_eq!(FileRenameInfoEx, 22);
-        assert_eq!(READ_CONTROL, 0x0002_0000);
         assert_eq!(WRITE_DAC, 0x0004_0000);
         assert_eq!(DACL_SECURITY_INFORMATION, 4);
         assert_eq!(SE_DACL_AUTO_INHERIT_REQ, 0x0100);

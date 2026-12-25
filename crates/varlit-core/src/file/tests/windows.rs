@@ -218,6 +218,7 @@ fn windows_publication_renames_through_the_locked_replacement() -> Result<()> {
         &mut published,
         &temp_path,
         &target,
+        &reader,
         crate::DeviceFlush::Full,
     )?;
     assert!(matches!(durability, ReplaceDurability::Durable));

@@ -628,3 +628,10 @@ impl RecordFile {
         Ok(())
     }
 }
+
+impl super::publication::PreviousGeneration for RecordFile {
+    #[cfg(windows)]
+    fn copy_access_control_to(&self, to: &File) -> std::io::Result<()> {
+        super::publication::copy_access_control(self.file.raw(), to)
+    }
+}
