@@ -812,10 +812,18 @@ pub(crate) fn create_rewrite_temp_file(
                 // list closing and this one opening, so it must still name
                 // that object: records go only into the file that has the
                 // list. Another object there is not this writer's to remove.
-                if let Some(identity) = secured
-                    && opened_file_identity_array(&file)? != identity
-                {
-                    return Err(path_object_mismatch());
+                if let Some(identity) = secured {
+                    match opened_file_identity_array(&file) {
+                        Ok(reopened) if reopened == identity => {}
+                        Ok(_) => return Err(path_object_mismatch()),
+                        Err(error) => {
+                            // Still this call's empty temp, as far as is
+                            // known, and no owner yet to clean it up.
+                            drop(file);
+                            let _ = remove_file(&temp_path);
+                            return Err(error);
+                        }
+                    }
                 }
                 // Anchors, if any, are installed once the header is written.
                 return Ok((temp_path, crate::primary_file::PrimaryFile::new(file, None)));
