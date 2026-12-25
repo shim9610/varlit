@@ -800,21 +800,20 @@ pub(crate) fn create_rewrite_temp_file(
             .parent()
             .map(|parent| parent.join(&file_name))
             .unwrap_or_else(|| PathBuf::from(&file_name));
+        // The identity of the temp the list was given to, when one was.
         #[cfg(windows)]
-        if let Some(previous) = previous {
-            match secure_rewrite_temp(&temp_path, previous) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => return Err(error),
-            }
-        }
+        let secured = match previous {
+            Some(previous) => match secure_rewrite_temp(&temp_path, previous)? {
+                Some(identity) => Some(identity),
+                None => continue,
+            },
+            None => None,
+        };
+        #[cfg(not(windows))]
+        let secured: Option<[u8; 16]> = None;
         let mut options = OpenOptions::new();
         options.read(true).write(true);
-        #[cfg(windows)]
-        let secured = previous.is_some();
-        #[cfg(not(windows))]
-        let secured = false;
-        if !secured {
+        if secured.is_none() {
             options.create_new(true);
         }
         // Windows: delete access lets the writer publish the temp by renaming
@@ -828,11 +827,31 @@ pub(crate) fn create_rewrite_temp_file(
         }
         match options.open(&temp_path) {
             Ok(file) => {
+                // The name was free between the handle that received the
+                // list closing and this one opening, so it must still name
+                // that object: records go only into the file that has the
+                // list. Another object there is not this writer's to remove.
+                if let Some(identity) = secured
+                    && opened_file_identity_array(&file)? != identity
+                {
+                    return Err(path_object_mismatch());
+                }
                 // Anchors, if any, are installed once the header is written.
                 return Ok((temp_path, crate::primary_file::PrimaryFile::new(file, None)));
             }
-            Err(error) if !secured && error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
+            Err(error)
+                if secured.is_none() && error.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                continue;
+            }
+            Err(error) => {
+                // The empty temp this call made has no owner yet to clean it
+                // up, so it goes here.
+                if secured.is_some() {
+                    let _ = remove_file(&temp_path);
+                }
+                return Err(error.into());
+            }
         }
     }
     Err(std::io::Error::new(
@@ -842,15 +861,18 @@ pub(crate) fn create_rewrite_temp_file(
     .into())
 }
 
-/// Creates `temp_path` empty, with `previous`'s access control list, and
-/// closes it again; `false` when the name is already taken.
+/// Creates `temp_path` empty, with `previous`'s access control list, closes
+/// it again and returns its identity; `None` when the name is already taken.
 ///
 /// The file is created through a handle that shares nothing, so no one else
 /// can open it until that handle closes, and the list is in place by then:
 /// whoever opens it afterwards is someone the replaced file's own list
 /// admits. A list that cannot be copied removes the temp and fails.
 #[cfg(windows)]
-fn secure_rewrite_temp(temp_path: &Path, previous: &dyn PreviousGeneration) -> Result<bool> {
+fn secure_rewrite_temp(
+    temp_path: &Path,
+    previous: &dyn PreviousGeneration,
+) -> Result<Option<[u8; 16]>> {
     use crate::win32::{GENERIC_READ, WRITE_DAC};
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -862,15 +884,21 @@ fn secure_rewrite_temp(temp_path: &Path, previous: &dyn PreviousGeneration) -> R
         .open(temp_path);
     let file = match created {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    if let Err(error) = previous.copy_access_control_to(&file) {
-        drop(file);
-        let _ = remove_file(temp_path);
-        return Err(error.into());
+    let secured = previous
+        .copy_access_control_to(&file)
+        .map_err(Error::from)
+        .and_then(|()| opened_file_identity_array(&file));
+    drop(file);
+    match secured {
+        Ok(identity) => Ok(Some(identity)),
+        Err(error) => {
+            let _ = remove_file(temp_path);
+            Err(error)
+        }
     }
-    Ok(true)
 }
 
 /// Classification of a failed Windows `ReplaceFileW` call.
