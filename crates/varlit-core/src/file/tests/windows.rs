@@ -253,15 +253,22 @@ fn a_rewrite_temp_is_created_with_the_access_control_list_of_the_file() -> Resul
     drop(temp);
     std::fs::remove_file(&temp_path)?;
 
-    // A keyed merge or compaction builds its output in a temp it makes from
-    // the path alone: the file already there gives it the list too.
-    let merged = crate::file::publication::RewriteTemp::create(&target)?;
+    // A keyed merge or compaction builds its output in a temp that takes the
+    // list from the file its writer lock holds open, whatever the name
+    // refers to by then: here the name is pointed at a file with another
+    // list after the handle was opened.
+    let held = OpenOptions::new().read(true).open(&target)?;
+    let moved = directory.path().join("moved.varlit");
+    std::fs::rename(&target, &moved)?;
+    std::fs::write(&target, [0x22_u8; 16])?;
+    assert_ne!(entries(&target), locked, "the decoy has the locked list");
+    let merged = crate::file::publication::RewriteTemp::create(&target, Some(&held))?;
     assert_eq!(entries(merged.path()), locked);
     let merged_path = merged.path().to_path_buf();
     drop(merged);
     assert!(!merged_path.exists(), "the guard removes its temp");
-    // With no file at the path there is no list to copy, and the temp is made.
-    let fresh = crate::file::publication::RewriteTemp::create(&directory.path().join("absent"))?;
+    // With no file held there is no list to copy, and the temp is made.
+    let fresh = crate::file::publication::RewriteTemp::create(&target, None)?;
     assert_eq!(fresh.file().metadata()?.len(), 0);
     Ok(())
 }
