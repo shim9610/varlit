@@ -4,7 +4,7 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
-## 0.13.8 - Unreleased
+## 0.13.8 - 2026-12-25
 
 - Fixed (Windows): a rewrite (`replace_block`, `replace_rewrite`,
   `replace_fixed`, `defragment`) left the file with the access control list
