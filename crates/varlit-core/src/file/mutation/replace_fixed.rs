@@ -100,7 +100,7 @@ impl VarlitFile {
         // `header_tails_invalidation`.
         let cold_tails = self.header_tails_invalidation()?;
 
-        let (temp_path, temp_file) = create_rewrite_temp_file(&self.path)?;
+        let (temp_path, temp_file) = create_rewrite_temp_file(&self.path, Some(&self.file))?;
         let mut temp_file = temp_file
             .with_device_flush(self.spec.device_flush)
             .with_len_limit(self.spec.read_limits.file_len_limit());

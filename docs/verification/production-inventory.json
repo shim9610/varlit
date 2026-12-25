@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "6170bcaacea5afeb",
-    "count": 4334
+    "catalogue": "74cd4baed58ddf1a",
+    "count": 4335
   },
   "schema": 1,
   "sources": {
@@ -434,12 +434,12 @@
     "crates/varlit-core/src/file/matrix_tiles_io.rs": "7015009536cfac5e",
     "crates/varlit-core/src/file/merge.rs": "2d7755889aa947b6",
     "crates/varlit-core/src/file/mmap_views.rs": "d9d119980700446c",
-    "crates/varlit-core/src/file/mutation.rs": "3c67a6aa639719f2",
-    "crates/varlit-core/src/file/mutation/defragment.rs": "ce6a8c5975e05f6c",
-    "crates/varlit-core/src/file/mutation/replace_fixed.rs": "d97bde94bf422e01",
-    "crates/varlit-core/src/file/mutation/rewrite.rs": "5211e84dd93902e0",
+    "crates/varlit-core/src/file/mutation.rs": "4b0093f05e618065",
+    "crates/varlit-core/src/file/mutation/defragment.rs": "a0cbb949d3b26559",
+    "crates/varlit-core/src/file/mutation/replace_fixed.rs": "5287598fc2733dea",
+    "crates/varlit-core/src/file/mutation/rewrite.rs": "1e518654d3e3cdc1",
     "crates/varlit-core/src/file/mutation_permit.rs": "e5ff0e4c7d5b0f0f",
-    "crates/varlit-core/src/file/publication.rs": "ee6a2b1c2f71724b",
+    "crates/varlit-core/src/file/publication.rs": "df0de2a322668831",
     "crates/varlit-core/src/file/reader.rs": "8c1860ebd789c22f",
     "crates/varlit-core/src/file/record_checksum.rs": "e37b2444b1fe75ef",
     "crates/varlit-core/src/file/record_chunks.rs": "1d5f159225750ed0",
@@ -475,7 +475,7 @@
     "crates/varlit-core/src/file/tests/durable_cut.rs": "85a39ffd35985c71",
     "crates/varlit-core/src/file/tests/replacement.rs": "2c4bfde74066af03",
     "crates/varlit-core/src/file/tests/residency.rs": "d0a11177f14d67e6",
-    "crates/varlit-core/src/file/tests/windows.rs": "975ced7bf6682afb",
+    "crates/varlit-core/src/file/tests/windows.rs": "106f263f937f3554",
     "crates/varlit-core/src/file/validation_tests.rs": "ddd2e2e9d05fbaa2",
     "crates/varlit-core/src/file/writer.rs": "bbcaa0a7c3f6c0f4",
     "crates/varlit-core/src/format.rs": "3914566eab98dcab",
