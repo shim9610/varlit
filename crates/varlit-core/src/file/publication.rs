@@ -270,6 +270,23 @@ impl PublishedObject {
     }
 }
 
+/// The generation a replacement takes the place of, as the writer holds it
+/// open: the source of what a published replacement must keep. It acts on the
+/// open object and never on what the path names now.
+pub(super) trait PreviousGeneration {
+    /// Gives `to`, a handle with `WRITE_DAC` access, this generation's
+    /// discretionary access control list.
+    #[cfg(windows)]
+    fn copy_access_control_to(&self, to: &File) -> std::io::Result<()>;
+}
+
+#[cfg(all(test, windows))]
+impl PreviousGeneration for File {
+    fn copy_access_control_to(&self, to: &File) -> std::io::Result<()> {
+        copy_access_control(self, to)
+    }
+}
+
 /// Publishes a sealed replacement over `target`, keeping the object lock its
 /// pin holds.
 ///
@@ -290,16 +307,18 @@ pub(super) fn publish_replacement(
     published: &mut PublishedObject,
     replacement: &Path,
     target: &Path,
+    previous: &impl PreviousGeneration,
     flush: crate::DeviceFlush,
 ) -> Result<ReplaceDurability> {
+    #[cfg(not(windows))]
+    let _ = previous;
     #[cfg(windows)]
     {
         #[cfg(feature = "__test-fault-injection")]
         take_injected_replace_indeterminate(replacement, target)?;
         if let Some(mover) = published.mover.as_ref() {
             // The target is named by a path that is resolved once, here, so
-            // the list is read from the file the rename replaces even if the
-            // working directory changes in between.
+            // a working directory changed meanwhile does not move it.
             let absolute;
             let target = if target.is_absolute() {
                 target
@@ -322,10 +341,12 @@ pub(super) fn publish_replacement(
             };
             published.ensure_is(&verified)?;
             // The rename publishes the replacement as it is, so it is given
-            // the target's access control list first, through the handle
-            // just verified to be on it. A list that cannot be copied fails
-            // the replacement with nothing published.
-            copy_access_control(target, &verified)?;
+            // the previous generation's access control list first. The list
+            // is read through the writer's own handle on that generation and
+            // written through the handle just verified, so neither end is
+            // whatever a path names at this moment. A list that cannot be
+            // copied fails the replacement with nothing published.
+            previous.copy_access_control_to(&verified)?;
             drop(verified);
             crate::scalable_fault_point("replace.atomic");
             let renamed = rename_through_handle(mover, target);
@@ -462,8 +483,10 @@ fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
 
 /// Gives `to` the discretionary access control list of `from`, so a
 /// replacement published by a rename grants what the file it replaces
-/// granted, as one published by `ReplaceFileW` does. A `from` that does not
-/// exist has no list to keep. `to` is a handle with `WRITE_DAC` access.
+/// granted, as one published by `ReplaceFileW` does. Both are open handles,
+/// so the list is read from and written to those objects whatever their
+/// paths name by now: `from` needs `READ_CONTROL` access, which read access
+/// includes, and `to` needs `WRITE_DAC`.
 ///
 /// The list is copied as stored, inherited entries included: both files are
 /// in one directory, so those are the entries `to` inherited itself. The
@@ -474,13 +497,10 @@ fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
     unsafe_code,
     reason = "Windows security calls that copy an access control list between two open handles"
 )]
-fn copy_access_control(from: &Path, to: &File) -> std::io::Result<()> {
+pub(super) fn copy_access_control(from: &File, to: &File) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, SetKernelObjectSecurity,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
     };
 
     // `SECURITY_DESCRIPTOR_CONTROL` bits (`winnt.h`).
@@ -493,29 +513,18 @@ fn copy_access_control(from: &Path, to: &File) -> std::io::Result<()> {
     // (`Revision` and `Sbz1`, one byte each, precede it).
     const SECURITY_DESCRIPTOR_CONTROL_OFFSET: usize = 2;
     use core::mem::{size_of, size_of_val};
-    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
 
-    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    let source = match OpenOptions::new()
-        .access_mode(READ_CONTROL)
-        .share_mode(share)
-        .open(from)
-    {
-        Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
     // Whole `u64` words: aligned for the descriptor, and large enough for any
     // access control list, whose size is a `u16`.
     let mut descriptor = [0u64; SECURITY_DESCRIPTOR_WITH_ACL_MAX / size_of::<u64>()];
     let capacity = u32::try_from(size_of_val(&descriptor)).unwrap_or(u32::MAX);
     let mut needed = 0u32;
-    // SAFETY: `source` is open for the duration of the call, `descriptor` is
+    // SAFETY: `from` is open for the duration of the call, `descriptor` is
     // writable for `capacity` bytes, and `needed` is a valid output location.
     let read = unsafe {
         GetKernelObjectSecurity(
-            source.as_raw_handle() as HANDLE,
+            from.as_raw_handle() as HANDLE,
             DACL_SECURITY_INFORMATION,
             descriptor.as_mut_ptr().cast(),
             capacity,

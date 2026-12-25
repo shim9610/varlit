@@ -209,6 +209,7 @@ impl VarlitFile {
             &mut published,
             &temp_path,
             &self.path,
+            &self.file,
             self.spec.device_flush,
         ) {
             Ok(ReplaceDurability::Durable) => {

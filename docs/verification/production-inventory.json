@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "7d4fcb5b5ca91805",
-    "count": 3721
+    "catalogue": "c64814a90c989903",
+    "count": 3723
   },
   "schema": 1,
   "sources": {
@@ -420,17 +420,17 @@
     "crates/varlit-core/src/file/matrix_tiles_io.rs": "9ddd35bd8dfe6120",
     "crates/varlit-core/src/file/merge.rs": "468d29ea2cb159e8",
     "crates/varlit-core/src/file/mmap_views.rs": "0fce823555a8deae",
-    "crates/varlit-core/src/file/mutation.rs": "1ce58c1f8b21070f",
-    "crates/varlit-core/src/file/mutation/defragment.rs": "5c08d3251d89ae4c",
-    "crates/varlit-core/src/file/mutation/replace_fixed.rs": "4b0fb0abb8ebaab1",
-    "crates/varlit-core/src/file/mutation/rewrite.rs": "948702b0295ead67",
+    "crates/varlit-core/src/file/mutation.rs": "ad0c945a4b6e28fd",
+    "crates/varlit-core/src/file/mutation/defragment.rs": "0358a1a4fe7f6f7e",
+    "crates/varlit-core/src/file/mutation/replace_fixed.rs": "fc361e8a8a497f9f",
+    "crates/varlit-core/src/file/mutation/rewrite.rs": "4af00e2e0a5cbf39",
     "crates/varlit-core/src/file/mutation_permit.rs": "13e66425cb333247",
-    "crates/varlit-core/src/file/publication.rs": "1b98ce3dbfbadd70",
+    "crates/varlit-core/src/file/publication.rs": "58479689231e8696",
     "crates/varlit-core/src/file/reader.rs": "0d7b04fb9065a626",
     "crates/varlit-core/src/file/record_checksum.rs": "9d899f4903f211d3",
     "crates/varlit-core/src/file/record_chunks.rs": "1d5f159225750ed0",
     "crates/varlit-core/src/file/record_fields.rs": "d407f5c1a4a782a1",
-    "crates/varlit-core/src/file/record_file.rs": "d96f24cfe8a73ca3",
+    "crates/varlit-core/src/file/record_file.rs": "5c6e368837a34d3e",
     "crates/varlit-core/src/file/record_index_entry.rs": "84c8dd24ea51982e",
     "crates/varlit-core/src/file/record_io.rs": "50ea5c9fc273efc6",
     "crates/varlit-core/src/file/record_maps.rs": "c9eab7c0c2543d40",
@@ -453,7 +453,7 @@
     "crates/varlit-core/src/file/tests/digest.rs": "65ee58d6914880c9",
     "crates/varlit-core/src/file/tests/replacement.rs": "08986eb1d18ecb12",
     "crates/varlit-core/src/file/tests/residency.rs": "d0a11177f14d67e6",
-    "crates/varlit-core/src/file/tests/windows.rs": "04110eaec4a811c0",
+    "crates/varlit-core/src/file/tests/windows.rs": "c6cba992a4337257",
     "crates/varlit-core/src/file/validation_tests.rs": "b70c8465eea9e364",
     "crates/varlit-core/src/file/writer.rs": "8d6a5a0b92070cc0",
     "crates/varlit-core/src/format.rs": "80141279337f80ee",
