@@ -4,6 +4,20 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## 0.13.8 - Unreleased
+
+- Fixed (Windows): a rewrite (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) left the file with the access control list
+  its directory hands down instead of the one the replaced file had, so a
+  file locked down tighter than its directory was no longer locked down
+  afterwards. 0.13.7 introduced this when it began publishing by a rename
+  through the locked handle instead of `ReplaceFileW`. The replaced file's
+  discretionary access control list is now copied onto the replacement
+  before the rename, and a list that cannot be copied fails the rewrite
+  with nothing published. The owner, the audit list, attributes other than
+  read-only and alternate data streams are still not carried over. 0.13.6
+  and earlier are not affected.
+
 ## 0.13.7 - 2026-12-22
 
 - Fixed: a crash that left zeros where appended records should be (the file

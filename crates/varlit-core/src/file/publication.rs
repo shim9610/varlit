@@ -305,6 +305,10 @@ pub(super) fn publish_replacement(
                 OpenOptions::new().read(true),
                 replacement,
             )?)?;
+            // The rename publishes the replacement as it is, so it is given
+            // the target's access control list first. A list that cannot be
+            // copied fails the replacement with nothing published.
+            copy_access_control(target, replacement)?;
             crate::scalable_fault_point("replace.atomic");
             let renamed = rename_through_handle(mover, target);
             crate::scalable_fault_point("replace.atomic");
@@ -433,6 +437,103 @@ fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
         )
     };
     if renamed == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gives `to` the discretionary access control list of `from`, so a
+/// replacement published by a rename grants what the file it replaces
+/// granted, as one published by `ReplaceFileW` does. A `from` that does not
+/// exist has no list to keep.
+///
+/// The list is copied as stored, inherited entries included: both files are
+/// in one directory, so those are the entries `to` inherited itself. The
+/// owner, the audit list and the integrity label are not copied; setting them
+/// needs privileges a writer does not usually hold.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows security calls that copy an access control list between two open handles"
+)]
+fn copy_access_control(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, SetKernelObjectSecurity,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
+    };
+
+    // `SECURITY_DESCRIPTOR_CONTROL` bits (`winnt.h`).
+    const SE_DACL_AUTO_INHERIT_REQ: u16 = 0x0100;
+    const SE_DACL_AUTO_INHERITED: u16 = 0x0400;
+    // The size of an access control list is a `u16` (`ACL::AclSize`), so a
+    // self-relative descriptor that holds only one is smaller than this.
+    const SECURITY_DESCRIPTOR_WITH_ACL_MAX: usize = 0x1_0000 + 64;
+    // Byte offset of `Control` in a self-relative `SECURITY_DESCRIPTOR`
+    // (`Revision` and `Sbz1`, one byte each, precede it).
+    const SECURITY_DESCRIPTOR_CONTROL_OFFSET: usize = 2;
+    use core::mem::{size_of, size_of_val};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let source = match OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .share_mode(share)
+        .open(from)
+    {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let destination = OpenOptions::new()
+        .access_mode(WRITE_DAC)
+        .share_mode(share)
+        .open(to)?;
+    // Whole `u64` words: aligned for the descriptor, and large enough for any
+    // access control list, whose size is a `u16`.
+    let mut descriptor = [0u64; SECURITY_DESCRIPTOR_WITH_ACL_MAX / size_of::<u64>()];
+    let capacity = u32::try_from(size_of_val(&descriptor)).unwrap_or(u32::MAX);
+    let mut needed = 0u32;
+    // SAFETY: `source` is open for the duration of the call, `descriptor` is
+    // writable for `capacity` bytes, and `needed` is a valid output location.
+    let read = unsafe {
+        GetKernelObjectSecurity(
+            source.as_raw_handle() as HANDLE,
+            DACL_SECURITY_INFORMATION,
+            descriptor.as_mut_ptr().cast(),
+            capacity,
+            &mut needed,
+        )
+    };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // A list marked as inherited automatically keeps that mark only when the
+    // descriptor that sets it asks for it. Windows stores the descriptor
+    // little-endian on every target it runs on.
+    let control_at = SECURITY_DESCRIPTOR_CONTROL_OFFSET;
+    let mut first = descriptor[0].to_le_bytes();
+    let control = u16::from_le_bytes([first[control_at], first[control_at + 1]]);
+    if control & SE_DACL_AUTO_INHERITED != 0 {
+        let requested = (control | SE_DACL_AUTO_INHERIT_REQ).to_le_bytes();
+        first[control_at] = requested[0];
+        first[control_at + 1] = requested[1];
+        descriptor[0] = u64::from_le_bytes(first);
+    }
+    // SAFETY: `destination` is open for the duration of the call, and
+    // `descriptor` holds the self-relative descriptor the call above wrote,
+    // which carries the access control list named by the flag.
+    let written = unsafe {
+        SetKernelObjectSecurity(
+            destination.as_raw_handle() as HANDLE,
+            DACL_SECURITY_INFORMATION,
+            descriptor.as_mut_ptr().cast(),
+        )
+    };
+    if written == 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())

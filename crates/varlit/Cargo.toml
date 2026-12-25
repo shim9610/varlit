@@ -32,8 +32,8 @@ __test-fault-injection = [
 ]
 
 [dependencies]
-varlit-core = { path = "../varlit-core", version = "=0.13.7" }
-varlit-macros = { path = "../varlit-macros", version = "=0.13.7" }
+varlit-core = { path = "../varlit-core", version = "=0.13.8" }
+varlit-macros = { path = "../varlit-macros", version = "=0.13.8" }
 
 [dev-dependencies]
 proptest.workspace = true
