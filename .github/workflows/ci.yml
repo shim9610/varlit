@@ -893,12 +893,13 @@ jobs:
     # three parts that together are the workspace: `varlit-core`, and the
     # other crates' test targets in sorted order going to two parts in turn,
     # with the unit tests of their libraries and binaries in the first. A
-    # part that selects nothing fails.
+    # part that selects nothing fails. The `varlit-core` part has taken 64
+    # and 117 minutes on the same tests, so its limit is 180.
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
     name: test (all-features, s390x big-endian, QEMU, ${{ matrix.part }}${{ matrix.part != 'varlit-core' && format(' {0}/2', matrix.shard) || '' }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
