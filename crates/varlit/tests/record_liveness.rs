@@ -519,13 +519,14 @@ fn a_rewrite_keeps_the_access_control_list_of_the_file() -> varlit::Result<()> {
         );
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
-    // A list no new file in the directory gets: nothing inherited, and an
-    // explicit read entry for Everyone (by SID, so the name's language does
-    // not matter) beside the entries the file was made with.
+    // A list no new file in the directory gets: the inherited entries kept
+    // as the file's own (so the writer can still open it), inheritance off,
+    // and a read entry for Everyone (by SID, so the name's language does not
+    // matter).
     fn lock_down(path: &std::path::Path) -> String {
         icacls(&[
             path.as_os_str(),
-            "/inheritance:r".as_ref(),
+            "/inheritance:d".as_ref(),
             "/grant".as_ref(),
             "*S-1-1-0:(R)".as_ref(),
         ]);
