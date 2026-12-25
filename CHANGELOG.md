@@ -22,6 +22,13 @@ increment the minor version.
   published. The owner, the audit list, attributes other than
   read-only and alternate data streams are still not carried over. 0.13.6
   and earlier are not affected.
+- Fixed (Windows): a keyed merge or compaction over an existing output
+  (`merge_keyed_files`, `compact_keyed_file`, `compact_keyed_files`) built
+  the output in a temp that had the list its directory hands down, not the
+  output file's, so a principal the file's list kept out could open the temp
+  while it was written. The temp now gets the existing output's access
+  control list before a byte is written, as a writer's replacement does. Every earlier release builds that
+  temp the same way.
 
 ## 0.13.7 - 2026-12-22
 

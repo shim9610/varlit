@@ -331,7 +331,7 @@ pub(crate) trait PreviousGeneration {
     fn copy_access_control_to(&self, to: &File) -> std::io::Result<()>;
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 impl PreviousGeneration for File {
     fn copy_access_control_to(&self, to: &File) -> std::io::Result<()> {
         copy_access_control(self, to)
@@ -681,8 +681,25 @@ pub(super) struct RewriteTemp {
 }
 
 impl RewriteTemp {
+    /// Creates the temp a new file for `target` is built in. On Windows a
+    /// file already at `target` gives the temp its access control list, as
+    /// a writer's own replacement does: the output is published over that
+    /// file and takes its place, so whoever its list keeps out must not be
+    /// able to open the temp either. No file there means no list to keep.
     pub(super) fn create(target: &Path) -> Result<Self> {
-        let (path, file) = create_rewrite_temp_file(target, None)?;
+        #[cfg(windows)]
+        let existing = match OpenOptions::new().read(true).open(target) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        #[cfg(windows)]
+        let previous = existing
+            .as_ref()
+            .map(|file| file as &dyn PreviousGeneration);
+        #[cfg(not(windows))]
+        let previous = None;
+        let (path, file) = create_rewrite_temp_file(target, previous)?;
         Ok(Self {
             path,
             file: Some(file),

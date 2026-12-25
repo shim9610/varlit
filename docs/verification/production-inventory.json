@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "c9b78caf6267ab37",
-    "count": 3726
+    "catalogue": "0a24bb674dd32965",
+    "count": 3727
   },
   "schema": 1,
   "sources": {
@@ -425,7 +425,7 @@
     "crates/varlit-core/src/file/mutation/replace_fixed.rs": "1ec697b795ca7258",
     "crates/varlit-core/src/file/mutation/rewrite.rs": "8de9d2d96acd45bc",
     "crates/varlit-core/src/file/mutation_permit.rs": "13e66425cb333247",
-    "crates/varlit-core/src/file/publication.rs": "8b7862e2a9325ed2",
+    "crates/varlit-core/src/file/publication.rs": "8e9684d7932984de",
     "crates/varlit-core/src/file/reader.rs": "0d7b04fb9065a626",
     "crates/varlit-core/src/file/record_checksum.rs": "9d899f4903f211d3",
     "crates/varlit-core/src/file/record_chunks.rs": "1d5f159225750ed0",
@@ -453,7 +453,7 @@
     "crates/varlit-core/src/file/tests/digest.rs": "65ee58d6914880c9",
     "crates/varlit-core/src/file/tests/replacement.rs": "08986eb1d18ecb12",
     "crates/varlit-core/src/file/tests/residency.rs": "d0a11177f14d67e6",
-    "crates/varlit-core/src/file/tests/windows.rs": "a4598b4c059382a6",
+    "crates/varlit-core/src/file/tests/windows.rs": "1bab137b18c87c64",
     "crates/varlit-core/src/file/validation_tests.rs": "b70c8465eea9e364",
     "crates/varlit-core/src/file/writer.rs": "8d6a5a0b92070cc0",
     "crates/varlit-core/src/format.rs": "80141279337f80ee",
