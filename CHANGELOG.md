@@ -291,6 +291,12 @@ This release has breaking API changes; see the
   than read-only, or alternate data streams there. The writer takes the
   lock over before it reopens the published file, so a reopen that fails
   leaves it locked. 0.13.7 has the same lock fix.
+- On Windows a keyed merge or compaction over an existing output
+  (`merge_keyed_files`, `compact_keyed_file`, `compact_keyed_files`) built
+  the output in a temp that had the list its directory hands down, not the
+  output file's, so a principal the file's list kept out could open the temp
+  while it was written. The temp now gets the existing output's access
+  control list before a byte is written, as a writer's replacement does.
 - Fixed: a reader's open or `follow()` racing a writer's recovery could
   return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
   uncommitted tail below the length the reader had measured, and the

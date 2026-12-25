@@ -250,6 +250,17 @@ fn a_rewrite_temp_is_created_with_the_access_control_list_of_the_file() -> Resul
     assert_eq!(temp.raw().metadata()?.len(), 0);
     drop(temp);
     std::fs::remove_file(&temp_path)?;
+
+    // A keyed merge or compaction builds its output in a temp it makes from
+    // the path alone: the file already there gives it the list too.
+    let merged = crate::file::publication::RewriteTemp::create(&target)?;
+    assert_eq!(entries(merged.path()), locked);
+    let merged_path = merged.path().to_path_buf();
+    drop(merged);
+    assert!(!merged_path.exists(), "the guard removes its temp");
+    // With no file at the path there is no list to copy, and the temp is made.
+    let fresh = crate::file::publication::RewriteTemp::create(&directory.path().join("absent"))?;
+    assert_eq!(fresh.file().metadata()?.len(), 0);
     Ok(())
 }
 
