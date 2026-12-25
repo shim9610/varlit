@@ -634,19 +634,17 @@ fn assert_double_publication_fault_reports_both_facts(api: ReplacementApi) -> Re
     Ok(())
 }
 
+// Each API has its own arm for a pending parent sync, so each is called.
 #[test]
-fn block_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
-    assert_double_publication_fault_reports_both_facts(ReplacementApi::Block)
-}
-
-#[test]
-fn fixed_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
-    assert_double_publication_fault_reports_both_facts(ReplacementApi::Fixed)
-}
-
-#[test]
-fn rewrite_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
-    assert_double_publication_fault_reports_both_facts(ReplacementApi::Rewrite)
+fn every_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
+    for api in [
+        ReplacementApi::Block,
+        ReplacementApi::Fixed,
+        ReplacementApi::Rewrite,
+    ] {
+        assert_double_publication_fault_reports_both_facts(api)?;
+    }
+    Ok(())
 }
 
 /// The header a replacement writes carries no published end (issue #197).

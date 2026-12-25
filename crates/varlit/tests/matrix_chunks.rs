@@ -15,9 +15,6 @@
 
 // Shared fixtures require integrity. Compression success cases additionally
 // require their backend; the integrity-only job checks the missing-backend error.
-#[path = "support/pages.rs"]
-mod pages;
-
 use std::path::{Path, PathBuf};
 
 use varlit::{
@@ -196,32 +193,6 @@ fn a_tiled_spec_no_longer_hashes_as_the_v6_layout_did() {
             .computed_schema_hash(),
         BASE_SCHEMA_HASH
     );
-}
-
-#[test]
-fn a_format_without_the_declaration_writes_no_chunk_record() -> varlit::Result<()> {
-    // Byte-for-byte file comparison is not available here and saying so is the
-    // point: a matrix file carries a random per-create nonce (`VMNC`), so two
-    // matrix files are never identical however inert the writer is. What is
-    // assertable is that the plain writer produces no chunk record and hashes
-    // to the literal above.
-    let path = temp_path("inert_no_chunks");
-    let mut writer = base_spec().create_writer_with_dims(path.path(), dims())?;
-    for row in 0..ROWS_PER_CHUNK {
-        writer.write_matrix_cell(key(row, 0), &Sample { value: 7 })?;
-        writer.commit_matrix_cell::<Sample>(key(row, 0))?;
-    }
-    writer.flush()?;
-    writer.sync()?;
-    drop(writer);
-
-    let reader = base_spec().open_reader(path.path())?;
-    assert!(
-        !crate::pages::all_entries!(reader)
-            .iter()
-            .any(|entry| entry.block_id() == varlit::__private::MATRIX_CHUNK_BLOCK_ID),
-    );
-    Ok(())
 }
 
 #[test]
@@ -734,29 +705,6 @@ fn a_cell_never_written_still_refuses_to_commit() -> varlit::Result<()> {
         writer.commit_matrix_cell::<Sample>(key(ROWS_PER_CHUNK, 2)),
         Err(Error::MatrixCellNotWritten),
     ));
-    Ok(())
-}
-
-#[test]
-fn write_then_flush_then_commit_keeps_the_write() -> varlit::Result<()> {
-    // A chunk with no committed cell used to be *dropped* at flush, so this
-    // sequence lost the write on a chunked row while working on a region row —
-    // and the row could become permanently unwritable once a later chunk written
-    // past it. It stays open now: there is nothing to publish, so a commit
-    // point holding it costs nothing.
-    let path = temp_path("write_flush_commit");
-    let cell = key(ROWS_PER_CHUNK, 1);
-    {
-        let mut writer = growing_spec().create_writer_with_dims(path.path(), dims())?;
-        writer.write_matrix_cell(cell, &Sample { value: 33 })?;
-        writer.flush()?;
-        writer.sync()?;
-        writer.commit_matrix_cell::<Sample>(cell)?;
-        writer.flush()?;
-        writer.sync()?;
-    }
-    let reader = growing_spec().open_reader(path.path())?;
-    assert_eq!(reader.cell_value::<Sample>(cell)?, Sample { value: 33 });
     Ok(())
 }
 

@@ -141,6 +141,10 @@ fn residency_is_bounded_by_the_resident_blocks_alone() -> varlit::Result<()> {
 // still publish one, and a reopen must continue past it rather than re-issuing
 // numbers already on disk. That is the hazard that stopped the first attempt:
 // `SequenceState::from_index` took the maximum of the *resident* index.
+//
+// Appending to a non-resident block is the whole point, so the write path
+// must not share the read path's refusal either: the same file is read back
+// value by value after the reopen.
 #[test]
 fn a_reopen_does_not_reissue_a_non_resident_sequence() -> varlit::Result<()> {
     let path = temp_path("no_reissue");
@@ -176,6 +180,14 @@ fn a_reopen_does_not_reissue_a_non_resident_sequence() -> varlit::Result<()> {
         "a reopen re-issued a sequence that was already on disk",
     );
     assert_eq!(sequences, (0..sequences.len() as u64).collect::<Vec<_>>());
+    let read = crate::pages::all_blocks!(every, Line)?;
+    assert_eq!(read.len(), 32);
+    for value in 0..32u32 {
+        assert_eq!(
+            filled(|o| read.get(value as usize, o))?,
+            Some(Line { value })
+        );
+    }
     Ok(())
 }
 
@@ -195,6 +207,7 @@ fn a_non_resident_block_is_readable_through_the_chain_alone() -> varlit::Result<
     let mut read_back = Vec::new();
     for step in file.block_chain(70)? {
         let entry = step?;
+        assert_eq!(entry.block_id(), 70, "the chain must stay within its block");
         read_back.push(filled_out(|o| {
             file.read_block_at::<Line>(entry.record_offset(), &mut Vec::new(), o)
         })?);
@@ -203,7 +216,7 @@ fn a_non_resident_block_is_readable_through_the_chain_alone() -> varlit::Result<
     assert_eq!(
         read_back,
         (0..lines).map(|value| Line { value }).collect::<Vec<_>>(),
-        "the chain must yield every line, newest first",
+        "the chain must yield every line exactly once, newest first",
     );
     // Walking must not grow the resident index — that is the whole point.
     assert_eq!(crate::pages::all_entries!(file).len(), resident_before);
@@ -224,28 +237,6 @@ fn the_chain_refuses_a_format_without_the_footer_chain() -> varlit::Result<()> {
             "block_chain requires block_offset_chain"
         )),
     ));
-    Ok(())
-}
-
-// §5.3, second half. Every record exactly once, and no more.
-#[test]
-fn the_chain_reaches_every_non_resident_record_exactly_once() -> varlit::Result<()> {
-    let lines = 40u32;
-    let path = temp_path("chain_walk");
-    write(lean_spec(), &path, lines, 8)?;
-
-    let file = lean_spec().open_readonly(&path)?;
-    let mut sequences = Vec::new();
-    for step in file.block_chain(70)? {
-        let entry = step?;
-        assert_eq!(entry.block_id(), 70, "the chain must stay within its block");
-        sequences.push(entry.sequence());
-    }
-    assert_eq!(sequences.len() as u32, lines, "all of them");
-    let mut unique = sequences.clone();
-    unique.sort_unstable();
-    unique.dedup();
-    assert_eq!(unique.len() as u32, lines, "exactly once");
     Ok(())
 }
 
@@ -346,31 +337,6 @@ fn residency_declared_for_an_undeclared_block_is_refused() {
             "residency declared for a block the format does not declare"
         )),
     ));
-}
-
-// Appending to a non-resident block is the whole point, so the write path must
-// not share the read path's refusal, and the records must survive a reopen.
-#[test]
-fn a_non_resident_block_still_appends_and_survives_a_reopen() -> varlit::Result<()> {
-    let path = temp_path("append_and_reopen");
-    write(lean_spec(), &path, 24, 8)?;
-    {
-        let mut file = lean_spec().open(&path)?;
-        for value in 24..48u32 {
-            file.push(&Line { value })?;
-        }
-        file.flush()?;
-    }
-    let every = full_spec().open_readonly(&path)?;
-    let read = crate::pages::all_blocks!(every, Line)?;
-    assert_eq!(read.len(), 48);
-    for value in 0..48u32 {
-        assert_eq!(
-            filled(|o| read.get(value as usize, o))?,
-            Some(Line { value })
-        );
-    }
-    Ok(())
 }
 
 // Under a marker policy the marker is always the last record and always

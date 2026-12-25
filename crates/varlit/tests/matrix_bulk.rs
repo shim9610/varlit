@@ -632,18 +632,37 @@ fn a_run_whose_end_overflows_is_refused_not_wrapped() -> varlit::Result<()> {
 
 /// A matrix of 300 x 200 cells of [`Cell`]: several tiles each way.
 fn ordered_writer(path: &std::path::Path, growing: bool) -> varlit::Result<varlit::VarlitWriter> {
+    sized_writer(path, growing, 300)
+}
+
+/// A matrix of `rows` x 200 cells of [`Cell`], in tiles of 64 x 64.
+fn sized_writer(
+    path: &std::path::Path,
+    growing: bool,
+    rows: u64,
+) -> varlit::Result<varlit::VarlitWriter> {
     spec(IntegrityPolicy::None, growing).create_writer_with_dims(
         path,
-        MatrixDimensions::from_pairs([("row", if growing { 7 } else { 300 }), ("col", 200)]),
+        MatrixDimensions::from_pairs([("row", if growing { 7 } else { rows }), ("col", 200)]),
     )
 }
 
-/// Every cell of the two files reads the same, committed or not.
-fn same_cells(a: &std::path::Path, b: &std::path::Path, growing: bool) -> varlit::Result<()> {
+/// The rows of the matrix the batch property runs on: three tiles down and
+/// four across, so a batch still spans several tiles each way.
+const BATCH_ROWS: u64 = 130;
+const BATCH_CELLS: u64 = BATCH_ROWS * 200;
+
+/// The first `cells` cells of the two files read the same, committed or not.
+fn same_cells(
+    a: &std::path::Path,
+    b: &std::path::Path,
+    growing: bool,
+    cells: u64,
+) -> varlit::Result<()> {
     let spec = spec(IntegrityPolicy::None, growing);
     let a = spec.open_reader(a)?;
     let b = spec.open_reader(b)?;
-    for i in 0..60_000u64 {
+    for i in 0..cells {
         let (mut x, mut y) = (Cell { value: 0 }, Cell { value: 0 });
         let rx = a.read_matrix_cell(key(i, 200), &mut x).map(|()| x.value);
         let ry = b.read_matrix_cell(key(i, 200), &mut y).map(|()| y.value);
@@ -665,7 +684,7 @@ proptest::proptest! {
         growing in proptest::bool::ANY,
         batches in proptest::collection::vec(
             proptest::collection::vec(
-                proptest::prop_oneof![0u64..60_000, 20_000u64..20_400, 7u64..9],
+                proptest::prop_oneof![0u64..BATCH_CELLS, 20_000u64..20_400, 7u64..9],
                 0..9_000,
             ),
             1..4,
@@ -673,8 +692,8 @@ proptest::proptest! {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (one, many) = (dir.path().join("one"), dir.path().join("many"));
-        let mut by_one = ordered_writer(&one, growing).unwrap();
-        let mut by_batch = ordered_writer(&many, growing).unwrap();
+        let mut by_one = sized_writer(&one, growing, BATCH_ROWS).unwrap();
+        let mut by_batch = sized_writer(&many, growing, BATCH_ROWS).unwrap();
         for (n, at) in batches.iter().enumerate() {
             let keys: Vec<MatrixKey> = at.iter().map(|i| key(*i, 200)).collect();
             let values: Vec<Cell> = (0..at.len() as u64)
@@ -689,7 +708,7 @@ proptest::proptest! {
         }
         drop(by_one);
         drop(by_batch);
-        same_cells(&many, &one, growing).unwrap();
+        same_cells(&many, &one, growing, BATCH_CELLS).unwrap();
     }
 }
 
@@ -766,6 +785,7 @@ fn a_cell_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result
         })
         .collect();
     let (mut failures, mut after) = (0, 0);
+    let mut read = vec![Cell { value: 0 }; cells as usize];
     loop {
         let path = dir.path().join(format!("fail-{after}"));
         std::fs::write(&path, &bytes)?;
@@ -777,9 +797,9 @@ fn a_cell_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result
             result.is_ok()
         };
         let r = spec(IntegrityPolicy::None, false).open_reader(&path)?;
-        let mut one = Cell { value: 0 };
-        for i in 0..cells {
-            r.read_matrix_cell(key(i, 200), &mut one)?;
+        // Every cell was committed by the template, so one run reads them all.
+        r.read_matrix_run_into(key(0, 200), &mut read)?;
+        for (i, one) in (0..cells).zip(&read) {
             assert!(
                 one.value == i || one.value == i + 1_000_000,
                 "after {after} writes, cell {i}: {}",

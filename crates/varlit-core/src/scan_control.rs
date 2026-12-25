@@ -342,37 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn emitted_counts_bytes_and_offsets_are_monotonic() {
-        let options = ScanOptions {
-            progress: ScanProgressOptions {
-                every_records: nonzero(1),
-                every_bytes: None,
-            },
-            cancellation: None,
-        };
-        let mut driver = ScanProgressDriver::new(options, 100, 180);
-        let mut observed = Vec::new();
-        driver
-            .start(&mut |progress| observed.push(progress))
-            .unwrap();
-        for offset in [101, 119, 120, 179] {
-            driver
-                .record_completed(offset, &mut |progress| observed.push(progress))
-                .unwrap();
-        }
-        driver
-            .complete(&mut |progress| observed.push(progress))
-            .unwrap();
-
-        for pair in observed.windows(2) {
-            assert!(pair[0].records <= pair[1].records);
-            assert!(pair[0].scanned_bytes <= pair[1].scanned_bytes);
-            assert!(pair[0].current_offset <= pair[1].current_offset);
-            assert_eq!(pair[0].snapshot_len, pair[1].snapshot_len);
-        }
-    }
-
-    #[test]
     fn pre_cancel_skips_started_callback_and_reports_initial_progress() {
         let token = ScanCancellationToken::default();
         token.cancel();

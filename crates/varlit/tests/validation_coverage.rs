@@ -25,7 +25,14 @@ mod cases;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn inventory() -> BTreeMap<String, Surface> {
+/// The workspace interface inventory. Building it runs `cargo metadata` and
+/// parses every library crate, so the tests of this binary share one copy.
+fn inventory() -> &'static BTreeMap<String, Surface> {
+    static INVENTORY: std::sync::OnceLock<BTreeMap<String, Surface>> = std::sync::OnceLock::new();
+    INVENTORY.get_or_init(build_inventory)
+}
+
+fn build_inventory() -> BTreeMap<String, Surface> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = std::process::Command::new(cargo)
@@ -6232,8 +6239,8 @@ fn every_new_interface_has_executed_validation_contracts() -> TestResult {
          register executable contracts instead of refreshing it"
     );
     let legacy: BTreeSet<_> = lines.into_iter().map(str::to_owned).collect();
-    verify_policy_domains(&current)?;
-    missing_contracts(&current, &legacy, CONTRACTS)?;
+    verify_policy_domains(current)?;
+    missing_contracts(current, &legacy, CONTRACTS)?;
     execute(CONTRACTS)
 }
 
@@ -6326,7 +6333,7 @@ fn registered_callbacks_are_executed_and_their_failure_is_fatal() {
 
 #[test]
 fn unregistered_policy_variants_fail_even_for_non_exhaustive_enums() {
-    let mut current = inventory();
+    let mut current = inventory().clone();
     assert!(verify_policy_domains(&current).is_ok());
     current.insert(
         "core/format.rs::format::IntegrityVerification::variant:Future@probe".into(),

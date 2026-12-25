@@ -22,7 +22,7 @@
 /// the plain-CI jobs run these cases uninstrumented.
 ///
 /// `pass` cases are unaffected — they assert compilation succeeds and compare no
-/// text — but they live in the same `TestCases` batch as the `compile_fail` ones,
+/// text — but they live in the same test function as the `compile_fail` ones,
 /// so a skipped test function skips both. The `msrv` job covers them.
 fn ui_snapshots_skipped() -> bool {
     match std::env::var("VARLIT_SKIP_UI_SNAPSHOTS") {
@@ -41,13 +41,63 @@ fn note_ui_snapshots_skipped(which: &str) {
     );
 }
 
+/// The two batches of one test function: the fixtures a type check settles,
+/// and the fixtures that have to be built.
+///
+/// They are separate `TestCases` because trybuild runs a batch with no `pass`
+/// case as one `cargo check` over all of its fixtures, and a batch that has
+/// one as a `cargo build` per fixture.
+struct Batches {
+    checked: trybuild::TestCases,
+    built: trybuild::TestCases,
+}
+
+impl Batches {
+    fn new() -> Self {
+        Self {
+            checked: trybuild::TestCases::new(),
+            built: trybuild::TestCases::new(),
+        }
+    }
+
+    /// A fixture whose error a type check reports.
+    fn compile_fail(&self, path: &str) {
+        self.checked.compile_fail(path);
+    }
+
+    /// A fixture whose error is a constant evaluated only when code is
+    /// generated: `cargo check` accepts it, so it goes with the fixtures that
+    /// are built. The batch must also hold a `pass` case, or trybuild would
+    /// only check it.
+    fn compile_fail_at_codegen(&self, path: &str) {
+        self.built.compile_fail(path);
+    }
+
+    fn pass(&self, path: &str) {
+        self.built.pass(path);
+    }
+
+    /// Runs both batches. A `TestCases` runs when it is dropped and does not
+    /// run while its thread is panicking, so the first batch's failure is held
+    /// until the second has run too.
+    fn run(self) {
+        let Self { checked, built } = self;
+        let failed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(checked))).err();
+        drop(built);
+        if let Some(panic) = failed {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
 #[test]
 fn macro_compile_contracts() {
     if ui_snapshots_skipped() {
         note_ui_snapshots_skipped("macro_compile_contracts");
         return;
     }
-    let tests = trybuild::TestCases::new();
+    let tests = Batches::new();
     tests.compile_fail("tests/ui/fail_builtin_codec_constructor.rs");
     tests.compile_fail("tests/ui/fail_stream_handles_deprecated.rs");
     tests.compile_fail("tests/ui/fail_builtin_codec_evidence_reuse.rs");
@@ -107,13 +157,13 @@ fn macro_compile_contracts() {
     tests.compile_fail("tests/ui/fail_missing_key.rs");
     tests.compile_fail("tests/ui/fail_fixed_default.rs");
     tests.compile_fail("tests/ui/fail_inline_empty_key.rs");
-    tests.compile_fail("tests/ui/fail_matrix_unbounded_field.rs");
+    tests.compile_fail_at_codegen("tests/ui/fail_matrix_unbounded_field.rs");
     // a matrix slot needs a stride the compiler knows, and
     // `PackedBitmap` encodes a variable byte string, so it is not a fixed-width
     // matrix field — and neither is an unrelated user type that merely shares
     // its name.
-    tests.compile_fail("tests/ui/fail_matrix_packed_bitmap_field.rs");
-    tests.compile_fail("tests/ui/fail_matrix_record_ref_field.rs");
+    tests.compile_fail_at_codegen("tests/ui/fail_matrix_packed_bitmap_field.rs");
+    tests.compile_fail_at_codegen("tests/ui/fail_matrix_record_ref_field.rs");
     tests.compile_fail("tests/ui/fail_matrix_shadowed_packed_bitmap.rs");
     // the permissive shape check still refuses source forms that can
     // never denote a fixed-stride type.
@@ -128,8 +178,9 @@ fn macro_compile_contracts() {
     tests.compile_fail("tests/ui/fail_manual_block_fingerprint_mismatch.rs");
     tests.compile_fail("tests/ui/fail_custom_codec_missing_schema_id.rs");
     tests.compile_fail("tests/ui/fail_container_codec_missing_schema_id.rs");
-    tests.compile_fail("tests/ui/fail_keyed_contradiction.rs");
-    tests.compile_fail("tests/ui/fail_keyed_contradiction_merge.rs");
+    tests.compile_fail_at_codegen("tests/ui/fail_keyed_contradiction.rs");
+    tests.compile_fail_at_codegen("tests/ui/fail_keyed_contradiction_merge.rs");
+    tests.run();
 }
 
 /// Issue #89: an inline block of `varlit_format!` and `#[derive(VarlitBlock)]`
@@ -140,7 +191,7 @@ fn declaration_parity_compile_contracts() {
         note_ui_snapshots_skipped("declaration_parity_compile_contracts");
         return;
     }
-    let tests = trybuild::TestCases::new();
+    let tests = Batches::new();
     // Every shared setting in both forms and both value spellings, with the
     // resulting blocks compared field by field.
     tests.pass("tests/ui/pass_declaration_parity.rs");
@@ -175,6 +226,7 @@ fn declaration_parity_compile_contracts() {
     tests.compile_fail("tests/ui/fail_empty_key_list.rs");
     tests.compile_fail("tests/ui/fail_unsupported_bare_endian.rs");
     tests.compile_fail("tests/ui/fail_unsupported_bare_durability.rs");
+    tests.run();
 }
 
 #[test]
@@ -183,7 +235,7 @@ fn high_cardinality_compile_contracts() {
         note_ui_snapshots_skipped("high_cardinality_compile_contracts");
         return;
     }
-    let tests = trybuild::TestCases::new();
+    let tests = Batches::new();
     tests.pass("tests/ui/pass_high_cardinality_macro.rs");
     tests.compile_fail("tests/ui/fail_send_stream_cursors.rs");
     tests.compile_fail("tests/ui/fail_share_stream_reader.rs");
@@ -194,7 +246,8 @@ fn high_cardinality_compile_contracts() {
     tests.compile_fail("tests/ui/fail_keyed_storage_change_budget.rs");
     tests.compile_fail("tests/ui/fail_petabyte_chain_stream_keyed_batch.rs");
     tests.compile_fail("tests/ui/fail_manual_block_missing_keyedness.rs");
-    tests.compile_fail("tests/ui/fail_keyed_contradiction_stream_delete.rs");
+    tests.compile_fail_at_codegen("tests/ui/fail_keyed_contradiction_stream_delete.rs");
+    tests.run();
 }
 
 /// Round 12's enforcement pass: the proof that the two recurring defect shapes
@@ -248,7 +301,8 @@ fn mmap_safety_contracts() {
         note_ui_snapshots_skipped("mmap_safety_contracts");
         return;
     }
-    let tests = trybuild::TestCases::new();
+    let tests = Batches::new();
     tests.pass("tests/ui/pass_mmap_unsafe.rs");
     tests.compile_fail("tests/ui/fail_mmap_requires_unsafe.rs");
+    tests.run();
 }

@@ -350,7 +350,9 @@ fn a_reader_follows_into_new_chunks() -> varlit::Result<()> {
     writer.sync()?;
     let mut reader = spec().open_reader(&path)?;
     let mut grown = 0;
-    for step in 1..40u64 {
+    // 23 records of 50 KB end in the sixth chunk; some follows find a new
+    // chunk and some do not.
+    for step in 1..24u64 {
         writer.push(&Event {
             step,
             what: body(step, 50_000),
@@ -366,7 +368,7 @@ fn a_reader_follows_into_new_chunks() -> varlit::Result<()> {
         }
     }
     // Every byte of the region the reader did not have when it opened.
-    assert!(grown > 39 * 50_000);
+    assert!(grown > 23 * 50_000);
     assert_eq!(reader.follow()?, 0);
     Ok(())
 }
@@ -516,49 +518,6 @@ fn a_publication_of_log_records_into_held_chunks_pays_one_barrier() -> varlit::R
     );
     let reader = spec().open_reader(&path)?;
     assert_eq!(writer.file().record_count()?, reader.file().record_count()?);
-    Ok(())
-}
-
-/// A recovery reads the checked bytes of an unconfirmed publication back,
-/// so a publication checks at most 32 MiB of log records: with more it
-/// pays the barrier before its commit frame instead. Nothing is refused.
-#[test]
-fn a_publication_past_the_read_back_bound_pays_two_barriers() -> varlit::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("bound");
-    let mut writer = spec().create_writer_with_dims(&path, dims())?;
-    let mut step = 0u64;
-    let mut push = |writer: &mut varlit::VarlitWriter, len: usize| {
-        step += 1;
-        writer
-            .push(&Event {
-                step,
-                what: vec![step as u8; len],
-            })
-            .map(drop)
-    };
-    // Past stream position 64 MiB: the chunk from there holds 64 MiB.
-    for _ in 0..9 {
-        push(&mut writer, 8 << 20)?;
-    }
-    writer.sync()?;
-    let under = barriers_of(&mut writer, |w| {
-        push(w, 8 << 20)?;
-        push(w, 8 << 20)
-    })?;
-    assert_eq!(under, 1, "16 MiB into a held chunk");
-    let over = barriers_of(&mut writer, |w| {
-        for _ in 0..4 {
-            push(w, 8 << 20)?;
-        }
-        push(w, 1 << 20)
-    })?;
-    assert_eq!(over, 2, "33 MiB into a held chunk");
-    let after = barriers_of(&mut writer, |w| push(w, 1000))?;
-    assert_eq!(after, 1, "the publication after");
-    drop(writer);
-    let reader = spec().open_reader(&path)?;
-    assert_eq!(reader.file().record_count()?, 17);
     Ok(())
 }
 

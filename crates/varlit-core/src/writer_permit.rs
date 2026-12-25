@@ -153,7 +153,7 @@ mod tests {
         }
     }
     #[test]
-    fn a_poisoned_flag_issues_no_permit() {
+    fn poison_refuses_new_permits_and_the_steps_of_a_live_one() {
         let mut writer = Writer::healthy();
         assert!(writer.writer_permit("test").is_ok());
         writer.poison.poison();
@@ -161,47 +161,15 @@ mod tests {
             writer.writer_permit("test"),
             Err(Error::WriterPoisoned("test"))
         ));
-    }
-    #[test]
-    fn an_open_in_flight_window_refuses_a_second_permit() {
-        let mut writer = Writer::healthy();
-        let mut window = writer
-            .writer_permit("test")
-            .unwrap()
-            .begin_mutation()
-            .unwrap();
-        assert!(window.writer_permit("test").is_err());
-        let writer = window.end_mutation();
-        assert!(writer.writer_permit("test").is_ok());
-    }
-    #[test]
-    fn ending_a_window_does_not_clear_a_poison_raised_inside_it() {
-        let mut writer = Writer::healthy();
-        let mut window = writer
-            .writer_permit("test")
-            .unwrap()
-            .begin_mutation()
-            .unwrap();
-        window.poison.poison();
-        let writer = window.end_mutation();
-        assert!(writer.writer_permit("test").is_err());
-    }
-    #[test]
-    fn same_type_writers_have_independent_bound_handles() {
+
+        // A permit on a healthy writer passes its check and writes through.
         let mut a = Writer::healthy();
-        let mut b = Writer::healthy();
-        b.poison.poison();
         let mut permit = a.writer_permit("a").unwrap();
         permit.check().unwrap();
         permit.value = 19;
-        assert!(b.writer_permit("b").is_err());
-        assert_eq!(b.value, 0);
         drop(permit);
         assert_eq!(a.value, 19);
-    }
-    #[test]
-    fn replacing_contents_through_a_handle_cannot_launder_a_poisoned_writer() {
-        let mut a = Writer::healthy();
+
         let mut b = Writer::healthy();
         b.poison.poison();
         let mut permit = a.writer_permit("checked a").unwrap();
@@ -211,14 +179,28 @@ mod tests {
         assert!(permit.check().is_err());
         assert!(permit.begin_mutation().is_err());
         assert!(b.writer_permit("healthy old a").is_ok());
+        assert_eq!(b.value, 19);
     }
 
     #[test]
-    fn a_live_handle_rechecks_poison_before_another_guarded_step() {
+    fn an_in_flight_window_refuses_permits_and_keeps_a_poison_raised_inside_it() {
         let mut writer = Writer::healthy();
-        let mut permit = writer.writer_permit("test").unwrap();
-        permit.poison.poison();
-        assert!(permit.check().is_err());
-        assert!(permit.begin_mutation().is_err());
+        let mut window = writer
+            .writer_permit("test")
+            .unwrap()
+            .begin_mutation()
+            .unwrap();
+        assert!(window.writer_permit("test").is_err());
+        let writer = window.end_mutation();
+        assert!(writer.writer_permit("test").is_ok());
+
+        let mut window = writer
+            .writer_permit("test")
+            .unwrap()
+            .begin_mutation()
+            .unwrap();
+        window.poison.poison();
+        let writer = window.end_mutation();
+        assert!(writer.writer_permit("test").is_err());
     }
 }

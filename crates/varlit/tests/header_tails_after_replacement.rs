@@ -89,61 +89,44 @@ fn append_lazily_then_scan(path: &std::path::Path) -> varlit::Result<usize> {
     Ok(records)
 }
 
-/// The baseline. Without it, a test that only asserted "replace then lazy
-/// append works" could pass on a build where lazy appending never worked.
+/// A lazy append after each replacement route, and after none, leaves a file
+/// a scan accepts with every record counted once.
 #[test]
-fn a_lazy_append_with_no_replacement_is_the_baseline() -> varlit::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("control.varlit");
-    build(&path)?;
-    assert_eq!(append_lazily_then_scan(&path)?, 67);
-    Ok(())
-}
-
-#[test]
-fn an_in_place_replacement_leaves_the_file_resumable() -> varlit::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("fixed.varlit");
-    build(&path)?;
-    {
-        let mut writer = VarlitWriter::open(spec(), &path)?;
-        writer.replace_fixed(0, &Sample { value: 4242 })?;
+fn a_lazy_append_resumes_after_every_replacement_route() -> varlit::Result<()> {
+    type Replace = fn(&mut VarlitWriter) -> varlit::Result<()>;
+    let cases: [(&str, Replace); 4] = [
+        // The baseline. Without it, the cases that replace and then append
+        // could pass on a build where lazy appending never worked.
+        ("control", |_| Ok(())),
+        ("fixed", |writer| {
+            writer.replace_fixed(0, &Sample { value: 4242 }).map(drop)
+        }),
+        // The unsafe exclusive-access twin. It shares the refusal gate and
+        // the retirement, but it reaches the file by a different route — it
+        // mutates the live bytes instead of publishing a copy — so it is
+        // measured, not inferred.
+        ("unsafe", |writer| {
+            // SAFETY: this handle is the only one open on the path for the
+            // whole call, and no mapping, reference or reader outlives it.
+            unsafe { writer.replace_fixed_in_place_exclusive(0, &Sample { value: 4242 }) }.map(drop)
+        }),
+        // `replace` routes to the republishing path on this format, which
+        // rebuilds the region rather than retiring it. Pinned so the two
+        // paths are known to differ and both to be safe.
+        ("replace", |writer| {
+            writer.replace(0, &Sample { value: 4242 }).map(drop)
+        }),
+    ];
+    for (name, replace) in cases {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(format!("{name}.varlit"));
+        build(&path)?;
+        {
+            let mut writer = VarlitWriter::open(spec(), &path)?;
+            replace(&mut writer)?;
+        }
+        assert_eq!(append_lazily_then_scan(&path)?, 67, "{name}");
     }
-    assert_eq!(append_lazily_then_scan(&path)?, 67);
-    Ok(())
-}
-
-/// The unsafe exclusive-access twin. It shares the refusal gate and now the
-/// retirement, but it reaches the file by a different route — it mutates the
-/// live bytes instead of publishing a copy — so it is measured, not inferred.
-#[test]
-fn the_unsafe_in_place_route_leaves_the_file_resumable() -> varlit::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("unsafe.varlit");
-    build(&path)?;
-    {
-        let mut writer = VarlitWriter::open(spec(), &path)?;
-        // SAFETY: this handle is the only one open on the path for the whole
-        // call, and no mapping, reference or reader outlives it here.
-        unsafe { writer.replace_fixed_in_place_exclusive(0, &Sample { value: 4242 })? };
-    }
-    assert_eq!(append_lazily_then_scan(&path)?, 67);
-    Ok(())
-}
-
-/// `replace` routes to the republishing path on this format, which rebuilds the
-/// region rather than retiring it. Pinned so the two paths are known to differ
-/// and both to be safe.
-#[test]
-fn the_republishing_route_leaves_the_file_resumable() -> varlit::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("replace.varlit");
-    build(&path)?;
-    {
-        let mut writer = VarlitWriter::open(spec(), &path)?;
-        writer.replace(0, &Sample { value: 4242 })?;
-    }
-    assert_eq!(append_lazily_then_scan(&path)?, 67);
     Ok(())
 }
 

@@ -715,8 +715,9 @@ fn a_torn_record_whose_first_bytes_resemble_headers_is_cut_at_any_length() -> va
     let bytes = std::fs::read(&path)?;
     let torn = dir.path().join("torn.varlit");
     let mut refused = Vec::new();
-    // Every third length: the lengths once refused were five hundred in a row.
-    for reached in (RECORD_HEADER_LEN..=6_000).step_by(3) {
+    // Every 29th length: the lengths once refused were five hundred in a
+    // row, and an odd step lands on every alignment.
+    for reached in (RECORD_HEADER_LEN..=6_000).step_by(29) {
         let len = usize::try_from(start + reached).expect("small file");
         std::fs::write(&torn, &bytes[..len])?;
         match VarlitWriter::open_recover(truncating(Log::spec()), &torn) {

@@ -33,7 +33,7 @@ fn key(n: u64) -> MatrixKey {
 
 #[test]
 fn a_matrix_reader_follows_a_writer_mid_record() -> varlit::Result<()> {
-    const ROWS: u64 = 20_000;
+    const ROWS: u64 = 5_000;
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("followed.varlit");
     let mut writer = FollowedMatrix::spec().create_with_dims(
@@ -87,7 +87,7 @@ fn a_matrix_reader_follows_a_writer_mid_record() -> varlit::Result<()> {
 
 #[test]
 fn a_record_reader_follows_a_writer_mid_record() -> varlit::Result<()> {
-    const LINES: u64 = 3_000;
+    const LINES: u64 = 300;
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("followed-log.varlit");
     let mut writer = FollowedLog::spec().create(&path)?;

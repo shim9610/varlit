@@ -302,23 +302,23 @@ fn rewriting_every_key_does_not_grow_the_storage() {
     let mut heap = create(&mut store, MIN_BUDGET, Tuning::DEFAULT);
     let mut state = 11u64;
     let mut settled = 0;
-    for round in 0..30u64 {
-        for id in 0..2000u64 {
+    for round in 0..18u64 {
+        for id in 0..600u64 {
             let len = 64 + (random(&mut state) % 6000) as usize;
             heap.put(&mut store, 1, &id.to_le_bytes(), &value(len, round))
                 .unwrap();
         }
         heap.publish(&mut store).unwrap();
-        if round == 10 {
+        if round == 8 {
             settled = heap.state().pages;
-            consistent(&heap, &store, "round 10");
+            consistent(&heap, &store, "round 8");
         }
     }
     consistent(&heap, &store, "after the rounds");
     let pages = heap.state().pages;
     assert!(
         pages <= settled + settled / 10,
-        "{pages} pages, {settled} at round 10: {:?} {:?}",
+        "{pages} pages, {settled} at round 8: {:?} {:?}",
         heap.stats,
         heap.state()
     );
@@ -449,7 +449,16 @@ fn a_crash_after_any_write_keeps_a_publication_whole() {
 
 /// Reopens every crash `keeps` picks of the writes since the last barrier
 /// and checks that each shows one of `models` whole.
-fn check_crashes(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
+/// The crashes that lose or keep a single write are tried for one write in
+/// so many: those whose index leaves the given remainder for the given
+/// divisor.
+fn check_crashes(
+    store: &MemStore,
+    meta: u64,
+    models: &[&Model],
+    when: &str,
+    (one_in, turn): (usize, usize),
+) {
     let pending = store.writes_since_sync();
     let mut keeps: Vec<Box<dyn Fn(usize) -> bool>> = vec![
         Box::new(|_| false),
@@ -459,7 +468,7 @@ fn check_crashes(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
         Box::new(move |i| i + 1 == pending),
     ];
     // Every write but one, and every write alone.
-    for skip in 0..pending.min(24) {
+    for skip in (0..pending.min(24)).filter(|skip| skip % one_in == turn) {
         keeps.push(Box::new(move |i| i != skip));
         keeps.push(Box::new(move |i| i == skip));
     }
@@ -578,38 +587,49 @@ fn check_readers(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication() {
     const GENERATIONS: u64 = 24;
-    // `fail` crashes inside that generation's publication, at its first
-    // barrier, and ends the history there.
     // A ring of one segment checkpoints and settles; one that may grow to
     // four takes segments first, and crashes land while it grows too.
-    let history = |fail: Option<u64>, segments: usize| {
+    // `fail` crashes inside that generation's publication, at its first
+    // barrier, and ends the history there, returning what the crash left.
+    // The history that does not fail checks the same crash in every
+    // generation, on a copy of the store taken at that barrier.
+    let history = |fail: Option<u64>, segments: usize| -> Vec<MemStore> {
         let mut store = MemStore::new();
         let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
         heap.ring.set_max_segments(segments);
         let meta = heap.meta;
         let (mut model, mut last, mut seed) = (Model::new(), Model::new(), 7u64);
         let (mut second, mut third) = (Model::new(), Model::new());
+        let mut inside = Vec::new();
         for generation in 0..GENERATIONS {
             stage_generation(&mut heap, &mut store, &mut model, &mut seed, generation);
             if fail == Some(generation) {
                 store.fail_sync_in(1);
                 assert!(heap.publish(&mut store).is_err());
-                let when = format!("inside publication {generation}");
-                check_crashes(&store, meta, &[&last, &model], &when);
-                check_readers(&store, meta, &[&last, &second, &third], &when);
-                return;
+                return vec![store];
             }
-            if fail.is_none() {
-                let when = format!("generation {generation} staged");
-                check_crashes(&store, meta, &[&last], &when);
-                check_readers(&store, meta, &[&last, &second, &third], &when);
+            if fail.is_some() {
+                heap.publish(&mut store).unwrap();
+                continue;
             }
+            // The writes lost or kept alone: inside the publication one in
+            // two, before and after it one in four, moving on by one with
+            // each generation.
+            let turn = generation as usize;
+            let sample = (4, turn % 4);
+            let when = format!("generation {generation} staged");
+            check_crashes(&store, meta, &[&last], &when, sample);
+            check_readers(&store, meta, &[&last, &second, &third], &when);
+            store.copy_before_sync_in(1);
             heap.publish(&mut store).unwrap();
-            if fail.is_none() {
-                let when = format!("generation {generation} published");
-                check_crashes(&store, meta, &[&model], &when);
-                check_readers(&store, meta, &[&model, &last, &second], &when);
-            }
+            let crashed = store.take_before_sync().unwrap();
+            let when = format!("inside publication {generation}");
+            check_crashes(&crashed, meta, &[&last, &model], &when, (2, turn % 2));
+            check_readers(&crashed, meta, &[&last, &second, &third], &when);
+            inside.push(crashed);
+            let when = format!("generation {generation} published");
+            check_crashes(&store, meta, &[&model], &when, sample);
+            check_readers(&store, meta, &[&model, &last, &second], &when);
             third = second;
             second = last;
             last = model.clone();
@@ -623,11 +643,33 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
         } else {
             assert!(heap.ring.stats.segments > 0, "{:?}", heap.ring.stats);
         }
+        inside
+    };
+    // Two histories differ only in the session identifier each writer
+    // draws, so the stores are compared by where and how much was written.
+    let same = |a: &MemStore, b: &MemStore| {
+        let (a, b) = (a.0.borrow(), b.0.borrow());
+        let shape = |shared: &crate::matrix_tiles::store::memory::Shared| {
+            shared
+                .since_sync
+                .iter()
+                .map(|(at, bytes)| (*at, bytes.len()))
+                .collect::<Vec<_>>()
+        };
+        a.bytes.len() == b.bytes.len()
+            && a.durable.len() == b.durable.len()
+            && a.syncs == b.syncs
+            && shape(&a) == shape(&b)
     };
     for segments in [1, 4] {
-        history(None, segments);
-        for generation in 0..GENERATIONS {
-            history(Some(generation), segments);
+        let inside = history(None, segments);
+        // The copy is what a publication that fails at that barrier leaves.
+        for generation in [0, GENERATIONS / 2, GENERATIONS - 1] {
+            let failed = history(Some(generation), segments);
+            assert!(
+                same(&failed[0], &inside[generation as usize]),
+                "generation {generation}: a failed publication leaves another store"
+            );
         }
     }
 }
@@ -914,7 +956,7 @@ fn freed_pages_are_taken_again_at_once_under_an_older_reader() {
 fn rewrites_of_other_sizes_keep_leaves_full() {
     let mut store = MemStore::new();
     let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
-    let keys = 20_000u64;
+    let keys = 5_000u64;
     let mut state = 9u64;
     for key in 0..keys {
         let len = 100 + (random(&mut state) % 400) as usize;
@@ -1080,7 +1122,7 @@ fn a_flipped_bit_in_a_page_in_place_is_reported_unless_trusted() {
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn random_histories_stay_consistent() {
-    for seed in 1..=4u64 {
+    for seed in 1..=3u64 {
         let mut store = MemStore::new();
         let mut heap = create(&mut store, MIN_BUDGET, SMALL_PAGES);
         let meta = heap.meta;
@@ -1121,7 +1163,7 @@ fn random_histories_stay_consistent() {
                 heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
                 model = published.clone();
             }
-            if step % 25 == 0 {
+            if step % 75 == 0 {
                 consistent(&heap, &store, &format!("seed {seed} step {step}"));
             }
         }

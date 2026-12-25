@@ -104,65 +104,50 @@ fn append_lazily_then_scan(path: &std::path::Path) -> varlit::Result<usize> {
     Ok(records)
 }
 
-/// The baseline. Without it, a test that only asserted "replace then lazy
-/// append works" could pass on a build where lazy appending never worked.
+/// A lazy append after each replacement the format allows, and after none,
+/// leaves a file a scan accepts with every record counted once.
 #[test]
-fn a_lazy_append_with_no_replacement_is_the_baseline() -> varlit::Result<()> {
-    let path = temp_path("control");
-    build(&path)?;
-    assert_eq!(append_lazily_then_scan(&path)?, 68);
-    Ok(())
-}
-
-#[test]
-fn replace_leaves_a_resumable_digest() -> varlit::Result<()> {
-    let path = temp_path("replace");
-    build(&path)?;
-    {
-        let mut file = spec().open(&path)?;
-        file.replace(0, &Line { value: 4242 })?;
+fn a_lazy_append_resumes_after_every_replacement() -> varlit::Result<()> {
+    type Replace = fn(&mut varlit::VarlitFile) -> varlit::Result<()>;
+    let cases: [(&str, Replace); 4] = [
+        // The baseline. Without it, the cases that replace and then append
+        // could pass on a build where lazy appending never worked.
+        ("control", |_| Ok(())),
+        ("replace", |file| {
+            file.replace(0, &Line { value: 4242 }).map(drop)
+        }),
+        // The variable cell reaches `replace_block` through `replace` like
+        // the fixed one, and is pinned here rather than assumed to follow
+        // from the fixed case.
+        ("variable", |file| {
+            file.replace(
+                0,
+                &Note {
+                    text: "a longer replacement".into(),
+                },
+            )
+            .map(drop)
+        }),
+        ("block", |file| {
+            file.replace_block(0, &Line { value: 4242 }).map(drop)
+        }),
+    ];
+    for (name, replace) in cases {
+        let path = temp_path(name);
+        build(&path)?;
+        {
+            let mut file = spec().open(&path)?;
+            replace(&mut file)?;
+        }
+        assert_eq!(append_lazily_then_scan(&path)?, 68, "{name}");
     }
-    assert_eq!(append_lazily_then_scan(&path)?, 68);
-    Ok(())
-}
-
-/// The variable cell, which is the one `replace` could not reach at all before
-/// `ReplaceStrategy` was removed — both strategies refused it, so it could not
-/// corrupt anything either. It reaches `replace_block` now, so it has to be
-/// pinned here rather than assumed to follow from the fixed case.
-#[test]
-fn replacing_a_variable_record_leaves_a_resumable_digest() -> varlit::Result<()> {
-    let path = temp_path("variable");
-    build(&path)?;
-    {
-        let mut file = spec().open(&path)?;
-        file.replace(
-            0,
-            &Note {
-                text: "a longer replacement".into(),
-            },
-        )?;
-    }
-    assert_eq!(append_lazily_then_scan(&path)?, 68);
-    Ok(())
-}
-
-#[test]
-fn replace_block_leaves_a_resumable_digest() -> varlit::Result<()> {
-    let path = temp_path("block");
-    build(&path)?;
-    {
-        let mut file = spec().open(&path)?;
-        file.replace_block(0, &Line { value: 4242 })?;
-    }
-    assert_eq!(append_lazily_then_scan(&path)?, 68);
     Ok(())
 }
 
 /// `replace_fixed` cannot maintain the digest — it rewrites no derived record —
 /// so it is refused rather than left to publish a file that stops opening. The
 /// capability is not lost: this format is footered, so `replace` routes it to
-/// `replace_block`, which the test above pins.
+/// `replace_block`, which the `block` case above pins.
 #[test]
 fn an_in_place_replacement_is_refused_on_a_digest_format() -> varlit::Result<()> {
     let path = temp_path("fixed_refused");

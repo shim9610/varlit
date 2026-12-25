@@ -471,7 +471,10 @@ fn a_crash_while_allocating_chunks_recovers_all_or_nothing() {
         assert!(w.engine.publish(&mut store.clone()).is_err());
         let writes = store.writes_since_sync();
         let mut outcomes = [0usize; 2];
-        for keep in 0..=writes {
+        // The first and the last writes one by one, and one in eight of the
+        // hundreds of cell writes between them.
+        let cuts = (0..=writes).filter(|keep| *keep < 8 || keep + 8 > writes || keep % 8 == 0);
+        for keep in cuts {
             for torn in [0usize, 11, 3000] {
                 let crashed = store.crashed(keep, torn);
                 let mut recovered =
@@ -480,8 +483,14 @@ fn a_crash_while_allocating_chunks_recovers_all_or_nothing() {
                     mine(&mut recovered, &mut crashed.clone(), MatrixKey::new(0, 0)),
                     Some(1)
                 );
+                // Every new key where the crash kept nothing or everything,
+                // and one key in seven in between: seven shares no factor
+                // with the sixteen columns, so the sample crosses every row
+                // and column.
+                let step = if keep == 0 || keep == writes { 1 } else { 7 };
                 let values: Vec<_> = new_keys
                     .iter()
+                    .step_by(step)
                     .map(|key| mine(&mut recovered, &mut crashed.clone(), *key))
                     .collect();
                 let none = values.iter().all(Option::is_none);
@@ -1784,7 +1793,12 @@ fn a_run_of_adjacent_appends_is_the_check_of_one_write() {
 /// every byte below it, or none of it.
 #[test]
 fn a_crash_inside_the_publication_of_a_run_recovers_all_or_nothing() {
-    let total: usize = PIECES.iter().sum();
+    // A single byte, a page, a piece larger than the engine's buffers and a
+    // short one. Every subset of the pending writes is tried, so each piece
+    // more doubles the work; the test after this one leaves out each of
+    // the eight pieces of `PIECES` in turn.
+    const SUBSET_PIECES: [usize; 4] = [1, 4096, 70_000, 12];
+    let total: usize = SUBSET_PIECES.iter().sum();
     let data = run_bytes(total);
     let mut f = run_file(1 << 18, 22);
     let published = f.w.engine.published();
@@ -1792,13 +1806,13 @@ fn a_crash_inside_the_publication_of_a_run_recovers_all_or_nothing() {
     // loses it loses nothing, the frames show that publication.
     let earlier = f.store.writes_since_sync();
     assert_eq!(earlier, 1);
-    append_in_pieces(&mut f, &data, &PIECES);
+    append_in_pieces(&mut f, &data, &SUBSET_PIECES);
     f.set_end(total as u64);
     f.publish_into_a_crash();
     assert_eq!(f.w.engine.stats.checked_publications, 1);
     let pending = f.store.writes_since_sync();
     assert!(
-        pending > earlier + PIECES.len() && pending <= 12,
+        pending > earlier + SUBSET_PIECES.len() && pending <= 8,
         "{pending} writes pending"
     );
     let mut adopted = 0usize;

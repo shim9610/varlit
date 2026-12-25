@@ -164,7 +164,6 @@ mod key_equality {
         }
     }
 
-    #[test]
     fn a_single_field_key_compares_as_its_key_does() {
         let value = ById {
             id: 7,
@@ -179,7 +178,6 @@ mod key_equality {
         assert!(renamed.key_eq(&7));
     }
 
-    #[test]
     fn a_tuple_key_compares_every_field() {
         let value = ByPair {
             tenant: 7,
@@ -191,7 +189,6 @@ mod key_equality {
         agrees(&value, (7, 82), &[(8, 82), (7, 83), (8, 83), (82, 7)]);
     }
 
-    #[test]
     fn a_string_key_compares_by_content() {
         let value = ByName {
             name: "alpha".into(),
@@ -225,7 +222,6 @@ mod key_equality {
         );
     }
 
-    #[test]
     fn an_inline_keyed_block_compares_as_its_key_does() {
         let account = Account {
             id: 3,
@@ -248,7 +244,6 @@ mod key_equality {
         );
     }
 
-    #[test]
     fn a_hand_written_keyed_block_gets_the_default() {
         let value = Manual {
             id: 4,
@@ -259,6 +254,22 @@ mod key_equality {
             (4, "four".to_string()),
             &[(5, "four".to_string()), (4, "five".to_string())],
         );
+    }
+
+    /// Every shape of keyed block. Each check is named before it runs, so the
+    /// output of a failing test ends with the one that failed.
+    #[test]
+    fn key_eq_agrees_with_the_key_of_every_keyed_block() {
+        println!("check: a_single_field_key_compares_as_its_key_does");
+        a_single_field_key_compares_as_its_key_does();
+        println!("check: a_tuple_key_compares_every_field");
+        a_tuple_key_compares_every_field();
+        println!("check: a_string_key_compares_by_content");
+        a_string_key_compares_by_content();
+        println!("check: an_inline_keyed_block_compares_as_its_key_does");
+        an_inline_keyed_block_compares_as_its_key_does();
+        println!("check: a_hand_written_keyed_block_gets_the_default");
+        a_hand_written_keyed_block_gets_the_default();
     }
 }
 
@@ -491,7 +502,6 @@ mod small_surface {
         }
     }
 
-    #[test]
     fn with_scan_on_open_sets_that_flag_and_no_other() {
         let policy = IndexPolicy::new(false, false, true, true);
         assert!(!policy.scan_on_open());
@@ -503,7 +513,6 @@ mod small_surface {
         assert_eq!(off, policy);
     }
 
-    #[test]
     fn a_trusted_ceiling_is_the_finite_value_and_nothing_else() {
         assert_eq!(ReadLimit::Finite(0).trusted_ceiling(), Some(0));
         assert_eq!(ReadLimit::Finite(4096).trusted_ceiling(), Some(4096));
@@ -548,7 +557,6 @@ mod small_surface {
         assert!(unpinned.passed());
     }
 
-    #[test]
     fn the_first_segment_is_the_first_one_declared() {
         let layout = Segmented::spec().layout();
         let first = layout.first_segment().expect("a declared segment");
@@ -557,7 +565,6 @@ mod small_surface {
         assert!(Plain::spec().layout().first_segment().is_none());
     }
 
-    #[test]
     fn an_endian_byte_is_one_for_little_and_two_for_big() {
         assert_eq!(Endian::from_byte(1), Some(Endian::Little));
         assert_eq!(Endian::from_byte(2), Some(Endian::Big));
@@ -566,7 +573,6 @@ mod small_surface {
         }
     }
 
-    #[test]
     fn a_wire_type_number_names_one_wire_type_up_to_seventeen() {
         let all = [
             WireType::Unit,
@@ -596,7 +602,6 @@ mod small_surface {
         }
     }
 
-    #[test]
     fn a_format_has_non_resident_blocks_once_one_is_declared_so() {
         const ALL_RESIDENT: &[BlockResidencyDescriptor] = &[BlockResidencyDescriptor::new(1, true)];
         const ONE_NOT: &[BlockResidencyDescriptor] = &[
@@ -616,7 +621,6 @@ mod small_surface {
         );
     }
 
-    #[test]
     fn header_slots_are_declared_when_they_reserve_bytes() {
         assert!(!Plain::spec().header_slots().is_declared());
         let declared = Slotted::spec().header_slots();
@@ -625,6 +629,27 @@ mod small_surface {
         // A region of no bytes is no region, whatever blocks it lists.
         assert!(!HeaderSlots::new(0, HeaderSlotIntegrity::None, &[2]).is_declared());
         assert!(HeaderSlots::new(1, HeaderSlotIntegrity::None, &[]).is_declared());
+    }
+
+    /// The accessors that only read back a declaration. Each check is named
+    /// before it runs, so the output of a failing test ends with the one that
+    /// failed.
+    #[test]
+    fn small_accessors_return_what_was_declared() {
+        println!("check: with_scan_on_open_sets_that_flag_and_no_other");
+        with_scan_on_open_sets_that_flag_and_no_other();
+        println!("check: a_trusted_ceiling_is_the_finite_value_and_nothing_else");
+        a_trusted_ceiling_is_the_finite_value_and_nothing_else();
+        println!("check: the_first_segment_is_the_first_one_declared");
+        the_first_segment_is_the_first_one_declared();
+        println!("check: an_endian_byte_is_one_for_little_and_two_for_big");
+        an_endian_byte_is_one_for_little_and_two_for_big();
+        println!("check: a_wire_type_number_names_one_wire_type_up_to_seventeen");
+        a_wire_type_number_names_one_wire_type_up_to_seventeen();
+        println!("check: a_format_has_non_resident_blocks_once_one_is_declared_so");
+        a_format_has_non_resident_blocks_once_one_is_declared_so();
+        println!("check: header_slots_are_declared_when_they_reserve_bytes");
+        header_slots_are_declared_when_they_reserve_bytes();
     }
 }
 

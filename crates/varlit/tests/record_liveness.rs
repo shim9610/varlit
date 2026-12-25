@@ -365,20 +365,31 @@ fn write(spec: varlit::FormatSpec, path: &std::path::Path) -> varlit::Result<()>
     Ok(())
 }
 
-/// Off is byte-identical to a file written before the policy existed.
+/// Off leaves the footer's trailing word what it has always been: zero in
+/// every record, on disk.
 #[test]
 fn the_option_is_inert_when_it_is_off() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
-    let a = directory.path().join("a.varlit");
-    let b = directory.path().join("b.varlit");
-    write(Off::spec(), &a)?;
-    write(Off::spec(), &b)?;
-    assert_eq!(std::fs::read(&a)?, std::fs::read(&b)?);
+    let path = directory.path().join("off.varlit");
+    let mut writer = Off::spec().create(&path)?;
+    let mut footers = Vec::new();
+    for value in 0..6 {
+        let record = writer.push_info(&Reading { value })?;
+        footers.push(record.footer_offset.expect("a record footer") as usize);
+    }
+    writer.flush()?;
+    drop(writer);
 
-    // And the trailing word is still zero on disk, which is what the decoder
-    // refuses to see change while the option is off.
-    let bytes = std::fs::read(&a)?;
-    assert!(bytes.len() > 4);
+    // The word is the last four bytes of the 32-byte footer, and the decoder
+    // refuses to see it change while the option is off.
+    let bytes = std::fs::read(&path)?;
+    for footer in footers {
+        assert_eq!(bytes[footer + 28..footer + 32], [0; 4], "footer {footer}");
+    }
+    // The same records written again make the same file.
+    let again = directory.path().join("again.varlit");
+    write(Off::spec(), &again)?;
+    assert_eq!(std::fs::read(&again)?, bytes);
     Ok(())
 }
 

@@ -117,27 +117,21 @@ fn written(path: &std::path::Path) -> varlit::Result<varlit::VarlitWriter> {
 }
 
 /// A fixture file whose tail entry is in its place in the metadata record:
-/// publications of one cell follow the events until the ring has been
-/// checkpointed. Returns the file's bytes.
+/// a checkpoint follows the events. Returns the file's bytes.
 fn settled(path: &std::path::Path) -> varlit::Result<Vec<u8>> {
     let mut writer = written(path)?;
-    let area = area_at(&std::fs::read(path)?);
-    for round in 0..20_000u64 {
-        let bytes = std::fs::read(path)?;
-        if word(&bytes, area + TAIL_RECORDS) == EVENTS {
-            drop(writer);
-            // What the file holds is what a reader shows.
-            let reader = RegionFixture::spec().open_reader(path)?;
-            assert_eq!(reader.verify_all()?, EVENTS as usize);
-            return Ok(bytes);
-        }
-        writer.put_matrix_cell(
-            MatrixKey::new(round % fixture::CELLS, 0),
-            &Field { rho: round as f64 },
-        )?;
-        writer.sync()?;
-    }
-    panic!("the ring was never checkpointed");
+    writer.checkpoint()?;
+    let bytes = std::fs::read(path)?;
+    assert_eq!(
+        word(&bytes, area_at(&bytes) + TAIL_RECORDS),
+        EVENTS,
+        "the checkpoint put the tail entry in place"
+    );
+    drop(writer);
+    // What the file holds is what a reader shows.
+    let reader = RegionFixture::spec().open_reader(path)?;
+    assert_eq!(reader.verify_all()?, EVENTS as usize);
+    Ok(bytes)
 }
 
 /// The index entries of every record a handle shows.

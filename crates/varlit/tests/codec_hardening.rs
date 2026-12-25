@@ -149,23 +149,16 @@ fn maps_accept_only_strictly_increasing_keys() -> varlit::Result<()> {
         &DESCENDING_MAP_BYTES,
         Endian::Little,
     ));
-    Ok(())
-}
-
-#[test]
-fn btree_map_rejects_duplicate_key_before_decoding_its_value() {
+    // A key given twice is refused before its value is decoded.
     assert_invalid_canonical(decode_from_slice::<BTreeMap<u8, u8>>(
         &DUPLICATE_MAP_BYTES,
         Endian::Little,
     ));
-}
-
-#[test]
-fn hash_map_rejects_duplicate_key_before_decoding_its_value() {
     assert_invalid_canonical(decode_from_slice::<HashMap<u8, u8>>(
         &DUPLICATE_MAP_BYTES,
         Endian::Little,
     ));
+    Ok(())
 }
 
 /// The 2026-07-20 libFuzzer OOM reproducer, promoted from an artifact to a
@@ -773,27 +766,6 @@ fn chunked_bytes_declares_a_stable_non_zero_schema_identity() {
     assert_eq!(ENCODE_ID, 0x0b01_19b7_650d_1366);
     assert_ne!(ENCODE_ID, <Vec<u8> as VarlitEncode>::SCHEMA_ID);
     assert_eq!(<ChunkedBytes as VarlitEncode>::WIRE_TYPE, WireType::Bytes);
-}
-
-/// The identity change must not disturb the bytes: a chunked payload still
-/// roundtrips through the ordinary codec entry points.
-/// Requires `compression-zstd`: `from_zstd_chunks` needs the zstd encoder, so
-/// without it the constructor returns `CompressionFeatureDisabled` rather
-/// than exercising the codec. The identity assertions above stay ungated.
-#[cfg(feature = "compression-zstd")]
-#[test]
-fn chunked_bytes_roundtrips_through_the_codec() -> varlit::Result<()> {
-    let payload: Vec<u8> = (0..1024u32).map(|index| (index % 251) as u8).collect();
-    let chunked = ChunkedBytes::from_zstd_chunks(&payload, 128, CompressionLevel::Fast)?;
-    let encoded = encode_to_vec(&chunked, Endian::Little)?;
-    let decoded: ChunkedBytes = decode_from_slice(&encoded, Endian::Little)?;
-    assert_eq!(decoded, chunked);
-    assert_eq!(
-        decoded.decode_to_vec()?,
-        payload,
-        "chunked payload must survive the roundtrip"
-    );
-    Ok(())
 }
 
 /// the actual regression: a variable block with a documented

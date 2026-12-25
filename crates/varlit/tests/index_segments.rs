@@ -221,7 +221,6 @@ fn a_flush_that_added_nothing_writes_no_segment() -> varlit::Result<()> {
 }
 
 #[cfg(feature = "__test-fault-injection")]
-#[cfg(feature = "__test-fault-injection")]
 #[test]
 fn open_frames_commit_points_not_records() -> varlit::Result<()> {
     let lines = 512u32;
@@ -359,8 +358,17 @@ fn the_segment_record_sits_inside_the_commit_boundary() -> varlit::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// The index a scan of this file produces, for comparing a fallback against.
+///
+/// The open path is chosen by the file's bytes, not by whether the spec
+/// declares segments, so the plain spec alone would take the chain of a file
+/// that has one. `AtOpen` verification checksums every record and therefore
+/// always scans.
 fn scanned_shape(path: &Path) -> varlit::Result<Vec<EntryShape>> {
-    let spec = plain_spec();
+    let spec = plain_spec().with_read_limits(
+        plain_spec()
+            .read_limits()
+            .with_integrity_verification(varlit::IntegrityVerification::AtOpen),
+    );
     Ok(entry_shape(crate::pages::all_entries!(
         spec.open_readonly(path)?
     )))

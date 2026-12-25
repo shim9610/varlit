@@ -881,9 +881,9 @@ fn tools_spec() -> FormatSpec {
 /// its rules guard it: the tail is published through the ring and reaches
 /// the record only when the ring is checkpointed, and a reader goes by the
 /// record only once the ring no longer holds the frame that staged it. So
-/// publications of a keyed value follow the events until a reader of a
-/// copy whose record count was changed in place shows the changed count.
-/// Returns the file's bytes.
+/// a checkpoint follows the events, and a reader of a copy whose record
+/// count was changed in place must show the changed count. Returns the
+/// file's bytes.
 fn settled(path: &std::path::Path) -> varlit::Result<Vec<u8>> {
     let mut writer = tools_spec().create_writer(path)?;
     for step in 0..SETTLED_EVENTS {
@@ -892,35 +892,32 @@ fn settled(path: &std::path::Path) -> varlit::Result<Vec<u8>> {
             what: body(step, 200 + step as usize * 100),
         })?;
     }
-    writer.sync()?;
-    let area = find(&std::fs::read(path)?, b"VLGR").expect("the log region area");
-    for round in 0..20_000u64 {
-        let bytes = std::fs::read(path)?;
-        if word(&bytes, area + AREA_TAIL_RECORDS) == SETTLED_EVENTS {
-            let probe = path.with_extension("probe");
-            let mut changed = bytes.clone();
-            changed[area + AREA_TAIL_RECORDS..area + AREA_TAIL_RECORDS + 8]
-                .copy_from_slice(&(SETTLED_EVENTS - 1).to_le_bytes());
-            std::fs::write(&probe, &changed)?;
-            let in_place = tools_spec()
-                .open_reader(&probe)
-                .and_then(|reader| reader.record_count())
-                .is_ok_and(|count| count as u64 == SETTLED_EVENTS - 1);
-            std::fs::remove_file(&probe)?;
-            if in_place {
-                drop(writer);
-                let reader = tools_spec().open_reader(path)?;
-                assert_eq!(reader.verify_all()?, SETTLED_EVENTS as usize);
-                return Ok(std::fs::read(path)?);
-            }
-        }
+    for account in 0..4 {
         writer.put_keyed(&Balance {
-            account: round % 4,
-            note: body(round, 500),
+            account,
+            note: body(account, 500),
         })?;
-        writer.sync()?;
     }
-    panic!("the ring was never checkpointed");
+    writer.checkpoint()?;
+    let bytes = std::fs::read(path)?;
+    let area = find(&bytes, b"VLGR").expect("the log region area");
+    assert_eq!(word(&bytes, area + AREA_TAIL_RECORDS), SETTLED_EVENTS);
+    let probe = path.with_extension("probe");
+    let mut changed = bytes.clone();
+    changed[area + AREA_TAIL_RECORDS..area + AREA_TAIL_RECORDS + 8]
+        .copy_from_slice(&(SETTLED_EVENTS - 1).to_le_bytes());
+    std::fs::write(&probe, &changed)?;
+    let shown = tools_spec().open_reader(&probe)?.record_count()?;
+    assert_eq!(
+        shown as u64,
+        SETTLED_EVENTS - 1,
+        "a reader goes by the tail entry in the record"
+    );
+    std::fs::remove_file(&probe)?;
+    drop(writer);
+    let reader = tools_spec().open_reader(path)?;
+    assert_eq!(reader.verify_all()?, SETTLED_EVENTS as usize);
+    Ok(std::fs::read(path)?)
 }
 
 #[test]

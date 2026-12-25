@@ -153,18 +153,22 @@ fn batches_larger_than_their_order_allocate_nothing() -> varlit::Result<()> {
 /// the handle's record buffer and slots through the matrix's own.
 #[test]
 fn region_writes_allocate_nothing() -> varlit::Result<()> {
+    // A `Point` tile is 64 by 64 cells and the slot buffer holds one tile,
+    // so a 192 by 192 grid is nine tiles.
+    const SIDE: u64 = 192;
     let directory = tempfile::tempdir()?;
     let mut grid = Grid::spec().create_writer_with_dims(
         directory.path().join("region.varlit"),
-        varlit::MatrixDimensions::from_pairs([("row", 512), ("col", 512)]),
+        varlit::MatrixDimensions::from_pairs([("row", SIDE), ("col", SIDE)]),
     )?;
     let regions = [
-        varlit::MatrixRegion::new(7..307, 9..409),
-        varlit::MatrixRegion::new(0..512, 0..512),
-        varlit::MatrixRegion::row(511, 3..500),
-        varlit::MatrixRegion::column(0, 1..512),
+        // Part of a tile at each edge and at each corner, around a whole one.
+        varlit::MatrixRegion::new(7..150, 9..170),
+        varlit::MatrixRegion::new(0..SIDE, 0..SIDE),
+        varlit::MatrixRegion::row(SIDE - 1, 3..185),
+        varlit::MatrixRegion::column(0, 1..SIDE),
     ];
-    let mut values: Vec<Point> = (0..512 * 512u64).map(|value| Point { value }).collect();
+    let mut values: Vec<Point> = (0..SIDE * SIDE).map(|value| Point { value }).collect();
     let mut round = |grid: &mut varlit::VarlitWriter, n: u64| -> varlit::Result<()> {
         for value in &mut values {
             value.value += n;

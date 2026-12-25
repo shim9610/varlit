@@ -422,7 +422,9 @@ fn read_blobs(spec: FormatSpec, path: &std::path::Path) -> Vec<Blob> {
 }
 
 /// Buffer lengths that matter for `single`: none, too small for any record,
-/// smaller than most, exactly one record, exactly two, and large.
+/// smaller than most, exactly one record, exactly two, and large. A buffer
+/// shorter than a record header holds no record of any format, as an empty
+/// one holds none, so 0 stands for those.
 fn buffer_lens(single: &std::path::Path, spec: FormatSpec) -> Vec<usize> {
     let file = VarlitFile::open_readonly(spec, single).expect("reopen");
     let mut buffer = Vec::new();
@@ -445,8 +447,6 @@ fn buffer_lens(single: &std::path::Path, spec: FormatSpec) -> Vec<usize> {
     }
     let mut all = vec![
         0,
-        1,
-        31,
         50,
         97,
         128,

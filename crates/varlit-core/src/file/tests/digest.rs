@@ -11,6 +11,9 @@
 /// digest would hand it out a second time. The encode/decode pair is the
 /// whole of what can be checked here without a writer, and it is where the
 /// off-by-one lived.
+///
+/// `u64::MAX` is a real mark and `None` is the absence of one: each decodes
+/// to itself, so the two are distinct on the wire.
 #[test]
 fn a_digest_sequence_mark_survives_the_round_trip_including_the_last_number() {
     for mark in [
@@ -28,32 +31,6 @@ fn a_digest_sequence_mark_survives_the_round_trip_including_the_last_number() {
             "a mark of {mark:?} did not survive the round trip"
         );
     }
-}
-
-/// `u64::MAX` is a real mark, not the absence of one.
-///
-/// It used to be the sentinel for "no mark", which made the two
-/// indistinguishable on the wire and left `SequenceState::Exhausted`
-/// unrepresentable — the decode arm that maps it was unreachable.
-#[test]
-fn the_last_sequence_number_is_not_the_absence_of_one() {
-    let spec = test_spec();
-    let present =
-        encode_digest_payload(spec, Some(u64::MAX), &[(7, 128)], 4096).expect("encode present");
-    let absent = encode_digest_payload(spec, None, &[(7, 128)], 4096).expect("encode absent");
-    assert_ne!(present, absent, "a real u64::MAX mark encodes as no mark");
-    assert_eq!(
-        decode_digest_payload(&present, 64, 4096, 4200)
-            .expect("decode")
-            .sequence_high_water,
-        Some(u64::MAX)
-    );
-    assert_eq!(
-        decode_digest_payload(&absent, 64, 4096, 4200)
-            .expect("decode")
-            .sequence_high_water,
-        None
-    );
 }
 
 /// A flag this build does not define means the writer meant more by this

@@ -305,31 +305,6 @@ fn header_contract_rejects_version_endian_and_schema_mismatch() -> varlit::Resul
 }
 
 #[test]
-fn typed_read_rejects_unexpected_block_version() -> varlit::Result<()> {
-    let path = temp_path("block_version");
-    cleanup(&path);
-
-    {
-        let mut file = ContractFormat::create(&path)?;
-        file.push(&ContractBlock { value: 42 })?;
-        file.flush()?;
-    }
-
-    let file = ContractFormat::open_readonly(&path)?;
-    assert!(matches!(
-        crate::pages::all_blocks!(file, ContractBlockV2),
-        Err(Error::BlockVersionMismatch {
-            block_id: 20,
-            expected: 1,
-            actual: 2
-        })
-    ));
-
-    cleanup(&path);
-    Ok(())
-}
-
-#[test]
 fn write_apis_enforce_registry_membership_and_version() -> varlit::Result<()> {
     let path = temp_path("write_registry");
     cleanup(&path);

@@ -735,28 +735,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_length_does_not_grow_with_the_file() {
-        let path = temp_path();
-        std::fs::write(&path, b"old").unwrap();
-        let snapshot = SnapshotFile::new(File::open(&path).unwrap()).unwrap();
-        OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"new")
-            .unwrap();
-
-        assert!(matches!(
-            snapshot.read_vec_at(0, 6, 6, "test"),
-            Err(Error::SnapshotRangeOutOfBounds {
-                snapshot_len: 3,
-                ..
-            })
-        ));
-        remove_file(path).unwrap();
-    }
-
-    #[test]
     fn snapshot_length_rebinding_and_growth_are_fallible() {
         let path = temp_path();
         std::fs::write(&path, b"old").unwrap();
@@ -781,6 +759,15 @@ mod tests {
         let shortened = grown.with_len(2).unwrap();
 
         assert_eq!(snapshot.len(), 3);
+        // The first snapshot does not follow the file: the appended byte is
+        // outside it.
+        assert!(matches!(
+            snapshot.read_vec_at(0, 4, 4, "test"),
+            Err(Error::SnapshotRangeOutOfBounds {
+                snapshot_len: 3,
+                ..
+            })
+        ));
         assert_eq!(grown.len(), 4);
         assert_eq!(grown.read_vec_at(0, 4, 4, "test").unwrap(), b"old!");
         assert_eq!(shortened.len(), 2);

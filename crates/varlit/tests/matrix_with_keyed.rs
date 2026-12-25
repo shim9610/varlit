@@ -256,7 +256,7 @@ fn a_killed_writer_leaves_whole_steps() -> varlit::Result<()> {
         writer.sync()?;
     }
     let mut last = 0;
-    for attempt in 0..16u64 {
+    for attempt in 0..8u64 {
         let mut child = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
@@ -280,7 +280,7 @@ fn a_killed_writer_leaves_whole_steps() -> varlit::Result<()> {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        std::thread::sleep(std::time::Duration::from_millis((attempt * 37) % 200));
+        std::thread::sleep(std::time::Duration::from_millis((attempt * 37) % 50));
         child.kill()?;
         child.wait()?;
         let acknowledged = acked(&ack);

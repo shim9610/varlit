@@ -141,7 +141,9 @@ fn a_tile_of_slots_longer_than_the_slot_region_limit_is_refused() -> varlit::Res
     let path = dir.path().join("slots");
     let pristine = created(&path)?;
     // One tile's slots: its cells times the slot width. The second block's
-    // tile is the longer one.
+    // tile is the longer one, so a limit the first block fits still refuses
+    // the file and names what the second needs.
+    assert_eq!(tiles(), [(4 * 8, 8), (16 * 32, 4)]);
     let needs = tiles()
         .into_iter()
         .map(|(cells, stride)| cells * stride)
@@ -192,29 +194,6 @@ fn a_metadata_record_longer_than_the_metadata_limit_is_refused() -> varlit::Resu
         needs,
         ReadLimits::with_max_matrix_metadata_bytes,
     )
-}
-
-/// A limit between what the two blocks need refuses the file for the
-/// block that needs more, and names what that block needs.
-#[test]
-fn a_limit_the_smaller_block_fits_is_still_held_to_the_larger_one() -> varlit::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("between");
-    created(&path)?;
-    let tiles = tiles();
-    assert_eq!(tiles, [(4 * 8, 8), (16 * 32, 4)]);
-
-    let slots = ReadLimits::missing().with_max_matrix_slot_region_len(4 * 8 * 8);
-    assert_eq!(
-        refusal(spec().open_reader_with_limits(&path, slots)),
-        ("matrix slot region length", 16 * 32 * 4, 4 * 8 * 8)
-    );
-    let crc = ReadLimits::missing().with_max_matrix_crc_bytes(4 * 8 * 4);
-    assert_eq!(
-        refusal(spec().open_reader_with_limits(&path, crc)),
-        ("matrix checksum bytes", 16 * 32 * 4, 4 * 8 * 4)
-    );
-    Ok(())
 }
 
 /// Create is held to the same limits as an open, on the shape it is about

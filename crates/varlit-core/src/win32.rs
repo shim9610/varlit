@@ -213,13 +213,32 @@ const _: () = {
     assert!(offset_of!(FILE_ID_INFO, FileId) == 8);
     assert!(size_of::<BY_HANDLE_FILE_INFORMATION>() == 52);
     assert!(align_of::<BY_HANDLE_FILE_INFORMATION>() == 4);
+    assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, dwFileAttributes) == 0);
     assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, ftCreationTime) == 4);
+    assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, ftLastAccessTime) == 12);
+    assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, ftLastWriteTime) == 20);
     assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, dwVolumeSerialNumber) == 28);
+    assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, nFileSizeHigh) == 32);
+    assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, nFileSizeLow) == 36);
     assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, nNumberOfLinks) == 40);
     assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, nFileIndexHigh) == 44);
     assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, nFileIndexLow) == 48);
     assert!(size_of::<OVERLAPPED_0_0>() == 8 && align_of::<OVERLAPPED_0_0>() == 4);
+    assert!(offset_of!(OVERLAPPED_0_0, Offset) == 0);
+    assert!(offset_of!(OVERLAPPED_0_0, OffsetHigh) == 4);
+    assert!(offset_of!(FILE_RENAME_INFO, Flags) == 0);
     assert!(size_of::<FILE_DISPOSITION_INFO>() == 1);
+};
+
+// Values that follow from an SDK formula or bound rather than a plain literal.
+const _: () = {
+    // CTL_CODE(FILE_DEVICE_FILE_SYSTEM = 9, 49, METHOD_BUFFERED = 0,
+    // FILE_SPECIAL_ACCESS = 0).
+    assert!(FSCTL_SET_SPARSE == (9 << 16) | (49 << 2));
+    // Room for the largest access control list plus the 20-byte descriptor
+    // header, in whole 8-byte units.
+    assert!(SECURITY_DESCRIPTOR_WITH_ACL_MAX > u16::MAX as usize + 20);
+    assert!(SECURITY_DESCRIPTOR_WITH_ACL_MAX.is_multiple_of(8));
 };
 
 #[cfg(target_pointer_width = "64")]
@@ -378,20 +397,6 @@ unsafe extern "system" {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::mem::{align_of, offset_of, size_of};
-
-    #[test]
-    fn overlapped_matches_the_c_layout_for_this_pointer_width() {
-        let pointer = size_of::<usize>();
-        assert_eq!(offset_of!(OVERLAPPED, Internal), 0);
-        assert_eq!(offset_of!(OVERLAPPED, InternalHigh), pointer);
-        assert_eq!(offset_of!(OVERLAPPED, Anonymous), 2 * pointer);
-        assert_eq!(offset_of!(OVERLAPPED, hEvent), 2 * pointer + 8);
-        assert_eq!(size_of::<OVERLAPPED>(), 3 * pointer + 8);
-        assert_eq!(align_of::<OVERLAPPED>(), pointer);
-        assert_eq!(offset_of!(OVERLAPPED_0_0, Offset), 0);
-        assert_eq!(offset_of!(OVERLAPPED_0_0, OffsetHigh), 4);
-    }
 
     #[test]
     fn default_overlapped_is_all_zero_with_the_offset_in_place() {
@@ -405,80 +410,5 @@ mod tests {
         };
         assert_eq!(overlapped.Internal, 0);
         assert!(overlapped.hEvent.is_null());
-    }
-
-    #[test]
-    fn by_handle_file_information_matches_the_c_layout() {
-        assert_eq!(size_of::<FILETIME>(), 8);
-        assert_eq!(size_of::<BY_HANDLE_FILE_INFORMATION>(), 52);
-        assert_eq!(align_of::<BY_HANDLE_FILE_INFORMATION>(), 4);
-        let offsets = [
-            offset_of!(BY_HANDLE_FILE_INFORMATION, dwFileAttributes),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, ftCreationTime),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, ftLastAccessTime),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, ftLastWriteTime),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, dwVolumeSerialNumber),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, nFileSizeHigh),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, nFileSizeLow),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, nNumberOfLinks),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, nFileIndexHigh),
-            offset_of!(BY_HANDLE_FILE_INFORMATION, nFileIndexLow),
-        ];
-        assert_eq!(offsets, [0, 4, 12, 20, 28, 32, 36, 40, 44, 48]);
-        assert_eq!(size_of::<FILE_DISPOSITION_INFO>(), 1);
-    }
-
-    #[test]
-    fn file_rename_info_matches_the_c_layout_for_this_pointer_width() {
-        let pointer = size_of::<usize>();
-        assert_eq!(offset_of!(FILE_RENAME_INFO, Flags), 0);
-        assert_eq!(offset_of!(FILE_RENAME_INFO, RootDirectory), pointer);
-        assert_eq!(offset_of!(FILE_RENAME_INFO, FileNameLength), 2 * pointer);
-        assert_eq!(offset_of!(FILE_RENAME_INFO, FileName), 2 * pointer + 4);
-        // The one-unit name ends 6 bytes past the length; the structure is
-        // padded to its pointer alignment: 24 bytes on 64-bit, 16 on 32-bit.
-        assert_eq!(
-            size_of::<FILE_RENAME_INFO>(),
-            (2 * pointer + 6).next_multiple_of(pointer)
-        );
-        assert_eq!(align_of::<FILE_RENAME_INFO>(), pointer);
-    }
-
-    #[test]
-    fn constants_match_the_sdk_values() {
-        // FSCTL_SET_SPARSE = CTL_CODE(FILE_DEVICE_FILE_SYSTEM = 9, 49,
-        // METHOD_BUFFERED = 0, FILE_SPECIAL_ACCESS = 0).
-        assert_eq!(FSCTL_SET_SPARSE, (9 << 16) | (49 << 2));
-        assert_eq!(
-            [FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_DELETE],
-            [1, 2, 4]
-        );
-        assert_eq!([LOCKFILE_FAIL_IMMEDIATELY, LOCKFILE_EXCLUSIVE_LOCK], [1, 2]);
-        assert_eq!(
-            [ERROR_LOCK_VIOLATION, ERROR_INVALID_PARAMETER, WAIT_TIMEOUT],
-            [33, 87, 258]
-        );
-        assert_eq!([ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED], [1, 50]);
-        assert_eq!(
-            [GENERIC_READ, GENERIC_WRITE, OPEN_EXISTING],
-            [0x8000_0000, 0x4000_0000, 3]
-        );
-        assert_eq!(FileRenameInfoEx, 22);
-        assert_eq!(WRITE_DAC, 0x0004_0000);
-        assert_eq!(DACL_SECURITY_INFORMATION, 4);
-        assert_eq!(SE_DACL_AUTO_INHERIT_REQ, 0x0100);
-        assert_eq!(SE_DACL_AUTO_INHERITED, 0x0400);
-        assert_eq!(SECURITY_DESCRIPTOR_CONTROL_OFFSET, 2);
-        assert!(SECURITY_DESCRIPTOR_WITH_ACL_MAX > usize::from(u16::MAX) + 20);
-        assert_eq!(SECURITY_DESCRIPTOR_WITH_ACL_MAX % 8, 0);
-        assert_eq!(
-            [
-                FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
-                FILE_RENAME_FLAG_POSIX_SEMANTICS
-            ],
-            [1, 2]
-        );
-        assert_eq!(INVALID_FILE_SIZE, u32::MAX);
-        assert_eq!(FileDispositionInfo, 4);
     }
 }

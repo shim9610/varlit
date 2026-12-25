@@ -1,18 +1,17 @@
-//! Index-only comparison: identical keys, 52-byte descriptors and sync cadence.
+//! Index-only comparison against redb: identical keys and 52-byte descriptors.
 //! Unlike the end-to-end oracle, neither side writes a native payload log here.
+//! Neither side syncs: the comparison is of contents, which do not depend on it.
 use super::{LATEST_LEN, tree};
 use crate::fallible::Arc;
 use redb::{Database, Durability, ReadableDatabase, TableDefinition};
-use std::{
-    collections::BTreeMap,
-    fs::OpenOptions,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, fs::OpenOptions};
 const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("offsets");
 
 #[test]
 fn randomized_pages_match_redb_across_splits_and_old_roots() {
-    for seed in [0u64, 1, 42, u64::MAX] {
+    // Epochs 0..24 insert the same fresh ids whatever the seed; a seed only
+    // changes the values and the overwrites of epochs 24..48.
+    for seed in [42u64, u64::MAX] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("native-index");
         let file = Arc::new(
@@ -34,10 +33,6 @@ fn randomized_pages_match_redb_across_splits_and_old_roots() {
         let mut root = tree::Root::default();
         let mut model = BTreeMap::new();
         let mut random = seed ^ 0x9E3779B97F4A7C15;
-        let mut native_write = Duration::ZERO;
-        let mut redb_write = Duration::ZERO;
-        let mut native_read = Duration::ZERO;
-        let mut redb_read = Duration::ZERO;
         let mut checks = 0u64;
         for epoch in 0..48u64 {
             let old_root = root;
@@ -66,14 +61,10 @@ fn randomized_pages_match_redb_across_splits_and_old_roots() {
                 value[8] = u8::from(random % 7 == 0); // retained tombstone descriptor
                 updates.insert(key, value);
             }
-            let start = Instant::now();
             root = tree::apply(&file, &old_reader, root, &updates).unwrap();
-            // Raw native page sync excludes checkpoint publication; redb commits include it.
-            file.sync_data().unwrap();
-            native_write += start.elapsed();
-            let start = Instant::now();
             let mut tx = db.begin_write().unwrap();
-            tx.set_durability(Durability::Immediate).unwrap();
+            // A commit that is not synced is still visible to later readers.
+            tx.set_durability(Durability::None).unwrap();
             {
                 let mut table = tx.open_table(TABLE).unwrap();
                 for (key, value) in &updates {
@@ -81,7 +72,6 @@ fn randomized_pages_match_redb_across_splits_and_old_roots() {
                 }
             }
             tx.commit().unwrap();
-            redb_write += start.elapsed();
             model.extend(updates);
             assert_eq!(root.count, model.len() as u64);
             // Exact old roots remain valid after every split and overwrite.
@@ -103,12 +93,8 @@ fn randomized_pages_match_redb_across_splits_and_old_roots() {
             let tx = db.begin_read().unwrap();
             let table = tx.open_table(TABLE).unwrap();
             for (key, value) in model.iter().step_by(if epoch == 47 { 1 } else { 13 }) {
-                let start = Instant::now();
                 let actual = reader.get(root, key).unwrap();
-                native_read += start.elapsed();
-                let start = Instant::now();
                 let reference = table.get(key.as_slice()).unwrap();
-                redb_read += start.elapsed();
                 assert_eq!(actual, Some(*value));
                 assert_eq!(reference.unwrap().value(), value);
                 checks += 1;
@@ -116,12 +102,8 @@ fn randomized_pages_match_redb_across_splits_and_old_roots() {
             assert_eq!(reader.get(root, b"absent").unwrap(), None);
         }
         eprintln!(
-            "INDEX_ORACLE seed={seed} keys={} checks={checks} native_write_us={} redb_write_us={} native_read_us={} redb_read_us={} native_bytes={} redb_bytes={}",
+            "INDEX_ORACLE seed={seed} keys={} checks={checks} native_bytes={} redb_bytes={}",
             model.len(),
-            native_write.as_micros(),
-            redb_write.as_micros(),
-            native_read.as_micros(),
-            redb_read.as_micros(),
             file.metadata().unwrap().len(),
             std::fs::metadata(dir.path().join("redb-index"))
                 .unwrap()

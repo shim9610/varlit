@@ -1752,9 +1752,10 @@ fn cuts_of_frames_in_pieces(
 /// in a ring this build creates shows the state before, or the whole
 /// publication of one writer when the ring holds every byte of that
 /// writer's frames, never anything else. In a ring of header version 3 the
-/// same enumeration finds the states of issue #121 when the ranges end in
-/// their own CRC32, and none when they do not: what tells the rules apart
-/// is the check over the frame's body.
+/// same enumeration finds none of the states of issue #121 when the ranges
+/// do not end in their own CRC32. When they do it finds some, which
+/// `a_ring_of_version_3_stays_exposed_to_a_frame_mixed_from_pieces` shows
+/// state by state, so the enumeration is not run again for them.
 fn assert_any_cut_is_one_publication_or_none(self_checked: bool, over_older: bool) {
     let (tried, unsound) = cuts_of_frames_in_pieces(FrameRule::Digested, self_checked, over_older);
     assert!(tried >= 4000, "{tried} cuts tried");
@@ -1763,12 +1764,13 @@ fn assert_any_cut_is_one_publication_or_none(self_checked: bool, over_older: boo
         "self-checked {self_checked}, over an older frame {over_older}: \
          {unsound} of {tried} recoveries showed what no writer published"
     );
+    if self_checked {
+        return;
+    }
     let (tried, unsound) = cuts_of_frames_in_pieces(FrameRule::Chained, self_checked, over_older);
     assert_eq!(
-        unsound > 0,
-        self_checked,
-        "version 3, self-checked {self_checked}, over an older frame {over_older}: \
-         {unsound} of {tried}"
+        unsound, 0,
+        "version 3, over an older frame {over_older}: {unsound} of {tried}"
     );
 }
 

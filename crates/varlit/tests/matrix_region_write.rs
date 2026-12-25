@@ -252,9 +252,10 @@ fn edge_regions_store_what_single_puts_store() -> varlit::Result<()> {
     region_matches_cells::<Uneven>(Odd::spec(), fixed(rows, cols), &regions)
 }
 
-/// A region many times larger than the write-ahead ring, onto tiles
-/// already published (so every slot is staged through the ring), is
-/// stored whole: the ring checkpoints as it fills and nothing is refused.
+/// A region many times larger than the write-ahead ring is stored whole,
+/// on new tiles and then onto tiles already published (so every slot is
+/// staged through the ring): the ring checkpoints as it fills and nothing
+/// is refused.
 #[test]
 fn a_region_larger_than_the_ring_is_stored() -> varlit::Result<()> {
     let spec = Small::spec()
@@ -262,12 +263,9 @@ fn a_region_larger_than_the_ring_is_stored() -> varlit::Result<()> {
         .with_ring_growth_percent(0);
     let (rows, cols) = (300, 200);
     let whole = MatrixRegion::new(0..rows, 0..cols);
-    assert!(whole.cells().unwrap() * 12 > 8 * FormatSpec::MIN_RING_BYTES);
-    region_matches_cells::<Little>(
-        spec,
-        fixed(rows, cols),
-        &[whole, MatrixRegion::new(1..rows - 1, 3..cols - 5), whole],
-    )
+    let inner = MatrixRegion::new(1..rows - 1, 3..cols - 5);
+    assert!(inner.cells().unwrap() * 12 > 8 * FormatSpec::MIN_RING_BYTES);
+    region_matches_cells::<Little>(spec, fixed(rows, cols), &[whole, inner])
 }
 
 /// A region that leaves the matrix, a value count that is not the
@@ -347,6 +345,7 @@ fn a_region_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()>
         })
         .collect();
     let (mut failures, mut after) = (0, 0);
+    let mut read = vec![Little { value: 0 }; (rows * cols) as usize];
     loop {
         let path = dir.path().join(format!("fail-{after}"));
         std::fs::write(&path, &bytes)?;
@@ -358,11 +357,14 @@ fn a_region_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()>
             result.is_ok()
         };
         let r = spec.open_reader(&path)?;
-        let mut one = Little { value: 0 };
+        // Every cell was committed by the template, so one region read
+        // returns them all, row-major.
+        let page = r.read_matrix_region_into(whole, &mut read)?;
+        assert_eq!((page.filled, page.next.is_none()), (read.len(), true));
         let mut new = 0u64;
         for row in 0..rows {
             for col in 0..cols {
-                r.read_matrix_cell(MatrixKey::new(row, col), &mut one)?;
+                let one = &read[(row * cols + col) as usize];
                 let was = old(row, col);
                 if region.contains(MatrixKey::new(row, col)) {
                     assert!(

@@ -85,6 +85,10 @@ pub(crate) mod memory {
         /// The sync numbered this fails instead, as a crash before the
         /// barrier would, leaving the writes since the last sync pending.
         pub fail_sync_at: Option<u64>,
+        /// The sync numbered this copies the store as it stands before the
+        /// barrier into `before_sync`, and then succeeds.
+        pub copy_sync_at: Option<u64>,
+        pub before_sync: Option<MemStore>,
     }
 
     #[derive(Clone, Default)]
@@ -186,6 +190,17 @@ pub(crate) mod memory {
         pub(crate) fn len(&self) -> u64 {
             self.0.borrow().bytes.len() as u64
         }
+        /// Keeps a copy of the store as the `n`th sync from now finds it:
+        /// what a crash at that barrier would leave, without ending the
+        /// history there.
+        pub(crate) fn copy_before_sync_in(&self, n: u64) {
+            let mut shared = self.0.borrow_mut();
+            shared.copy_sync_at = Some(shared.syncs + n);
+        }
+        /// The copy [`Self::copy_before_sync_in`] asked for.
+        pub(crate) fn take_before_sync(&self) -> Option<MemStore> {
+            self.0.borrow_mut().before_sync.take()
+        }
         /// Makes the `n`th sync from now fail.
         pub(crate) fn fail_sync_in(&self, n: u64) {
             let mut shared = self.0.borrow_mut();
@@ -248,6 +263,17 @@ pub(crate) mod memory {
             let mut shared = self.0.borrow_mut();
             if shared.fail_sync_at == Some(shared.syncs + 1) {
                 return Err(crate::Error::Io(std::io::Error::other("injected crash")));
+            }
+            if shared.copy_sync_at == Some(shared.syncs + 1) {
+                let copy = Shared {
+                    bytes: shared.bytes.clone(),
+                    durable: shared.durable.clone(),
+                    since_sync: shared.since_sync.clone(),
+                    syncs: shared.syncs,
+                    appends: shared.appends.clone(),
+                    ..Shared::default()
+                };
+                shared.before_sync = Some(MemStore(Rc::new(RefCell::new(copy))));
             }
             shared.durable = shared.bytes.clone();
             shared.since_sync.clear();

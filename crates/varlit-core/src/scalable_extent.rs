@@ -360,7 +360,8 @@ mod tests {
     }
 
     #[test]
-    fn record_validation_rejects_framing_below_minimum() {
+    fn record_validation_rejects_short_framing_overflow_and_extents_past_the_snapshot() {
+        // Framing below the minimum.
         let bounds = SnapshotBounds::new(ByteLength::new(1_000));
         assert!(matches!(
             bounds.validate(UntrustedRecordPointer::new(100, 63), HEADER_LEN, FOOTER_LEN),
@@ -382,6 +383,61 @@ mod tests {
             ),
             Err(Error::ResourceArithmeticOverflow {
                 resource: "byte length"
+            })
+        ));
+
+        // Every extent at the u64 boundary.
+        let bounds = SnapshotBounds::new(ByteLength::new(u64::MAX));
+
+        let exact = bounds
+            .validate(
+                UntrustedRecordPointer::new(u64::MAX - 64, 64),
+                HEADER_LEN,
+                FOOTER_LEN,
+            )
+            .unwrap()
+            .span();
+        assert_eq!(exact.end().get(), u64::MAX);
+
+        assert!(matches!(
+            bounds.validate(
+                UntrustedRecordPointer::new(u64::MAX - 31, 32),
+                HEADER_LEN,
+                ByteLength::ZERO
+            ),
+            Err(Error::ResourceArithmeticOverflow {
+                resource: "record header extent"
+            })
+        ));
+        assert!(matches!(
+            bounds.validate(
+                UntrustedRecordPointer::new(u64::MAX - 40, 41),
+                HEADER_LEN,
+                ByteLength::ZERO
+            ),
+            Err(Error::ResourceArithmeticOverflow {
+                resource: "record payload extent"
+            })
+        ));
+        assert!(matches!(
+            bounds.validate(
+                UntrustedRecordPointer::new(u64::MAX - 63, 64),
+                HEADER_LEN,
+                ByteLength::new(1)
+            ),
+            Err(Error::ResourceArithmeticOverflow {
+                resource: "record footer extent"
+            })
+        ));
+
+        // An extent past the snapshot.
+        let bounds = SnapshotBounds::new(ByteLength::new(200));
+        assert!(matches!(
+            bounds.validate(UntrustedRecordPointer::new(150, 64), HEADER_LEN, FOOTER_LEN),
+            Err(Error::SnapshotRangeOutOfBounds {
+                offset: 150,
+                len: 64,
+                snapshot_len: 200
             })
         ));
     }
@@ -432,65 +488,6 @@ mod tests {
                 common.4,
             ),
             Err(Error::InvalidIndexCheckpoint)
-        ));
-    }
-
-    #[test]
-    fn record_validation_checks_every_extent_at_the_u64_boundary() {
-        let bounds = SnapshotBounds::new(ByteLength::new(u64::MAX));
-
-        let exact = bounds
-            .validate(
-                UntrustedRecordPointer::new(u64::MAX - 64, 64),
-                HEADER_LEN,
-                FOOTER_LEN,
-            )
-            .unwrap()
-            .span();
-        assert_eq!(exact.end().get(), u64::MAX);
-
-        assert!(matches!(
-            bounds.validate(
-                UntrustedRecordPointer::new(u64::MAX - 31, 32),
-                HEADER_LEN,
-                ByteLength::ZERO
-            ),
-            Err(Error::ResourceArithmeticOverflow {
-                resource: "record header extent"
-            })
-        ));
-        assert!(matches!(
-            bounds.validate(
-                UntrustedRecordPointer::new(u64::MAX - 40, 41),
-                HEADER_LEN,
-                ByteLength::ZERO
-            ),
-            Err(Error::ResourceArithmeticOverflow {
-                resource: "record payload extent"
-            })
-        ));
-        assert!(matches!(
-            bounds.validate(
-                UntrustedRecordPointer::new(u64::MAX - 63, 64),
-                HEADER_LEN,
-                ByteLength::new(1)
-            ),
-            Err(Error::ResourceArithmeticOverflow {
-                resource: "record footer extent"
-            })
-        ));
-    }
-
-    #[test]
-    fn record_validation_rejects_extent_past_snapshot() {
-        let bounds = SnapshotBounds::new(ByteLength::new(200));
-        assert!(matches!(
-            bounds.validate(UntrustedRecordPointer::new(150, 64), HEADER_LEN, FOOTER_LEN),
-            Err(Error::SnapshotRangeOutOfBounds {
-                offset: 150,
-                len: 64,
-                snapshot_len: 200
-            })
         ));
     }
 

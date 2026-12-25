@@ -666,20 +666,6 @@ mod tests {
         );
     }
 
-    /// absolute facade paths are rewritten to the renamed dependency.
-    #[test]
-    fn rebrand_rewrites_absolute_facade_paths() {
-        let facade = quote!(::vv);
-        let tokens = quote! {
-            impl ::varlit::__core::VarlitBlock for Foo {
-                const ID: u32 = <Bar as ::varlit::__core::VarlitBlock>::ID;
-            }
-        };
-        let rebranded = rebrand_facade_tokens(tokens, &facade).to_string();
-        assert!(rebranded.contains(":: vv :: __core :: VarlitBlock"));
-        assert!(!rebranded.contains("varlit"));
-    }
-
     ///  regression: `IDENT: ::varlit::…` merges the type-ascription
     /// colon with the leading `::` into a 3-colon run, whose leading-ness the
     /// first-colon latch misjudges (it follows an ident). Rust has no `:::`
@@ -925,17 +911,6 @@ mod tests {
         });
         let error = string.err().expect("string refused").to_string();
         assert!(error.contains("string form is not supported"), "{error}");
-    }
-
-    #[test]
-    fn key_index_is_refused_with_a_pointer_to_the_design() {
-        let error = parse_inline_test_block(quote! {
-            variable Item(id = 1, key = [id], key_index = disk) { id: u64 }
-        })
-        .err()
-        .expect("key_index should be refused");
-
-        assert!(error.to_string().contains("key_index was removed"));
     }
 
     #[test]

@@ -462,6 +462,9 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
             ops.push(&new(id))?;
         }
     }
+    let old_rows: Vec<Account> = (0..keys).map(old).collect();
+    let new_rows: Vec<Option<Account>> =
+        (0..keys).map(|id| (id % 7 != 3).then(|| new(id))).collect();
     let (mut failures, mut mixed) = (0, 0);
     let mut after = 0;
     loop {
@@ -478,12 +481,12 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
         let mut changed = 0;
         for id in 0..keys {
             let got = get_row(&file, id);
-            let now = if id % 7 == 3 { None } else { Some(new(id)) };
+            let (old, now) = (&old_rows[id as usize], &new_rows[id as usize]);
             assert!(
-                got == Some(old(id)) || got == now,
+                got.as_ref() == Some(old) || &got == now,
                 "after {after} writes, key {id}: {got:?}"
             );
-            changed += u64::from(got != Some(old(id)));
+            changed += u64::from(got.as_ref() != Some(old));
         }
         drop(file);
         std::fs::remove_file(&path)?;
@@ -492,7 +495,9 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
         }
         failures += 1;
         mixed += u32::from(changed > 0 && changed < keys);
-        after += 3;
+        // Every eleventh write: some forty failure points over the batch,
+        // half of them past the round published part way through it.
+        after += 11;
         assert!(after < 100_000, "the batch never completed");
     }
     assert!(

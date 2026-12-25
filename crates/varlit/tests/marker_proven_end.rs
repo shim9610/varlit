@@ -508,12 +508,15 @@ fn a_file_far_past_its_proven_end_gets_a_barrier_before_the_next_marker() -> var
 
     // What the barrier covered is proven: a page lost after it is a torn
     // transaction, cut with what follows; the sixteen before it stay.
-    let mut bytes = std::fs::read(&path)?;
-    let torn_record = before_marker[crossing] as usize;
-    bytes[torn_record + 4096..][..512].fill(0);
-    std::fs::write(&path, &bytes)?;
+    let torn_record = before_marker[crossing];
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut raw = std::fs::OpenOptions::new().write(true).open(&path)?;
+        raw.seek(SeekFrom::Start(torn_record + 4096))?;
+        raw.write_all(&[0; 512])?;
+    }
     let writer = VarlitFile::open(spec, &path)?;
-    assert_eq!(std::fs::metadata(&path)?.len(), torn_record as u64);
+    assert_eq!(std::fs::metadata(&path)?.len(), torn_record);
     assert_eq!(tags(&writer)?, (1..=16).collect::<Vec<u64>>());
     Ok(())
 }

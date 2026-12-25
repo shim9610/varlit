@@ -559,6 +559,9 @@ fn a_default_spec_open_reads_about_one_spacing() -> varlit::Result<()> {
 #[cfg(feature = "__test-fault-injection")]
 #[test]
 fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
+    // Enough records for dozens of anchors; the walks below are quadratic
+    // in the anchor count.
+    const RECORDS: u64 = 1_000;
     let directory = tempfile::tempdir()?;
     for rewritten in [false, true] {
         let path = directory.path().join(if rewritten {
@@ -566,7 +569,7 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
         } else {
             "between.varlit"
         });
-        write(&path, 3_000)?;
+        write(&path, RECORDS)?;
         if rewritten {
             let mut file = spec().open(&path)?;
             // Tick #20 (the index counts this block's records), same value.
@@ -613,7 +616,7 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
                 blobs += 1;
             }
         }
-        assert_eq!((ticks, blobs), (3_000, 3_000));
+        assert_eq!((ticks, blobs), (RECORDS, RECORDS));
 
         // By sequence: every sequence, from the anchor before it.
         let mut buffer = Vec::new();
@@ -658,8 +661,8 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
         assert!(k > 20, "only {k} anchors");
 
         // Chains walk back across every anchor from the seeded tails.
-        assert_eq!(file.block_chain(Tick::ID)?.count(), 3_000);
-        assert_eq!(file.block_chain(Blob::ID)?.count(), 3_000);
+        assert_eq!(file.block_chain(Tick::ID)?.count() as u64, RECORDS);
+        assert_eq!(file.block_chain(Blob::ID)?.count() as u64, RECORDS);
     }
     Ok(())
 }

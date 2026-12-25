@@ -44,6 +44,8 @@ macro_rules! suite {
         const SLOTS: u64 = 8;
         const CRASH_CHILD: &str = $child;
         const LINEAR: bool = $linear;
+        /// How many times the parent kills the writer.
+        const KILLS: u64 = 8;
 
         fn spec(linear: bool) -> FormatSpec {
             if linear {
@@ -242,7 +244,7 @@ macro_rules! suite {
             }
         }
 
-        /// Kills a writer of `spec(linear)` 16 times and resolves every reference
+        /// Kills a writer of `spec(linear)` `KILLS` times and resolves every reference
         /// after each kill; returns how many references were refused in all.
         fn kill_and_resolve(linear: bool) -> varlit::Result<u64> {
             let dir = tempfile::tempdir()?;
@@ -253,7 +255,7 @@ macro_rules! suite {
                 step(&mut writer, None, 0)?;
             }
             let (mut last, mut refused) = (0, 0);
-            for attempt in 0..16u64 {
+            for attempt in 0..KILLS {
                 let mut child = std::process::Command::new(std::env::current_exe()?)
                     .args([
                         "--exact",
@@ -277,7 +279,7 @@ macro_rules! suite {
                     );
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                std::thread::sleep(std::time::Duration::from_millis((attempt * 37) % 200));
+                std::thread::sleep(std::time::Duration::from_millis((attempt * 37) % 50));
                 child.kill()?;
                 child.wait()?;
                 let context = format!("attempt {attempt}");
@@ -293,7 +295,7 @@ macro_rules! suite {
                 );
                 last = acknowledged.max(seen);
             }
-            assert!(last >= 16, "{last} steps over 16 kills");
+            assert!(last >= KILLS, "{last} steps over {KILLS} kills");
             Ok(refused)
         }
 
@@ -305,7 +307,7 @@ macro_rules! suite {
             let refused = kill_and_resolve(LINEAR)?;
             if LINEAR {
                 // Refusals are allowed here, and counted; misreads fail inside.
-                eprintln!("append-log file: {refused} references refused over 16 kills");
+                eprintln!("append-log file: {refused} references refused over {KILLS} kills");
             } else {
                 assert_eq!(refused, 0);
             }

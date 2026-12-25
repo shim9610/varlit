@@ -607,7 +607,7 @@ in-order prefix of the later writes, with the next write torn;
 keeps any subset of them, and also opens a reader on each. None of them is a
 storage device's power loss.
 
-`a_killed_writer_leaves_whole_publications` kills a real writer process 32
+`a_killed_writer_leaves_whole_publications` kills a real writer process 12
 times at varying points and reopens the real file each time. Every cell must
 show one round, the round must be the last acknowledged one or the one after
 it, and it must never go back. A reader may show one round less than the next

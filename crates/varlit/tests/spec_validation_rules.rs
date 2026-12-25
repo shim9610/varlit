@@ -83,7 +83,6 @@ fn accepted(spec: FormatSpec) {
     }
 }
 
-#[test]
 fn an_extension_with_a_path_separator_is_refused() {
     accepted(log_spec().with_extension(Some("rule")));
     for extension in ["a/b", "a\\b", "/", "\\"] {
@@ -95,7 +94,6 @@ fn an_extension_with_a_path_separator_is_refused() {
     }
 }
 
-#[test]
 fn index_policies_that_follow_the_block_chain_are_refused_without_it() {
     accepted(log_spec().with_index_policy(IndexPolicy::KeyedOffsetChain));
     assert_eq!(
@@ -111,7 +109,6 @@ fn index_policies_that_follow_the_block_chain_are_refused_without_it() {
     );
 }
 
-#[test]
 fn a_segment_chain_is_refused_without_a_record_checksum() {
     for integrity in [IntegrityPolicy::Crc32, IntegrityPolicy::Crc32WithHeader] {
         accepted(
@@ -130,7 +127,6 @@ fn a_segment_chain_is_refused_without_a_record_checksum() {
     );
 }
 
-#[test]
 fn header_slots_must_name_distinct_declared_log_blocks_of_a_native_layout() {
     let slots = |blocks: &'static [u32]| HeaderSlots::new(64, HeaderSlotIntegrity::None, blocks);
     accepted(log_spec().with_header_slots(slots(&[FIXED, VARIABLE])));
@@ -162,7 +158,6 @@ fn header_slots_must_name_distinct_declared_log_blocks_of_a_native_layout() {
     );
 }
 
-#[test]
 fn mark_tail_recovery_is_refused_where_the_tail_may_be_torn_or_linked() {
     let marked = log_spec()
         .with_integrity_policy(IntegrityPolicy::Crc32WithHeader)
@@ -197,7 +192,6 @@ fn mark_tail_recovery_is_refused_where_the_tail_may_be_torn_or_linked() {
     }
 }
 
-#[test]
 fn linked_commits_are_refused_with_storage_that_rewrites_records_in_place() {
     const REFUSAL: &str = "linked commits do not support matrix blocks or keyed storage, whose records are rewritten in place";
     let linked = CommitPolicy::TransactionMarker(TransactionMarkerMode::OnFlushLinked);
@@ -214,7 +208,6 @@ fn linked_commits_are_refused_with_storage_that_rewrites_records_in_place() {
     assert_eq!(refusal(matrix_spec().with_commit_policy(linked)), REFUSAL);
 }
 
-#[test]
 fn block_and_field_descriptors_need_a_version_a_name_and_a_field_id() {
     const NO_VERSION: &[BlockDescriptor] =
         &[BlockDescriptor::new(1, "Fixed", 0, BlockKind::Fixed, &[])];
@@ -266,7 +259,6 @@ fn block_and_field_descriptors_need_a_version_a_name_and_a_field_id() {
     );
 }
 
-#[test]
 fn a_block_identity_may_be_declared_once() {
     static ONCE: &[BlockIdentity] = &[
         BlockIdentity::new(FIXED, None, false, 7),
@@ -285,7 +277,6 @@ fn a_block_identity_may_be_declared_once() {
     );
 }
 
-#[test]
 fn a_matrix_block_needs_its_descriptor_and_the_descriptor_a_matrix_block() {
     accepted(matrix_spec());
     assert_eq!(
@@ -327,7 +318,6 @@ fn a_matrix_block_needs_its_descriptor_and_the_descriptor_a_matrix_block() {
     );
 }
 
-#[test]
 fn matrix_dimensions_and_commit_categories_are_named_once_and_resolved() {
     static UNNAMED_DIM: &[MatrixDimensionDescriptor] = &[
         MatrixDimensionDescriptor::new("row"),
@@ -400,7 +390,6 @@ fn matrix_dimensions_and_commit_categories_are_named_once_and_resolved() {
     );
 }
 
-#[test]
 fn a_growing_dimension_needs_a_matrix_block_and_a_record_payload_limit() {
     accepted(matrix_spec().with_growing_matrix_dimension("row", 4));
     assert_eq!(
@@ -423,7 +412,6 @@ fn a_growing_dimension_needs_a_matrix_block_and_a_record_payload_limit() {
     );
 }
 
-#[test]
 fn matrix_aux_regions_need_a_matrix_block_a_name_a_length_and_distinct_names() {
     static AUX: &[MatrixAuxDescriptor] = &[
         MatrixAuxDescriptor::new("scratch", 16),
@@ -464,7 +452,6 @@ fn matrix_aux_regions_need_a_matrix_block_a_name_a_length_and_distinct_names() {
     );
 }
 
-#[test]
 fn a_matrix_block_cannot_have_a_log_region_of_its_own() {
     static OWN_FIXED: &[BlockIdentity] =
         &[BlockIdentity::new(FIXED, None, false, 7).with_own_log_region(true)];
@@ -481,7 +468,6 @@ fn a_matrix_block_cannot_have_a_log_region_of_its_own() {
     );
 }
 
-#[test]
 fn a_region_format_accepts_a_residency_declaration_that_keeps_every_block_resident() {
     static RESIDENT: &[BlockResidencyDescriptor] = &[
         BlockResidencyDescriptor::new(FIXED, true),
@@ -512,7 +498,6 @@ fn a_region_format_accepts_a_residency_declaration_that_keeps_every_block_reside
     );
 }
 
-#[test]
 fn a_hash_chain_is_refused_with_header_tails() {
     let marked = log_spec()
         .with_schema_hash(0x5eed)
@@ -535,7 +520,6 @@ fn a_hash_chain_is_refused_with_header_tails() {
     );
 }
 
-#[test]
 fn compression_lengths_and_header_modes_are_checked() {
     let compression = |mode, min, max| {
         CompressionPolicy::VariableBlocks(VariableCompression::new(
@@ -589,7 +573,6 @@ fn compression_lengths_and_header_modes_are_checked() {
     );
 }
 
-#[test]
 fn a_block_compression_entry_is_declared_once_per_block() {
     let zstd = VariableCompression::zstd(CompressionHeaderMode::RecordExplicit);
     static ONCE: &[BlockCompressionDescriptor] = &[BlockCompressionDescriptor::new(
@@ -681,7 +664,6 @@ fn custom(parts: &'static [LayoutPartDescriptor]) -> FormatSpec {
     spec_of(&[]).with_layout(LayoutSpec::none_with_parts(parts))
 }
 
-#[test]
 fn a_native_layout_declares_no_parts_and_a_custom_layout_at_least_one() {
     accepted(custom(SEGMENT_ONLY));
     accepted(spec_of(&[]).with_layout(LayoutSpec::custom(SEGMENT_ONLY)));
@@ -699,7 +681,6 @@ fn a_native_layout_declares_no_parts_and_a_custom_layout_at_least_one() {
     }
 }
 
-#[test]
 fn a_custom_layout_refuses_native_matrix_commit_index_manifest_and_compression() {
     let layout = LayoutSpec::none_with_parts(SEGMENT_ONLY);
     assert_eq!(
@@ -749,7 +730,6 @@ fn a_custom_layout_refuses_native_matrix_commit_index_manifest_and_compression()
     );
 }
 
-#[test]
 fn layout_parts_are_named_and_named_once() {
     static UNNAMED: &[LayoutPartDescriptor] = &[
         SEGMENT,
@@ -773,7 +753,6 @@ fn layout_parts_are_named_and_named_once() {
     assert_eq!(refusal(custom(REPEATED)), "duplicate layout part name");
 }
 
-#[test]
 fn free_standing_layout_parts_are_validated_like_the_parts_of_a_segment() {
     static STANDING: &[LayoutPartDescriptor] = &[
         SEGMENT,
@@ -842,7 +821,6 @@ fn free_standing_layout_parts_are_validated_like_the_parts_of_a_segment() {
     );
 }
 
-#[test]
 fn a_layout_file_header_refuses_finalized_fields() {
     static HEADER: &[LayoutPartDescriptor] = &[
         LayoutPartDescriptor::new(
@@ -866,7 +844,6 @@ fn a_layout_file_header_refuses_finalized_fields() {
     );
 }
 
-#[test]
 fn every_part_of_a_layout_segment_is_named() {
     const REFUSAL: &str = "layout segment names must not be empty";
     static NO_SEGMENT_NAME: &[LayoutPartDescriptor] = &[segment_part(segment_named(
@@ -913,7 +890,6 @@ fn every_part_of_a_layout_segment_is_named() {
     );
 }
 
-#[test]
 fn a_layout_segment_needs_finalized_fields_a_scan_can_resolve() {
     const REFUSAL: &str =
         "layout segment requires scan-resolvable finalized segment_end and raw_region_start fields";
@@ -959,7 +935,6 @@ fn a_layout_segment_needs_finalized_fields_a_scan_can_resolve() {
     assert_eq!(refusal(custom(ONLY_IN_FOOTER)), REFUSAL);
 }
 
-#[test]
 fn layout_fields_need_a_name_a_length_and_a_source_of_their_type() {
     static NO_FIELDS: &[LayoutPartDescriptor] = &[segment_part(segment(&[], None))];
     assert_eq!(
@@ -1091,7 +1066,6 @@ fn layout_fields_need_a_name_a_length_and_a_source_of_their_type() {
     assert_eq!(refusal(custom(REPEATED)), "duplicate layout field name");
 }
 
-#[test]
 fn a_numeric_literal_must_fit_the_type_of_its_layout_field() {
     static FITS: &[LayoutPartDescriptor] = &[segment_part(segment(
         LEAD_IN,
@@ -1135,4 +1109,76 @@ fn a_numeric_literal_must_fit_the_type_of_its_layout_field() {
             "{result:?}"
         );
     }
+}
+
+/// Runs each named rule. The name is printed before the rule runs, so the
+/// output of a failing test ends with the rule that failed.
+macro_rules! check_rules {
+    ($($rule:ident),* $(,)?) => {
+        $(
+            println!("rule: {}", stringify!($rule));
+            $rule();
+        )*
+    };
+}
+
+/// Rules of a format that keeps its records in the append log.
+#[test]
+fn log_format_rules() {
+    check_rules!(
+        an_extension_with_a_path_separator_is_refused,
+        index_policies_that_follow_the_block_chain_are_refused_without_it,
+        a_segment_chain_is_refused_without_a_record_checksum,
+        header_slots_must_name_distinct_declared_log_blocks_of_a_native_layout,
+        mark_tail_recovery_is_refused_where_the_tail_may_be_torn_or_linked,
+        linked_commits_are_refused_with_storage_that_rewrites_records_in_place,
+        a_hash_chain_is_refused_with_header_tails,
+    );
+}
+
+/// Rules of block, field and identity descriptors.
+#[test]
+fn descriptor_rules() {
+    check_rules!(
+        block_and_field_descriptors_need_a_version_a_name_and_a_field_id,
+        a_block_identity_may_be_declared_once,
+    );
+}
+
+/// Rules of matrix blocks, their dimensions, commits, regions and residency.
+#[test]
+fn matrix_rules() {
+    check_rules!(
+        a_matrix_block_needs_its_descriptor_and_the_descriptor_a_matrix_block,
+        matrix_dimensions_and_commit_categories_are_named_once_and_resolved,
+        a_growing_dimension_needs_a_matrix_block_and_a_record_payload_limit,
+        matrix_aux_regions_need_a_matrix_block_a_name_a_length_and_distinct_names,
+        a_matrix_block_cannot_have_a_log_region_of_its_own,
+        a_region_format_accepts_a_residency_declaration_that_keeps_every_block_resident,
+    );
+}
+
+/// Rules of compression policies and per-block compression.
+#[test]
+fn compression_rules() {
+    check_rules!(
+        compression_lengths_and_header_modes_are_checked,
+        a_block_compression_entry_is_declared_once_per_block,
+    );
+}
+
+/// Rules of custom layouts: their parts, segments and fields.
+#[test]
+fn custom_layout_rules() {
+    check_rules!(
+        a_native_layout_declares_no_parts_and_a_custom_layout_at_least_one,
+        a_custom_layout_refuses_native_matrix_commit_index_manifest_and_compression,
+        layout_parts_are_named_and_named_once,
+        free_standing_layout_parts_are_validated_like_the_parts_of_a_segment,
+        a_layout_file_header_refuses_finalized_fields,
+        every_part_of_a_layout_segment_is_named,
+        a_layout_segment_needs_finalized_fields_a_scan_can_resolve,
+        layout_fields_need_a_name_a_length_and_a_source_of_their_type,
+        a_numeric_literal_must_fit_the_type_of_its_layout_field,
+    );
 }

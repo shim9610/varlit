@@ -1020,9 +1020,11 @@ and nothing is allocated.
 
 **Barriers per publication**, counted by `StorageStats::barriers` across a
 `sync` (`crates/varlit/tests/log_region.rs`,
-`a_publication_of_log_records_into_held_chunks_pays_one_barrier` and
-`a_publication_past_the_read_back_bound_pays_two_barriers`; the format has
-a matrix, keyed storage and a region, with the default limits):
+`a_publication_of_log_records_into_held_chunks_pays_one_barrier`; the format
+has a matrix, keyed storage and a region, with the default limits). The row
+for more than 32 MiB is counted on the ring itself
+(`crates/varlit-core/src/matrix_tiles/tests.rs`,
+`runs_past_the_read_back_bound_pay_the_barrier`):
 
 | Publication | Step 4 | Step 5 |
 | --- | ---: | ---: |

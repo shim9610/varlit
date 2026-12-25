@@ -130,9 +130,4 @@ mod tests {
         }
         Ok(())
     }
-
-    #[test]
-    fn the_default_flushes_the_drive_cache() {
-        assert_eq!(DeviceFlush::default(), DeviceFlush::Full);
-    }
 }

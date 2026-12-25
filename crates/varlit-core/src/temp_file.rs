@@ -301,39 +301,30 @@ mod tests {
     }
 
     #[test]
-    fn anonymous_file_leaves_the_directory_empty() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut file = anonymous_in(directory.path()).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            assert_eq!(entries(directory.path()), 0);
-            assert_eq!(file.metadata().unwrap().nlink(), 0);
+    fn anonymous_files_work_and_leave_the_directory_empty() {
+        fn check(route: &str, open: impl Fn(&Path) -> io::Result<File>) {
+            let directory = tempfile::tempdir().unwrap();
+            let mut file = open(directory.path()).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                assert_eq!(entries(directory.path()), 0, "{route}");
+                assert_eq!(file.metadata().unwrap().nlink(), 0, "{route}");
+            }
+            round_trip(&mut file);
+            drop(file);
+            assert_eq!(entries(directory.path()), 0, "{route}");
         }
-        round_trip(&mut file);
-        drop(file);
-        assert_eq!(entries(directory.path()), 0);
-    }
+        // On Linux the first route is `O_TMPFILE`; the fallback is the route
+        // every other platform takes.
+        check("anonymous_in", anonymous_in);
+        check("fallback", |directory| {
+            anonymous_fallback(directory, fresh_tag)
+        });
 
-    #[test]
-    fn anonymous_file_in_the_default_directory_works() {
+        // The default directory.
         let mut file = anonymous().unwrap();
         round_trip(&mut file);
-    }
-
-    #[test]
-    fn anonymous_fallback_leaves_the_directory_empty() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut file = anonymous_fallback(directory.path(), fresh_tag).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            assert_eq!(entries(directory.path()), 0);
-            assert_eq!(file.metadata().unwrap().nlink(), 0);
-        }
-        round_trip(&mut file);
-        drop(file);
-        assert_eq!(entries(directory.path()), 0);
     }
 
     #[test]
@@ -523,31 +514,12 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"payload");
         drop(guard);
         assert!(!path.exists());
-    }
 
-    #[test]
-    fn named_file_is_removed_after_a_failed_write() {
-        let directory = tempfile::tempdir().unwrap();
-        let fill = || -> io::Result<TempPath> {
-            let (mut file, guard) = named_in(directory.path(), "x-", "bin", fresh_tag)?;
-            file.write_all(b"partial")?;
-            let failure: io::Result<()> = Err(io::Error::other("injected write failure"));
-            failure?;
-            Ok(guard)
-        };
-        assert!(fill().is_err());
+        // The guard also removes the name while the file is still open.
+        let (file, guard) = named_in(directory.path(), "x-", "bin", fresh_tag).unwrap();
+        assert_eq!(entries(directory.path()), 1);
+        drop(guard);
         assert_eq!(entries(directory.path()), 0);
-    }
-
-    #[test]
-    fn named_file_is_removed_on_unwind() {
-        let directory = tempfile::tempdir().unwrap();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (_file, _guard) = named_in(directory.path(), "x-", "bin", fresh_tag).unwrap();
-            assert_eq!(entries(directory.path()), 1);
-            panic!("injected panic while the file is held");
-        }));
-        assert!(result.is_err());
-        assert_eq!(entries(directory.path()), 0);
+        drop(file);
     }
 }

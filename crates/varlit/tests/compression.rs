@@ -637,6 +637,7 @@ fn chunked_bytes_roundtrip_and_chunk_crc_detection() -> varlit::Result<()> {
 
     let encoded = encode_to_vec(&chunked, Endian::Little)?;
     let decoded: ChunkedBytes = decode_from_slice(&encoded, Endian::Little)?;
+    assert_eq!(decoded, chunked);
     assert_eq!(decoded.decode_to_vec()?, payload);
 
     let mut corrupt = chunked.into_encoded();

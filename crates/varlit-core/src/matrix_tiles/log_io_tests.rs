@@ -699,11 +699,10 @@ fn a_crash_inside_a_one_barrier_publication_of_several_runs_recovers_all_or_noth
     // The header of the publication before is still pending.
     let earlier = f.store.inner.writes_since_sync();
     assert_eq!(earlier, 1);
-    // Three region records touched: 100..1000, 1000..2000, 2000..2140.
+    // Three region records touched: 100..1000, 1000..2000, 2000..2200.
     f.append(900);
     f.append(1200);
-    f.append(40);
-    assert_eq!(f.pieces_of(100, 2140), 3);
+    assert_eq!(f.pieces_of(100, 2100), 3);
     f.stage();
     let barriers = f.engine.stats.barriers;
     f.store.inner.fail_sync_in(1);
@@ -714,15 +713,15 @@ fn a_crash_inside_a_one_barrier_publication_of_several_runs_recovers_all_or_noth
     );
     assert_eq!(f.engine.stats.checked_publications, 1);
     let pending = f.store.inner.writes_since_sync();
-    // Seven writes of log bytes, the frames, the earlier header.
-    assert!((10..=13).contains(&pending), "{pending} writes pending");
+    // The writes of log bytes, the frames, the earlier header.
+    assert!((8..=10).contains(&pending), "{pending} writes pending");
     let mut adopted = 0usize;
     for mask in 0u32..1 << pending {
         let crashed = f.crashed(&|i| mask >> i & 1 == 1);
         let seen = f.seen(&crashed);
         if seen.generation == before.generation + 1 {
-            assert_eq!(seen.region.tail.records, 4, "subset {mask:b}");
-            assert_eq!(seen.region.tail.end, 2240, "subset {mask:b}");
+            assert_eq!(seen.region.tail.records, 3, "subset {mask:b}");
+            assert_eq!(seen.region.tail.end, 2200, "subset {mask:b}");
             assert!(
                 seen.stream == f.stream,
                 "subset {mask:b}: torn records were published"
@@ -746,7 +745,7 @@ fn a_crash_inside_a_one_barrier_publication_of_several_runs_recovers_all_or_noth
     // the commit frame is whole and the end before it is adopted.
     let base = f.writer.region().chunk(0);
     let geom = f.writer.region().layout.geom;
-    for position in [100u64, 131, 999, 1000, 1999, 2000, 2239] {
+    for position in [100u64, 131, 999, 1000, 1999, 2000, 2199] {
         let crashed = f.crashed(&|_| true);
         let at = geom.offset(base, geom.locate(position).unwrap()).unwrap();
         crashed.inner.0.borrow_mut().bytes[at as usize] ^= 0x10;
@@ -797,22 +796,20 @@ fn a_crash_inside_a_publication_of_log_staged_and_page_writes_recovers_all_or_no
     assert_eq!(f.engine.stats.checked_publications, 1);
     let pending = f.store.inner.writes_since_sync();
     assert!((9..=13).contains(&pending), "{pending} writes pending");
-    let read = |store: &Framed, at: u64, buf: &mut [u8]| {
-        let engine = RingStore::open(&mut store.clone(), f.ring, f.head_at).unwrap();
-        engine.read(store, at, buf).unwrap();
-    };
     let mut adopted = 0usize;
     for mask in 0u32..1 << pending {
         let crashed = f.crashed(&|i| mask >> i & 1 == 1);
         let seen = f.seen(&crashed);
+        let engine = RingStore::open(&mut crashed.clone(), f.ring, f.head_at).unwrap();
+        let read = |at: u64, buf: &mut [u8]| engine.read(&crashed, at, buf).unwrap();
         let mut shown = [0u8; 8];
-        read(&crashed, side, &mut shown);
+        read(side, &mut shown);
         if seen.generation == before.generation + 1 {
             assert_eq!(seen.region.tail.records, 3, "subset {mask:b}");
             assert!(seen.stream == f.stream, "subset {mask:b}: torn records");
             assert_eq!(shown, [2; 8], "subset {mask:b}");
             let mut bytes = [0u8; 4080];
-            read(&crashed, page, &mut bytes);
+            read(page, &mut bytes);
             assert!(bytes == [0xAB; 4080], "subset {mask:b}: a torn page");
             adopted += 1;
         } else {

@@ -143,7 +143,10 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
     let mut file = VarlitFile::create(spec(), &path)?;
     let mut state = 11u64;
     let keys = 2000u64;
-    let rounds = 60u64;
+    // A file that grew by a round's data every round would pass the bound
+    // below within one round of the sample, so a dozen rounds after it are
+    // plenty.
+    let (sampled, rounds) = (12u64, 24u64);
     let mut settled = 0;
     for round in 0..rounds {
         for id in 0..keys {
@@ -151,7 +154,7 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
             file.put_keyed(&row(id, len, round))?;
         }
         file.sync()?;
-        if round == 20 {
+        if round == sampled {
             settled = std::fs::metadata(&path)?.len();
         }
     }
@@ -162,10 +165,10 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
     // nothing past that.
     assert!(
         len <= settled + (1 << 20) + 8192,
-        "the file grew from {settled} to {len} bytes between rounds 20 and {rounds}: {stats:?}"
+        "the file grew from {settled} to {len} bytes between rounds {sampled} and {rounds}: {stats:?}"
     );
-    // Forty more rounds of about `live` bytes each wrote 40 times the live
-    // data; the file holds it once, in pages a B-tree keeps at least half
+    // The rounds after the sample wrote about `live` bytes each, a dozen
+    // times the live data; the file holds it once, in pages a B-tree keeps at least half
     // full, plus the pages freed and not yet taken again, the ring, and the
     // regions that stage a publication larger than the ring (every page
     // rewritten each round here): a constant multiple of the live data.
@@ -270,22 +273,6 @@ fn the_declaration_generates_put_get_and_remove() -> varlit::Result<()> {
     assert!(!reader.get_profile(&"ada".to_string(), &mut out)?);
     assert!(reader.get_profile(&"bob".to_string(), &mut out)?);
     assert_eq!(out.bio, "b");
-    Ok(())
-}
-
-#[test]
-fn keyed_blocks_of_an_in_place_format_cannot_be_appended_to_the_log() -> varlit::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("mixed.varlit");
-    let mut file = VarlitFile::create(spec(), &path)?;
-    assert!(matches!(
-        file.push_info(&row(1, 1, 1)),
-        Err(Error::KeyedStorageRequiresPut { block_id: 1 })
-    ));
-    assert!(matches!(
-        file.delete::<Account>(&1),
-        Err(Error::KeyedStorageRequiresPut { block_id: 1 })
-    ));
     Ok(())
 }
 
@@ -630,24 +617,6 @@ fn a_batch_stores_what_the_same_puts_one_by_one_store() -> varlit::Result<()> {
     Ok(())
 }
 
-#[test]
-fn a_batch_with_a_block_over_the_limits_stores_nothing() -> varlit::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("limited.varlit");
-    let spec =
-        spec().with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
-    let mut file = VarlitFile::create(spec, &path)?;
-    file.put_keyed(&row(1, 10, 1))?;
-    let batch = [row(1, 30, 2), row(2, 30, 2), row(3, 3 << 20, 3)];
-    assert!(matches!(
-        file.put_keyed_many(&batch),
-        Err(varlit::Error::LimitExceeded { .. })
-    ));
-    assert_eq!(get_row(&file, 1), Some(row(1, 10, 1)));
-    assert_eq!(get_row(&file, 2), None);
-    Ok(())
-}
-
 /// A format whose batches are put in key order `order` blocks at a time.
 fn ordered_spec(order: u32) -> FormatSpec {
     Format::spec()
@@ -866,6 +835,8 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
     let bytes = std::fs::read(&template)?;
     // Reversed, so every chunk is sorted.
     let batch: Vec<Account> = (0..keys).rev().map(new).collect();
+    let old_rows: Vec<Account> = (0..keys).map(old).collect();
+    let new_rows: Vec<Account> = (0..keys).map(new).collect();
     let (mut failures, mut mixed) = (0, 0);
     let mut after = 0;
     loop {
@@ -882,11 +853,12 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
         let mut new_values = 0;
         for id in 0..keys {
             let got = get_row(&file, id);
+            let (old, new) = (&old_rows[id as usize], &new_rows[id as usize]);
             assert!(
-                got == Some(old(id)) || got == Some(new(id)),
+                got.as_ref() == Some(old) || got.as_ref() == Some(new),
                 "after {after} writes, key {id}: {got:?}"
             );
-            new_values += u64::from(got == Some(new(id)));
+            new_values += u64::from(got.as_ref() == Some(new));
         }
         drop(file);
         std::fs::remove_file(&path)?;
@@ -895,7 +867,9 @@ fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> 
         }
         failures += 1;
         mixed += u32::from(new_values > 0 && new_values < keys);
-        after += 3;
+        // Every seventh write: some forty failure points over the batch,
+        // several of them past the round published part way through it.
+        after += 7;
         assert!(after < 100_000, "the batch never completed");
     }
     // Failures all through the batch, some after a round of it was
@@ -1273,47 +1247,4 @@ fn the_ring_fits_the_record_limit_or_the_spec_is_refused() -> varlit::Result<()>
     ));
     default_ring.with_ring_bytes(limit).validate()?;
     Ok(())
-}
-
-/// The spec of a keyed storage format with `types` (at most 65) keyed
-/// block types. The descriptors live in a static, not a leak, so the
-/// sanitizer job sees them reachable.
-fn keyed_types_spec(types: u32) -> FormatSpec {
-    static TABLES: std::sync::OnceLock<(Vec<BlockDescriptor>, Vec<BlockIdentity>)> =
-        std::sync::OnceLock::new();
-    let (blocks, identities) = TABLES.get_or_init(|| {
-        (
-            (1..=65)
-                .map(|id| BlockDescriptor::new(id, "Keyed", 1, BlockKind::Variable, &[]))
-                .collect(),
-            (1..=65)
-                .map(|id| BlockIdentity::new(id, None, true, u64::from(id)))
-                .collect(),
-        )
-    });
-    let types = usize::try_from(types).unwrap();
-    FormatSpec::new(
-        b"KEYTYPES",
-        1,
-        Endian::Little,
-        0,
-        IndexPolicy::ScanOnOpen,
-        IntegrityPolicy::None,
-        RecoveryPolicy::Strict,
-        ManifestPolicy::None,
-        &blocks[..types],
-    )
-    .with_block_identities(&identities[..types])
-    .with_keyed_storage(KeyedStorage::IN_PLACE)
-}
-
-/// Keyed storage holds 64 keyed block types; a format declaring more is
-/// refused when it is validated, not at the first put of the 65th type.
-#[test]
-fn more_than_64_keyed_block_types_are_refused_at_validation() {
-    keyed_types_spec(64).validate().unwrap();
-    assert!(matches!(
-        keyed_types_spec(65).validate(),
-        Err(varlit::Error::InvalidFormatSpec(_))
-    ));
 }

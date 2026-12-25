@@ -121,14 +121,10 @@ fn growth_values(file: &VarlitFile) -> varlit::Result<Vec<u32>> {
         .collect())
 }
 
-/// The length-limit refusal in `error`, whether it is the error itself or the
-/// cause an I/O error carries.
+/// The length-limit refusal in `error`: the typed error itself, not the
+/// cause of an I/O error.
 fn length_limit(error: &Error) -> Option<(u64, u64)> {
-    let inner = match error {
-        Error::Io(io) => io.get_ref()?.downcast_ref::<Error>()?,
-        direct => direct,
-    };
-    match inner {
+    match error {
         Error::LimitExceeded {
             resource: "file length",
             actual,
@@ -239,6 +235,10 @@ fn a_replacement_past_the_file_length_limit_is_refused_and_leaves_the_file_alone
     let mut writer = bounded.open(&path)?;
     // Opening for writing updates the header in place; compare from here.
     let before = std::fs::read(&path)?;
+    // An append past the limit is the typed error.
+    let error = writer.push(&Tick { value: 1 }).unwrap_err();
+    assert!(length_limit(&error).is_some(), "{error:?}");
+    // So is a replacement past it, on the writer that refused the append.
     let error = writer
         .replace_block(0, &note("longer than before"))
         .unwrap_err();
@@ -490,48 +490,5 @@ fn a_mark_between_record_boundaries_past_an_anchor_is_refused_without_writing() 
     writer.mark_record_dead(offsets[351])?;
     assert!(writer.record_is_dead(offsets[351])?);
     assert!(!writer.record_is_dead(offsets[350])?);
-    Ok(())
-}
-
-#[test]
-fn a_replacement_past_the_file_length_limit_is_reported_as_the_limit_error() -> varlit::Result<()> {
-    let _publication = publication();
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("typed-limit.varlit");
-    let spec = PlainFormat::spec().with_anchors(AnchorPolicy::NONE);
-    let mut writer = spec.create(&path)?;
-    writer.push(&note("short"))?;
-    writer.sync()?;
-    drop(writer);
-    let len = std::fs::metadata(&path)?.len();
-
-    let bounded = spec.with_read_limits(spec.read_limits().with_max_file_len(len));
-    let mut writer = bounded.open(&path)?;
-    // An append past the limit is the typed error.
-    let error = writer.push(&Tick { value: 1 }).unwrap_err();
-    assert!(
-        matches!(
-            error,
-            Error::LimitExceeded {
-                resource: "file length",
-                ..
-            }
-        ),
-        "{error:?}"
-    );
-    // So should a replacement past it be.
-    let error = writer
-        .replace_block(0, &note("longer than before"))
-        .unwrap_err();
-    assert!(
-        matches!(
-            error,
-            Error::LimitExceeded {
-                resource: "file length",
-                ..
-            }
-        ),
-        "{error:?}"
-    );
     Ok(())
 }

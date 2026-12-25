@@ -191,15 +191,6 @@ fn scalar_footer_decoder_matches_table_on_corruption_and_pointer_edges() {
     }
 }
 
-/// The length contract is discharged at compile time; assert that the two
-/// published constants are what the tables actually sum to, so a reader of
-/// this module does not have to trust the `const _: ()` block alone.
-#[test]
-fn record_field_tables_sum_to_the_published_lengths() {
-    assert_eq!(native_record_header_len(), crate::file::RECORD_HEADER_LEN);
-    assert_eq!(native_record_footer_len(), crate::file::RECORD_FOOTER_LEN);
-}
-
 /// The plan's extension length must be the length the writer emits.
 ///
 /// `native_file_header_plan_extension_len` restates the writer's terms, and

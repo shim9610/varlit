@@ -90,6 +90,7 @@ fn check_range(file: &VarlitFile, range: std::ops::Range<usize>) -> varlit::Resu
     };
     assert_eq!(part.index_entries(), &entries[range.clone()]);
     assert_eq!(part.len(), range.len());
+    assert_eq!(part.is_empty(), range.is_empty());
     let mut scratch = Vec::new();
     let (mut a, mut b, mut c) = (Doc::empty(), Doc::empty(), Doc::empty());
     let (mut ta, mut tb) = (Tick::empty(), Tick::empty());
@@ -166,23 +167,17 @@ fn a_range_mapping_verifies_record_headers_and_footers_it_maps() -> varlit::Resu
 }
 
 #[test]
-fn an_empty_range_maps_nothing_and_a_range_past_the_end_is_refused() -> varlit::Result<()> {
+fn a_range_past_the_end_or_reversed_is_refused() -> varlit::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bounds.varlit");
     let mut file = RangeFormat::create(&path)?;
     write(&mut file, 0, 3)?;
     drop(file);
     let file = RangeFormat::open_readonly(&path)?;
-    let entries = all_entries(&file)?;
     // SAFETY: the file is not modified while mapped.
     unsafe {
-        let empty = file.mmap_payload_range(6..6)?;
-        assert!(empty.is_empty());
-        assert!(matches!(
-            empty.payload_window(&entries[0]),
-            Err(Error::MmapEntryNotInSnapshot)
-        ));
-        assert_eq!(empty.block_payload_window::<Doc>(0)?, None);
+        // An empty range at the very end is still inside the file.
+        assert!(file.mmap_payload_range(6..6)?.is_empty());
         assert!(matches!(
             file.mmap_payload_range(0..7),
             Err(Error::MmapRecordRangeOutOfBounds {

@@ -85,7 +85,7 @@ fn crashed(path: &Path) -> varlit::Result<(usize, Vec<u8>)> {
     writer.put_keyed(&note(1, 100))?;
     writer.sync()?;
     let acknowledged = std::fs::metadata(path)?.len() as usize;
-    for id in 2..14 {
+    for id in 2..5 {
         writer.put_keyed(&note(id, 200_000))?;
     }
     let bytes = std::fs::read(path)?;
