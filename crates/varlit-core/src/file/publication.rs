@@ -33,6 +33,55 @@ pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
     bytes[4..12].copy_from_slice(&file_index.to_le_bytes());
     Ok(bytes)
 }
+/// The identity a rewrite temp is recognized by when it is opened again.
+///
+/// The 64-bit file index of [`opened_file_identity_array`] is not unique on
+/// ReFS, whose files are numbered with 128 bits, so two files there can share
+/// it. This asks for the volume's 64-bit serial number and the 128-bit file
+/// identifier, which are unique on a ReFS volume as on an NTFS one. A file
+/// system that does not answer that question (FAT, some network shares) is
+/// identified by the narrower pair, marked so that the two forms never
+/// compare equal.
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "Windows file calls for atomic replacement")]
+fn rewrite_temp_identity(file: &File) -> Result<[u8; 25]> {
+    use crate::win32::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
+    use std::os::windows::io::AsRawHandle;
+
+    const FILE_ID_INFO_SIZE: u32 = 24;
+    const _: () = assert!(size_of::<FILE_ID_INFO>() == FILE_ID_INFO_SIZE as usize);
+
+    let mut bytes = [0; 25];
+    let mut information = std::mem::MaybeUninit::<FILE_ID_INFO>::zeroed();
+    // The handle belongs to `file`, the output points to writable storage of
+    // the size passed, and the OS call does not outlive either value.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileIdInfo,
+            information.as_mut_ptr().cast(),
+            FILE_ID_INFO_SIZE,
+        )
+    };
+    if ok != 0 {
+        // A successful call initializes every field of FILE_ID_INFO.
+        let information = unsafe { information.assume_init() };
+        bytes[0] = 1;
+        bytes[1..9].copy_from_slice(&information.VolumeSerialNumber.to_le_bytes());
+        bytes[9..].copy_from_slice(&information.FileId.Identifier);
+    } else {
+        bytes[1..17].copy_from_slice(&opened_file_identity_array(file)?);
+    }
+    Ok(bytes)
+}
+/// Off Windows no rewrite temp is opened a second time; the file's device
+/// and inode stand in so the shared code reads the same.
+#[cfg(not(windows))]
+fn rewrite_temp_identity(file: &File) -> Result<[u8; 25]> {
+    let mut bytes = [0; 25];
+    bytes[1..17].copy_from_slice(&opened_file_identity_array(file)?);
+    Ok(bytes)
+}
 #[cfg(any(unix, windows))]
 pub(crate) fn opened_file_identity(file: &File) -> Result<Vec<u8>> {
     let identity = opened_file_identity_array(file)?;
@@ -810,7 +859,7 @@ pub(crate) fn create_rewrite_temp_file(
             None => None,
         };
         #[cfg(not(windows))]
-        let secured: Option<[u8; 16]> = None;
+        let secured: Option<[u8; 25]> = None;
         let mut options = OpenOptions::new();
         options.read(true).write(true);
         if secured.is_none() {
@@ -832,7 +881,7 @@ pub(crate) fn create_rewrite_temp_file(
                 // that object: records go only into the file that has the
                 // list. Another object there is not this writer's to remove.
                 if let Some(identity) = secured {
-                    match opened_file_identity_array(&file) {
+                    match rewrite_temp_identity(&file) {
                         Ok(reopened) if reopened == identity => {}
                         Ok(_) => return Err(path_object_mismatch()),
                         Err(error) => {
@@ -880,7 +929,7 @@ pub(crate) fn create_rewrite_temp_file(
 fn secure_rewrite_temp(
     temp_path: &Path,
     previous: &dyn PreviousGeneration,
-) -> Result<Option<[u8; 16]>> {
+) -> Result<Option<[u8; 25]>> {
     use crate::win32::{GENERIC_READ, WRITE_DAC};
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -898,7 +947,7 @@ fn secure_rewrite_temp(
     let secured = previous
         .copy_access_control_to(&file)
         .map_err(Error::from)
-        .and_then(|()| opened_file_identity_array(&file));
+        .and_then(|()| rewrite_temp_identity(&file));
     drop(file);
     match secured {
         Ok(identity) => Ok(Some(identity)),

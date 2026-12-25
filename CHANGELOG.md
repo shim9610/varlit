@@ -283,7 +283,10 @@ This release has breaking API changes; see the
   way still use `ReplaceFileW`. The published file is given the replaced
   file's access control list when its temp is created and again before
   the rename (0.13.7 does not copy it, so a rewrite there leaves the file,
-  and the temp while it is built, with the list its directory hands down);
+  and the temp while it is built, with the list its directory hands down),
+  and the temp that received the list is recognized afterwards by its
+  volume serial number and 128-bit file identifier where the file system
+  gives one, because the 64-bit file index is not unique on ReFS;
   it no longer takes the replaced file's owner, audit list, attributes other
   than read-only, or alternate data streams there. The writer takes the
   lock over before it reopens the published file, so a reopen that fails

@@ -95,6 +95,9 @@ pub(crate) const FileDispositionInfo: i32 = 4;
 /// `FILE_INFO_BY_HANDLE_CLASS::FileRenameInfoEx` (`minwinbase.h`).
 pub(crate) const FileRenameInfoEx: i32 = 22;
 
+/// `FILE_INFO_BY_HANDLE_CLASS::FileIdInfo` (`minwinbase.h`).
+pub(crate) const FileIdInfo: i32 = 18;
+
 // `FILE_RENAME_INFO` flags for `FileRenameInfoEx` (`winbase.h`).
 pub(crate) const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
 pub(crate) const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
@@ -105,6 +108,21 @@ pub(crate) const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
 pub(crate) struct FILETIME {
     pub(crate) dwLowDateTime: u32,
     pub(crate) dwHighDateTime: u32,
+}
+
+/// `FILE_ID_128` (`winnt.h`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FILE_ID_128 {
+    pub(crate) Identifier: [u8; 16],
+}
+
+/// `FILE_ID_INFO` (`winbase.h`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FILE_ID_INFO {
+    pub(crate) VolumeSerialNumber: u64,
+    pub(crate) FileId: FILE_ID_128,
 }
 
 /// `BY_HANDLE_FILE_INFORMATION` (`fileapi.h`).
@@ -190,6 +208,9 @@ pub(crate) struct FILE_RENAME_INFO {
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
     assert!(size_of::<FILETIME>() == 8 && align_of::<FILETIME>() == 4);
+    assert!(size_of::<FILE_ID_128>() == 16 && align_of::<FILE_ID_128>() == 1);
+    assert!(size_of::<FILE_ID_INFO>() == 24);
+    assert!(offset_of!(FILE_ID_INFO, FileId) == 8);
     assert!(size_of::<BY_HANDLE_FILE_INFORMATION>() == 52);
     assert!(align_of::<BY_HANDLE_FILE_INFORMATION>() == 4);
     assert!(offset_of!(BY_HANDLE_FILE_INFORMATION, ftCreationTime) == 4);
@@ -261,6 +282,12 @@ unsafe extern "system" {
     pub(crate) fn GetFileInformationByHandle(
         hFile: HANDLE,
         lpFileInformation: *mut BY_HANDLE_FILE_INFORMATION,
+    ) -> BOOL;
+    pub(crate) fn GetFileInformationByHandleEx(
+        hFile: HANDLE,
+        FileInformationClass: i32,
+        lpFileInformation: *mut c_void,
+        dwBufferSize: u32,
     ) -> BOOL;
     pub(crate) fn LockFileEx(
         hFile: HANDLE,
