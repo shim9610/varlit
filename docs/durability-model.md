@@ -176,10 +176,13 @@ names a different file once a replacement is published: the lock leaves that
 object with the writer, and a writer can open it through the link.
 
 On Windows the published file is now the replacement as the writer made it,
-as on Unix: it has the previous file's read-only attribute, which every
-replacement copies, but not the security descriptor, other attributes or
-alternate data streams that `ReplaceFileW` carried over from the replaced
-file. Handles open on the previous generation keep reading it, as before.
+as on Unix. It has the previous file's read-only attribute and its
+discretionary access control list, which the writer copies onto the
+replacement before the rename, so a file locked down tighter than its
+directory stays so; a list that cannot be copied fails the replacement with
+nothing published. It does not have the owner, the audit list, other
+attributes or alternate data streams that `ReplaceFileW` carried over from
+the replaced file. Handles open on the previous generation keep reading it, as before.
 
 The `<file>.lock` marker is retained only as diagnostic and break-policy
 metadata (content is written below the reserved lock range). It is never the

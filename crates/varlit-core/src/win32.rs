@@ -1,10 +1,10 @@
 //! The Windows API Varlit calls, declared here instead of through a binding
 //! crate.
 //!
-//! Every function is exported by `kernel32.dll` and linked through the
-//! `kernel32` import library the Windows toolchains ship, so 32-bit x86
-//! resolves the decorated `stdcall` names (`_LockFileEx@24`) and 64-bit the
-//! plain ones. Names, signatures, layouts and values follow the Windows SDK
+//! Every function is exported by `kernel32.dll`, or the two security
+//! functions by `advapi32.dll`, and linked through the import library of that
+//! name the Windows toolchains ship, so 32-bit x86 resolves the decorated
+//! `stdcall` names (`_LockFileEx@24`) and 64-bit the plain ones. Names, signatures, layouts and values follow the Windows SDK
 //! headers (`fileapi.h`, `minwinbase.h`, `winbase.h`, `processthreadsapi.h`,
 //! `synchapi.h`, `ioapiset.h`, `winioctl.h`, `winnt.h`, `winerror.h`) and were
 //! checked against `windows-sys` 0.61.2, which this module replaces.
@@ -45,6 +45,19 @@ pub(crate) const DELETE: u32 = 0x0001_0000;
 pub(crate) const SYNCHRONIZE: u32 = 0x0010_0000;
 pub(crate) const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 pub(crate) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x0000_1000;
+pub(crate) const READ_CONTROL: u32 = 0x0002_0000;
+pub(crate) const WRITE_DAC: u32 = 0x0004_0000;
+
+// `SECURITY_INFORMATION` and `SECURITY_DESCRIPTOR_CONTROL` bits (`winnt.h`).
+pub(crate) const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+pub(crate) const SE_DACL_AUTO_INHERIT_REQ: u16 = 0x0100;
+pub(crate) const SE_DACL_AUTO_INHERITED: u16 = 0x0400;
+/// The size of an access control list is a `u16` (`ACL::AclSize`), so a
+/// self-relative descriptor that holds only one is smaller than this.
+pub(crate) const SECURITY_DESCRIPTOR_WITH_ACL_MAX: usize = 0x1_0000 + 64;
+/// Byte offset of `Control` in a self-relative `SECURITY_DESCRIPTOR`
+/// (`Revision` and `Sbz1`, one byte each, precede it).
+pub(crate) const SECURITY_DESCRIPTOR_CONTROL_OFFSET: usize = 2;
 
 // Sharing modes, attributes and flags for `CreateFileW` (`winnt.h`,
 // `fileapi.h`), passed through `std::os::windows::fs::OpenOptionsExt`.
@@ -290,6 +303,27 @@ unsafe extern "system" {
 #[cfg(windows)]
 #[allow(
     unsafe_code,
+    reason = "declares the advapi32 functions; every call site is an unsafe block with its own SAFETY argument"
+)]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    pub(crate) fn GetKernelObjectSecurity(
+        Handle: HANDLE,
+        RequestedInformation: u32,
+        pSecurityDescriptor: *mut c_void,
+        nLength: u32,
+        lpnLengthNeeded: *mut u32,
+    ) -> BOOL;
+    pub(crate) fn SetKernelObjectSecurity(
+        Handle: HANDLE,
+        SecurityInformation: u32,
+        SecurityDescriptor: *const c_void,
+    ) -> BOOL;
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
     reason = "declares the kernel32 functions used only by the test-only allocation probe"
 )]
 #[link(name = "kernel32")]
@@ -404,6 +438,14 @@ mod tests {
             [0x8000_0000, 0x4000_0000, 3]
         );
         assert_eq!(FileRenameInfoEx, 22);
+        assert_eq!(READ_CONTROL, 0x0002_0000);
+        assert_eq!(WRITE_DAC, 0x0004_0000);
+        assert_eq!(DACL_SECURITY_INFORMATION, 4);
+        assert_eq!(SE_DACL_AUTO_INHERIT_REQ, 0x0100);
+        assert_eq!(SE_DACL_AUTO_INHERITED, 0x0400);
+        assert_eq!(SECURITY_DESCRIPTOR_CONTROL_OFFSET, 2);
+        assert!(SECURITY_DESCRIPTOR_WITH_ACL_MAX > usize::from(u16::MAX) + 20);
+        assert_eq!(SECURITY_DESCRIPTOR_WITH_ACL_MAX % 8, 0);
         assert_eq!(
             [
                 FILE_RENAME_FLAG_REPLACE_IF_EXISTS,

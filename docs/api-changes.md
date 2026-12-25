@@ -549,9 +549,10 @@ Also changed:
   next call then failed with `PublishedButRebindFailed`; it is now refused
   with `WriterLockHeld`. On Windows this publishes by a rename through the
   locked handle (POSIX semantics) instead of `ReplaceFileW`, so the published
-  file keeps the replacement's security descriptor and attributes (read-only
-  is still copied) and not the replaced file's; a volume without that rename
-  still uses `ReplaceFileW`. See the
+  file is the replacement itself: it is given the replaced file's access
+  control list and read-only attribute before the rename, and not its owner,
+  audit list, other attributes or alternate data streams; a volume without
+  that rename still uses `ReplaceFileW`. See the
   [durability model](durability-model.md#single-writer-lock-on-the-native-file-object).
 - A reader's open or `follow()` that a writer's recovery overtakes (the
   recovery cuts a crashed writer's tail below the length the reader

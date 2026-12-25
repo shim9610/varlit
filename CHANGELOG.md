@@ -280,11 +280,13 @@ This release has breaking API changes; see the
   instead of giving it back to lock its own handle. On Windows the
   replacement is published by a rename through that locked handle instead
   of `ReplaceFileW`, which needs it closed; volumes that cannot rename that
-  way still use `ReplaceFileW`. The published file no longer takes the
-  replaced file's security descriptor, attributes other than read-only, or
-  alternate data streams there. The writer takes the lock over before it
-  reopens the published file, so a reopen that fails leaves it locked.
-  0.13.7 has the same fix.
+  way still use `ReplaceFileW`. The published file is given the replaced
+  file's access control list before the rename (0.13.7 does not copy it, so
+  a rewrite there leaves the file with the list its directory hands down);
+  it no longer takes the replaced file's owner, audit list, attributes other
+  than read-only, or alternate data streams there. The writer takes the
+  lock over before it reopens the published file, so a reopen that fails
+  leaves it locked. 0.13.7 has the same lock fix.
 - Fixed: a reader's open or `follow()` racing a writer's recovery could
   return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
   uncommitted tail below the length the reader had measured, and the
