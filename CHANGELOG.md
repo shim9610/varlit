@@ -296,7 +296,8 @@ This release has breaking API changes; see the
   the output in a temp that had the list its directory hands down, not the
   output file's, so a principal the file's list kept out could open the temp
   while it was written. The temp now gets the existing output's access
-  control list before a byte is written, as a writer's replacement does.
+  control list before a byte is written, as a writer's replacement does,
+  read from the file the writer lock holds open and not from the name.
 - Fixed: a reader's open or `follow()` racing a writer's recovery could
   return `Io(UnexpectedEof)`: the recovery cut a crashed writer's
   uncommitted tail below the length the reader had measured, and the

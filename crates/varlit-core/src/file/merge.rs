@@ -239,13 +239,13 @@ fn write_keyed_values_atomically(
     output: &Path,
     populate: impl FnOnce(&mut VarlitFile) -> Result<()>,
 ) -> Result<()> {
-    let _lock = WriterLock::acquire(output)?;
+    let lock = WriterLock::acquire(output)?;
     // STO4-P2: the permission copy below is fallible and used to sit between
     // the temp's creation and the first scope that cleaned it up, so its `?`
     // could leave an empty temp behind. The guard owns the temp from creation,
     // so *every* early return from here on unlinks it; the deliberate
     // retentions below disarm it explicitly.
-    let mut temp = RewriteTemp::create(output)?;
+    let mut temp = RewriteTemp::create(output, lock.native_guard.as_ref())?;
     take_injected_rewrite_temp_preparation_failure()?;
     if let Ok(metadata) = std::fs::metadata(output) {
         temp.file().set_permissions(metadata.permissions())?;
