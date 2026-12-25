@@ -12,8 +12,10 @@ increment the minor version.
   file locked down tighter than its directory was no longer locked down
   afterwards. 0.13.7 introduced this when it began publishing by a rename
   through the locked handle instead of `ReplaceFileW`. The replaced file's
-  discretionary access control list is now copied onto the replacement
-  before the rename, and a list that cannot be copied fails the rewrite
+  discretionary access control list is now given to the replacement when
+  its temp is created, before any record is written to it, and again
+  before the rename, so whoever the list keeps out cannot open the
+  unfinished temp either. A list that cannot be copied fails the rewrite
   with nothing published. The owner, the audit list, attributes other than
   read-only and alternate data streams are still not carried over. 0.13.6
   and earlier are not affected.

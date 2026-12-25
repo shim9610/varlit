@@ -273,7 +273,7 @@ impl PublishedObject {
 /// The generation a replacement takes the place of, as the writer holds it
 /// open: the source of what a published replacement must keep. It acts on the
 /// open object and never on what the path names now.
-pub(super) trait PreviousGeneration {
+pub(crate) trait PreviousGeneration {
     /// Gives `to`, a handle with `WRITE_DAC` access, this generation's
     /// discretionary access control list.
     #[cfg(windows)]
@@ -631,7 +631,7 @@ pub(super) struct RewriteTemp {
 
 impl RewriteTemp {
     pub(super) fn create(target: &Path) -> Result<Self> {
-        let (path, file) = create_rewrite_temp_file(target)?;
+        let (path, file) = create_rewrite_temp_file(target, None)?;
         Ok(Self {
             path,
             file: Some(file),
@@ -755,9 +755,19 @@ pub(super) fn publication_window(point: &'static str, path: &Path) {
     let _ = (point, path);
 }
 
+/// Creates the temp a rewrite of `path` is built in, beside it.
+///
+/// `previous` is the generation the temp will replace, when there is one. On
+/// Windows the temp is given that generation's access control list before a
+/// byte of it is written, so a principal the file's list keeps out cannot
+/// open the temp either, to read the copy or to hold a handle that could
+/// change it after it is validated (see [`secure_rewrite_temp`]).
 pub(crate) fn create_rewrite_temp_file(
     path: &Path,
+    previous: Option<&dyn PreviousGeneration>,
 ) -> Result<(PathBuf, crate::primary_file::PrimaryFile)> {
+    #[cfg(not(windows))]
+    let _ = previous;
     let base_name = path
         .file_name()
         .map(|name| name.to_os_string())
@@ -770,8 +780,23 @@ pub(crate) fn create_rewrite_temp_file(
             .parent()
             .map(|parent| parent.join(&file_name))
             .unwrap_or_else(|| PathBuf::from(&file_name));
+        #[cfg(windows)]
+        if let Some(previous) = previous {
+            match secure_rewrite_temp(&temp_path, previous) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => return Err(error),
+            }
+        }
         let mut options = OpenOptions::new();
-        options.read(true).write(true).create_new(true);
+        options.read(true).write(true);
+        #[cfg(windows)]
+        let secured = previous.is_some();
+        #[cfg(not(windows))]
+        let secured = false;
+        if !secured {
+            options.create_new(true);
+        }
         // Windows: delete access lets the writer publish the temp by renaming
         // it through its own handle, which keeps the single-writer lock taken
         // on it (see `publish_replacement`).
@@ -787,7 +812,7 @@ pub(crate) fn create_rewrite_temp_file(
                 // Anchors, if any, are installed once the header is written.
                 return Ok((temp_path, crate::primary_file::PrimaryFile::new(file, None)));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if !secured && error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),
         }
     }
@@ -796,6 +821,38 @@ pub(crate) fn create_rewrite_temp_file(
         "could not create a unique varlit rewrite temp file",
     )
     .into())
+}
+
+/// Creates `temp_path` empty, with `previous`'s access control list, and
+/// closes it again; `false` when the name is already taken.
+///
+/// The file is created through a handle that shares nothing, so no one else
+/// can open it until that handle closes, and the list is in place by then:
+/// whoever opens it afterwards is someone the replaced file's own list
+/// admits. A list that cannot be copied removes the temp and fails.
+#[cfg(windows)]
+fn secure_rewrite_temp(temp_path: &Path, previous: &dyn PreviousGeneration) -> Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
+
+    let created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(GENERIC_READ | WRITE_DAC)
+        .share_mode(0)
+        .open(temp_path);
+    let file = match created {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if let Err(error) = previous.copy_access_control_to(&file) {
+        drop(file);
+        let _ = remove_file(temp_path);
+        return Err(error.into());
+    }
+    Ok(true)
 }
 
 /// Classification of a failed Windows `ReplaceFileW` call.
