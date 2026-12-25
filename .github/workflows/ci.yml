@@ -287,10 +287,10 @@ jobs:
         features:
           - { name: default, flags: "--workspace" }
           - { name: all-features, flags: "--workspace --all-features" }
+        # The 32-bit target runs with every feature on. The build without
+        # them differs from that one in code that does not depend on the
+        # pointer width, and the 64-bit job on this runner tests it.
         include:
-          - os: windows-latest
-            target: i686-pc-windows-msvc
-            features: { name: default, flags: "--workspace" }
           - os: windows-latest
             target: i686-pc-windows-msvc
             features: { name: all-features, flags: "--workspace --all-features" }
@@ -372,8 +372,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-15]
-    # The Intel runner needs 54 to 60 minutes for the two test passes and the
-    # I/O check; 60 cancelled a run in which every step so far had passed.
+    # The Intel runner took 54 to 74 minutes for two test passes and the I/O
+    # check. It now runs the all-feature pass only: the pass without features
+    # differs in code that does not depend on the processor, and the Apple
+    # silicon runner runs it on the same system.
     timeout-minutes: 90
     env:
       VARLIT_SKIP_UI_SNAPSHOTS: 1
@@ -386,6 +388,7 @@ jobs:
         with:
           key: macos-native-${{ matrix.os }}
       - name: Default native tests
+        if: matrix.os != 'macos-15-intel'
         run: cargo run --locked -p varlit-test-runner -- test --locked --workspace
       - name: All-feature native tests
         if: ${{ !cancelled() }}
@@ -439,7 +442,9 @@ jobs:
           VARLIT_SKIP_UI_SNAPSHOTS: 1
         run: cargo run --locked -p varlit-test-runner -- test --locked ${{ matrix.features.flags }}
 
-  # Every pair of independently selectable features; all others start off.
+  # Every pair of independently selectable features; all others start off. A
+  # feature that turns the other on is not paired with it: its own job is
+  # that build.
   feature-interactions:
     # CI runs on the public repository only. `varlit-dev` is private, so runner
     # minutes there are metered against the account; this guard means the
@@ -463,6 +468,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: test-${{ matrix.features.name }}
+      # Every target of the workspace is type-checked with exactly the two
+      # features. The tests run are those `scripts/feature_matrix.py` selects:
+      # the facade's unit tests and the test targets that name either feature.
+      # The rest of the suite runs with each feature alone in the singleton
+      # jobs above and with all of them in the all-features jobs.
+      - name: Check every target
+        run: cargo check --locked ${{ matrix.features.flags }} --all-targets
       - name: Test
         env:
           # The trybuild UI cases compare rustc diagnostic prose against snapshots
@@ -472,7 +484,7 @@ jobs:
           # on a newer compiler, not a reworded diagnostic, so it skips them; the
           # pinned `msrv` job below runs the same suite with them enabled.
           VARLIT_SKIP_UI_SNAPSHOTS: 1
-        run: cargo run --locked -p varlit-test-runner -- test --locked ${{ matrix.features.flags }}
+        run: cargo run --locked -p varlit-test-runner -- test --locked ${{ matrix.features.run }}
 
   # CI-02: the packages declare `rust-version = 1.95`. Every other job installs
   # moving stable, so once stable advances past the floor nothing proves the

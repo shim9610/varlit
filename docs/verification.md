@@ -23,9 +23,9 @@ predates that: its Sanitizers jobs ran as a separate workflow. See [contributor 
 CI tests default and all features on Linux, Windows and macOS, with bounded-I/O
 checks on each platform. One more job builds the workspace for
 `i686-unknown-linux-gnu` and runs the library and integration tests as 32-bit
-binaries; on Windows the default and all-feature tests, Clippy and the
-bounded-I/O checks also run for `i686-pc-windows-msvc`, as 32-bit binaries on
-the x64 runner. Another job cross-builds for `s390x-unknown-linux-gnu` and runs the
+binaries; on Windows the all-feature tests, Clippy and the bounded-I/O checks
+also run for `i686-pc-windows-msvc`, as 32-bit binaries on the x64 runner (the
+tests without features run for the 64-bit target only). Another job cross-builds for `s390x-unknown-linux-gnu` and runs the
 library and integration tests as big-endian binaries under QEMU user mode, one
 test at a time (QEMU's user mode occasionally crashes when several threads
 unwind at once). Both are part of `ci / required`; this is emulation, not
@@ -33,9 +33,13 @@ big-endian hardware. See
 [known limitations](known-limitations.md#verification-scope) for what that
 does and does not establish. macOS uses a `macos-15-intel` (x86-64) and a
 `macos-15` (Apple Silicon, ARM64) runner, each with separate required steps for
-those checks. Linux also
-runs discovered single features and pairwise feature interactions. Pairwise and
-all-feature runs do not enumerate every possible higher-order feature subset.
+those checks; the Intel runner runs the all-feature tests only. Linux also
+runs discovered single features and pairwise feature interactions. A single
+feature runs the whole suite of the `varlit` package. A pair type-checks every
+target of the workspace with exactly the two features and runs the `varlit`
+unit tests and the test targets that name either feature; a feature that turns
+another on is not paired with it. Pairwise and all-feature runs do not
+enumerate every possible higher-order feature subset.
 
 New or changed public interfaces require executable valid/invalid contracts in
 [the frozen-inventory gate](validation-contracts.md). Independent consumer,
