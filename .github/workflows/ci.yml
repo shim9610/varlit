@@ -887,12 +887,28 @@ jobs:
     # the runner's disk. Emulation magnifies the runner's speed: the same
     # commit's tests took 41 to 46 minutes on some runners and about twice as
     # long, test binary by test binary, on others, so the limit leaves room
-    # for the slower ones.
+    # for the slower ones. The suite has since outgrown one job: with Rust
+    # 1.101 it was stopped at the limit with every `varlit` test passed (88
+    # minutes) and the `varlit-core` unit tests half an hour in. It is run in
+    # three parts that together are the workspace: `varlit-core`, and the
+    # other crates' test targets in sorted order going to two parts in turn,
+    # with the unit tests of their libraries and binaries in the first. A
+    # part that selects nothing fails.
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
-    name: test (all-features, s390x big-endian, QEMU)
+    name: test (all-features, s390x big-endian, QEMU, ${{ matrix.part }}${{ matrix.part != 'varlit-core' && format(' {0}/2', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: varlit-core
+            shard: 1
+          - part: other crates
+            shard: 1
+          - part: other crates
+            shard: 2
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       RUST_TEST_THREADS: 1
@@ -907,7 +923,7 @@ jobs:
           targets: s390x-unknown-linux-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: s390x
+          key: s390x-${{ matrix.part == 'varlit-core' && 'core' || 'rest' }}
       - name: Install the s390x cross toolchain and QEMU
         run: |
           sudo apt-get update
@@ -925,9 +941,29 @@ jobs:
       - name: Test as big-endian binaries
         env:
           VARLIT_SKIP_UI_SNAPSHOTS: 1
+          PART: ${{ matrix.part }}
+          SHARD: ${{ matrix.shard }}
         run: |
-          cargo test --locked --target s390x-unknown-linux-gnu --workspace --all-features \
-            --lib --tests --no-fail-fast
+          set -euo pipefail
+          T="--locked --target s390x-unknown-linux-gnu --all-features"
+          if [ "$PART" = varlit-core ]; then
+            cargo test $T --package varlit-core --lib --tests --no-fail-fast
+          else
+            cargo metadata --no-deps --format-version 1 | python3 -c '
+          import json, sys
+          names = sorted({t["name"] for p in json.load(sys.stdin)["packages"]
+                          if p["name"] != "varlit-core"
+                          for t in p["targets"] if "test" in t["kind"]})
+          shard = int(sys.argv[1])
+          mine = [n for i, n in enumerate(names) if i % 2 == shard % 2]
+          print(f"this part: {len(mine)} of {len(names)} test targets", file=sys.stderr)
+          print("\n".join(mine))' "$SHARD" > mine.txt
+            test -s mine.txt
+            UNIT=""
+            if [ "$SHARD" = 1 ]; then UNIT="--lib --bins"; fi
+            cargo test $T --workspace --exclude varlit-core $UNIT \
+              $(sed 's/^/--test /' mine.txt) --no-fail-fast
+          fi
 
   bench-harness:
     # The cross-format harness is a separate workspace that only the manual
