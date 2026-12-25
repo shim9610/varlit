@@ -117,12 +117,12 @@ fn marking_embedded_record_bytes_refuses_without_writing() -> varlit::Result<()>
 
 /// On Windows a rewrite is published by renaming the rewritten file over the
 /// old one, and a renamed file keeps its own access control list. The rewrite
-/// gives it the old file's list first: a file locked down tighter than its
-/// directory stays locked down.
+/// gives it the old file's list first: a file whose list was set apart from
+/// what its directory hands down keeps it.
 ///
 /// The control shows the check can fail: a file made in the same directory
-/// and renamed over a locked-down one by `std::fs::rename` has the
-/// directory's inherited list, not the one that was there.
+/// and renamed over such a file by `std::fs::rename` has the list a new file
+/// gets, not the one that was there.
 #[cfg(windows)]
 #[test]
 fn a_rewrite_keeps_the_access_control_list_of_the_file() -> varlit::Result<()> {
@@ -138,17 +138,15 @@ fn a_rewrite_keeps_the_access_control_list_of_the_file() -> varlit::Result<()> {
         );
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
-    // Entries no longer inherited, and one explicit entry for this user.
+    // A list no new file in the directory gets: nothing inherited, and an
+    // explicit read entry for Everyone (by SID, so the name's language does
+    // not matter) beside the entries the file was made with.
     fn lock_down(path: &std::path::Path) -> String {
-        let who = std::process::Command::new("whoami")
-            .output()
-            .expect("whoami runs");
-        let grant = format!("{}:F", String::from_utf8_lossy(&who.stdout).trim());
         icacls(&[
             path.as_os_str(),
             "/inheritance:r".as_ref(),
-            "/grant:r".as_ref(),
-            grant.as_ref(),
+            "/grant".as_ref(),
+            "*S-1-1-0:(R)".as_ref(),
         ]);
         icacls(&[path.as_os_str()])
     }
@@ -158,10 +156,7 @@ fn a_rewrite_keeps_the_access_control_list_of_the_file() -> varlit::Result<()> {
     std::fs::write(&control, b"old")?;
     let inherited = icacls(&[control.as_os_str()]);
     let locked = lock_down(&control);
-    assert_ne!(
-        locked, inherited,
-        "the directory's list is already this one"
-    );
+    assert_ne!(locked, inherited, "a new file already has this list");
     let fresh = directory.path().join("control.tmp");
     std::fs::write(&fresh, b"new")?;
     std::fs::rename(&fresh, &control)?;
