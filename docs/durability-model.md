@@ -164,10 +164,19 @@ names a different file once a replacement is published: the lock leaves that
 object with the writer, and a writer can open it through the link.
 
 On Windows the published file is now the replacement as the writer made it,
-as on Unix: it has the previous file's read-only attribute, which every
-replacement copies, but not the security descriptor, other attributes or
-alternate data streams that `ReplaceFileW` carried over from the replaced
-file. Handles open on the previous generation keep reading it, as before.
+as on Unix. It has the previous file's read-only attribute and, since
+0.13.8, its discretionary access control list, which the writer gives the
+replacement when it creates it, before any record is written to it, and
+again before the rename, so a file locked down tighter than its
+directory stays so, and whoever that list keeps out cannot open the
+unfinished replacement either; a list that cannot be copied fails the
+replacement with nothing published. Because the replacement carries that
+list from the start and is published by a rename, a rewrite needs the list
+to grant the writer delete access to the file (or its directory to grant
+the deletion of children); without it the rewrite fails with an access
+error before a record is copied, and the file is unchanged. It does not have the owner, the audit list, other
+attributes or alternate data streams that `ReplaceFileW` carried over from
+the replaced file. In 0.13.7 the list was not copied. Handles open on the previous generation keep reading it, as before.
 
 The `<file>.lock` marker is retained only as diagnostic and break-policy
 metadata (content is written below the reserved lock range). It is never the

@@ -35,6 +35,57 @@ pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
     bytes[4..12].copy_from_slice(&file_index.to_le_bytes());
     Ok(bytes)
 }
+/// The identity a rewrite temp is recognized by when it is opened again.
+///
+/// The 64-bit file index of [`opened_file_identity_array`] is not unique on
+/// ReFS, whose files are numbered with 128 bits, so two files there can share
+/// it. This asks for the volume's 64-bit serial number and the 128-bit file
+/// identifier, which are unique on a ReFS volume as on an NTFS one. A file
+/// system that does not answer that question (FAT, some network shares) is
+/// identified by the narrower pair, marked so that the two forms never
+/// compare equal.
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "Windows file calls for atomic replacement")]
+fn rewrite_temp_identity(file: &File) -> Result<[u8; 25]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    const FILE_ID_INFO_SIZE: u32 = 24;
+    const _: () = assert!(size_of::<FILE_ID_INFO>() == FILE_ID_INFO_SIZE as usize);
+
+    let mut bytes = [0; 25];
+    let mut information = std::mem::MaybeUninit::<FILE_ID_INFO>::zeroed();
+    // The handle belongs to `file`, the output points to writable storage of
+    // the size passed, and the OS call does not outlive either value.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileIdInfo,
+            information.as_mut_ptr().cast(),
+            FILE_ID_INFO_SIZE,
+        )
+    };
+    if ok != 0 {
+        // A successful call initializes every field of FILE_ID_INFO.
+        let information = unsafe { information.assume_init() };
+        bytes[0] = 1;
+        bytes[1..9].copy_from_slice(&information.VolumeSerialNumber.to_le_bytes());
+        bytes[9..].copy_from_slice(&information.FileId.Identifier);
+    } else {
+        bytes[1..17].copy_from_slice(&opened_file_identity_array(file)?);
+    }
+    Ok(bytes)
+}
+/// Off Windows no rewrite temp is opened a second time; the file's device
+/// and inode stand in so the shared code reads the same.
+#[cfg(not(windows))]
+fn rewrite_temp_identity(file: &File) -> Result<[u8; 25]> {
+    let mut bytes = [0; 25];
+    bytes[1..17].copy_from_slice(&opened_file_identity_array(file)?);
+    Ok(bytes)
+}
 #[cfg(any(unix, windows))]
 pub(crate) fn opened_file_identity(file: &File) -> Result<Vec<u8>> {
     let identity = opened_file_identity_array(file)?;
@@ -270,6 +321,23 @@ impl PublishedObject {
     }
 }
 
+/// The generation a replacement takes the place of, as the writer holds it
+/// open: the source of what a published replacement must keep. It acts on the
+/// open object and never on what the path names now.
+pub(crate) trait PreviousGeneration {
+    /// Gives `to`, a handle with `WRITE_DAC` access, this generation's
+    /// discretionary access control list.
+    #[cfg(windows)]
+    fn copy_access_control_to(&self, to: &File) -> std::io::Result<()>;
+}
+
+#[cfg(windows)]
+impl PreviousGeneration for File {
+    fn copy_access_control_to(&self, to: &File) -> std::io::Result<()> {
+        copy_access_control(self, to)
+    }
+}
+
 /// Publishes a sealed replacement over `target`, keeping the object lock its
 /// pin holds.
 ///
@@ -290,21 +358,47 @@ pub(super) fn publish_replacement(
     published: &mut PublishedObject,
     replacement: &Path,
     target: &Path,
+    previous: &impl PreviousGeneration,
     flush: crate::DeviceFlush,
 ) -> Result<ReplaceDurability> {
+    #[cfg(not(windows))]
+    let _ = previous;
     #[cfg(windows)]
     {
         #[cfg(feature = "__test-fault-injection")]
         take_injected_replace_indeterminate(replacement, target)?;
         if let Some(mover) = published.mover.as_ref() {
-            // The target is named by a path the rename resolves now; the temp
-            // must still be found where it was made, as a rename by path
-            // would require, or a working directory changed since then would
-            // send the replacement elsewhere.
-            published.ensure_is(&crate::primary_file::open_data_file(
-                OpenOptions::new().read(true),
-                replacement,
-            )?)?;
+            // The target is named by a path that is resolved once, here, so
+            // a working directory changed meanwhile does not move it.
+            let absolute;
+            let target = if target.is_absolute() {
+                target
+            } else {
+                absolute = std::path::absolute(target)?;
+                absolute.as_path()
+            };
+            // The temp must still be found where it was made, as a rename by
+            // path would require, or a working directory changed since then
+            // would send the replacement elsewhere.
+            let verified = {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::{
+                    Foundation::GENERIC_READ, Storage::FileSystem::WRITE_DAC,
+                };
+                crate::primary_file::open_data_file(
+                    OpenOptions::new().access_mode(GENERIC_READ | WRITE_DAC),
+                    replacement,
+                )?
+            };
+            published.ensure_is(&verified)?;
+            // The rename publishes the replacement as it is, so it is given
+            // the previous generation's access control list first. The list
+            // is read through the writer's own handle on that generation and
+            // written through the handle just verified, so neither end is
+            // whatever a path names at this moment. A list that cannot be
+            // copied fails the replacement with nothing published.
+            previous.copy_access_control_to(&verified)?;
+            drop(verified);
             crate::scalable_fault_point("replace.atomic");
             let renamed = rename_through_handle(mover, target);
             crate::scalable_fault_point("replace.atomic");
@@ -438,6 +532,87 @@ fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Gives `to` the discretionary access control list of `from`, so a
+/// replacement published by a rename grants what the file it replaces
+/// granted, as one published by `ReplaceFileW` does. Both are open handles,
+/// so the list is read from and written to those objects whatever their
+/// paths name by now: `from` needs `READ_CONTROL` access, which read access
+/// includes, and `to` needs `WRITE_DAC`.
+///
+/// The list is copied as stored, inherited entries included: both files are
+/// in one directory, so those are the entries `to` inherited itself. The
+/// owner, the audit list and the integrity label are not copied; setting them
+/// needs privileges a writer does not usually hold.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows security calls that copy an access control list between two open handles"
+)]
+pub(super) fn copy_access_control(from: &File, to: &File) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, SetKernelObjectSecurity,
+    };
+
+    // `SECURITY_DESCRIPTOR_CONTROL` bits (`winnt.h`).
+    const SE_DACL_AUTO_INHERIT_REQ: u16 = 0x0100;
+    const SE_DACL_AUTO_INHERITED: u16 = 0x0400;
+    // The size of an access control list is a `u16` (`ACL::AclSize`), so a
+    // self-relative descriptor that holds only one is smaller than this.
+    const SECURITY_DESCRIPTOR_WITH_ACL_MAX: usize = 0x1_0000 + 64;
+    // Byte offset of `Control` in a self-relative `SECURITY_DESCRIPTOR`
+    // (`Revision` and `Sbz1`, one byte each, precede it).
+    const SECURITY_DESCRIPTOR_CONTROL_OFFSET: usize = 2;
+    use core::mem::{size_of, size_of_val};
+    use std::os::windows::io::AsRawHandle;
+
+    // Whole `u64` words: aligned for the descriptor, and large enough for any
+    // access control list, whose size is a `u16`.
+    let mut descriptor = [0u64; SECURITY_DESCRIPTOR_WITH_ACL_MAX / size_of::<u64>()];
+    let capacity = u32::try_from(size_of_val(&descriptor)).unwrap_or(u32::MAX);
+    let mut needed = 0u32;
+    // SAFETY: `from` is open for the duration of the call, `descriptor` is
+    // writable for `capacity` bytes, and `needed` is a valid output location.
+    let read = unsafe {
+        GetKernelObjectSecurity(
+            from.as_raw_handle() as HANDLE,
+            DACL_SECURITY_INFORMATION,
+            descriptor.as_mut_ptr().cast(),
+            capacity,
+            &mut needed,
+        )
+    };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // A list marked as inherited automatically keeps that mark only when the
+    // descriptor that sets it asks for it. Windows stores the descriptor
+    // little-endian on every target it runs on.
+    let control_at = SECURITY_DESCRIPTOR_CONTROL_OFFSET;
+    let mut first = descriptor[0].to_le_bytes();
+    let control = u16::from_le_bytes([first[control_at], first[control_at + 1]]);
+    if control & SE_DACL_AUTO_INHERITED != 0 {
+        let requested = (control | SE_DACL_AUTO_INHERIT_REQ).to_le_bytes();
+        first[control_at] = requested[0];
+        first[control_at + 1] = requested[1];
+        descriptor[0] = u64::from_le_bytes(first);
+    }
+    // SAFETY: `to` is open for the duration of the call, and
+    // `descriptor` holds the self-relative descriptor the call above wrote,
+    // which carries the access control list named by the flag.
+    let written = unsafe {
+        SetKernelObjectSecurity(
+            to.as_raw_handle() as HANDLE,
+            DACL_SECURITY_INFORMATION,
+            descriptor.as_mut_ptr().cast(),
+        )
+    };
+    if written == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Closes a finished replacement temp ahead of its publication and returns
 /// what the rebind needs to recognise it afterwards. If that cannot be read
 /// the temp is removed: nothing was published.
@@ -506,8 +681,23 @@ pub(super) struct RewriteTemp {
 }
 
 impl RewriteTemp {
-    pub(super) fn create(target: &Path) -> Result<Self> {
-        let (path, file) = create_rewrite_temp_file(target)?;
+    /// Creates the temp a new file for `target` is built in. `existing` is
+    /// the file already at `target`, as the caller's writer lock holds it
+    /// open. On Windows it gives the temp its access control list, as a
+    /// writer's own replacement does: the output is published over that file
+    /// and takes its place, so whoever its list keeps out must not be able
+    /// to open the temp either. The list is read from the held object and
+    /// not from the name, which could be pointed at another file meanwhile.
+    /// With no file there when the lock was taken, there is no list to keep.
+    pub(super) fn create(target: &Path, existing: Option<&File>) -> Result<Self> {
+        #[cfg(windows)]
+        let previous = existing.map(|file| file as &dyn PreviousGeneration);
+        #[cfg(not(windows))]
+        let previous = {
+            let _ = existing;
+            None
+        };
+        let (path, file) = create_rewrite_temp_file(target, previous)?;
         Ok(Self {
             path,
             file: Some(file),
@@ -631,9 +821,19 @@ pub(super) fn publication_window(point: &'static str, path: &Path) {
     let _ = (point, path);
 }
 
+/// Creates the temp a rewrite of `path` is built in, beside it.
+///
+/// `previous` is the generation the temp will replace, when there is one. On
+/// Windows the temp is given that generation's access control list before a
+/// byte of it is written, so a principal the file's list keeps out cannot
+/// open the temp either, to read the copy or to hold a handle that could
+/// change it after it is validated (see [`secure_rewrite_temp`]).
 pub(crate) fn create_rewrite_temp_file(
     path: &Path,
+    previous: Option<&dyn PreviousGeneration>,
 ) -> Result<(PathBuf, crate::primary_file::PrimaryFile)> {
+    #[cfg(not(windows))]
+    let _ = previous;
     let base_name = path
         .file_name()
         .map(|name| name.to_os_string())
@@ -646,8 +846,22 @@ pub(crate) fn create_rewrite_temp_file(
             .parent()
             .map(|parent| parent.join(&file_name))
             .unwrap_or_else(|| PathBuf::from(&file_name));
+        // The identity of the temp the list was given to, when one was.
+        #[cfg(windows)]
+        let secured = match previous {
+            Some(previous) => match secure_rewrite_temp(&temp_path, previous)? {
+                Some(identity) => Some(identity),
+                None => continue,
+            },
+            None => None,
+        };
+        #[cfg(not(windows))]
+        let secured: Option<[u8; 25]> = None;
         let mut options = OpenOptions::new();
-        options.read(true).write(true).create_new(true);
+        options.read(true).write(true);
+        if secured.is_none() {
+            options.create_new(true);
+        }
         // Windows: delete access lets the writer publish the temp by renaming
         // it through its own handle, which keeps the single-writer lock taken
         // on it (see `publish_replacement`).
@@ -660,11 +874,39 @@ pub(crate) fn create_rewrite_temp_file(
         }
         match options.open(&temp_path) {
             Ok(file) => {
+                // The name was free between the handle that received the
+                // list closing and this one opening, so it must still name
+                // that object: records go only into the file that has the
+                // list. Another object there is not this writer's to remove.
+                if let Some(identity) = secured {
+                    match rewrite_temp_identity(&file) {
+                        Ok(reopened) if reopened == identity => {}
+                        Ok(_) => return Err(path_object_mismatch()),
+                        Err(error) => {
+                            // Still this call's empty temp, as far as is
+                            // known, and no owner yet to clean it up.
+                            drop(file);
+                            let _ = remove_file(&temp_path);
+                            return Err(error);
+                        }
+                    }
+                }
                 // Anchors, if any, are installed once the header is written.
                 return Ok((temp_path, crate::primary_file::PrimaryFile::new(file, None)));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
+            Err(error)
+                if secured.is_none() && error.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                continue;
+            }
+            Err(error) => {
+                // The empty temp this call made has no owner yet to clean it
+                // up, so it goes here.
+                if secured.is_some() {
+                    let _ = remove_file(&temp_path);
+                }
+                return Err(error.into());
+            }
         }
     }
     Err(std::io::Error::new(
@@ -672,6 +914,47 @@ pub(crate) fn create_rewrite_temp_file(
         "could not create a unique varlit rewrite temp file",
     )
     .into())
+}
+
+/// Creates `temp_path` empty, with `previous`'s access control list, closes
+/// it again and returns its identity; `None` when the name is already taken.
+///
+/// The file is created through a handle that shares nothing, so no one else
+/// can open it until that handle closes, and the list is in place by then:
+/// whoever opens it afterwards is someone the replaced file's own list
+/// admits. A list that cannot be copied removes the temp and fails.
+#[cfg(windows)]
+fn secure_rewrite_temp(
+    temp_path: &Path,
+    previous: &dyn PreviousGeneration,
+) -> Result<Option<[u8; 25]>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
+
+    let created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(GENERIC_READ | WRITE_DAC)
+        .share_mode(0)
+        .open(temp_path);
+    let file = match created {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let secured = previous
+        .copy_access_control_to(&file)
+        .map_err(Error::from)
+        .and_then(|()| rewrite_temp_identity(&file));
+    drop(file);
+    match secured {
+        Ok(identity) => Ok(Some(identity)),
+        Err(error) => {
+            let _ = remove_file(temp_path);
+            Err(error)
+        }
+    }
 }
 
 /// Classification of a failed Windows `ReplaceFileW` call.

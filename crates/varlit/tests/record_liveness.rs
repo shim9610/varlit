@@ -496,6 +496,87 @@ fn defragment_refuses_payload_damage_without_republishing() -> varlit::Result<()
     Ok(())
 }
 
+/// On Windows a rewrite is published by renaming the rewritten file over the
+/// old one, and a renamed file keeps its own access control list. The rewrite
+/// gives it the old file's list first: a file whose list was set apart from
+/// what its directory hands down keeps it.
+///
+/// The control shows the check can fail: a file made in the same directory
+/// and renamed over such a file by `std::fs::rename` has the list a new file
+/// gets, not the one that was there.
+#[cfg(windows)]
+#[test]
+fn a_rewrite_keeps_the_access_control_list_of_the_file() -> varlit::Result<()> {
+    fn icacls(arguments: &[&std::ffi::OsStr]) -> String {
+        let output = std::process::Command::new("icacls")
+            .args(arguments)
+            .output()
+            .expect("icacls runs");
+        assert!(
+            output.status.success(),
+            "icacls {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+    // A list no new file in the directory gets: the inherited entries kept
+    // as the file's own (so the writer can still open it), inheritance off,
+    // and a read entry for Everyone (by SID, so the name's language does not
+    // matter).
+    fn lock_down(path: &std::path::Path) -> String {
+        icacls(&[
+            path.as_os_str(),
+            "/inheritance:d".as_ref(),
+            "/grant".as_ref(),
+            "*S-1-1-0:(R)".as_ref(),
+        ]);
+        icacls(&[path.as_os_str()])
+    }
+
+    let directory = tempfile::tempdir()?;
+    let control = directory.path().join("control.bin");
+    std::fs::write(&control, b"old")?;
+    let inherited = icacls(&[control.as_os_str()]);
+    let locked = lock_down(&control);
+    assert_ne!(locked, inherited, "a new file already has this list");
+    let fresh = directory.path().join("control.tmp");
+    std::fs::write(&fresh, b"new")?;
+    std::fs::rename(&fresh, &control)?;
+    assert_ne!(
+        icacls(&[control.as_os_str()]),
+        locked,
+        "a plain rename kept the list, so this test cannot tell"
+    );
+
+    let path = directory.path().join("locked-down.varlit");
+    let spec = On::spec();
+    let mut writer = spec.create(&path)?;
+    let mut offsets = Vec::new();
+    for value in 0..40u64 {
+        offsets.push(writer.push_info(&Reading { value })?.record_offset);
+    }
+    writer.commit_durable()?;
+    for offset in offsets.iter().step_by(2) {
+        writer.mark_record_dead(*offset)?;
+    }
+    writer.sync()?;
+    let before = std::fs::metadata(&path)?.len();
+    let locked = lock_down(&path);
+
+    writer.defragment()?;
+    assert!(
+        std::fs::metadata(&path)?.len() < before,
+        "nothing was rewritten"
+    );
+    assert_eq!(icacls(&[path.as_os_str()]), locked);
+    writer.push(&Reading { value: 99 })?;
+    writer.commit_durable()?;
+    drop(writer);
+    assert_eq!(icacls(&[path.as_os_str()]), locked);
+    spec.open_readonly(&path)?.verify_all()?;
+    Ok(())
+}
+
 #[test]
 fn defragment_preserves_active_readers_on_the_old_generation() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;

@@ -84,7 +84,7 @@ impl VarlitFile {
         // writer's `SegmentCursor` tracks it in the old one.
         let mut segment_start = 0usize;
         let mut segment_covered_start: Option<u64> = None;
-        let (temp_path, temp_file) = create_rewrite_temp_file(&self.path)?;
+        let (temp_path, temp_file) = create_rewrite_temp_file(&self.path, Some(&self.file))?;
         let mut temp_file = temp_file.with_device_flush(self.spec.device_flush);
         let prepare_result = (|| -> Result<()> {
             if let Ok(permissions) = self.file.permissions() {
@@ -209,6 +209,7 @@ impl VarlitFile {
             &mut published,
             &temp_path,
             &self.path,
+            &self.file,
             self.spec.device_flush,
         ) {
             Ok(ReplaceDurability::Durable) => {

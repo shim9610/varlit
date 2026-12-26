@@ -4,6 +4,33 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
+## 0.13.8 - 2026-12-25
+
+- Fixed (Windows): a rewrite (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) left the file with the access control list
+  its directory hands down instead of the one the replaced file had, so a
+  file locked down tighter than its directory was no longer locked down
+  afterwards. 0.13.7 introduced this when it began publishing by a rename
+  through the locked handle instead of `ReplaceFileW`. The replaced file's
+  discretionary access control list is now given to the replacement when
+  its temp is created, before any record is written to it, and again
+  before the rename, so whoever the list keeps out cannot open the
+  unfinished temp either. The temp that received the list is recognized
+  afterwards by its volume serial number and 128-bit file identifier where
+  the file system gives one, because the 64-bit file index is not unique
+  on ReFS. A list that cannot be copied fails the rewrite with nothing
+  published. The owner, the audit list, attributes other than
+  read-only and alternate data streams are still not carried over. 0.13.6
+  and earlier are not affected.
+- Fixed (Windows): a keyed merge or compaction over an existing output
+  (`merge_keyed_files`, `compact_keyed_file`, `compact_keyed_files`) built
+  the output in a temp that had the list its directory hands down, not the
+  output file's, so a principal the file's list kept out could open the temp
+  while it was written. The temp now gets the existing output's access
+  control list before a byte is written, as a writer's replacement does,
+  read from the file the writer lock holds open and not from the name. Every earlier release builds that
+  temp the same way.
+
 ## 0.13.7 - 2026-12-22
 
 - Fixed: a crash that left zeros where appended records should be (the file

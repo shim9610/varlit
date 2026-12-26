@@ -196,6 +196,83 @@ fn assert_no_rewrite_temps(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The temp a rewrite is built in holds a copy of the file's records, so it
+/// has the file's access control list from the moment it exists, not the one
+/// its directory hands down: someone the file keeps out cannot open the temp
+/// to read it, or to hold a handle that changes it once it is validated.
+#[cfg(windows)]
+#[test]
+fn a_rewrite_temp_is_created_with_the_access_control_list_of_the_file() -> Result<()> {
+    // The entries `icacls` prints for a file, without the path that leads
+    // the first line or the summary that ends the output.
+    fn entries(path: &Path) -> Vec<String> {
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .output()
+            .expect("icacls runs");
+        assert!(output.status.success(), "icacls failed");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let text = text.replacen(&*path.to_string_lossy(), "", 1);
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("Successfully processed"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    let directory = tempfile::tempdir()?;
+    let target = directory.path().join("target.varlit");
+    std::fs::write(&target, [0x11_u8; 4096])?;
+    // A list no new file in the directory gets: inheritance off, the
+    // inherited entries kept as the file's own, and a read entry for
+    // Everyone (by SID, so the name's language does not matter).
+    let status = std::process::Command::new("icacls")
+        .arg(&target)
+        .args(["/inheritance:d", "/grant", "*S-1-1-0:(R)"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("icacls runs");
+    assert!(status.success(), "icacls failed");
+    let locked = entries(&target);
+
+    // The control: a temp made without the file to copy from has the list a
+    // new file gets, which is not this one.
+    let (plain_path, plain) = create_rewrite_temp_file(&target, None)?;
+    assert_ne!(
+        entries(&plain_path),
+        locked,
+        "a new file already has this list"
+    );
+    drop(plain);
+    std::fs::remove_file(&plain_path)?;
+
+    let previous = OpenOptions::new().read(true).open(&target)?;
+    let (temp_path, temp) = create_rewrite_temp_file(&target, Some(&previous))?;
+    assert_eq!(entries(&temp_path), locked);
+    assert_eq!(temp.raw().metadata()?.len(), 0);
+    drop(temp);
+    std::fs::remove_file(&temp_path)?;
+
+    // A keyed merge or compaction builds its output in a temp that takes the
+    // list from the file its writer lock holds open, whatever the name
+    // refers to by then: here the name is pointed at a file with another
+    // list after the handle was opened.
+    let held = OpenOptions::new().read(true).open(&target)?;
+    let moved = directory.path().join("moved.varlit");
+    std::fs::rename(&target, &moved)?;
+    std::fs::write(&target, [0x22_u8; 16])?;
+    assert_ne!(entries(&target), locked, "the decoy has the locked list");
+    let merged = crate::file::publication::RewriteTemp::create(&target, Some(&held))?;
+    assert_eq!(entries(merged.path()), locked);
+    let merged_path = merged.path().to_path_buf();
+    drop(merged);
+    assert!(!merged_path.exists(), "the guard removes its temp");
+    // With no file held there is no list to copy, and the temp is made.
+    let fresh = crate::file::publication::RewriteTemp::create(&target, None)?;
+    assert_eq!(fresh.file().metadata()?.len(), 0);
+    Ok(())
+}
+
 /// A writer's replacement is published by a rename through the handle that
 /// holds the single-writer lock, so the published object is never unlocked,
 /// and handles open on the previous generation keep reading it.
@@ -212,7 +289,7 @@ fn windows_publication_renames_through_the_locked_replacement() -> Result<()> {
     std::fs::write(&target, [0x11_u8; 4096])?;
     // A reader of the previous generation, opened the way readers open.
     let mut reader = OpenOptions::new().read(true).open(&target)?;
-    let (temp_path, temp) = create_rewrite_temp_file(&target)?;
+    let (temp_path, temp) = create_rewrite_temp_file(&target, Some(&reader))?;
     temp.raw().write_all(&[0xA5; 4096])?;
     let mut published = seal_replacement_temp(temp, &temp_path)?;
 
@@ -220,6 +297,7 @@ fn windows_publication_renames_through_the_locked_replacement() -> Result<()> {
         &mut published,
         &temp_path,
         &target,
+        &reader,
         crate::DeviceFlush::Full,
     )?;
     assert!(matches!(durability, ReplaceDurability::Durable));
