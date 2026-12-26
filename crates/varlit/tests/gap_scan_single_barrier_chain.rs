@@ -230,6 +230,39 @@ fn every_route_reads(
     Ok(())
 }
 
+/// Once a barrier covered the marker, records it did not count are damage:
+/// they would read as values, so every route refuses the file as it is.
+fn every_route_refuses(name: &str, spec: FormatSpec, path: &Path) -> varlit::Result<()> {
+    let before = std::fs::read(path)?;
+    type Open = fn(FormatSpec, &Path) -> varlit::Result<VarlitFile>;
+    let opens: [(&str, Open); 7] = [
+        ("open_readonly", |spec, path| {
+            VarlitFile::open_readonly(spec, path)
+        }),
+        ("open_readonly_scan", |spec, path| {
+            VarlitFile::open_readonly_scan(spec, path)
+        }),
+        ("open_readonly_lazy", |spec, path| {
+            VarlitFile::open_readonly_lazy(spec, path)
+        }),
+        ("open_readonly_lazy_or_scan", |spec, path| {
+            VarlitFile::open_readonly_lazy_or_scan(spec, path)
+        }),
+        ("open", |spec, path| VarlitFile::open(spec, path)),
+        ("open_lazy_or_scan", |spec, path| {
+            VarlitFile::open_lazy_or_scan(spec, path)
+        }),
+        ("open_recover", |spec, path| {
+            VarlitFile::open_recover(spec, path)
+        }),
+    ];
+    for (route, open) in opens {
+        assert!(open(spec, path).is_err(), "{name}: {route} opened it");
+        assert!(std::fs::read(path)? == before, "{name}: {route} wrote");
+    }
+    Ok(())
+}
+
 /// Replaces the record of `tag` with the record another file holds at the
 /// same offset, the way storage that keeps a marker can return what the page
 /// held before: a record of an earlier writer's transaction that was cut and
@@ -301,11 +334,17 @@ fn a_stale_record_under_a_whole_marker_uncommits_the_transaction() -> varlit::Re
     for (name, spec) in specs() {
         let path = dir.path().join(format!("stale-{name}"));
         let other = dir.path().join(format!("stale-other-{name}"));
-        let plan = |tags: &'static [u64]| [(&[1u64, 2, 3][..], End::Durable), (tags, End::Durable)];
-        let written = write(spec, &path, &plan(&[10, 11, 12]))?;
-        let other_written = write(spec, &other, &plan(&[20, 21, 22]))?;
-        put_stale_record(&path, &written, 11, &other, &other_written, 21);
-        every_route_reads(name, spec, &path, &[1, 2, 3], &written, written.ends[0])?;
+        for (end, durable) in [(End::Plain, false), (End::Durable, true)] {
+            let plan = |tags: &'static [u64]| [(&[1u64, 2, 3][..], End::Durable), (tags, end)];
+            let written = write(spec, &path, &plan(&[10, 11, 12]))?;
+            let other_written = write(spec, &other, &plan(&[20, 21, 22]))?;
+            put_stale_record(&path, &written, 11, &other, &other_written, 21);
+            if durable {
+                every_route_refuses(name, spec, &path)?;
+            } else {
+                every_route_reads(name, spec, &path, &[1, 2, 3], &written, written.ends[0])?;
+            }
+        }
     }
     Ok(())
 }
@@ -315,22 +354,28 @@ fn two_records_in_each_others_place_uncommit_the_transaction() -> varlit::Result
     let dir = tempfile::tempdir().unwrap();
     for (name, spec) in specs() {
         let path = dir.path().join(format!("swapped-{name}"));
-        let written = write(
-            spec,
-            &path,
-            &[(&[1, 2, 3], End::Durable), (&[10, 11, 12], End::Durable)],
-        )?;
-        // Same records, same count, the other order.
-        let mut bytes = std::fs::read(&path).unwrap();
-        let (first, second) = (written.record(10), written.record(11));
-        let (a, b) = (
-            bytes[first.clone()].to_vec(),
-            bytes[second.clone()].to_vec(),
-        );
-        bytes[first].copy_from_slice(&b);
-        bytes[second].copy_from_slice(&a);
-        std::fs::write(&path, bytes).unwrap();
-        every_route_reads(name, spec, &path, &[1, 2, 3], &written, written.ends[0])?;
+        for (end, durable) in [(End::Plain, false), (End::Durable, true)] {
+            let written = write(
+                spec,
+                &path,
+                &[(&[1, 2, 3], End::Durable), (&[10, 11, 12], end)],
+            )?;
+            // Same records, same count, the other order.
+            let mut bytes = std::fs::read(&path).unwrap();
+            let (first, second) = (written.record(10), written.record(11));
+            let (a, b) = (
+                bytes[first.clone()].to_vec(),
+                bytes[second.clone()].to_vec(),
+            );
+            bytes[first].copy_from_slice(&b);
+            bytes[second].copy_from_slice(&a);
+            std::fs::write(&path, bytes).unwrap();
+            if durable {
+                every_route_refuses(name, spec, &path)?;
+            } else {
+                every_route_reads(name, spec, &path, &[1, 2, 3], &written, written.ends[0])?;
+            }
+        }
     }
     Ok(())
 }

@@ -135,6 +135,12 @@ pub(crate) fn read_primary_header(
         read_file_header_anchored(*spec, file)?;
     file.set_layout(anchors.layout(header_len));
     *spec = spec.with_legacy_positional(legacy_positional);
+    file.set_log_start(header_len);
+    if spec.commit_policy.is_transaction_marker()
+        && let Some(slots_at) = published_end_slots_at(header_len, &extensions)?
+    {
+        file.read_durable_marker(slots_at)?;
+    }
     Ok((header_len, extensions))
 }
 

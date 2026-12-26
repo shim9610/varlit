@@ -428,11 +428,21 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
                 return Err(error);
             };
             if !intent.reads_only() {
-                file.cut(cut)?;
+                file.cut_torn_tail(cut)?;
             }
             load_generation_index_to(spec, file, header_len, intent, out, cut)?
         }
     };
+    // A marker known durable is in every index of this file that is whole.
+    // A walk that ended before it met damage, not a torn append, so the
+    // records after the damage are neither hidden nor cut.
+    if let Some(durable) = file.durable_marker()?
+        && scanned.block_tails()?.tail(COMMIT_BLOCK_ID) < Some(durable)
+    {
+        let offset = first_damaged_record(spec, file, header_len, end, durable)?
+            .map_or(durable, |(offset, _)| offset);
+        return Err(Error::ChecksumMismatch { offset });
+    }
     if !spec.commit_policy.single_barrier() {
         if intent.reads_only()
             || !spec.commit_policy.is_transaction_marker()
@@ -476,7 +486,7 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
             return Err(Error::ChecksumMismatch { offset });
         }
         if cut && end != whole {
-            file.cut(end)?;
+            file.cut_torn_tail(end)?;
         }
         return Ok(scanned);
     }
@@ -512,40 +522,44 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
 }
 
 /// Reads a primary file for [`crate::matrix_tiles::wal::acknowledged_len`].
-struct WalkedFile<'a>(&'a SnapshotFile);
+///
+/// The ring may be the record that runs past the end of the file. It then
+/// reads as zeros where the file has nothing, so its header and the frames
+/// that are there still say what was published.
+struct WalkedFile<'a> {
+    file: &'a SnapshotFile,
+    ring_end: u64,
+}
 
 impl crate::matrix_tiles::store::TileSource for WalkedFile<'_> {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        self.0.read_exact_at(offset, buf)
+        let held = usize::try_from(self.file.len().saturating_sub(offset))
+            .map_or(buf.len(), |held| held.min(buf.len()));
+        let (held, missing) = buf.split_at_mut(held);
+        missing.fill(0);
+        if held.is_empty() {
+            return Ok(());
+        }
+        self.file.read_exact_at(offset, held)
     }
     fn len(&self) -> Result<u64> {
-        Ok(self.0.len())
+        Ok(self.file.len().max(self.ring_end))
     }
 }
 
-/// Where the appends of a file that nothing acknowledged depends on start,
-/// when the walk of the file failed with `error` among them.
-///
-/// A file whose log is a region appends storage only, and so does one whose
-/// ring bounds its log ([`FormatSpec::ring_bounds_the_log`]) but for the odd
-/// record of an application. Several appends may be pending when the power is
-/// lost: any of them can be torn, or lost with a later one kept. The ring says how much of the file its publications need
-/// (`acknowledged_len`). When every record before that length is whole, what
-/// follows is unpublished and is cut like the torn last append. Damage before
-/// it, or a ring that does not tell, leaves `error` standing.
+/// How long the file was when what its ring publishes was made durable, for
+/// a file whose ring speaks for the whole log. `None` for any other file, and
+/// when the ring does not say or does not read back.
 #[cold]
 #[inline(never)]
-fn unpublished_storage_start(
+fn acknowledged_storage_len(
     spec: FormatSpec,
-    file: &mut crate::primary_file::PrimaryFile,
+    file: &crate::primary_file::PrimaryFile,
     header_len: u64,
     end: u64,
-    error: &Error,
 ) -> Result<Option<u64>> {
     let region = appends_only_storage(spec);
-    if !(region || spec.ring_bounds_the_log())
-        || matches!(error, Error::Io(_) | Error::LimitExceeded { .. })
-    {
+    if !(region || spec.ring_bounds_the_log()) {
         return Ok(None);
     }
     let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, end)?;
@@ -567,11 +581,74 @@ fn unpublished_storage_start(
     let Some(ring) = ring else {
         return Ok(None);
     };
-    let needed = match crate::matrix_tiles::wal::acknowledged_len(&WalkedFile(&snapshot), ring, region)
-    {
-        Ok(Some(needed)) => needed,
-        Err(Error::Io(error)) => return Err(Error::Io(error)),
-        Ok(None) | Err(_) => return Ok(None),
+    let Some(ring_end) = ring.0.checked_add(ring.1) else {
+        return Ok(None);
+    };
+    let walked = WalkedFile {
+        file: &snapshot,
+        ring_end,
+    };
+    match crate::matrix_tiles::wal::acknowledged_len(&walked, ring, region) {
+        Err(Error::Io(error)) => Err(Error::Io(error)),
+        Ok(needed) => Ok(needed),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Refuses a file whose last record runs past its end and starts before the
+/// length the ring says was durable: that record is published storage a copy
+/// or a truncation cut short, not the unfinished append of a crash.
+#[cold]
+#[inline(never)]
+pub(super) fn refuse_cut_short_storage(
+    spec: FormatSpec,
+    file: &crate::primary_file::PrimaryFile,
+    offset: u64,
+    end: u64,
+    intent: ScanIntent,
+) -> Result<()> {
+    let Some(start) = file.log_start() else {
+        return Ok(());
+    };
+    // A writer may be publishing while a reader looks, so a reader asks again
+    // before it believes that the ring names more than the file holds.
+    for _ in 0..if intent.reads_only() { 3 } else { 1 } {
+        let needed = acknowledged_storage_len(spec, file, start, end)?;
+        let lost = needed.is_some_and(|needed| needed > offset);
+        // A writer may also have grown the file since the reader measured it:
+        // only one that is still shorter lost anything.
+        if !lost || intent.reads_only() && needed <= Some(file.unbounded_len()?) {
+            return Ok(());
+        }
+    }
+    Err(Error::CorruptTail { offset })
+}
+
+/// Where the appends of a file that nothing acknowledged depends on start,
+/// when the walk of the file failed with `error` among them.
+///
+/// A file whose log is a region appends storage only, and so does one whose
+/// ring bounds its log ([`FormatSpec::ring_bounds_the_log`]) but for the odd
+/// record of an application. Several appends may be pending when the power is
+/// lost: any of them can be torn, or lost with a later one kept. The ring says how much of the file its publications need
+/// (`acknowledged_len`). When every record before that length is whole, what
+/// follows is unpublished and is cut like the torn last append. Damage before
+/// it, or a ring that does not tell, leaves `error` standing.
+#[cold]
+#[inline(never)]
+fn unpublished_storage_start(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    header_len: u64,
+    end: u64,
+    error: &Error,
+) -> Result<Option<u64>> {
+    if matches!(error, Error::Io(_) | Error::LimitExceeded { .. }) {
+        return Ok(None);
+    }
+    let region = appends_only_storage(spec);
+    let Some(needed) = acknowledged_storage_len(spec, file, header_len, end)? else {
+        return Ok(None);
     };
     let mut accounting = ScanAccounting::default();
     let checks = ScanChecks {

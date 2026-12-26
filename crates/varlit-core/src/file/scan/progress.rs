@@ -286,10 +286,13 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 // The cursor still names this incomplete/damaged frame. A
                 // later retry must not charge its extent for a second time.
                 accounting = before_attempt;
+                if tail.unfinished_storage_append && intent != ScanIntent::Follow {
+                    refuse_cut_short_storage(spec, file.inner(), tail.offset, file_len, intent)?;
+                }
                 match intent {
                     ScanIntent::ReadOnly | ScanIntent::Follow => break,
                     ScanIntent::Recover if spec.recovery_policy == RecoveryPolicy::TruncateTail => {
-                        file.inner().cut(tail.truncate_to)?;
+                        file.inner().cut_torn_tail(tail.truncate_to)?;
                         break;
                     }
                     ScanIntent::Writer if spec.commit_policy.is_transaction_marker() => break,
@@ -297,7 +300,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                     // publication names it, so the next writer cuts it off
                     // and appends from where it began.
                     ScanIntent::Writer | ScanIntent::Recover if tail.unfinished_storage_append => {
-                        file.inner().cut(tail.offset)?;
+                        file.inner().cut_torn_tail(tail.offset)?;
                         break;
                     }
                     ScanIntent::Writer | ScanIntent::Recover => {

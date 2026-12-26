@@ -229,15 +229,16 @@ impl RecordFile {
     /// Publishes `end` as the end readers may adopt: one write of the slot
     /// after the newest, through the header-region gate. Nothing when the
     /// handle owns no `VPUB` block or `end` is already published.
-    pub(super) fn publish_end(&mut self, end: u64) -> Result<()> {
-        if self
-            .file
-            .writer_published()
-            .is_some_and(|p| p.end != Some(end))
-        {
+    /// `durable` names the newest commit marker when a completed barrier
+    /// covers it with everything before it
+    /// ([`crate::published_end::Slot::durable_marker`]).
+    pub(super) fn publish_end(&mut self, end: u64, durable: Option<u64>) -> Result<()> {
+        if self.file.writer_published().is_some_and(|p| {
+            p.end != Some(end) || durable.is_some_and(|marker| p.durable != Some(marker))
+        }) {
             count_header_region_write();
         }
-        self.file.write_published_end(Some(end))
+        self.file.write_published_end(Some(end), durable)
     }
 
     /// Withdraws a published end: one write of an inactive slot after the
@@ -251,7 +252,7 @@ impl RecordFile {
         {
             count_header_region_write();
         }
-        self.file.write_published_end(None)
+        self.file.write_published_end(None, None)
     }
 
     #[cfg(test)]

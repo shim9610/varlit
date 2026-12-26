@@ -1439,7 +1439,12 @@ fn single_barrier_probe(
     file.push(&Probe { value: 1 })?;
     file.commit_durable()?;
     let torn = file.push_info(&Probe { value: 2 })?.payload_offset;
-    file.commit_durable()?;
+    // Only a transaction no barrier covered can be torn.
+    if tear {
+        file.commit()?;
+    } else {
+        file.commit_durable()?;
+    }
     drop(file);
     if tear {
         flip_byte(&path, torn)?;

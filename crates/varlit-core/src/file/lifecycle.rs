@@ -477,7 +477,7 @@ impl VarlitFile {
         let segment_cursor =
             SegmentCursor::rebased(derived.segment_cursor, base_records, base_segment);
         let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, file.len()?)?;
-        let mut opened = Self {
+        let opened = Self {
             spec,
             path,
             file: RecordFile::new(
@@ -519,10 +519,11 @@ impl VarlitFile {
             _lock: None,
             log: None,
         };
-        opened.check_keyed_storage_created()?;
-        opened.mark_writer_open()?;
+        let (opened, ()) = opened.finish_writer_open(|writer| {
+        writer.check_keyed_storage_created()?;
+        writer.mark_writer_open()?;
         if let Some(from) = pending_mark {
-            opened.recover_marked_tail(from)?;
+            writer.recover_marked_tail(from)?;
         }
         // Keyed storage on the matrix's ring reads through the matrix
         // writer's ring: both open now.
@@ -530,15 +531,17 @@ impl VarlitFile {
         // or keyed storage's own ring in a file without a matrix.
         // Keyed storage with a ring of its own opens its writer now too, so
         // that the writer's reads show what its ring published.
-        if opened.spec.keyed_storage.is_some()
-            || (matches!(opened.spec.log_storage(), crate::LogStorage::Region)
-                && opened.spec.has_matrix_blocks())
-            || opened.log_region_in_keyed_meta()
+        if writer.spec.keyed_storage.is_some()
+            || (matches!(writer.spec.log_storage(), crate::LogStorage::Region)
+                && writer.spec.has_matrix_blocks())
+            || writer.log_region_in_keyed_meta()
         {
-            opened.open_tiles_now()?;
+            writer.open_tiles_now()?;
         }
-        opened.open_published_end()?;
-        opened.clear_ring_free_space()?;
+        writer.open_published_end()?;
+        writer.clear_ring_free_space()?;
+            Ok(())
+        })?;
         Ok(opened)
     }
 

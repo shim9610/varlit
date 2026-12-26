@@ -25,7 +25,7 @@ impl VarlitFile {
         // file, so anything appended behind this record hides it.
         self.close_commit_point();
         self.file.flush()?;
-        self.publish_visible_end();
+        self.publish_visible_end(false);
         Ok(self.commit_outcome(committed))
     }
 
@@ -131,13 +131,13 @@ impl VarlitFile {
         {
             let info = AppendInfo::from(&entry);
             self.close_commit_point();
-            self.publish_visible_end();
+            self.publish_visible_end(false);
             return Ok(info);
         }
         let info = self.write_commit_marker()?;
         self.close_commit_point();
         // A commit without a barrier is visible at once, by contract.
-        self.publish_visible_end();
+        self.publish_visible_end(false);
         Ok(info)
     }
 
@@ -167,7 +167,7 @@ impl VarlitFile {
             }
             // After a completed barrier the newest marker is the anchor.
             self.anchor_after_barrier(entry.record_offset);
-            self.publish_visible_end();
+            self.publish_visible_end(true);
             // a durable commit on a file this handle created must
             // also establish the pathname; this happens once, not per commit.
             let publication = self.publish_matrix_generation();
@@ -233,7 +233,7 @@ impl VarlitFile {
             return Ok(info);
         }
         // Only now, with the barrier complete, may readers adopt the marker.
-        self.publish_visible_end();
+        self.publish_visible_end(true);
         let publication = self.publish_matrix_generation();
         self.poison_after_started_matrix_error(publication)?;
         self.sync_created_pathname_once()?;
@@ -275,7 +275,9 @@ impl VarlitFile {
             Some(end) => end,
             None => append_log_start_for_file(self)?,
         };
-        self.file.publish_end(end)?;
+        // Called after a barrier, which covered the newest marker.
+        let marker = self.block_tails.tail(COMMIT_BLOCK_ID);
+        self.file.publish_end(end, marker)?;
         if end.saturating_sub(before) > crate::LINKED_COMMIT_BOUND {
             self.file.sync_data()?;
         }
@@ -439,7 +441,7 @@ impl VarlitFile {
                 None => self.publish_linked_end_uncounted(durable_before)?,
             }
         }
-        self.publish_visible_end();
+        self.publish_visible_end(true);
         self.sync_created_pathname_once()?;
         self.immediate_state.reset();
         Ok(self.commit_outcome(linked_commit))

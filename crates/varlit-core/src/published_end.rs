@@ -35,6 +35,12 @@ pub(crate) const SLOTS_AT: usize = 8;
 pub(crate) const PAYLOAD_LEN: usize = SLOTS_AT + 2 * SLOT_LEN;
 /// A slot with this flag bounds readers at its end.
 pub(crate) const ACTIVE: u32 = 0x0000_0001;
+/// An active slot with this flag also names a commit marker known durable,
+/// by its distance before the slot's end in the flag bits from
+/// [`DISTANCE_SHIFT`] up. See [`Slot::durable_marker`].
+pub(crate) const NAMES_DURABLE: u32 = 0x0000_0002;
+/// Where the distance to the durable marker starts in the flags.
+const DISTANCE_SHIFT: u32 = 2;
 /// Bytes of a slot the checksum covers.
 const CHECKED_LEN: usize = SLOT_LEN - 4;
 
@@ -68,6 +74,39 @@ pub(crate) struct Slot {
     pub end: u64,
     pub seq: u64,
     pub flags: u32,
+}
+
+impl Slot {
+    /// An active slot publishing `end`, which names the commit marker at
+    /// `durable` when it is before `end` and within the 2^30 - 1 bytes the
+    /// flags can say.
+    pub(crate) fn active(end: u64, seq: u64, durable: Option<u64>) -> Self {
+        let distance = durable
+            .and_then(|marker| end.checked_sub(marker))
+            .and_then(|distance| u32::try_from(distance).ok())
+            .filter(|distance| *distance != 0 && *distance <= u32::MAX >> DISTANCE_SHIFT);
+        let flags = match distance {
+            Some(distance) => ACTIVE | NAMES_DURABLE | distance << DISTANCE_SHIFT,
+            None => ACTIVE,
+        };
+        Self { end, seq, flags }
+    }
+
+    /// The offset of a commit marker that a completed barrier covered, with
+    /// every byte before it, when this slot was written.
+    ///
+    /// A marker written before its barrier (`flush`, `commit`) cannot say
+    /// that it became durable, and the `sync` that makes it so appends
+    /// nothing. This says it: what does not verify up to that marker is
+    /// damage and not what a power loss left of the last transactions.
+    pub(crate) fn durable_marker(&self) -> Option<u64> {
+        const BOTH: u32 = ACTIVE | NAMES_DURABLE;
+        if self.flags & BOTH != BOTH {
+            return None;
+        }
+        self.end
+            .checked_sub(u64::from(self.flags >> DISTANCE_SHIFT))
+    }
 }
 
 /// What a block says about readers.

@@ -500,7 +500,8 @@ fn scan_frames<S: TileSource + ?Sized>(
 /// The logical file length what the ring at `ring` (payload offset, length)
 /// has published depends on: storage records that start at or past it were
 /// appended for a publication that never committed, and nothing names them.
-/// `None` when the ring does not say, or does not read back whole.
+/// `None` when the ring does not say; `u64::MAX`, more than any file holds,
+/// when it no longer has frames its header names published.
 ///
 /// Outside a region file (`region` false) an application's records may lie
 /// beside the storage, and only writers that know this length record them in
@@ -535,7 +536,9 @@ pub(crate) fn acknowledged_len(
         &mut |_, _| Ok(()),
     )?;
     if end.published < header.published {
-        return Ok(None);
+        // Frames the header knows published are gone: whatever the file still
+        // holds, it is less than they depend on.
+        return Ok(Some(u64::MAX));
     }
     let len = recorded.max(end.requires);
     Ok((len != 0).then_some(len))

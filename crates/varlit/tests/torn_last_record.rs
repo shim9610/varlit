@@ -388,13 +388,30 @@ fn a_length_naming_an_end_past_the_file_with_records_after_it_is_damage() -> var
 #[test]
 fn zeros_to_the_end_of_the_file_are_still_a_torn_tail() -> varlit::Result<()> {
     // The same header with nothing but zeros after it is the crash shape, and
-    // is cut, under a transaction marker too.
+    // is cut, under a transaction marker too. The file header of that crash is
+    // the one from before the last sync: once the sync has returned, the
+    // header names the transaction durable, and zeros in its place are damage.
     for spec in [Log::spec(), Txn::spec()] {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("f.varlit");
-        let starts = write_ticks(spec, &path, 5)?;
-        let last = starts[4];
-        zero(&path, last, starts[5] - last)?;
+        let mut writer = spec.create_writer(&path)?;
+        let (mut last, mut before) = (0, Vec::new());
+        for step in 0..5 {
+            before = std::fs::read(&path)?;
+            last = before.len() as u64;
+            writer.push(&Tick { step, at: step })?;
+            writer.flush()?;
+            writer.sync()?;
+        }
+        drop(writer);
+        let len = std::fs::metadata(&path)?.len();
+        zero(&path, last, len - last)?;
+        if spec.commit_policy().is_transaction_marker() {
+            expect_refused_everywhere(spec, &path)?;
+        }
+        let mut torn = std::fs::read(&path)?;
+        torn[..before.len()].copy_from_slice(&before);
+        std::fs::write(&path, torn)?;
         let outcomes = open_every_way(spec, &path)?;
         let kept = outcomes.reader?;
         assert!(kept > 0);

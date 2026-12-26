@@ -671,7 +671,8 @@ is whole, what follows was appended for a publication that never completed;
 readers stop before it and a writer cuts it
 (`an_unpublished_append_lost_before_an_intact_one_is_cut`). A damaged record
 before that length is refused on every route and nothing is cut
-(`a_lost_header_of_published_storage_is_damage`), as is any damage when the
+(`a_lost_header_of_published_storage_is_damage`), as is a file shorter than
+that length (`a_published_storage_record_cut_short_is_refused`) and any damage when the
 ring does not read back or does not record the length.
 
 The same holds of an append log whose format has keyed storage or matrix
@@ -945,6 +946,21 @@ A record that does not verify is then one of two things
   and `open_recover` with `truncate_tail` end the file before it, with every
   transaction after it: none of those was under a barrier either. What the
   last barrier covered is kept.
+
+A marker is written before the `sync()` that covers it, so it cannot say so
+itself. The [published end](spec.md#published-end) does: after a barrier its
+slot names the newest marker the barrier covered, in every
+`transaction_marker` format. Nothing at or before that marker can be torn. A
+record there that does not verify is damage: an open refuses the file or keeps
+the record, whose read reports the mismatch, and never cuts at or before the
+marker, whatever `recovery` says (`crates/varlit/tests/synced_after_flush.rs`
+flips every third byte of the synced log on six open routes). Records whose
+own checksums hold but which are not the ones a single-barrier marker counted
+would read as values, so they refuse the file
+(`a_stale_record_under_a_whole_marker_uncommits_the_transaction`). The slot is
+not synced on its own: after a power loss right behind a `sync()` it may still
+name the marker before, and an open then judges the records past that one by
+their markers alone.
 
 A read-only open does not verify payloads and does not change the file: it
 shows the transactions up to the newest marker, and reading the torn record

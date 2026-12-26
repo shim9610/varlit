@@ -246,6 +246,22 @@ impl VarlitFile {
     /// gets it: `Rolling` always checks, `Sealed` checks once sealed, `None`
     /// never does.
     fn header_slots_view(&self) -> Result<Option<(HeaderSlotsView<'_>, MutableHeaderExtent)>> {
+        let Some((view, extent, whole)) = self.header_slots_region()? else {
+            return Ok(None);
+        };
+        if !whole {
+            return Err(Error::ChecksumMismatch {
+                offset: extent.payload_offset,
+            });
+        }
+        Ok(Some((view, extent)))
+    }
+
+    /// [`Self::header_slots_view`] with the verdict beside the view: `false`
+    /// when the region's policy verifies it and it does not verify.
+    fn header_slots_region(
+        &self,
+    ) -> Result<Option<(HeaderSlotsView<'_>, MutableHeaderExtent, bool)>> {
         if !self.spec.header_slots.is_declared() {
             return Ok(None);
         }
@@ -265,12 +281,9 @@ impl VarlitFile {
             HeaderSlotIntegrity::Rolling => true,
             HeaderSlotIntegrity::Sealed => view.is_sealed(),
         };
-        if verify && view.checksum != view.expected_checksum(self.spec.header_slots.capacity) {
-            return Err(Error::ChecksumMismatch {
-                offset: extent.payload_offset,
-            });
-        }
-        Ok(Some((view, extent)))
+        let whole =
+            !verify || view.checksum == view.expected_checksum(self.spec.header_slots.capacity);
+        Ok(Some((view, extent, whole)))
     }
 
     /// Rebuilds the entry region with `block_id` set to `payload` — or removed
@@ -291,9 +304,23 @@ impl VarlitFile {
         }
         self.check_write()?;
         let capacity = self.header_slots_capacity();
-        let Some((view, extent)) = self.header_slots_view()? else {
+        let Some((mut view, extent, whole)) = self.header_slots_region()? else {
             return Err(Error::InvalidFormatSpec("format declares no header_slots"));
         };
+        if !whole {
+            // A writer that died inside a region write leaves this. A write
+            // of the only block the region can hold replaces all of it. Any
+            // other would have to drop the blocks beside it unsaid, or give
+            // bytes nothing verified a checksum that says they are whole.
+            if self.spec.header_slots.integrity != HeaderSlotIntegrity::Rolling
+                || self.spec.header_slots.blocks.iter().any(|id| *id != block_id)
+            {
+                return Err(Error::ChecksumMismatch {
+                    offset: extent.payload_offset,
+                });
+            }
+            view.used = 0;
+        }
         if view.is_sealed() {
             return Err(Error::InvalidFormatSpec("header_slots region is sealed"));
         }

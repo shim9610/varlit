@@ -130,7 +130,8 @@ pub(super) fn read_plain_marker(
 /// an earlier crash would be proven with the rest. So a writer open reads
 /// every record between the newest marker's proven end and that marker with
 /// its full checksum. `None` when they all verify, or when the marker is one
-/// of 0.13 and earlier, which proves everything before it. `Some(offset)`
+/// of 0.13 and earlier, which proves everything before it, or one the
+/// published end names durable. `Some(offset)`
 /// for the first record that does not, or for the marker itself: the file
 /// is read as ending there.
 pub(super) fn unproven_records_end(
@@ -163,6 +164,10 @@ pub(super) fn unproven_records_end(
     // The records are read in file order, most of them small: through one
     // window instead of a read per header and payload.
     let mut window = ScanWindow::new()?;
+    let durable = file.durable_marker()?;
+    if durable == Some(marker_offset) {
+        return Ok(None);
+    }
     let file = &mut WindowedReader::new(file, &mut window);
     let Some(marker) = whole(file, marker_offset)? else {
         return Ok(Some(marker_offset));
@@ -170,7 +175,9 @@ pub(super) fn unproven_records_end(
     let PlainMarker::Proven(proven_end) = read_plain_marker(file, &marker)? else {
         return Ok(None);
     };
-    let mut cursor = proven_end.clamp(append_start, marker_offset);
+    let mut cursor = proven_end
+        .max(durable.unwrap_or(0))
+        .clamp(append_start, marker_offset);
     while cursor < marker_offset {
         let Some(entry) = whole(file, cursor)? else {
             return Ok(Some(cursor));
@@ -178,6 +185,38 @@ pub(super) fn unproven_records_end(
         cursor = entry.checked_physical_end()?;
     }
     Ok((cursor != marker_offset).then_some(marker_offset))
+}
+
+/// The first record from `append_start` up to `last` that does not frame and
+/// verify, and how: where a file is damaged whose commit marker at `last` is
+/// known durable. `None` when they all verify.
+#[cold]
+pub(super) fn first_damaged_record(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    append_start: u64,
+    file_len: u64,
+    last: u64,
+) -> Result<Option<(u64, Error)>> {
+    let checks = ScanChecks {
+        partial_boundary: None,
+        checksum_boundary: None,
+        verify_checksums: true,
+        follows_writer: false,
+    };
+    let mut accounting = ScanAccounting::default();
+    let mut window = ScanWindow::new()?;
+    let file = &mut WindowedReader::new(file, &mut window);
+    let mut cursor = append_start;
+    while cursor <= last {
+        match read_record_entry_at(spec, file, file_len, cursor, checks, &mut accounting) {
+            Ok(RecordRead::Entry(entry)) => cursor = entry.checked_physical_end()?,
+            Err(error @ (Error::Io(_) | Error::LimitExceeded { .. })) => return Err(error),
+            Err(error) => return Ok(Some((cursor, error))),
+            Ok(_) => return Ok(Some((cursor, Error::CorruptTail { offset: cursor }))),
+        }
+    }
+    Ok(None)
 }
 
 /// Folds one record into a transaction's checksum chain. Order-sensitive, so
@@ -240,7 +279,41 @@ pub(super) enum SingleBarrierCommit {
 /// A marker that is whole and names an anchor that is not a whole marker
 /// before it is not a torn append, which leaves the anchor alone: the file
 /// is damaged, and the error says so instead of an end to cut at.
+///
+/// A marker the published end names durable was covered by a barrier with
+/// everything before it. Nothing it commits can be torn, so what does not
+/// verify is damage: the transaction stays, and reading the record says so.
+/// Records whose checksums hold and that are not the ones the marker counted
+/// (an older page in the place of one, two in each other's place) would read
+/// as values or be passed over, so the file is refused.
 pub(super) fn verify_single_barrier_commit(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    append_start: u64,
+    file_len: u64,
+    marker_offset: u64,
+) -> Result<SingleBarrierCommit> {
+    let durable = file.durable_marker()? == Some(marker_offset);
+    match judge_single_barrier_commit(spec, file, append_start, file_len, marker_offset)? {
+        SingleBarrierCommit::Until(from) if durable => {
+            match first_damaged_record(spec, file, from, file_len, marker_offset)? {
+                Some((offset, Error::ChecksumMismatch { .. })) if offset != marker_offset => {
+                    Ok(SingleBarrierCommit::Whole)
+                }
+                damaged => Err(Error::ChecksumMismatch {
+                    offset: damaged.map_or(marker_offset, |(offset, _)| offset),
+                }),
+            }
+        }
+        SingleBarrierCommit::MarkerLost if durable => Err(Error::ChecksumMismatch {
+            offset: marker_offset,
+        }),
+        judged => Ok(judged),
+    }
+}
+
+/// [`verify_single_barrier_commit`] from the records alone.
+fn judge_single_barrier_commit(
     spec: FormatSpec,
     file: &mut crate::primary_file::PrimaryFile,
     append_start: u64,
@@ -760,6 +833,6 @@ pub(super) fn truncate_uncommitted_tail_if_needed<B: ScanBuffer>(
     if spec.recovery_policy == RecoveryPolicy::MarkTail && previous_writer_crashed {
         return Ok(Some(committed_end));
     }
-    file.cut(committed_end)?;
+    file.cut_torn_tail(committed_end)?;
     Ok(None)
 }

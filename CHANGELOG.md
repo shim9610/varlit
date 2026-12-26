@@ -9,6 +9,42 @@ increment the minor version.
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140).
 
+- Fixed: a writer open could cut transactions a `sync()` had made durable.
+  After `flush()` or `commit()` and then `sync()`, nothing in the file said
+  that the barrier covered the marker, so one damaged byte in those records
+  was taken for a torn append: `open` and `open_scan` cut the file there
+  without an error, and everything after it. The published end now names the
+  newest durable commit marker, and an open refuses damage at or before it
+  (`ChecksumMismatch`, file unchanged) or keeps the record. `sync` after a
+  `flush` writes 24 more bytes and takes no further barrier. The names use
+  flag bits that 0.13 releases ignore. Releases up to 0.13.8 cut
+  `single_barrier` files this way, and other `transaction_marker` files when
+  the damage is in the last marker.
+- Fixed: a file of matrix or keyed storage cut short below the length its
+  ring had made durable (a truncated copy) opened as an empty or older
+  matrix, and a writer open then cut it further. It is refused with
+  `CorruptTail` and left unchanged.
+- Fixed: `verify_all`, `record_map` and the paged walks ended without an
+  error at a record whose damaged length ran past the end of the file, in a
+  format without record footers opened from an anchor: `verify_all` returned
+  the number of records before it. They return `CorruptTail`. Releases up to
+  0.13.8 have this defect.
+- Fixed: a writer that kept a crashed writer's tail (`recovery: mark_tail`)
+  left its records out of `record_count`; `defragment` then failed, and
+  anchors stored the short count. Releases up to 0.13.8 have this defect.
+- Fixed: a writer open that was refused after it had marked the file as held
+  marked it as cleanly closed when it was dropped, so the next open no longer
+  reported the crash before it. Releases up to 0.13.8 have this defect.
+- Fixed: a `header_slots` region with `integrity: rolling` that a crash left
+  half written refused every later write. When the declaration names one
+  block, writing or removing it now replaces the region. With several blocks
+  the write is still refused. Releases up to 0.13.8 have this defect.
+- Fixed: `verify_all_with_progress` on a log region started its progress at
+  the end of the file header instead of at the start of the region.
+- Tests: files written by the published 0.13.1 and 0.13.8 (streams, digests,
+  anchors, segments, header regions, compression, matrices, keyed storage and
+  growing rows) are read and continued by this build, and five of them are
+  recovered from every cut of their last commit.
 - Fixed: a format declared with `preset: custom` was accepted by
   `varlit_format!` and `FormatSpec::validate` and then refused by every layout
   reader and writer entry point ("layout reader/writer requires preset:

@@ -1797,8 +1797,11 @@ This section pins the P0-P2 implementation contracts so worker agents can implem
   `VCHD`, appended after every other extension block. Its payload (56 bytes)
   is `version u16 = 1 | reserved u16 | reserved u32` followed by two slots of
   24 bytes, each `end u64 | seq u64 | flags u32 | checksum u32`. The checksum
-  is FNV-1a 32 over the slot's first 20 bytes. Flag bit `0` is *active*; the
-  other bits are zero.
+  is FNV-1a 32 over the slot's first 20 bytes. Flag bit `0` is *active*. Flag
+  bit `1` says that the slot names a *durable commit marker*, and bits `2..31`
+  then hold the distance in bytes from that marker's record offset to `end`;
+  with bit `1` clear they are zero. A marker further than `2^30 - 1` bytes
+  before `end` is not named. 0.13 releases test bit `0` alone.
 - A file is created with both slots zero. The current slot is the one with the
   larger `seq` among those whose checksum holds. An active current slot bounds
   readers at `end` (a logical offset); an inactive one, or two zero slots, does
@@ -1816,11 +1819,18 @@ This section pins the P0-P2 implementation contracts so worker agents can implem
   earlier writer left. The block is never synced on its own. A write torn by
   a crash fails its checksum and leaves the previous slot, which names an end
   no larger.
+- The durable commit marker is the newest marker a completed barrier covered
+  when the slot was written. `commit_durable`, `sync` and a read-write open
+  name it after their barrier; a publication without a barrier (`commit`,
+  `flush`, a release) carries the previous one forward. A `sync` after a
+  `flush` therefore writes a slot whose `end` has not moved. An open takes
+  nothing at or before the named marker for a torn append (see
+  [what a marker proves](durability-model.md#what-a-marker-proves)).
 - The block is mutable: an open compares its length, not its contents, with
   what the format would write. A rewrite publishes a replacement with both
   slots zero, and the rebound writer publishes it again.
 - Proofs: `published_end::proofs` (slot round trip, the visible length's
-  bounds, torn-write fallback, a torn first write beside a blank slot, blank
+  bounds, torn-write fallback, a torn first write beside a blank slot, the durable marker a slot names, blank
   and damaged slots).
 
 ### Header-Tail Table And Liveness Block
@@ -1899,13 +1909,20 @@ compute it and freeze it at a chosen point":
 | `HeaderSlotIntegrity` | verified on read | writes | the seal |
 | --- | --- | --- | --- |
 | `None` | never | always allowed | none; `seal_header_slots` is refused |
-| `Rolling` | always | always allowed, checksum recomputed each time | none; `seal_header_slots` is refused |
+| `Rolling` | always | allowed while the region verifies, checksum recomputed each time | none; `seal_header_slots` is refused |
 | `Sealed` | only once sealed | allowed until the seal, refused after | `seal_header_slots()` fixes the checksum, one-way |
 
 - `None` is the exemption: the region is editable forever and a changed byte is
   a changed value, not an error.
 - `Rolling` verifies continuously, which is what a caller wants when the region
-  is read as authoritative throughout the file's life.
+  is read as authoritative throughout the file's life. The region is one copy
+  rewritten in place, so a writer that dies inside a write can leave one that
+  does not verify. When the declaration names a single block, a write or
+  removal of that block replaces the whole region and repairs it. With more
+  blocks declared a write is refused with `ChecksumMismatch`: it would have to
+  drop the other blocks without saying so, or recompute a checksum over bytes
+  nothing verified
+  (`a_half_written_region_of_two_blocks_refuses_a_write_of_one`).
 - `Sealed` is the freeze point. Before the seal the checksum is advisory — the
   region is still being edited, so a mismatch says nothing a caller could act
   on. After it, reads verify and writes fail. Nothing unseals a region; a caller

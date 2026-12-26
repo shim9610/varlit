@@ -275,7 +275,7 @@ impl VarlitFile {
             }
             None => ResidentIndex::none_retained(snapshot.clone(), spec),
         };
-        let mut opened = Self {
+        let opened = Self {
             spec,
             path: path.to_path_buf(),
             file: RecordFile::new(
@@ -320,7 +320,8 @@ impl VarlitFile {
             _lock: None,
             log: None,
         };
-        opened.check_keyed_storage_created()?;
+        let (opened, ()) = opened.finish_writer_open(|writer| {
+        writer.check_keyed_storage_created()?;
         // The same bracket every writer open takes (issue #193): read the
         // previous writer's verdict, then mark the file held by this one.
         // Without it this writer appends with `DIRTY` clear, and a crash
@@ -328,10 +329,12 @@ impl VarlitFile {
         // then truncates a tail `MarkTail` was meant to keep. There is no
         // tail to mark here — the route only accepts a file that ends at a
         // commit point, see above — so only the verdict is taken.
-        opened.mark_writer_open()?;
-        opened.open_tiles_now()?;
+        writer.mark_writer_open()?;
+        writer.open_tiles_now()?;
         // Read-only opens return at once; a writer takes over the end.
-        opened.open_published_end()?;
+        writer.open_published_end()?;
+            Ok(())
+        })?;
         Ok(opened)
     }
 

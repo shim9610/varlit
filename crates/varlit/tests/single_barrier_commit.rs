@@ -7,6 +7,12 @@
 //! transaction damaged — and require every open route to end the file at the
 //! newest transaction known durable instead of exposing the damaged one, and a
 //! writer open to cut it off.
+//!
+//! The transaction such a test tears is ended by `commit()`, which completes
+//! no barrier: once `commit_durable` or `sync` returned, the file says so and
+//! the same bytes are damage (`damage_before_a_synced_marker_is_not_a_torn_transaction`).
+//! What a power loss inside `commit_durable` leaves is
+//! `any_part_of_a_record_lost_beside_its_marker_uncommits_the_transaction`.
 
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -137,7 +143,7 @@ fn a_torn_newest_transaction_is_not_committed_on_any_open_route() -> varlit::Res
     let dir = tempfile::tempdir().unwrap();
     for spec in [Single::spec(), SingleTails::spec()] {
         let path = dir.path().join(format!("torn-{:?}", spec.magic()));
-        let b = write_two(spec, &path, |f| f.commit_durable().map(|_| ()))?;
+        let b = write_two(spec, &path, |f| f.commit().map(|_| ()))?;
         tear(&path, b[1]);
         let len_before = std::fs::metadata(&path).unwrap().len();
 
@@ -168,7 +174,7 @@ fn a_header_tails_summary_does_not_vouch_for_a_torn_transaction() -> varlit::Res
     let dir = tempfile::tempdir().unwrap();
     let spec = SingleTails::spec();
     let path = dir.path().join("strict-lazy");
-    let b = write_two(spec, &path, |f| f.commit_durable().map(|_| ()))?;
+    let b = write_two(spec, &path, |f| f.commit().map(|_| ()))?;
     // Intact: the strict lazy route serves it from the summary.
     assert_eq!(
         tags(&VarlitFile::open_readonly_lazy(spec, &path)?)?.len(),
@@ -191,7 +197,7 @@ fn transactions_since_the_last_completed_barrier_roll_back_together() -> varlit:
     let b = write_two(spec, &path, |f| {
         f.commit()?;
         f.push(&sample(30))?;
-        f.commit_durable().map(|_| ())
+        f.commit().map(|_| ())
     })?;
     {
         let file = VarlitFile::open_readonly(spec, &path)?;
@@ -236,7 +242,7 @@ fn a_torn_transaction_is_cut_when_the_open_resumes_at_an_anchor() -> varlit::Res
         for tag in 1_000..1_003 {
             last.push(file.push_info(&sample(tag))?.payload_offset);
         }
-        file.commit_durable()?;
+        file.commit()?;
         last
     };
     // `tear` writes at a physical offset; translate around the anchors.
@@ -402,9 +408,15 @@ fn a_tear_after_a_sync_takes_back_nothing_the_sync_covered() -> varlit::Result<(
     let dir = tempfile::tempdir().unwrap();
     for spec in [Single::spec(), SingleTails::spec()] {
         let path = dir.path().join(format!("synced-{:?}", spec.magic()));
+        let ended = std::cell::Cell::new(0);
         let (payloads, _) = write_three(spec, &path, |f| {
+            // The third transaction is the one no barrier covered.
+            ended.set(ended.get() + 1);
             f.commit()?;
-            f.sync().map(|_| ())
+            if ended.get() < 3 {
+                f.sync()?;
+            }
+            Ok(())
         })?;
         // The anchor moved with each sync: the last marker names the second.
         tear(&path, payloads[2]);
@@ -448,7 +460,16 @@ fn a_torn_newest_marker_commits_nothing_and_takes_nothing_back() -> varlit::Resu
     // The marker is the last record of the file: its sequence, its checksum
     // and each field of its payload, one damaged byte at a time.
     let good = dir.path().join("good");
-    let (_, ends) = write_three(spec, &good, |f| f.commit_durable().map(|_| ()))?;
+    let ended = std::cell::Cell::new(0);
+    let (_, ends) = write_three(spec, &good, |f| {
+        ended.set(ended.get() + 1);
+        if ended.get() < 3 {
+            f.commit_durable()?;
+        } else {
+            f.commit()?;
+        }
+        Ok(())
+    })?;
     let bytes = std::fs::read(&good)?;
     let marker = (0..ends[2] - 4)
         .rev()

@@ -440,14 +440,11 @@ impl<'a> RecordMap<'a> {
                     .map_err(|_| Error::ResourceArithmeticOverflow {
                         resource: "record extent",
                     })?;
-            // A record whose extent runs past the snapshot end is not a record
-            // this handle may see. The open scan cannot produce one — its end
-            // *is* a record boundary — so this is a torn-file guard, not a
-            // routine branch, and it stops rather than reporting corruption
-            // the scan already decided to tolerate.
+            // The end of a handle's view is a record boundary, so a record
+            // that claims to run past it has a damaged length: the walk has
+            // not reached the end and must not read as if it had.
             if record_end > self.end {
-                self.next = self.end;
-                return Ok(None);
+                return Err(Error::CorruptTail { offset: self.next });
             }
             self.accounting
                 .advance(self.spec, record_end.saturating_sub(self.next))?;
@@ -738,8 +735,7 @@ impl WalkedRecords {
                         resource: "record extent",
                     })?;
             if record_end > self.end {
-                *next = self.end;
-                return Ok(None);
+                return Err(Error::CorruptTail { offset: *next });
             }
             *next = record_end;
             if record_is_resident(self.spec, entry.block_id) {

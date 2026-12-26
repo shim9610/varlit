@@ -94,7 +94,7 @@ impl VarlitFile {
             SegmentCursor::rebased(derived.segment_cursor, base_records, base_segment);
         let records_preserved = index.record_count();
         let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, file.len()?)?;
-        let mut opened = Self {
+        let opened = Self {
             spec,
             path,
             file: RecordFile::new(
@@ -136,16 +136,17 @@ impl VarlitFile {
             _lock: None,
             log: None,
         };
-        opened.check_keyed_storage_created()?;
-        opened.mark_writer_open()?;
+        opened.finish_writer_open(|writer| {
+        writer.check_keyed_storage_created()?;
+        writer.mark_writer_open()?;
         // A marked tail is kept, so its records count as preserved and the
         // recovered length is the file's length once marking committed it.
         let report = match pending_mark {
             Some(from) => {
-                let marked = opened.recover_marked_tail(from)?;
+                let marked = writer.recover_marked_tail(from)?;
                 RecoveryReport {
                     original_len,
-                    recovered_len: opened.file.len()?,
+                    recovered_len: writer.file.len()?,
                     records_preserved: records_preserved.saturating_add(marked),
                 }
             }
@@ -155,9 +156,10 @@ impl VarlitFile {
                 records_preserved,
             },
         };
-        opened.open_tiles_now()?;
-        opened.open_published_end()?;
-        opened.clear_ring_free_space()?;
-        Ok((opened, report))
+        writer.open_tiles_now()?;
+        writer.open_published_end()?;
+        writer.clear_ring_free_space()?;
+            Ok(report)
+        })
     }
 }

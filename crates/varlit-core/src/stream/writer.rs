@@ -84,7 +84,7 @@ impl VarlitStreamWriter {
         // verifies from here and a reader never sees a record before it.
         writer
             .file
-            .write_published_end(Some(writer.snapshot.len()))?;
+            .write_published_end(Some(writer.snapshot.len()), None)?;
         crate::scalable_fault_point("create.native_sync");
         let sync = writer.file.sync_all();
         crate::scalable_fault_point("create.native_sync");
@@ -288,7 +288,7 @@ impl VarlitStreamWriter {
             // Published once durable, and made durable itself by the next
             // barrier. A crash before then leaves the earlier end, which
             // only lengthens the next open's walk.
-            |file| file.write_published_end(Some(kept)),
+            |file| file.write_published_end(Some(kept), None),
         )?;
         file.seek(SeekFrom::Start(kept))?;
         let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, kept)?;
@@ -494,7 +494,7 @@ impl VarlitStreamWriter {
                     // until then a crash leaves the previous slot, an earlier
                     // boundary, which only lengthens the walk. Best-effort for
                     // the same reason.
-                    let _ = self.file.write_published_end(Some(self.snapshot.len()));
+                    let _ = self.file.write_published_end(Some(self.snapshot.len()), None);
                 }
                 CommitStep::Poison => self.poison.poison(),
                 CommitStep::Finish => self.immediate_state.reset(),

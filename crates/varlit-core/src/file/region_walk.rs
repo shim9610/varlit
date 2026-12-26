@@ -208,11 +208,12 @@ impl RegionMerge {
                         resource: "record extent",
                     }
                 })?;
-                // A record past the end the snapshot shows is not one this
-                // handle may see: the torn-file guard of a one-stream walk.
+                // A region ends at a record boundary: a record that claims to
+                // run past it is damage, as in a walk of one stream.
                 if record_end > self.end[region] {
-                    self.next[region] = self.end[region];
-                    continue;
+                    return Err(Error::CorruptTail {
+                        offset: self.next[region],
+                    });
                 }
                 // An own region holds its block's records and nothing else.
                 if region != 0 && usize::from(spec.log_region_of(entry.block_id)) != region {

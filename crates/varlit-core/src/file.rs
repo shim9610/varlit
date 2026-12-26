@@ -683,7 +683,7 @@ impl Drop for VarlitFile {
             // A release promises no durability, as `flush` does not: what
             // this writer appended becomes visible, as it was before the
             // published end existed.
-            self.publish_visible_end();
+            self.publish_visible_end(false);
             let _ = self.mark_writer_closed();
         }
     }

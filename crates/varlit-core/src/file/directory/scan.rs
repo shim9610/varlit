@@ -237,7 +237,7 @@ impl VarlitFile {
             return Ok((0, total));
         }
         Ok((
-            append_log_start_for_file(self)?.min(self.snapshot.len()),
+            self.record_log_start()?.min(self.snapshot.len()),
             self.snapshot.len(),
         ))
     }
