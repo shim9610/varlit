@@ -508,6 +508,14 @@ on `proc-macro-crate` (see [above](#facade-path-for-the-macros)). Nothing
 in the API changes with them. The new `hash-chain` feature is the only one
 that adds a dependency.
 
+## 0.13.8
+
+Update the Cargo dependency requirement to `0.13.8`. No API or file format
+change. On Windows a rewrite again leaves the file with the access
+control list it had: 0.13.7 published the rewritten file with the list its
+directory hands down. See the
+[durability model](durability-model.md#single-writer-lock-on-the-native-file-object).
+
 ## 0.13.7
 
 Update the Cargo dependency requirement to `0.13.7`. No documented public
