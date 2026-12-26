@@ -334,7 +334,7 @@ fn assert_checkpoints_describe_the_file(
         assert_eq!(covered, entry.record_offset(), "checkpoint covered offset");
         assert_eq!(count as usize, position, "checkpoint entry count");
         assert_eq!(payload.len(), PREFIX + position * ROW);
-        for (row, expected) in payload[PREFIX..].chunks_exact(ROW).zip(entries) {
+        for (row, expected) in payload[PREFIX..].as_chunks::<ROW>().0.iter().zip(entries) {
             let block_id = u32::from_le_bytes(row[0..4].try_into().unwrap());
             let sequence = u64::from_le_bytes(row[8..16].try_into().unwrap());
             let record_offset = u64::from_le_bytes(row[16..24].try_into().unwrap());
