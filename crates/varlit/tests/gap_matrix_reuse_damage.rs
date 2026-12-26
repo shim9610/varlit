@@ -24,6 +24,7 @@ const ROWS: u64 = 8;
 const PAGE: usize = 4096;
 const SLOT_HEADER: usize = 64;
 const STRIDE: usize = SLOT_HEADER + PAGE;
+#[cfg(feature = "__test-fault-injection")]
 const JOURNAL_ENTRY: usize = 96;
 
 fn spec() -> FormatSpec {
