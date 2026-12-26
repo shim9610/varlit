@@ -168,6 +168,12 @@ fn macro_compile_contracts() {
     // the permissive shape check still refuses source forms that can
     // never denote a fixed-stride type.
     tests.compile_fail("tests/ui/fail_matrix_tuple_field.rs");
+    // A matrix block is tied to the format's `dims` and its cell commit:
+    // each rule that ties them, broken once.
+    tests.compile_fail("tests/ui/fail_matrix_format_rules.rs");
+    // The arguments of `transaction_marker(...)`, and a transaction limit
+    // on a commit that has no transactions.
+    tests.compile_fail("tests/ui/fail_transaction_marker_arguments.rs");
     tests.compile_fail("tests/ui/fail_duplicate_format_key.rs");
     // `index: [];` names no index at all; leaving the key out is how a
     // format takes the default.

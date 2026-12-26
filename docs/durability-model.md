@@ -88,6 +88,17 @@ barrier fails, the commit stays unpublished until a later `sync` succeeds
 (`a_follower_does_not_adopt_a_commit_whose_barrier_did_not_return`); a clean
 release then publishes it, as the paragraph above describes.
 
+A reader bound by a published end does not measure the file on an idle poll:
+`follow()` and `snapshot_status()` read the published end and nothing else
+while it has not moved. A file cut below that end from outside varlit is
+therefore not reported by them; they answer as if nothing had changed. No
+wrong value is returned: a read of a record that is no longer there fails
+with `UnexpectedEof`, and a new open reads the file as it is. varlit
+never shortens a file below its published end
+(`a_marked_file_cut_under_a_follower_fails_its_reads_and_its_status_does_not_say_so`).
+A format without a published end measures the file on every poll and refuses
+the cut file.
+
 After an operating-system crash the newest published end may not have reached
 the disk, since it is never synced on its own. A reader then stops at the end
 published before it (the next barrier makes each end durable), which can hide

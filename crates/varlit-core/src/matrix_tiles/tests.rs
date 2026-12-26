@@ -2869,3 +2869,333 @@ fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
         }
     }
 }
+
+/// The file offset of a wide cell's slot.
+fn wide_slot(w: &mut TileWriter, store: &MemStore, key: MatrixKey) -> u64 {
+    let (coord, index) = WIDE_CELLS.locate(key);
+    let tile = w
+        .tile(&mut store.clone(), 0, coord, false)
+        .unwrap()
+        .unwrap();
+    tile + WIDE_CELLS.slot_at(index)
+}
+
+/// A wide cell's bytes as the file holds them in place.
+fn wide_in_place(store: &MemStore, at: u64) -> Vec<u8> {
+    let mut bytes = vec![0u8; 1028];
+    store.read_at(at, &mut bytes).unwrap();
+    bytes
+}
+
+/// A reader that has not followed reads the newest publication through
+/// `read_newest` when that publication streamed into an index: every cell is
+/// the newest value, whole, and the reader's own snapshot stays what it was.
+#[test]
+fn a_reader_behind_an_indexed_publication_reads_the_newest_value_whole() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    let meta = w.meta;
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let mut behind = TileReader::open(&store, wide_geometry(), meta).unwrap();
+    let snapshot = behind.reader.snapshot();
+
+    wide_put_all(&mut w, &store, 2);
+    let indexed = w.engine.stats.indexed;
+    assert!(indexed > 0, "the publication did not use an index");
+    let published = w.engine.publish(&mut store.clone()).unwrap();
+    assert!(
+        w.engine.checkpointed() < published,
+        "the indexed publication is already in place"
+    );
+    let mut followed = TileReader::open(&store, wide_geometry(), meta).unwrap();
+
+    // Cells from the first to the last: those the publication staged in
+    // the ring before it spilled, and those in its index.
+    let keys: Vec<MatrixKey> = wide_keys().collect();
+    for &key in keys.iter().step_by(17).chain(keys.last()) {
+        let at = wide_slot(&mut w, &store, key);
+        let mut newest = vec![0u8; 1028];
+        behind.reader.read_newest(&store, at, &mut newest).unwrap();
+        assert_eq!(newest, wide_cell(2), "{key:?}");
+        let mut same = vec![0u8; 1028];
+        followed.reader.read(&store, at, &mut same).unwrap();
+        assert_eq!(newest, same, "{key:?}");
+    }
+    // One read across the end of a cell and the start of the next.
+    let first = wide_slot(&mut w, &store, MatrixKey::new(63, 62));
+    let second = wide_slot(&mut w, &store, MatrixKey::new(63, 63));
+    assert_eq!(second, first + 1028);
+    let mut across = vec![0u8; 1028];
+    behind
+        .reader
+        .read_newest(&store, first + 514, &mut across)
+        .unwrap();
+    let mut expected = wide_cell(2)[514..].to_vec();
+    expected.extend_from_slice(&wide_cell(2)[..514]);
+    assert_eq!(across, expected);
+
+    // Nothing was adopted: the snapshot still shows its own generation.
+    assert_eq!(behind.reader.snapshot(), snapshot);
+    for &key in keys.iter().step_by(41) {
+        assert_eq!(wide_seen(&mut behind, &store, key).unwrap(), Some(1));
+    }
+
+    // A small publication after the indexed one lies over it.
+    wide_put(&mut w, &store, &[MatrixKey::new(9, 9)], 3);
+    w.engine.publish(&mut store.clone()).unwrap();
+    assert_eq!(w.engine.stats.indexed, indexed);
+    for (key, value) in [
+        (MatrixKey::new(9, 9), 3),
+        (MatrixKey::new(9, 10), 2),
+        (MatrixKey::new(63, 63), 2),
+        (MatrixKey::new(0, 0), 2),
+    ] {
+        let at = wide_slot(&mut w, &store, key);
+        let mut newest = vec![0u8; 1028];
+        behind.reader.read_newest(&store, at, &mut newest).unwrap();
+        assert_eq!(newest, wide_cell(value), "{key:?}");
+    }
+    assert_eq!(behind.reader.snapshot(), snapshot);
+}
+
+/// A reader whose snapshot the writer has already put in place and passed
+/// reads the newest publication over the bytes in place: an indexed
+/// publication after the checkpoint shows whole.
+#[test]
+fn a_reader_older_than_the_checkpoint_reads_an_indexed_newest_value_whole() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    let meta = w.meta;
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let mut behind = TileReader::open(&store, wide_geometry(), meta).unwrap();
+
+    wide_put(&mut w, &store, &[MatrixKey::new(1, 1)], 2);
+    w.engine.publish(&mut store.clone()).unwrap();
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+    assert!(
+        w.engine.mark() > behind.reader.snapshot(),
+        "the reader's snapshot is still kept"
+    );
+    wide_put_all(&mut w, &store, 3);
+    assert!(w.engine.stats.indexed > 0);
+    let published = w.engine.publish(&mut store.clone()).unwrap();
+    assert!(w.engine.checkpointed() < published);
+
+    for key in wide_keys().step_by(7) {
+        let at = wide_slot(&mut w, &store, key);
+        let mut newest = vec![0u8; 1028];
+        behind.reader.read_newest(&store, at, &mut newest).unwrap();
+        assert_eq!(newest, wide_cell(3), "{key:?}");
+    }
+    // Its own snapshot is gone, and says so.
+    assert!(matches!(
+        wide_seen(&mut behind, &store, MatrixKey::new(1, 1)),
+        Err(Error::SnapshotExpired { .. })
+    ));
+}
+
+/// A direct write is refused while an index holds a range over its target,
+/// both while the index is being built and once it is published and not yet
+/// in place. The value then staged instead survives the checkpoint that
+/// copies the index.
+#[test]
+fn a_direct_write_over_an_indexed_range_is_refused_and_a_checkpoint_keeps_the_later_value() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+
+    // The last cells of a large publication are in its index, not the ring.
+    let key = MatrixKey::new(63, 63);
+    let at = wide_slot(&mut w, &store, key);
+    let neighbour = wide_slot(&mut w, &store, MatrixKey::new(63, 62));
+    wide_put_all(&mut w, &store, 2);
+    assert!(w.engine.stats.indexed > 0);
+    let before = wide_in_place(&store, at);
+    assert_eq!(before, wide_cell(1));
+    for (target, len) in [(at, 1028), (at + 1000, 8), (at - 4, 8), (at + 1024, 4)] {
+        assert!(
+            !w.engine
+                .write_unreferenced(&mut store.clone(), target, &vec![9; len])
+                .unwrap(),
+            "a direct write at {target}+{len} went under the open index"
+        );
+    }
+    assert_eq!(wide_in_place(&store, at), before);
+
+    let published = w.engine.publish(&mut store.clone()).unwrap();
+    assert!(w.engine.checkpointed() < published);
+    assert!(
+        !w.engine
+            .write_unreferenced(&mut store.clone(), at, &wide_cell(9))
+            .unwrap(),
+        "a direct write went under a published index"
+    );
+    assert_eq!(wide_in_place(&store, at), before);
+
+    // What the caller does on a refusal: stage it.
+    w.engine
+        .stage(&mut store.clone(), at, &wide_cell(9))
+        .unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+    assert_eq!(wide_in_place(&store, at), wide_cell(9));
+    assert_eq!(wide_in_place(&store, neighbour), wide_cell(2));
+
+    // With everything in place nothing covers the cell any more.
+    assert!(
+        w.engine
+            .write_unreferenced(&mut store.clone(), at, &wide_cell(4))
+            .unwrap()
+    );
+    w.engine.publish(&mut store.clone()).unwrap();
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+    assert_eq!(wide_in_place(&store, at), wide_cell(4));
+}
+
+/// A run written over a range a published index still holds cannot be a
+/// check (the checkpoint copies the index over it): the publication pays
+/// the barrier.
+#[test]
+fn a_run_over_an_indexed_range_pays_the_barrier() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    wide_put_all(&mut w, &store, 2);
+    let published = w.engine.publish(&mut store.clone()).unwrap();
+    assert!(w.engine.checkpointed() < published);
+    let at = wide_slot(&mut w, &store, MatrixKey::new(63, 63));
+
+    let checked = w.engine.stats.checked_publications;
+    let barriers = w.engine.stats.barriers;
+    w.engine
+        .append_run(&mut store.clone(), at, &[5; 64])
+        .unwrap();
+    w.engine.stage(&mut store.clone(), 4096, &[1; 8]).unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    assert_eq!(
+        w.engine.stats.checked_publications, checked,
+        "a run under an index was recorded as a check"
+    );
+    assert_eq!(w.engine.stats.barriers, barriers + 2);
+
+    // The same run with everything in place is a check and one barrier.
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+    let barriers = w.engine.stats.barriers;
+    w.engine
+        .append_run(&mut store.clone(), at, &[6; 64])
+        .unwrap();
+    w.engine.stage(&mut store.clone(), 4096, &[2; 8]).unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    assert_eq!(w.engine.stats.checked_publications, checked + 1);
+    assert_eq!(w.engine.stats.barriers, barriers + 1);
+}
+
+/// The overflow regions of `store`, oldest first: `(payload offset, length)`.
+fn overflow_regions(store: &MemStore) -> Vec<(u64, u64)> {
+    store
+        .0
+        .borrow()
+        .appends
+        .iter()
+        .filter(|(kind, ..)| *kind == super::RecordKind::Overflow)
+        .map(|(_, at, len)| (*at, *len))
+        .collect()
+}
+
+/// A writer that opens a file whose older overflow region has a header
+/// that does not check out leaves that region alone: it is never taken
+/// again for a later publication. With the header whole it is.
+#[test]
+fn an_overflow_region_behind_a_damaged_header_is_never_reused() {
+    // Two regions: the second publication cannot take the first one's
+    // while a generation that used it is not reclaimed.
+    let built = || {
+        let store = MemStore::new();
+        let mut w = TileWriter::create(
+            &mut store.clone(),
+            wide_geometry(),
+            super::wal::MIN_RING,
+            [7; 16],
+        )
+        .unwrap();
+        let meta = w.meta;
+        wide_put_all(&mut w, &store, 1);
+        w.engine.publish(&mut store.clone()).unwrap();
+        let mut value = 1;
+        while overflow_regions(&store).len() < 2 {
+            value += 1;
+            assert!(value < 8, "the publications keep to one region");
+            wide_put_all(&mut w, &store, value);
+            w.engine.publish(&mut store.clone()).unwrap();
+        }
+        w.engine.checkpoint_all(&mut store.clone()).unwrap();
+        let regions = overflow_regions(&store);
+        (store.crashed_keeping(&|_| true), meta, value, regions)
+    };
+    for damaged in [true, false] {
+        let (store, meta, value, regions) = built();
+        // The newest region is the head of the list; the one before it is
+        // reached through the newest one's header.
+        let (older, older_len) = regions[regions.len() - 2];
+        if damaged {
+            let at = older as usize;
+            store.0.borrow_mut().bytes[at + 20] ^= 0x01;
+            let bytes = store.0.borrow().bytes.clone();
+            store.0.borrow_mut().durable = bytes;
+        }
+        let mut held = vec![0u8; older_len as usize];
+        store.read_at(older, &mut held).unwrap();
+
+        let mut w = TileWriter::open(&mut store.clone(), wide_geometry(), meta).unwrap();
+        for round in 1..=3 {
+            wide_put_all(&mut w, &store, value + round);
+            w.engine.publish(&mut store.clone()).unwrap();
+        }
+        let mut after = vec![0u8; older_len as usize];
+        store.read_at(older, &mut after).unwrap();
+        assert_eq!(
+            after != held,
+            !damaged,
+            "damaged {damaged}: {:?}",
+            w.engine.stats
+        );
+        // The publications are whole either way.
+        let mut r = TileReader::open(&store, wide_geometry(), meta).unwrap();
+        for key in wide_keys().step_by(37) {
+            assert_eq!(
+                wide_seen(&mut r, &store, key).unwrap(),
+                Some(value + 3),
+                "{key:?}"
+            );
+        }
+    }
+}

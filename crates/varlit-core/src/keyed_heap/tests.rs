@@ -2007,3 +2007,100 @@ fn checkpoints_between_small_publications_cost_no_barrier() {
         );
     }
 }
+
+/// A record whose overflow chain goes on into the chain of another record,
+/// or into a tree page, is refused when it is deleted or replaced; the
+/// other record stays whole.
+#[test]
+fn freeing_an_overflow_chain_that_runs_into_other_pages_is_an_error() {
+    for into_tree in [false, true] {
+        let mut store = MemStore::new();
+        let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+        let data = super::tree::OVERFLOW_DATA as usize;
+        let other = value(2 * data, 2);
+        heap.put(&mut store, 1, b"long", &value(3 * data, 1))
+            .unwrap();
+        heap.put(&mut store, 1, b"other", &other).unwrap();
+        heap.publish(&mut store).unwrap();
+        heap.ring.checkpoint_all(&mut store).unwrap();
+        let pages = overflow_pages(&store);
+        let next = |page: &[u8]| u64::from_le_bytes(page[24..32].try_into().unwrap());
+        let chain = |head: u64| {
+            let mut chain = vec![head];
+            loop {
+                let last = *chain.last().unwrap();
+                let (_, page) = pages.iter().find(|(at, _)| *at == last).unwrap();
+                if next(page) == super::NO_PAGE {
+                    return chain;
+                }
+                chain.push(next(page));
+            }
+        };
+        let chains: Vec<Vec<u64>> = pages
+            .iter()
+            .filter(|(at, _)| pages.iter().all(|(_, other)| next(other) != *at))
+            .map(|(at, _)| chain(*at))
+            .collect();
+        let long = chains.iter().find(|chain| chain.len() == 3).unwrap();
+        let short = chains.iter().find(|chain| chain.len() == 2).unwrap();
+        // The last page of the long record's chain names a page more.
+        let leaf = pages_by_kind(&store)[super::node::LEAF_MAGIC][0];
+        let (edited, link) = if into_tree {
+            (long[0], leaf)
+        } else {
+            (long[2], short[0])
+        };
+        let (_, mut page) = pages.iter().find(|(at, _)| *at == edited).cloned().unwrap();
+        page[24..32].copy_from_slice(&link.to_le_bytes());
+        super::tree::seal(&mut page, edited, true);
+        store.write_at(edited, &page).unwrap();
+
+        let meta = heap.meta;
+        let mut heap = KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).unwrap();
+        assert!(
+            is_corrupt(heap.delete(&mut store, 1, b"long")),
+            "into a tree page: {into_tree}"
+        );
+        drop(heap);
+        let mut heap = KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).unwrap();
+        assert!(
+            is_corrupt(heap.put(&mut store, 1, b"long", b"short")),
+            "into a tree page: {into_tree}"
+        );
+        drop(heap);
+        let heap = KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).unwrap();
+        assert_eq!(
+            get(&heap, &store, 1, b"other"),
+            Some(other.clone()),
+            "into a tree page: {into_tree}"
+        );
+    }
+}
+
+/// A reader of one ring does not open keyed storage whose metadata names
+/// another ring; a reader of the ring it names does, and reads it.
+#[test]
+fn a_reader_of_another_ring_does_not_open_the_keyed_storage() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    heap.put(&mut store, 1, b"k", b"v").unwrap();
+    heap.publish(&mut store).unwrap();
+    let head = store
+        .append_zeroed(crate::matrix_tiles::RecordKind::Meta, &[], 8)
+        .unwrap();
+    let other = RingStore::create(&mut store, RING, head).unwrap();
+    let mut wrong = RingReader::open(&store, (other.ring.base, other.ring.len)).unwrap();
+    assert!(matches!(
+        super::reader::KeyedReader::open_on(&store, &mut wrong, heap.meta),
+        Err(crate::Error::InvalidCanonicalEncoding(
+            "keyed storage names another ring than the matrix"
+        ))
+    ));
+    let mut own = RingReader::open(&store, (heap.ring.ring.base, heap.ring.ring.len)).unwrap();
+    let keyed = super::reader::KeyedReader::open_on(&store, &mut own, heap.meta).unwrap();
+    let mut reader = KeyedReader { keyed, ring: own };
+    assert_eq!(
+        read(&mut reader, &store, b"k").unwrap(),
+        Some(b"v".to_vec())
+    );
+}

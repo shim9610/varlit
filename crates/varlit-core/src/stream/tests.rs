@@ -1029,3 +1029,355 @@ fn unsupported_policy_is_rejected_before_create() {
     ));
     assert!(!path.exists());
 }
+
+/// Three synced records, with the two published-end slots as they stood
+/// after the first sync: the state a crash leaves when later slot writes
+/// never reached storage. Returns each record's append info and the slots.
+fn three_syncs_with_a_trailing_published_end(
+    spec: FormatSpec,
+    path: &Path,
+) -> Result<([AppendInfo; 3], u64, Vec<u8>)> {
+    let mut writer = VarlitStreamWriter::create(spec, path, StreamOptions::default())?;
+    let first = writer.push_info(&TestBlock(1))?;
+    writer.sync()?;
+    let slots_at = published_slots_at(spec, path)?;
+    let slots_len = 2 * crate::published_end::SLOT_LEN;
+    let at = usize::try_from(slots_at).expect("test offset");
+    let early_slots = fs::read(path)?[at..at + slots_len].to_vec();
+    let second = writer.push_info(&TestBlock(2))?;
+    writer.sync()?;
+    let third = writer.push_info(&TestBlock(3))?;
+    writer.sync()?;
+    drop(writer);
+    Ok(([first, second, third], slots_at, early_slots))
+}
+
+#[test]
+fn a_writer_refuses_a_damaged_link_before_a_later_marker_and_cuts_nothing() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("damaged-link.varlit");
+    let spec = spec(IndexPolicy::BlockOffsetChain, CommitPolicy::RecordFooter);
+    let (records, slots_at, early_slots) = three_syncs_with_a_trailing_published_end(spec, &path)?;
+    patch(&path, slots_at, &early_slots)?;
+    // The published end trails: the second and third syncs are verified by
+    // their markers. With nothing damaged the writer keeps all of them.
+    let whole = fs::read(&path)?;
+    let writer = VarlitStreamWriter::open(spec, &path, StreamOptions::default())?;
+    assert_eq!(writer.snapshot.len(), whole.len() as u64);
+    drop(writer);
+    assert_eq!(fs::metadata(&path)?.len(), whole.len() as u64);
+
+    // One byte of the second sync's record changes. Its marker fails while
+    // the third sync's marker still frames, so the bytes were durable.
+    fs::write(&path, &whole)?;
+    flip_byte(&path, records[1].payload_offset)?;
+    let damaged = fs::read(&path)?;
+    let error = VarlitStreamWriter::open(spec, &path, StreamOptions::default())
+        .err()
+        .expect("a damaged durable link is refused");
+    assert!(matches!(error, Error::ChecksumMismatch { .. }), "{error:?}");
+    assert_eq!(fs::read(&path)?, damaged, "the refused open cut nothing");
+    Ok(())
+}
+
+#[test]
+fn a_writer_cuts_a_damaged_link_that_no_later_marker_follows() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("torn-link.varlit");
+    let spec = spec(IndexPolicy::BlockOffsetChain, CommitPolicy::RecordFooter);
+    let (records, slots_at, early_slots) = three_syncs_with_a_trailing_published_end(spec, &path)?;
+    patch(&path, slots_at, &early_slots)?;
+    // The last sync's record is the damaged one: nothing after it proves
+    // its barrier completed, so it is the torn tail of a crash.
+    flip_byte(&path, records[2].payload_offset)?;
+    let writer = VarlitStreamWriter::open(spec, &path, StreamOptions::default())?;
+    assert_eq!(writer.snapshot.len(), records[2].record_offset);
+    drop(writer);
+    assert_eq!(fs::metadata(&path)?.len(), records[2].record_offset);
+    assert_eq!(read_values(spec, &path)?, [1, 2]);
+    Ok(())
+}
+
+#[test]
+fn a_writer_without_a_published_end_refuses_a_damaged_link_before_a_later_marker() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("legacy-damaged.varlit");
+    let spec = spec(IndexPolicy::BlockOffsetChain, CommitPolicy::RecordFooter);
+    let (records, slots_at, early_slots) = three_syncs_with_a_trailing_published_end(spec, &path)?;
+    // Blank slots: the walk starts from the first marker's link.
+    patch(&path, slots_at, &vec![0u8; early_slots.len()])?;
+    flip_byte(&path, records[1].payload_offset)?;
+    let damaged = fs::read(&path)?;
+    let error = VarlitStreamWriter::open(spec, &path, StreamOptions::default())
+        .err()
+        .expect("a damaged durable link is refused");
+    assert!(matches!(error, Error::ChecksumMismatch { .. }), "{error:?}");
+    assert_eq!(fs::read(&path)?, damaged);
+    Ok(())
+}
+
+#[test]
+fn a_writer_refuses_a_record_that_does_not_frame_before_the_published_end() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("damaged-header.varlit");
+    let spec = spec(IndexPolicy::BlockOffsetChain, CommitPolicy::RecordFooter);
+    let (records, _, _) = three_syncs_with_a_trailing_published_end(spec, &path)?;
+    // The payload length of the second record, behind the published end.
+    let length_at = records[1].record_offset + 16;
+    patch(&path, length_at, &u64::MAX.to_le_bytes())?;
+    let damaged = fs::read(&path)?;
+    let error = VarlitStreamWriter::open(spec, &path, StreamOptions::default())
+        .err()
+        .expect("damage before the published end is refused");
+    assert!(
+        matches!(error, Error::CorruptTail { offset } if offset == records[1].record_offset),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(&path)?, damaged, "the refused open cut nothing");
+    Ok(())
+}
+
+#[test]
+fn a_writer_refuses_a_sequence_that_goes_backwards_before_the_published_end() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("backwards.varlit");
+    // No footer and no checksum: the sequence is the only field changed.
+    let spec = spec(IndexPolicy::BlockOffsetChain, CommitPolicy::None);
+    let (records, _, _) = three_syncs_with_a_trailing_published_end(spec, &path)?;
+    assert!(records[2].sequence > records[0].sequence);
+    let sequence_at = records[2].record_offset + 8;
+    assert_eq!(
+        fs::read(&path)?[sequence_at as usize..sequence_at as usize + 8],
+        records[2].sequence.to_le_bytes()
+    );
+    patch(&path, sequence_at, &records[0].sequence.to_le_bytes())?;
+    let damaged = fs::read(&path)?;
+    let error = VarlitStreamWriter::open(spec, &path, StreamOptions::default())
+        .err()
+        .expect("a sequence that repeats an earlier one is refused");
+    assert!(
+        matches!(error, Error::CorruptTail { offset } if offset == records[2].record_offset),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(&path)?, damaged, "the refused open cut nothing");
+    Ok(())
+}
+
+#[test]
+fn an_intact_anchor_with_an_implausible_summary_is_not_resumed_from() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("resealed-anchor.varlit");
+    let spec = anchored_spec();
+    let mut writer = VarlitStreamWriter::create(spec, &path, StreamOptions::default())?;
+    for value in 0..600u64 {
+        writer.push_info(&TestBlock(value))?;
+    }
+    writer.sync()?;
+    let end = writer.snapshot.len();
+    let layout = writer.file.layout().expect("anchored");
+    let expected = writer_state(&writer);
+    drop(writer);
+    let newest = layout.anchors_before(end);
+    let at = usize::try_from(layout.anchor_physical(newest).expect("anchor")).expect("offset");
+    let hole = usize::try_from(layout.hole()).expect("hole");
+    let whole = fs::read(&path)?;
+
+    // The summary follows the anchor's 48 fixed bytes: flags and reserved
+    // (4), tail count (4), records before (8), next sequence (8), then
+    // tails of block id (4), offset (8), sequence (8).
+    const SUMMARY: usize = 48;
+    let open_with = |field: usize, value: u64| -> Result<WriterState> {
+        let mut anchor = whole[at..at + hole].to_vec();
+        anchor[SUMMARY + field..SUMMARY + field + 8].copy_from_slice(&value.to_le_bytes());
+        // Sealed again: the anchor is intact, only what it says is wrong.
+        crate::anchor::reseal(&mut anchor);
+        let mut bytes = whole.clone();
+        bytes[at..at + hole].copy_from_slice(&anchor);
+        fs::write(&path, bytes)?;
+        let writer = VarlitStreamWriter::open(spec, &path, StreamOptions::default())?;
+        assert_eq!(writer.snapshot.len(), end);
+        Ok(writer_state(&writer))
+    };
+    let field = |offset: usize| {
+        u64::from_le_bytes(
+            whole[at + SUMMARY + offset..at + SUMMARY + offset + 8]
+                .try_into()
+                .unwrap(),
+        )
+    };
+    let (records_before, next_sequence) = (field(8), field(16));
+    // The first tail is the test block's.
+    assert_eq!(
+        whole[at + SUMMARY + 24..at + SUMMARY + 28],
+        TestBlock::ID.to_le_bytes()
+    );
+
+    // The control: this anchor is the one an open resumes from, so a count
+    // that is wrong but possible shows up in the writer's state.
+    let trusted = open_with(8, records_before - 1)?;
+    assert_eq!(trusted.0, expected.0 - 1);
+
+    // More records than fit before the anchor.
+    assert_eq!(open_with(8, u64::MAX)?, expected);
+    // A next sequence that is not the spanning record's.
+    assert_eq!(open_with(16, next_sequence + 1)?, expected);
+    assert_eq!(open_with(16, next_sequence - 1)?, expected);
+    // A tail at or past the spanning record, and one before the log.
+    assert_eq!(open_with(24 + 4, end)?, expected);
+    assert_eq!(open_with(24 + 4, 0)?, expected);
+    // A tail whose sequence is not below the next one.
+    assert_eq!(open_with(24 + 12, next_sequence)?, expected);
+
+    fs::write(&path, &whole)?;
+    assert_eq!(read_values(spec, &path)?, (0..600).collect::<Vec<_>>());
+    Ok(())
+}
+
+#[test]
+fn a_first_marker_whose_link_starts_inside_a_record_keeps_every_record_that_frames() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("legacy-odd-start.varlit");
+    let spec = spec(IndexPolicy::BlockOffsetChain, CommitPolicy::RecordFooter);
+    let mut writer = VarlitStreamWriter::create(spec, &path, StreamOptions::default())?;
+    let first = writer.push_info(&TestBlock(1))?;
+    writer.sync()?;
+    writer.push_info(&TestBlock(2))?;
+    writer.sync()?;
+    writer.push_info(&TestBlock(3))?;
+    drop(writer);
+    let whole_len = fs::metadata(&path)?.len();
+    // No published end, as in a file written before the block existed.
+    let slots_at = published_slots_at(spec, &path)?;
+    patch(&path, slots_at, &[0u8; 2 * crate::published_end::SLOT_LEN])?;
+
+    // The first marker names a link start that is no record boundary; its
+    // own check word is recomputed, so the payload still decodes.
+    let bytes = fs::read(&path)?;
+    let marker_at = bytes
+        .windows(4)
+        .position(|window| window == crate::sync_marker::SYNC_MAGIC)
+        .expect("the first sync wrote a marker");
+    let mut payload = bytes[marker_at..marker_at + crate::sync_marker::SYNC_PAYLOAD_LEN].to_vec();
+    assert!(crate::sync_marker::decode(&payload).is_some());
+    payload[8..16].copy_from_slice(&(first.record_offset + 1).to_le_bytes());
+    let check = crc32fast::hash(&payload[..28]);
+    payload[28..32].copy_from_slice(&check.to_le_bytes());
+    assert!(crate::sync_marker::decode(&payload).is_some());
+    patch(&path, marker_at as u64, &payload)?;
+
+    // Nothing says where the sync chain began, so nothing is verified and
+    // nothing that frames is cut: the unsynced record stays too.
+    let writer = VarlitStreamWriter::open(spec, &path, StreamOptions::default())?;
+    assert_eq!(writer.snapshot.len(), whole_len);
+    assert_eq!(writer_state(&writer), framed_state(spec, &path, whole_len)?);
+    drop(writer);
+    assert_eq!(fs::metadata(&path)?.len(), whole_len);
+    assert_eq!(read_values(spec, &path)?, [1, 2, 3]);
+    Ok(())
+}
+
+/// The test block's id and version declared as another kind of block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MiskindedBlock(u64);
+
+impl VarlitEncode for MiskindedBlock {
+    const WIRE_TYPE: WireType = WireType::U64;
+
+    fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
+        self.0.encode_varlit(encoder)
+    }
+}
+
+impl VarlitDecode for MiskindedBlock {
+    const WIRE_TYPE: WireType = WireType::U64;
+
+    fn decode_varlit(decoder: &mut Decoder<'_>) -> Result<Self> {
+        Ok(Self(u64::decode_varlit(decoder)?))
+    }
+}
+
+impl VarlitBlock for MiskindedBlock {
+    const ID: u32 = TestBlock::ID;
+    const VERSION: u16 = TestBlock::VERSION;
+    const KIND: BlockKind = BlockKind::Variable;
+    const ENDIAN: Option<Endian> = None;
+    const IS_KEYED: bool = false;
+    const SCHEMA_FINGERPRINT: u64 = TestBlock::SCHEMA_FINGERPRINT;
+}
+
+#[test]
+fn refused_pushes_name_their_reason_and_append_nothing() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+
+    // A keyed block of a format with the keyed offset chain, by every push.
+    let path = directory.path().join("keyed-refusals.varlit");
+    let mut writer = VarlitStreamWriter::create(keyed_spec(), &path, StreamOptions::default())?;
+    let state = writer_state(&writer);
+    let len = writer.snapshot.len();
+    assert!(matches!(
+        writer.push_info(&KeyedTestBlock(1)),
+        Err(Error::StreamingUnsupported)
+    ));
+    let error = writer
+        .push_iter::<KeyedTestBlock, _>(
+            [KeyedTestBlock(1), KeyedTestBlock(2)],
+            BatchOptions::default(),
+        )
+        .expect_err("a keyed batch is refused");
+    assert!(
+        matches!(error.source, Error::StreamingUnsupported),
+        "{error:?}"
+    );
+    assert_eq!(error.written.records, 0);
+    assert_eq!(
+        (error.written.start_offset, error.written.end_offset),
+        (len, len)
+    );
+    // A block the format does not declare.
+    assert!(matches!(
+        writer.push_info(&TestBlock(1)),
+        Err(Error::UnregisteredBlock(id)) if id == TestBlock::ID
+    ));
+    let error = writer
+        .push_iter::<TestBlock, _>([TestBlock(1)], BatchOptions::default())
+        .expect_err("an undeclared block is refused");
+    assert!(
+        matches!(error.source, Error::UnregisteredBlock(id) if id == TestBlock::ID),
+        "{error:?}"
+    );
+    assert_eq!(error.written.records, 0);
+    assert_eq!(writer_state(&writer), state);
+    assert_eq!(writer.snapshot.len(), len);
+    writer.sync()?;
+    drop(writer);
+
+    // A type that declares another kind for a block id the format has.
+    let path = directory.path().join("kind-refusals.varlit");
+    let spec = spec(IndexPolicy::BlockOffsetChain, CommitPolicy::RecordFooter);
+    let mut writer = VarlitStreamWriter::create(spec, &path, StreamOptions::default())?;
+    writer.push_info(&TestBlock(1))?;
+    let state = writer_state(&writer);
+    let len = writer.snapshot.len();
+    assert!(matches!(
+        writer.push_info(&MiskindedBlock(2)),
+        Err(Error::BlockKindMismatch {
+            expected: BlockKind::Fixed,
+            actual: BlockKind::Variable,
+        })
+    ));
+    let error = writer
+        .push_iter::<MiskindedBlock, _>([MiskindedBlock(2)], BatchOptions::default())
+        .expect_err("a block of another kind is refused");
+    assert!(
+        matches!(error.source, Error::BlockKindMismatch { .. }),
+        "{error:?}"
+    );
+    assert_eq!(writer_state(&writer), state);
+    assert_eq!(writer.snapshot.len(), len);
+    // Nothing was written, so the writer is not refusing: it goes on.
+    writer.push_info(&TestBlock(3))?;
+    writer.sync()?;
+    drop(writer);
+    assert_eq!(read_values(spec, &path)?, [1, 3]);
+    Ok(())
+}

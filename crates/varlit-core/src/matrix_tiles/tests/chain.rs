@@ -1853,3 +1853,466 @@ fn a_torn_publication_is_not_completed_by_the_next_writers_frame_header() {
         "a publication torn by a crash was completed by the next writer's frame header"
     );
 }
+
+// ---- frames that end exactly at the end of the ring ----
+
+/// Where the ring's header says the next frame goes.
+fn ring_head(f: &RunFile) -> u64 {
+    f.w.engine.ring.read_header(&f.store).unwrap().head
+}
+
+/// Publishes one range of `frame - 52` bytes of `value`: a generation of
+/// one commit frame `frame` bytes long (header, entry header, session
+/// number and check take 52).
+fn publish_frame(f: &mut RunFile, frame: u64, value: u8) {
+    let before = ring_head(f);
+    f.w.engine
+        .stage(
+            &mut f.store.clone(),
+            f.region + WIDE_AT,
+            &vec![value; (frame - 52) as usize],
+        )
+        .unwrap();
+    f.w.engine.publish(&mut f.store.clone()).unwrap();
+    let area = f.w.engine.ring.area();
+    assert_eq!(
+        ring_head(f),
+        (before + frame) % area,
+        "the frame is not {frame} bytes at the cursor"
+    );
+}
+
+/// A file whose ring keeps frames from an offset past its start up to
+/// `left` bytes before its end: the next frame of `left` bytes ends where
+/// the ring ends. Returns the value the last publication staged.
+fn ring_filled_to(id: u8, left: u64) -> (RunFile, u8) {
+    let mut f = run_file(1 << 17, id);
+    f.w.engine.set_max_segments(1);
+    let area = f.w.engine.ring.area();
+    // The frames kept begin past the ring's start: a frame may then take
+    // the ring's last byte.
+    publish_frame(&mut f, 4000, 1);
+    f.w.engine.checkpoint_all(&mut f.store.clone()).unwrap();
+    let header = f.w.engine.ring.read_header(&f.store).unwrap();
+    assert!(header.tail > 0 && header.tail == header.head, "{header:?}");
+    let mut value = 1;
+    loop {
+        let room = area - ring_head(&f) - left;
+        if room == 0 {
+            break;
+        }
+        value += 1;
+        publish_frame(&mut f, if room > 12_000 { 4000 } else { room }, value);
+    }
+    assert_eq!(f.w.engine.stats.segments, 0);
+    (f, value)
+}
+
+/// The first byte of the range [`publish_frame`] stages, as a writer that
+/// opens `store` and a reader of it show it, with the generation.
+fn frame_value(f: &RunFile, store: &MemStore) -> (u64, u8, u8) {
+    let engine = f.reopened(store);
+    let mut mine = [0u8; 1];
+    engine.read(store, f.region + WIDE_AT, &mut mine).unwrap();
+    let mut reader = crate::matrix_tiles::view::RingReader::open(store, f.ring()).unwrap();
+    let mut seen = [0u8; 1];
+    reader.read(store, f.region + WIDE_AT, &mut seen).unwrap();
+    assert_eq!(reader.snapshot(), engine.published());
+    (engine.published(), mine[0], seen[0])
+}
+
+/// The pending writes of `f` that are ring frames, as `(ring offset, length)`.
+fn pending_ring_frames(f: &RunFile) -> Vec<(u64, u64)> {
+    let ring_at = f.w.engine.ring.at(0);
+    pending_frames(&f.store)
+        .iter()
+        .map(|(_, at, len)| (*at - ring_at, *len as u64))
+        .collect()
+}
+
+/// The pending writes of `f` but the one at `at`, as a crash may leave them.
+fn crashed_without_write_at(f: &RunFile, at: u64) -> MemStore {
+    let pending: Vec<u64> = f
+        .store
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .map(|(at, _)| *at)
+        .collect();
+    assert!(pending.contains(&at));
+    f.store.crashed_keeping(&|index| pending[index] != at)
+}
+
+/// A commit frame that ends on the ring's last byte (the empty commit
+/// frame a publication writes after its frame of checks): the header names
+/// the ring's start as the place of the next frame, a recovery with or
+/// without that header finds the publication, and the publications after
+/// it go on from the start.
+#[test]
+fn a_commit_frame_that_ends_at_the_end_of_the_ring_is_followed_from_its_start() {
+    // A frame of one range of 500 bytes (552), a frame of one check (56)
+    // and an empty commit frame (40).
+    let filled = || ring_filled_to(60, 552 + 56 + 40);
+    let direct_and_staged = |f: &mut RunFile, value: u8| {
+        assert!(
+            f.w.engine
+                .write_unreferenced(&mut f.store.clone(), f.page + 16, &[0xAB; 4080])
+                .unwrap()
+        );
+        f.w.engine
+            .stage(&mut f.store.clone(), f.region + WIDE_AT, &[value; 500])
+            .unwrap();
+    };
+    let (mut f, value) = filled();
+    let area = f.w.engine.ring.area();
+    let published = f.w.engine.published();
+    direct_and_staged(&mut f, value + 1);
+    // The header does not reach the disk: the frames are the publication.
+    f.publish_into_a_crash();
+    assert_eq!(
+        pending_ring_frames(&f),
+        [(area - 648, 552), (area - 96, 56), (area - 40, 40)],
+        "the commit frame does not end where the ring ends"
+    );
+    let crashed = f.store.crashed_keeping(&|_| true);
+    assert_eq!(
+        frame_value(&f, &crashed),
+        (published + 1, value + 1, value + 1)
+    );
+    let mut page = [0u8; 4080];
+    crashed.read_at(f.page + 16, &mut page).unwrap();
+    assert_eq!(page, [0xAB; 4080]);
+    // Without the page's bytes the checks fail: not adopted.
+    let torn = crashed_without_write_at(&f, f.page + 16);
+    assert_eq!(frame_value(&f, &torn), (published, value, value));
+
+    // The same publication, whole.
+    let (mut f, value) = filled();
+    let frames = f.w.engine.stats.frames;
+    direct_and_staged(&mut f, value + 1);
+    f.w.engine.publish(&mut f.store.clone()).unwrap();
+    assert_eq!(ring_head(&f), 0);
+    assert_eq!(f.w.engine.stats.frames, frames + 3, "a wrap marker");
+    let whole = f.store.crashed_keeping(&|_| true);
+    assert_eq!(
+        frame_value(&f, &whole),
+        (published + 1, value + 1, value + 1)
+    );
+    // The next ones start at the ring's start, for this writer and for one
+    // that opened the file.
+    publish_frame(&mut f, 2000, value + 2);
+    assert_eq!(ring_head(&f), 2000);
+    assert_eq!(
+        frame_value(&f, &f.store),
+        (published + 2, value + 2, value + 2)
+    );
+    let mut second = f.reopened(&whole);
+    second
+        .stage(&mut whole.clone(), f.region + WIDE_AT, &[0xEE; 3000])
+        .unwrap();
+    second.publish(&mut whole.clone()).unwrap();
+    drop(second);
+    assert_eq!(frame_value(&f, &whole), (published + 2, 0xEE, 0xEE));
+}
+
+/// A frame of checks that ends on the ring's last byte: the commit frame
+/// after it is at the ring's start, and a recovery that must verify the
+/// checks (the header lost) finds both.
+#[test]
+fn a_frame_of_checks_that_ends_at_the_end_of_the_ring_is_followed_by_its_commit_frame() {
+    // A frame of one range of 500 bytes (552), then one check: a frame of
+    // 56 bytes.
+    let (mut f, value) = ring_filled_to(61, 552 + 56);
+    let area = f.w.engine.ring.area();
+    let published = f.w.engine.published();
+    let checked = f.w.engine.stats.checked_publications;
+    assert!(
+        f.w.engine
+            .write_unreferenced(&mut f.store.clone(), f.page + 16, &[0xAB; 4080])
+            .unwrap()
+    );
+    f.w.engine
+        .stage(&mut f.store.clone(), f.region + WIDE_AT, &[value + 1; 500])
+        .unwrap();
+    // The publication's one barrier fails: every write is pending.
+    f.publish_into_a_crash();
+    assert_eq!(f.w.engine.stats.checked_publications, checked + 1);
+    assert_eq!(
+        pending_ring_frames(&f),
+        [(area - 608, 552), (area - 56, 56), (0, 40)],
+        "the staged range, the checks at the ring's end, the commit frame at its start"
+    );
+    let crashed = f.store.crashed_keeping(&|_| true);
+    assert_eq!(
+        frame_value(&f, &crashed),
+        (published + 1, value + 1, value + 1)
+    );
+    let mut page = [0u8; 4080];
+    crashed.read_at(f.page + 16, &mut page).unwrap();
+    assert_eq!(page, [0xAB; 4080]);
+    // Without the page's bytes the checks fail and the publication is not
+    // adopted.
+    let torn = crashed_without_write_at(&f, f.page + 16);
+    assert_eq!(frame_value(&f, &torn), (published, value, value));
+    // The writer that adopted it goes on from the frame at the start.
+    let mut second = f.reopened(&crashed);
+    second
+        .stage(&mut crashed.clone(), f.region + WIDE_AT, &[0xEE; 3000])
+        .unwrap();
+    second.publish(&mut crashed.clone()).unwrap();
+    drop(second);
+    assert_eq!(frame_value(&f, &crashed), (published + 2, 0xEE, 0xEE));
+}
+
+/// The commit frame of a publication held in an index, ending on the ring's
+/// last byte.
+#[test]
+fn an_index_frame_that_ends_at_the_end_of_the_ring_is_followed_from_its_start() {
+    let (mut f, value) = ring_filled_to(62, crate::matrix_tiles::wal::INDEX_FRAME_LEN);
+    let area = f.w.engine.ring.area();
+    let published = f.w.engine.published();
+    let indexed = f.w.engine.stats.indexed;
+    // One range larger than any frame goes to an index.
+    f.w.engine
+        .stage(
+            &mut f.store.clone(),
+            f.region + WIDE_AT,
+            &vec![value + 1; 20_000],
+        )
+        .unwrap();
+    assert_eq!(f.w.engine.stats.indexed, indexed + 1);
+    f.w.engine.publish(&mut f.store.clone()).unwrap();
+    let header = f.w.engine.ring.read_header(&f.store).unwrap();
+    assert_eq!(
+        (header.tail, header.head),
+        (area - crate::matrix_tiles::wal::INDEX_FRAME_LEN, 0),
+        "the index frame is not the ring's last bytes"
+    );
+    let whole = f.store.crashed_keeping(&|_| true);
+    assert_eq!(
+        frame_value(&f, &whole),
+        (published + 1, value + 1, value + 1)
+    );
+    // Every byte of the range, through a reader.
+    let mut reader = crate::matrix_tiles::view::RingReader::open(&whole, f.ring()).unwrap();
+    let mut bytes = vec![0u8; 20_000];
+    reader.read(&whole, f.region + WIDE_AT, &mut bytes).unwrap();
+    assert!(bytes.iter().all(|byte| *byte == value + 1));
+    // The next publication is at the ring's start.
+    publish_frame(&mut f, 2000, value + 2);
+    assert_eq!(ring_head(&f), 2000);
+    assert_eq!(
+        frame_value(&f, &f.store),
+        (published + 2, value + 2, value + 2)
+    );
+    let mut bytes = vec![0u8; 20_000];
+    f.w.engine
+        .read(&f.store, f.region + WIDE_AT, &mut bytes)
+        .unwrap();
+    assert!(bytes[..1948].iter().all(|byte| *byte == value + 2));
+    assert!(bytes[1948..].iter().all(|byte| *byte == value + 1));
+}
+
+// ---- frames no writer writes, with checksums that agree ----
+
+/// A copy of `store` in which each frame of the newest generation went
+/// through `edit`, and the check of the first frame it changed and of every
+/// frame after it is the one a writer that wrote those bytes stores.
+fn with_edited_frames(
+    store: &MemStore,
+    ring: (u64, u64),
+    edit: &dyn Fn(&Found, &mut Vec<u8>) -> bool,
+) -> MemStore {
+    let (ring, frames) = newest_frames(store, ring);
+    let rule = rule_of(store, ring);
+    let crafted = store.crashed_keeping(&|_| true);
+    let mut link = None;
+    let mut changed = false;
+    for frame in &frames {
+        let mut bytes = frame.bytes(store, ring);
+        changed |= edit(frame, &mut bytes);
+        if changed {
+            let crc = check_after(rule, link, &bytes);
+            let end = bytes.len();
+            bytes[end - 4..].copy_from_slice(&crc.to_le_bytes());
+            let at = ring.at(frame.at) as usize;
+            crafted.0.borrow_mut().bytes[at..at + end].copy_from_slice(&bytes);
+        }
+        let end = bytes.len();
+        link = rule.link(u32::from_le_bytes(bytes[end - 4..].try_into().unwrap()));
+    }
+    assert!(changed, "no frame was edited: {frames:?}");
+    let bytes = crafted.0.borrow().bytes.clone();
+    crafted.0.borrow_mut().durable = bytes;
+    crafted
+}
+
+fn set_u32(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Asserts what a reader and the writer that opens the file show of the
+/// newest generation of `f` (published, staging `value` at the place
+/// [`publish_frame`] and [`stage_wide`] stage first) once `edit` changed
+/// its frames: the generation with the frames made again as they were, the
+/// generation before (which staged `before` there) with `edit`.
+fn assert_edited_frames_are_not_adopted(
+    f: &RunFile,
+    (before, value): (u8, u8),
+    shape: &str,
+    edit: &dyn Fn(&Found, &mut Vec<u8>) -> bool,
+) {
+    let published = f.w.engine.published();
+    let same = with_edited_frames(&f.store, f.ring(), &|_, _| true);
+    assert_eq!(reader_sees(f, &same), (published, value), "{shape}");
+    assert_eq!(writer_sees(f, &same), (published, value), "{shape}");
+    let crafted = with_edited_frames(&f.store, f.ring(), edit);
+    assert_eq!(reader_sees(f, &crafted), (published - 1, before), "{shape}");
+    assert_eq!(writer_sees(f, &crafted), (published - 1, before), "{shape}");
+    // Nothing of it was put in place.
+    let mut in_place = [0u8; 1];
+    crafted
+        .read_at(f.region + STAGED_AT, &mut in_place)
+        .unwrap();
+    assert_ne!(in_place[0], value, "{shape}");
+}
+
+/// A frame of checks is only that: one that also claims to commit, or
+/// whose check names bytes past the end of the file, is no frame, whatever
+/// its checksum says.
+#[test]
+fn a_frame_of_checks_of_another_shape_is_not_adopted() {
+    let mut f = run_file(1 << 16, 63);
+    assert!(
+        f.w.engine
+            .write_unreferenced(&mut f.store.clone(), f.page + 16, &[0xAB; 4080])
+            .unwrap()
+    );
+    stage_wide(&mut f, 0xE7);
+    let checked = f.w.engine.stats.checked_publications;
+    f.publish();
+    assert_eq!(f.w.engine.stats.checked_publications, checked + 1);
+    let len = f.store.len();
+    let header = FRAME_HEADER as usize;
+    let is_checks = |frame: &Found| frame.flags & wal::FRAME_CHECKS != 0;
+    assert_edited_frames_are_not_adopted(&f, (0, 0xE7), "checks and commit", &|frame, bytes| {
+        if is_checks(frame) {
+            set_u32(bytes, 4, wal::FRAME_CHECKS | FRAME_COMMIT);
+        }
+        is_checks(frame)
+    });
+    assert_edited_frames_are_not_adopted(&f, (0, 0xE7), "checks and index", &|frame, bytes| {
+        if is_checks(frame) {
+            set_u32(bytes, 4, wal::FRAME_CHECKS | wal::FRAME_INDEX);
+        }
+        is_checks(frame)
+    });
+    // A check of no bytes holds wherever it is aimed: only its place tells.
+    for target in [len + 1, u64::MAX] {
+        assert_edited_frames_are_not_adopted(
+            &f,
+            (0, 0xE7),
+            "a check past the end of the file",
+            &|frame, bytes| {
+                if is_checks(frame) {
+                    bytes[header..header + 8].copy_from_slice(&target.to_le_bytes());
+                    set_u32(bytes, header + 8, 0);
+                    set_u32(bytes, header + 12, 0);
+                }
+                is_checks(frame)
+            },
+        );
+    }
+    // The same check of no bytes at the end of the file is one.
+    let inside = with_edited_frames(&f.store, f.ring(), &|frame, bytes| {
+        if is_checks(frame) {
+            bytes[header..header + 8].copy_from_slice(&len.to_le_bytes());
+            set_u32(bytes, header + 8, 0);
+            set_u32(bytes, header + 12, 0);
+        }
+        is_checks(frame)
+    });
+    assert_eq!(
+        writer_sees(&f, &inside),
+        (f.w.engine.published(), 0xE7),
+        "a check that ends where the file ends"
+    );
+}
+
+/// A wrap marker holds nothing and is nothing else.
+#[test]
+fn a_wrap_marker_of_another_shape_is_not_adopted() {
+    // 56 bytes left: the frame of the next publication goes to the ring's
+    // start, after a marker.
+    let (mut f, value) = ring_filled_to(64, 56);
+    f.w.engine
+        .stage(&mut f.store.clone(), f.region + WIDE_AT, &[value + 1; 500])
+        .unwrap();
+    f.publish();
+    let (_, frames) = newest_frames(&f.store, f.ring());
+    assert!(frames[0].is_marker(), "{frames:?}");
+    let values = (value, value + 1);
+    assert_edited_frames_are_not_adopted(&f, values, "a marker with entries", &|frame, bytes| {
+        if frame.is_marker() {
+            set_u32(bytes, 20, 1);
+        }
+        frame.is_marker()
+    });
+    for flags in [FRAME_COMMIT, wal::FRAME_INDEX, wal::FRAME_CHECKS] {
+        assert_edited_frames_are_not_adopted(
+            &f,
+            values,
+            "a marker that is another frame too",
+            &|frame, bytes| {
+                if frame.is_marker() {
+                    set_u32(bytes, 4, FRAME_WRAP | flags);
+                }
+                frame.is_marker()
+            },
+        );
+    }
+}
+
+/// The commit frame of an index is the index's root and nothing more.
+#[test]
+fn an_index_frame_of_another_shape_is_not_adopted() {
+    let mut f = run_file(1 << 16, 65);
+    publish_frame(&mut f, 1000, 0x11);
+    f.w.engine
+        .stage(&mut f.store.clone(), f.region + WIDE_AT, &[0x22; 20_000])
+        .unwrap();
+    f.publish();
+    let (_, frames) = newest_frames(&f.store, f.ring());
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_ne!(frames[0].flags & wal::FRAME_INDEX, 0);
+    type Edit = fn(&mut Vec<u8>);
+    let edits: [(&str, Edit); 6] = [
+        ("an index frame with entries", |bytes| set_u32(bytes, 20, 1)),
+        ("an index frame eight bytes longer", |bytes| {
+            let len = bytes.len() as u32 + 8;
+            set_u32(bytes, 16, len);
+            bytes.extend([0; 8]);
+        }),
+        ("an index frame eight bytes shorter", |bytes| {
+            let len = bytes.len() as u32 - 8;
+            set_u32(bytes, 16, len);
+            bytes.truncate(len as usize);
+        }),
+        ("a root with a reserved field set", |bytes| {
+            bytes[FRAME_HEADER as usize + 12] = 1
+        }),
+        ("a root higher than an index grows", |bytes| {
+            set_u32(bytes, FRAME_HEADER as usize + 8, wal::MAX_INDEX_HEIGHT + 1)
+        }),
+        ("a root at no offset of a file", |bytes| {
+            bytes[FRAME_HEADER as usize + 7] = 0x80
+        }),
+    ];
+    for (shape, edit) in edits {
+        assert_edited_frames_are_not_adopted(&f, (0x11, 0x22), shape, &|_, bytes| {
+            edit(bytes);
+            true
+        });
+    }
+}

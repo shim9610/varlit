@@ -1,0 +1,41 @@
+error: expected on_flush or explicit
+  --> tests/ui/fail_transaction_marker_arguments.rs:20:36
+   |
+20 |         commit: transaction_marker(sometimes);
+   |                                    ^^^^^^^^^
+
+error: expected single_barrier or linked
+  --> tests/ui/fail_transaction_marker_arguments.rs:31:46
+   |
+31 |         commit: transaction_marker(explicit, double_barrier);
+   |                                              ^^^^^^^^^^^^^^
+
+error: transaction_marker accepts a mode and an optional single_barrier or linked
+  --> tests/ui/fail_transaction_marker_arguments.rs:42:52
+   |
+42 |         commit: transaction_marker(explicit, linked, single_barrier);
+   |                                                    ^
+
+error: expected none, record_footer, transaction_marker(...), or cell_bitmap { ... }
+  --> tests/ui/fail_transaction_marker_arguments.rs:53:17
+   |
+53 |         commit: transaction_log;
+   |                 ^^^^^^^^^^^^^^^
+
+error: max_transaction_bytes limits transactions, which only commit: transaction_marker(...) has
+  --> tests/ui/fail_transaction_marker_arguments.rs:65:32
+   |
+65 |         max_transaction_bytes: 65536;
+   |                                ^^^^^
+
+error: max_transaction_bytes limits transactions, which only commit: transaction_marker(...) has
+  --> tests/ui/fail_transaction_marker_arguments.rs:77:32
+   |
+77 |         max_transaction_bytes: inf;
+   |                                ^^^
+
+error: expected a byte count or inf
+  --> tests/ui/fail_transaction_marker_arguments.rs:89:32
+   |
+89 |         max_transaction_bytes: unlimited;
+   |                                ^^^^^^^^^
