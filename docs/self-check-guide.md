@@ -79,6 +79,10 @@ matrix declarations, and required feature gates. Each diagnostic has:
 - `code`: stable machine-readable category
 - `message` and optional `hint`
 
+The codes of `diagnostics()`, `diagnose_file`, the strict self-test and
+`check_file` are listed in the
+[API reference](api-reference.md#diagnostic-and-check-codes).
+
 ## File Diagnostics
 
 Use file diagnostics when a real file fails to open or read:
@@ -91,9 +95,14 @@ for item in &report.items {
 ```
 
 This opens the file read-only, reads logical payload bytes for records in the
-resident directory under the format's ordinary read policy, checks compression
-and CRC feature gates, compares embedded manifests when present, and reports
-matrix recovery findings. It does not decode application types or certify
+resident directory under the format's ordinary read policy, checks the
+compression feature gate (integrity checking is always compiled in since
+0.14, so no CRC feature gate remains), compares embedded manifests when
+present, and reports
+matrix recovery findings. For a format with a shared log region
+(`log_storage: region`, or the default for a format that can hold one) it reports the region, walks the
+region's records, and names damage in the region by its part
+([codes](api-reference.md#a-file-with-a-shared-log-region)). It does not decode application types or certify
 coverage of all records. Use the [application qualification template](#application-qualification-template)
 for registered typed decoding and explicit coverage results.
 
@@ -212,6 +221,34 @@ for condition in report.checks() {
 assert!(report.passed(), "{report:#?}");
 ```
 
+`passed()` holds for a file whose every byte the check can account for: a
+format with `log_storage: linear` and neither matrix nor keyed storage. A
+file with a log region (what a new file of a format with log blocks and a
+computed schema hash gets by default), a matrix or keyed storage reports
+`file.published_extent` as `Unverified`, so `passed()` is `false` for it
+however sound the file is. For such a file, require that nothing is
+`Violated` and that the extent is the only condition left `Unverified`:
+
+```rust
+use varlit::FileCheckStatus;
+
+for condition in report.checks() {
+    let unverified_extent = condition.code == "file.published_extent"
+        && condition.status == FileCheckStatus::Unverified;
+    assert!(
+        unverified_extent
+            || matches!(
+                condition.status,
+                FileCheckStatus::Passed | FileCheckStatus::NotApplicable
+            ),
+        "{condition:#?}"
+    );
+}
+```
+
+The [`check_format` example](../crates/varlit/examples/check_format.rs) does
+this.
+
 The macro registers every declared block type automatically, including
 user-derived types. This read-only check validates native structure, schema
 pinning, embedded manifest identity when present, stored cyclic redundancy
@@ -328,7 +365,7 @@ caller-owned TDMS semantics. A quick rule:
 - `FormatDefinition`: the declared schema or policy is suspicious.
 - `CallerUsage`: API call, dimensions, key, block type, commit state, or sample
   setup is wrong.
-- `FeatureGate`: enable the required Cargo feature, such as `integrity` or
+- `FeatureGate`: enable the required Cargo feature, such as
   `compression-zstd`.
 - `FileData`: the bytes on disk do not match the supplied static format or
   failed integrity/decode checks.
@@ -353,7 +390,7 @@ use Python 3 and the repository's Rust toolchain:
 
 ```sh
 python3 scripts/qualify_scalable.py --profile qualification --epochs 256 --kill-cycles 128 --output /path/to/new-qualification
-cargo build --locked --release -p varlit --features integrity --example scalable_load --example matrix_soak
+cargo build --locked --release -p varlit --example scalable_load --example matrix_soak
 python3 scripts/load_scalable.py --suite large --only raw-20g --only stream-20g --only stream-r8-20g --output /path/to/new-report --data-root /path/to/new-data
 ```
 
@@ -389,8 +426,8 @@ python3 scripts/endurance.py --mode io --hours 24 --file-gib 20 --output /path/t
 Remove `--plan` to execute; use `--hours 72` for a longer run. Run matrix and I/O
 campaigns sequentially. Output and data directories must be new, outside the
 checkout, with existing parents. Keep source and binaries unchanged throughout.
-Matrix mode retains pinned and following readers during mutation and explicit
-compaction; I/O mode rotates the `raw-20g`, `stream-20g` and `stream-r8-20g`
+Matrix mode retains pinned and following readers during mutation; I/O mode
+rotates the `raw-20g`, `stream-20g` and `stream-r8-20g`
 cases, with full
 payload verification and cleanup each cycle. The requested duration is a lower
 bound: I/O finishes the current case before stopping.
@@ -414,8 +451,9 @@ Run the same focused gate used by CI on Linux, Windows and macOS:
 python scripts/check_platform_io.py --output target/platform-io
 ```
 
-It tests temporary directory spills, unpublished matrix writes, bounded record
-and matrix-cell mappings, keyed predecessors, independent readers and compaction.
+It tests temporary directory spills, unpublished and torn matrix publications,
+matrix checkpoints, bounded record and matrix-cell mappings, keyed
+predecessors, an external merge and independent readers.
 Each named test must run exactly once and pass the test runner's temporary-file
 cleanup check. A missing or filtered-out test fails the gate. Commands run
 sequentially; each has a 15-minute timeout including initial compilation.

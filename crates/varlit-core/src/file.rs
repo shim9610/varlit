@@ -35,11 +35,17 @@ use crate::{
     writer_permit::{GuardedWriter, MutationPermit, PoisonFlag},
 };
 
+/// Reserved block id of the internal tombstone records.
 pub const TOMBSTONE_BLOCK_ID: u32 = 0xFFFF_FFFE;
+/// Reserved block id of the internal merge-operation records.
 pub const OP_BLOCK_ID: u32 = 0xFFFF_FFFD;
+/// Reserved block id of the internal metadata records.
 pub const METADATA_BLOCK_ID: u32 = 0xFFFF_FFFC;
+/// Reserved block id of the internal index checkpoint records.
 pub const INDEX_BLOCK_ID: u32 = 0xFFFF_FFFB;
+/// Reserved block id of the internal schema manifest records.
 pub const MANIFEST_BLOCK_ID: u32 = 0xFFFF_FFFA;
+/// Reserved block id of the internal commit marker records.
 pub const COMMIT_BLOCK_ID: u32 = 0xFFFF_FFF9;
 /// Carries the per-create nonce of a stream primary.
 pub const CREATION_NONCE_BLOCK_ID: u32 = 0xFFFF_FFF8;
@@ -48,7 +54,7 @@ pub const CREATION_NONCE_BLOCK_ID: u32 = 0xFFFF_FFF8;
 /// A segment is varlit's own lookup unit and has no declaration surface. See
 /// [`IndexPolicy::segment_on_flush()`].
 pub const SEGMENT_BLOCK_ID: u32 = 0xFFFF_FFF7;
-const RESERVED_BLOCK_ID_START: u32 = 0xFFFF_FF00;
+pub(crate) const RESERVED_BLOCK_ID_START: u32 = 0xFFFF_FF00;
 
 /// Internal record IDs. Header-tail capacity is derived from this list; compile-time
 /// assertions require reserved-range membership and unique IDs. Source gates also
@@ -66,6 +72,7 @@ pub(crate) const INTERNAL_BLOCK_IDS: &[u32] = &[
     OPEN_DIGEST_BLOCK_ID,
     crate::sync_marker::SYNC_BLOCK_ID,
     MATRIX_TILE_BLOCK_ID,
+    CHAIN_LINK_BLOCK_ID,
 ];
 
 /// Matrix storage records: a matrix's metadata, its write-ahead ring and its
@@ -74,7 +81,10 @@ pub(crate) const INTERNAL_BLOCK_IDS: &[u32] = &[
 /// in place, so each carries the in-place record flag.
 pub const MATRIX_TILE_BLOCK_ID: u32 = 0xFFFF_FFF3;
 /// The record versions a [`MATRIX_TILE_BLOCK_ID`] record may carry.
-pub(crate) const MATRIX_TILE_BLOCK_VERSIONS: std::ops::RangeInclusive<u16> = 1..=7;
+pub(crate) const MATRIX_TILE_BLOCK_VERSIONS: std::ops::RangeInclusive<u16> = 1..=8;
+
+/// A hash chain link (see `crate::chain`).
+pub const CHAIN_LINK_BLOCK_ID: u32 = crate::chain::CHAIN_LINK_BLOCK_ID;
 
 const _: () = {
     let mut index = 0;
@@ -128,7 +138,23 @@ pub(crate) const RECORD_FOOTER_FLAG_PREV_SAME_BLOCK: u16 = 0x0001;
 pub(crate) const RECORD_FOOTER_FLAG_PREV_SAME_KEY: u16 = 0x0002;
 pub(crate) const RECORD_FOOTER_KNOWN_FLAGS: u16 =
     RECORD_FOOTER_FLAG_PREV_SAME_BLOCK | RECORD_FOOTER_FLAG_PREV_SAME_KEY;
+/// The payload of the commit marker of releases up to 0.13: the magic alone.
+/// A writer keeps to it in a file whose newest marker has it.
 const COMMIT_PAYLOAD_MAGIC: &[u8; 4] = b"VCMT";
+/// The magic of the marker a file created since writes, which names how much
+/// of the file a completed barrier had covered (`scan::PlainMarker`).
+const COMMIT_PAYLOAD_PROVEN_MAGIC: &[u8; 4] = b"VCM4";
+const COMMIT_PAYLOAD_PROVEN_LEN: usize = 12;
+/// How far the end of a file may run past its proven end before the writer
+/// completes a barrier of its own. A writer open reads back what the newest
+/// marker does not name proven, so this bounds that read for a writer that
+/// commits with `flush()` or `commit()` and never syncs.
+const PROVEN_BOUND: u64 = 64 << 20;
+/// How much a writer may find unproven in the file it opens before it
+/// completes a barrier ahead of its first marker. A `sync()` after the last
+/// marker of a handle proves what that marker could not name, and nothing
+/// records it; without this every later open would read the same bytes back.
+const PROVEN_REOPEN_BOUND: u64 = 1 << 20;
 const INDEX_CHECKPOINT_MAGIC: &[u8; 4] = b"VIDX";
 const INDEX_CHECKPOINT_VERSION: u16 = 3;
 const SEGMENT_MAGIC: &[u8; 4] = b"VSEG";
@@ -415,7 +441,8 @@ const HEADER_TAILS_RESERVED_ENTRIES: usize = 10;
 // it as a tail, and matrix storage records exist only in matrix files, which
 // refuse `header_tails`; the reservation still covers every id that can
 // co-occur.
-const _: () = assert!(INTERNAL_BLOCK_IDS.len() == HEADER_TAILS_RESERVED_ENTRIES + 2);
+// The chain link added since is refused with header tails.
+const _: () = assert!(INTERNAL_BLOCK_IDS.len() == HEADER_TAILS_RESERVED_ENTRIES + 3);
 /// `version u16 | flags u16 | capacity u32 | count u32 | generation u64 |
 /// commit_offset u64`.
 ///
@@ -435,12 +462,14 @@ const HEADER_TAILS_KNOWN_FLAGS: u16 = HEADER_TAILS_FLAG_OVERFLOW;
 /// The block's own framing: `magic[4] | len: u32`.
 const HEADER_TAILS_BLOCK_FRAMING_LEN: usize = 4 + 4;
 const MATRIX_CREATION_NONCE_LEN: usize = 16;
-#[cfg(feature = "integrity")]
 const STREAM_BUFFER_LEN: usize = 64 * 1024;
 const WRITER_LOCK_MAX_LEN: u64 = 16 * 1024;
 const PHYSICAL_PAYLOAD_RESOURCE: &str = "payload";
 const WRITER_POISON_CONTEXT: &str = "file";
 
+/// The schema description a format with [`ManifestPolicy::Embedded`] writes into its
+/// files, as `schema_manifest()` reads it back. It is diagnostic data: typed access
+/// follows the [`FormatSpec`] the handle was opened with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SchemaManifest {
@@ -458,6 +487,8 @@ pub struct SchemaManifest {
     pub blocks: Vec<SchemaBlockDescriptor>,
 }
 
+/// One block of a [`SchemaManifest`]: the owned form of a
+/// [`BlockDescriptor`](crate::BlockDescriptor), as stored in a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SchemaBlockDescriptor {
@@ -468,6 +499,8 @@ pub struct SchemaBlockDescriptor {
     pub fields: Vec<SchemaFieldDescriptor>,
 }
 
+/// One field of a [`SchemaBlockDescriptor`]: the owned form of a
+/// [`FieldDescriptor`](crate::FieldDescriptor).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SchemaFieldDescriptor {
@@ -477,6 +510,7 @@ pub struct SchemaFieldDescriptor {
     pub presence: crate::FieldPresence,
 }
 
+/// Whether a handle was opened for reading only or for reading and writing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OpenMode {
@@ -523,6 +557,13 @@ use replacement_target::{RecordOverwrite, ReplacementTarget};
 
 #[path = "file/keyed_access.rs"]
 mod keyed_access;
+pub use keyed_access::KeyedValuePart;
+#[path = "file/keyed_batch.rs"]
+mod keyed_batch;
+pub use keyed_batch::{KeyedBatch, KeyedBatchEntry};
+mod chain_io;
+#[path = "file/log_region_io.rs"]
+mod log_region_io;
 #[path = "file/matrix_tiles_io.rs"]
 mod matrix_tiles_io;
 /// Mechanical enforcement for shape A/B on the primary file handle: the record
@@ -558,6 +599,8 @@ mod matrix_tiles_io;
 /// `crates/varlit/tests/enforcement_gates.rs::the_primary_handle_escape_is_only_for_the_matrix_region`.
 #[path = "file/record_file.rs"]
 mod record_file;
+#[path = "file/storage_stats.rs"]
+mod storage_stats;
 
 use record_file::{AppendPayload, RecordFile};
 
@@ -569,7 +612,7 @@ use record_file::{AppendPayload, RecordFile};
 #[path = "native_directory.rs"]
 pub(crate) mod resident_index;
 
-use resident_index::{ReservedIndexSlot, ResidentIndex};
+use resident_index::{ReservedIndexRows, ReservedIndexSlot, ResidentIndex};
 #[path = "native_scan.rs"]
 mod native_scan;
 use native_scan::{BufferedScan, FollowScan, ScanBuffer};
@@ -580,6 +623,7 @@ use native_rewrite::{IndexPayload, OffsetRemap, RewriteDirectory};
 mod external_merge;
 
 include!("file/record_maps.rs");
+include!("file/region_walk.rs");
 
 #[cfg(kani)]
 #[path = "verification/record_extent.rs"]
@@ -639,7 +683,7 @@ impl Drop for VarlitFile {
             // A release promises no durability, as `flush` does not: what
             // this writer appended becomes visible, as it was before the
             // published end existed.
-            self.publish_visible_end();
+            self.publish_visible_end(false);
             let _ = self.mark_writer_closed();
         }
     }
@@ -681,6 +725,9 @@ pub struct VarlitFile {
     /// Holds a keyed read's encoded key and then its payload; reserved at
     /// open for a format with keyed storage (`keyed_access::scratch_for_spec`).
     keyed_scratch: std::cell::RefCell<Vec<u8>>,
+    /// The hash chain's hasher and a writer's progress, when the format
+    /// declares a chain (`chain_io`).
+    chain: std::cell::RefCell<chain_io::ChainIo>,
     // O(1) commit-point state for the internal segment chain; must equal
     // `SegmentCursor::from_index(&index)` at all times.
     segment_cursor: SegmentCursor,
@@ -691,6 +738,9 @@ pub struct VarlitFile {
     // the marker, which left every such record permanently uncommitted and
     // invisible to every reader.
     uncommitted_since_commit: bool,
+    /// Commits the writer made on its own since the caller last committed,
+    /// because a transaction reached the format's `TransactionLimit`.
+    auto_commits: u64,
     /// Scratch the logical payload is encoded into, reused across records.
     ///
     /// `StreamWriter` and `IndexedStreamWriter` have had this since their
@@ -732,6 +782,11 @@ pub struct VarlitFile {
     // request, so the parent sync happens once per created file and never on
     // the append path.
     pending_pathname_parent_sync: bool,
+    // The parent directory of a pathname this handle created, opened at create
+    // time so the first durability request opens nothing by name (on Windows
+    // that open allocates). `None` once the parent sync succeeds, and when the
+    // create-time open failed: the sync then opens by name and reports that.
+    pending_parent_directory: Option<File>,
     /// Whether the file's liveness block said `DIRTY` when this handle opened
     /// it — i.e. whether the previous writer died without releasing.
     ///
@@ -745,6 +800,15 @@ pub struct VarlitFile {
     // Keep pending discovery private to this reader; committed state above
     // remains usable after a failed follow or a discarded tentative scan.
     follow_scan: Option<Box<FollowScan>>,
+    /// A staging buffer the caller lent for batch pushes
+    /// ([`VarlitFile::lend_batch_buffer`]). The caller allocated it; the
+    /// writer never allocates one, never grows it, and holds `None` until
+    /// one is lent.
+    batch_buffer: Option<Vec<u8>>,
+    // The file's shared log region, when the format declares one: attached
+    // once the matrix is open. While it is attached, `snapshot` is a view of
+    // the region's stream and `log.linear` is the file itself.
+    log: Option<log_region_io::LogHandle>,
 }
 
 include!("file/reader.rs");
@@ -767,9 +831,12 @@ impl GuardedWriter for VarlitFile {
 // These implementation files share one module to preserve privacy and code generation.
 include!("file/lifecycle.rs");
 include!("file/append.rs");
+include!("file/append_batch.rs");
 include!("file/directory.rs");
+include!("file/references_io.rs");
 include!("file/mutation.rs");
 include!("file/follow.rs");
+include!("file/convert.rs");
 include!("file/matrix_access.rs");
 include!("file/mapped_access.rs");
 include!("file/header_slots.rs");
@@ -968,7 +1035,7 @@ pub(crate) fn read_record_entry_positional(
         entry.prev_same_key_offset = decoded.prev_same_key_offset;
         entry.mutable_flags = decoded.mutable_flags;
     }
-    entry.validate_payload_extent(snapshot.len())?;
+    entry.validate_payload_extent(snapshot.end_for(entry.record_offset))?;
     Ok(entry)
 }
 
@@ -1044,7 +1111,7 @@ pub(crate) use scan::stream_io_counters;
 
 // Reads a record a pointer names, validated against the snapshot: the
 // lookup path of bounded keyed storage (docs/design/bounded-keyed-storage.md).
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use scan::read_stream_entry_at;
 
 pub(crate) use scan::PreparedStreamRecord;
@@ -1060,7 +1127,7 @@ pub(crate) use scan::prepare_stream_manifest_record;
 pub(crate) use scan::fresh_stream_creation_nonce;
 
 pub(crate) use scan::prepare_stream_creation_nonce_record;
-pub(crate) use scan::prepare_stream_sync_record;
+pub(crate) use scan::prepare_stream_sync_record_into;
 
 #[path = "file/publication.rs"]
 mod publication;
@@ -1084,9 +1151,6 @@ pub(crate) use publication::ReplaceDurability;
 pub(crate) use publication::replace_path_atomically;
 #[cfg(windows)]
 pub(crate) use publication::replace_path_atomically;
-#[cfg(unix)]
-pub(crate) use publication::sync_parent_directory;
-#[cfg(windows)]
 pub(crate) use publication::sync_parent_directory;
 
 #[path = "file/locks.rs"]

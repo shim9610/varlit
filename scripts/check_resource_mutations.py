@@ -100,7 +100,8 @@ def decoder_fixture():
     methods = ['new', 'new_limited', 'decode_from_slice_accounted', 'remaining',
                'decode_nested', 'charge_materialization', 'decode_complete',
                'decode_value','with_callback','with_existing_callback',
-               'read_exact', 'read_u8', 'read_u64', 'preflight_count',
+               'read_exact', 'read_u8', 'read_u64', 'read_len',
+               'read_positional_frame', 'preflight_count',
                'screen_map_wire_length', 'preflight_hash_map_count']
     # new/new_limited also name Encoder methods: search only the Decoder impl.
     encoder_end = source.index("impl<'a> Decoder")
@@ -109,19 +110,26 @@ def decoder_fixture():
     source = prefix + source
     wire_start = source.index('pub enum WireType')
     wire = source[wire_start:source.index('impl WireType', wire_start)]
+    rule_start = source.index('std::thread_local! {')
+    opening = source.index('{', rule_start); depth = 1; rule_end = opening + 1
+    while depth:
+        depth += (source[rule_end] == '{') - (source[rule_end] == '}'); rule_end += 1
+    rule = source[rule_start:rule_end] + '\n'
     standard = re.search(r'const STANDARD_MATERIALIZATION_LIMIT:[^;]+;', source).group()
     group = re.search(r'const HASH_TABLE_GROUP_BYTES:[^;]+;', source).group() + re.search(r'const MAP_PREALLOCATION_ENTRIES:[^;]+;', source).group()
     return ("use std::collections::HashSet; use std::mem::{size_of,align_of};\n"
             "#[derive(Clone, Copy, PartialEq, Eq)] enum Endian { Little, Big }\n"
-            "enum Error { UnexpectedEof, InvalidUtf8, TrailingBytes { remaining: usize },"
+            "enum Error { UnexpectedEof, InvalidUtf8, TrailingBytes { remaining: usize }, LengthOverflow { value: u64 },"
             "InvalidCanonicalEncoding(&'static str), ResourceArithmeticOverflow { resource: &'static str },"
             "LimitExceeded { resource: &'static str, actual: u64, limit: u64 } }\n"
             "type Result<T> = std::result::Result<T,Error>;\n" + wire + structure +
             "struct BuiltinCodec<T> { invariant: std::marker::PhantomData<fn(T)->T>, callback_free: bool }\n"
-            "trait VarlitDecode: Sized { const __VARLIT_BUILTIN:Option<BuiltinCodec<Self>>=None; const WIRE_TYPE: WireType; fn decode_varlit(d: &mut Decoder<'_>) -> Result<Self>; fn decode_array<const N:usize>(_:&mut Decoder<'_>)->Result<[Self;N]>{ panic!(\"array callback outside extracted resource scope\") } fn decode_varlit_into(_:&mut Self,_:&mut Decoder<'_>)->Result<()>{ panic!(\"in-place callback outside extracted resource scope\") } }\n"
+            "trait VarlitDecode: Sized { const __VARLIT_BUILTIN:Option<BuiltinCodec<Self>>=None; const WIRE_TYPE: WireType; const __VARLIT_UNDELIMITED: bool = false; fn decode_varlit(d: &mut Decoder<'_>) -> Result<Self>; fn decode_array<const N:usize>(_:&mut Decoder<'_>)->Result<[Self;N]>{ panic!(\"array callback outside extracted resource scope\") } fn decode_varlit_into(_:&mut Self,_:&mut Decoder<'_>)->Result<()>{ panic!(\"in-place callback outside extracted resource scope\") } }\n"
             "impl VarlitDecode for () { const WIRE_TYPE: WireType = WireType::Unit; fn decode_varlit(_: &mut Decoder<'_>) -> Result<Self> { Ok(()) } }\n"
             "impl<'a> Decoder<'a> {" + standard + methods_text + "}\n" + group +
             body('minimum_wire_size') + body('hash_table_reservation_bytes') + body('hash_map_decode_reservation_bytes') +
+            # The positional slot rule: its thread-local, reader and decode.
+            rule + body('legacy_positional_rule') + body('decode_positional') +
             '\n#[cfg(kani)] #[path="verification/decoder.rs"] mod resource_proofs;\n')
 
 
@@ -150,6 +158,15 @@ MUTATIONS = [
      'retained_sibling_decodes_share_one_budget_even_after_errors', 'accounted decode reset the shared budget'),
     ('hashmap-overlap-omitted', 'decoder.rs', '?.checked_mul(copies)', '?.checked_mul(1)',
      'hashmap_preflight_accounts_for_overlapping_tables', 'rehash overlap is not charged'),
+    ('positional-frame-truncated', 'decoder.rs', 'let len = self.read_len()?;\n        self.read_exact(len)',
+     'let len = self.read_len()?;\n        self.read_exact(len.min(self.remaining()))',
+     'positional_frame_takes_exactly_its_declared_bytes_or_fails', 'positional frame accepted a payload past its input'),
+    ('positional-decode-reads-parent', 'decoder.rs', 'let bytes = decoder.read_positional_frame()?;\n    decoder.decode_nested::<T>(bytes)',
+     'decoder.read_len()?;\n    decoder.decode_value::<T>()',
+     'positional_undelimited_decode_stays_inside_its_frame', 'positional decode left its frame end'),
+    ('legacy-positional-rule-ignored', 'decoder.rs', 'if !T::__VARLIT_UNDELIMITED || legacy_positional_rule() {\n        return decoder.decode_value::<T>();',
+     'if !T::__VARLIT_UNDELIMITED {\n        return decoder.decode_value::<T>();',
+     'legacy_positional_decode_is_decode_value', 'legacy positional outcome differs'),
     ('stream-output-bound-omitted', 'compression_steps.rs', '&& next <= expected', '',
      'streaming_step_is_bounded_and_strictly_progresses', 'compression_steps::stream_progress::'),
     ('stream-stall-accepted', 'compression_steps.rs', 'next <= expected && (after > before || written != 0)', 'next <= expected',

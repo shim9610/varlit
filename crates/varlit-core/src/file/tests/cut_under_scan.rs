@@ -36,20 +36,8 @@ fn a_reader_scan_ends_where_a_cut_file_now_ends() -> Result<()> {
             crate::primary_file::PrimaryFile::new(OpenOptions::new().read(true).open(&path)?, None);
         let (header_len, _) = read_file_header_parts(spec, &mut file)?;
         let mut entries = Vec::new();
-        let end = match until {
-            Some(end) => end,
-            None => file.len()?,
-        };
-        let scanned = scan_records_range_at_len(
-            spec,
-            &mut file,
-            header_len,
-            header_len,
-            None,
-            intent,
-            &mut entries,
-            end,
-        )?;
+        let scanned =
+            load_generation_index_until(spec, &mut file, header_len, intent, &mut entries, until)?;
         Ok((entries.len(), scanned.physical_end(header_len)))
     };
     let before_the_cut = scan(ScanIntent::ReadOnly, None)?;

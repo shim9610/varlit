@@ -42,6 +42,8 @@ impl KeyedHeap {
         if fitted {
             return Ok(());
         }
+        // The cell does not fit: cells move to another leaf.
+        self.reshaped();
         if replace {
             node::remove(self.nodes.page_mut(slot), index)?;
         }
@@ -72,6 +74,7 @@ impl KeyedHeap {
         let at = path.index[1];
         let count = path.counts[1];
         let parent = self.nodes.load(ring, store, path.pages[1], &[])?;
+        let bound = identity::bound(self.nodes.page(parent));
         let left_at = match at {
             0 => None,
             _ => Some(self.interior_cell(parent, at - 1)?.child),
@@ -87,7 +90,7 @@ impl KeyedHeap {
         for (n, (side, _)) in sides.iter().enumerate() {
             if let Some(side) = *side {
                 let page = self.nodes.load(ring, store, path.pages[0], &[])?;
-                let slot = self.nodes.load(ring, store, side, &[page])?;
+                let slot = self.load_leaf(store, ring, side, bound, &[page])?;
                 free[n] = limit.saturating_sub(used(self.nodes.page(slot)));
             }
         }
@@ -103,24 +106,16 @@ impl KeyedHeap {
                 continue;
             }
             let page = self.nodes.load(ring, store, path.pages[0], &[])?;
-            let other = self.nodes.load(ring, store, side, &[page])?;
+            let other = self.load_leaf(store, ring, side, bound, &[page])?;
             if !self.shift_cells(page, other, to_left, index, cell, limit)? {
                 continue;
             }
             let (low, high, entry) = if to_left {
                 let n = node::count(self.nodes.page(other));
-                (
-                    self.key_loc(other, n - 1, false)?,
-                    self.key_loc(page, 0, false)?,
-                    at,
-                )
+                (self.key_loc(other, n - 1)?, self.key_loc(page, 0)?, at)
             } else {
                 let n = node::count(self.nodes.page(page));
-                (
-                    self.key_loc(page, n - 1, false)?,
-                    self.key_loc(other, 0, false)?,
-                    at + 1,
-                )
+                (self.key_loc(page, n - 1)?, self.key_loc(other, 0)?, at + 1)
             };
             let sep = self.separator(store, ring, &KeySrc::Loc(low), &KeySrc::Loc(high))?;
             self.stats.shifts += 1;
@@ -187,8 +182,8 @@ impl KeyedHeap {
     }
 
     /// Where cell `index` of the buffered page `slot` keeps its key.
-    pub(super) fn key_loc(&self, slot: usize, index: usize, interior: bool) -> Result<KeyLoc> {
-        Ok(tree::held_body(self.nodes.page(slot), self.nodes.at(slot), index, interior)?.key)
+    pub(super) fn key_loc(&self, slot: usize, index: usize) -> Result<KeyLoc> {
+        Ok(tree::held_body(self.nodes.page(slot), self.nodes.at(slot), index, false)?.key)
     }
 
     /// Splits the full leaf of `path`, then inserts `cell` at `index`.
@@ -237,8 +232,8 @@ impl KeyedHeap {
             // A full leaf keeps at least one cell on the left.
             return Err(corrupt("keyed leaf split"));
         }
-        let low = self.key_loc(left_slot, left_count - 1, false)?;
-        let high = self.key_loc(right_slot, 0, false)?;
+        let low = self.key_loc(left_slot, left_count - 1)?;
+        let high = self.key_loc(right_slot, 0)?;
         let sep = self.separator(store, ring, &KeySrc::Loc(low), &KeySrc::Loc(high))?;
         self.stats.splits += 1;
         self.insert_entry(store, ring, path, 1, path.index[1] + 1, (right, &sep))
@@ -465,6 +460,28 @@ impl KeyedHeap {
         Ok(())
     }
 
+    /// The buffer holding the leaf at `at`, a child of an interior page
+    /// whose bound is `bound` reached outside a search (a neighbour a merge
+    /// or a shift takes cells from or gives them to): checked to be a leaf
+    /// whose identity that bound holds, as a search checks the pages it
+    /// enters, before the writer changes or frees it.
+    fn load_leaf(
+        &mut self,
+        store: &mut dyn TileStore,
+        ring: &mut RingStore,
+        at: u64,
+        bound: u64,
+        keep: &[usize],
+    ) -> Result<usize> {
+        let slot = self.nodes.load(ring, store, at, keep)?;
+        let page = self.nodes.page(slot);
+        if node::kind(page)? != node::Kind::Leaf {
+            return Err(corrupt("keyed tree page"));
+        }
+        identity::check_tree(page, bound, self.fixed.identity)?;
+        Ok(slot)
+    }
+
     /// Replaces a root with one child by that child, while there is one.
     pub(super) fn collapse_root(
         &mut self,
@@ -526,10 +543,11 @@ impl KeyedHeap {
         }
         for (left_index, right_index) in pairs.into_iter().flatten() {
             let parent = self.nodes.load(ring, store, path.pages[1], &[])?;
+            let bound = identity::bound(self.nodes.page(parent));
             let left_at = self.interior_cell(parent, left_index)?.child;
             let right_at = self.interior_cell(parent, right_index)?.child;
-            let left = self.nodes.load(ring, store, left_at, &[])?;
-            let right = self.nodes.load(ring, store, right_at, &[left])?;
+            let left = self.load_leaf(store, ring, left_at, bound, &[])?;
+            let right = self.load_leaf(store, ring, right_at, bound, &[left])?;
             if used(self.nodes.page(left)) + used(self.nodes.page(right)) > self.tuning.node_bytes {
                 continue;
             }

@@ -62,13 +62,14 @@ The `limits` block is optional operational policy, not wire schema. Prefer
 choosing limits where a reader or writer is opened. Standard policy leaves the
 append log itself uncapped and bounds one-shot payload/materialization work.
 
-**`file_len` is gone from the examples in this guide, deliberately.** It is
-still accepted so that existing definitions keep parsing, but nothing enforces
-it: a ceiling on how large a *file* may be bounded nothing a reader allocates.
-What a reader allocates is bounded by `records`, `index_bytes`, `scan_bytes`,
-`record_payload` and `logical_payload`, each of which has a check that consults
-it. A format that relied on `file_len` to refuse a large file must state one of
-those instead. See [Known Limitations
+`file_len` is optional and the examples in this guide leave it out. It bounds
+nothing a reader allocates; that is the work of `records`, `index_bytes`,
+`scan_bytes`, `record_payload` and `logical_payload`. A format that declares
+it gets what it says: no handle opens a file whose append log is longer, and a
+writer refuses the append that would make it longer, before writing anything.
+Declare it when a file must not outgrow a size you chose, and leave room for
+what a flush or sync adds after the last record. See
+[Known Limitations
 §2.1](known-limitations.md#21-varlitfile-scans-the-whole-file-at-open-and-holds-a-record-index).
 Generated `*_with_resource_limits` methods may raise or lower optional format
 defaults; compatibility `*_with_limits` methods only tighten. Do not use
@@ -94,11 +95,167 @@ Besides `id` and `key = [..]`, a block declaration accepts:
 | --- | --- |
 | `version = N` | the block's wire version, checked on read (`BlockVersionMismatch`) |
 | `key_values = [Name = (..), ..]` / `key_domain = [field = a..b, ..]` | a finite key set; generates a key enum. See [scalable I/O](scalable-io.md) |
+| `endian = little` / `big` | the block's byte order, over the format's `endian` |
 | `durability = immediate` / `deferred` | whether appending this block forces an Immediate publication. See [Immediate policy](immediate-policy.md) |
 | `immediate_if = path` | a predicate that decides Immediate per value |
+| `keyed_storage = in_place` / `log` | where this keyed block's records live in a format that declares `keyed_storage`. See [keyed storage](#placement-per-block) |
+| `log_region = own` / `shared` | whether a plain log block's records get a log region of their own in a file whose log is a region. See [the table below](#the-same-declarations-inline-and-derived) |
+| `hash_chain = off` / `on` | whether the format's hash chain covers this block's records. See [hash chain](#a-hash-chain-over-the-log-hash_chain) |
+
+A field takes `#[varlit(field_id = N)]` to pin its wire id, and
+`#[varlit(default)]` as another spelling of `= default`. Without `field_id` a
+field's id is its position in the block, counted from 1, so pin the ids of a
+variable block before you remove or reorder a field:
+
+```rust,ignore
+variable User(id = 101, key = [id], endian = big) {
+    #[varlit(field_id = 1)]
+    id: u64,
+    // Field id 2 belonged to a field that was removed.
+    #[varlit(field_id = 3)]
+    name: String,
+    #[varlit(field_id = 4, default)]
+    flags: u32,
+}
+```
+
+A block and its fields also take doc comments (`/// ...`), which are carried
+to the generated struct. Each option may be given once; a second one is a
+compile error.
 
 `key_index = ..` was removed; the compiler error points to its replacement,
 keyed storage.
+
+### The same declarations inline and derived
+
+A block can be declared inline in `varlit_format!` or as a struct with
+`#[derive(VarlitBlock)]`. The inline declaration expands to that derive, and
+both read their settings through the same parser: the names, the accepted
+values and the compile-time checks are the same. A value has a bare spelling
+and a string spelling, and both forms take either one.
+
+| Declaration | Inline block | `#[derive(VarlitBlock)]` | Support |
+| --- | --- | --- | --- |
+| block id | `Name(id = 1)` | `#[varlit(id = 1)]` | both; required, below `0xFFFF_FF00` |
+| block version | `version = 2` | `version = 2` | both; non-zero, 1 when not given |
+| kind | the leading `fixed` / `variable` / `matrix` | `kind = fixed` or `kind = "fixed"`; `fixed` when not given | both; the inline form has no `kind` key because the keyword says it |
+| key | `key = [a, b]` or `key = "a, b"` | the same | both; not empty, no field twice, every field exists. An inline matrix block is addressed by `dims` and refuses `key` |
+| byte order | `endian = big` or `endian = "big"` | the same | both |
+| durability | `durability = immediate` or `"immediate"` | the same | both; not on a matrix block |
+| Immediate predicate | `immediate_if = path` or `"path"` | the same | both; not on a matrix block |
+| keyed placement | `keyed_storage = log` or `"log"`; `in_place` or `"in_place"` | the same | both; keyed blocks only. An inline `in_place` block needs the format's `keyed_storage`, checked when the crate compiles; for a derived one `FormatSpec::validate` checks it |
+| log region | `log_region = own` or `"own"`; `shared` or `"shared"` | the same | both; plain log blocks only, at most 7 per format, in a file whose log is a region. `FormatSpec::validate` refuses a keyed or matrix block, an eighth one, and a format whose log is not a region |
+| hash chain membership | `hash_chain = off` or `"off"`; `on` or `"on"` | the same | both; `on` when not given |
+| facade path | `crate: vv;` on the format | `#[varlit(crate = vv)]` | both; an inline block takes the format's |
+| field id | `#[varlit(field_id = 3)]` on the field | the same | both; non-zero, unique, the position when not given |
+| defaulted field | `#[varlit(default)]` or `name: T = default` | `#[varlit(default)]` | both; variable blocks only. `= default` is not Rust field syntax, so a struct cannot take it |
+| doc comments | `///` on the block and its fields | `///` on the struct and its fields | both |
+| a setting given twice | compile error | compile error | both |
+| finite key | `key_values = [..]` / `key_domain = [..]` | none | inline only: it generates the key enum and replaces the key fields with it, which a derive cannot do to the struct it is attached to |
+| matrix placement | `dims = [..]`, `category = ..`, `tile = [r, c]` | none | inline only: they refer to the format's `dims` and `commit: cell_bitmap` and generate `VarlitMatrixBlock`. A derived `kind = "matrix"` block implements that trait by hand |
+| other attributes, other derives, field visibility | none | any | derive only: an inline block is generated with `Clone`, `Debug`, `PartialEq` and the format's visibility |
+| generic parameters, tuple structs | none | compile error | neither |
+
+Format settings (`magic`, `version`, `limits`, `endian`, `schema_hash`,
+`extension`, `index`, `commit`, `integrity`, `liveness`, `recovery`,
+`manifest`, `compression`, `keyed_storage`, `log_storage`, `hash_chain`,
+`max_transaction_bytes`, `ring_bytes`,
+`ring_growth`, `device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
+belong to the format and have no block or derive counterpart (a block's
+`keyed_storage = ..` chooses a placement; the storage and its options are the
+format's). They are the
+same in `pub format` and `pub struct` declarations, except that matrix
+settings, finite keys and the generated typed API need inline blocks.
+
+A shared log region keeps the log records of a format in a region
+published through its write-ahead ring (that of its matrix blocks, of its
+`keyed_storage`, or, in a format with neither, a 68 KiB ring the region
+brings), so one `sync` publishes log records, matrix
+cells and keyed values together, and a record is visible to readers from
+that `sync` on, never before: a `flush` publishes nothing, and a writer
+dropped without `sync` leaves none of the records it pushed since the last
+one ([design](design/log-as-matrix.md#what-step-4-writes-and-reads)). With the
+append log a reader can see a step's log records before the matrix and
+keyed changes of the same step.
+
+A format that declares no `log_storage` gets a region in every new file
+where it can hold one: it has log blocks, declares `schema_hash: computed`,
+and declares none of the policies a region refuses
+(`FormatSpec::log_region_by_default()` says whether it does). An existing
+file opens in the form it was written in, told by the schema hash in its
+header, so a file written before this default, or with the append log, keeps
+opening and stays a file of the append log. `log_storage: region;` asks for
+a region always; it needs `schema_hash: computed` and changes the hash, and
+releases before 0.14 refuse a region file. The policies and calls a region
+does not hold are refused (commit markers, segments, digests, offset
+chains, `replace_block`, mmap record views, among others; the design note
+lists them). A log-only format's region file is at least about 134 KiB,
+for its ring. A `delete` of
+a keyed block placed in the log is kept: its tombstone goes into the region
+as history, and so do the records of `push_op` and `write_metadata`. `log_storage: linear;` keeps the
+append log in every new file, for a format whose files must be read by a
+release before 0.14 or that uses one of those calls.
+
+### A hash chain over the log: `hash_chain`
+
+`hash_chain: sha256;` (experimental) folds every log record into a running
+hash and keeps its head in the file, so a reader can show the log was not
+changed after a head was taken. Keep a head outside the file (after a
+`commit` or `sync`, `chain_head()?` gives one; `ChainHead::to_bytes` makes
+48 bytes of it) and check the file against it later with
+`verify_chain(None, Some(head))`. Without a held head, a pass shows only that
+the records agree with the heads stored beside them: someone who rewrites
+the file can recompute those.
+
+- `sha256` and `hmac_sha256` need the `hash-chain` cargo feature, off by
+  default; a build without it refuses the format with
+  `HashChainFeatureDisabled`. `hmac_sha256` is keyed: lend the writer an
+  `HmacSha256Chain::new(&key)` with `set_chain_hash`, and verify with the
+  same key. Without the key, a rewrite cannot produce heads that verify.
+- `custom(N)`, `N` from 128 to 255, is your own function: implement
+  `ChainHash` and lend it with `set_chain_hash` before the first append. No
+  feature is needed.
+- Every log block is covered, with its deletes, ops and metadata entries;
+  a block opts out with `hash_chain = off` (inline or in `#[varlit(..)]`).
+- It needs `schema_hash: computed` (the chain changes the hash, so a build
+  that does not know it refuses the file) and either `commit:
+  transaction_marker(..)` (a link record goes before each commit marker) or
+  a log region, declared with `log_storage: region;` or the one a format
+  gets by default (the head goes into the region's tail entry at `sync`).
+- Calls that rewrite history are refused: `defragment`, `replace_block`,
+  `replace_rewrite`, in-place replacement, `mark_record_dead`, keyed merge
+  and compaction, and stream handles; `FormatSpec::validate` refuses
+  `index: header_tails` with a chain.
+
+The construction and the record layouts are in the
+[spec](spec.md#hash-chain) and the
+[design note](design/log-hash-chain.md#implementation).
+
+### Naming the facade: `crate`
+
+Generated code names the facade as `::varlit::…`. When your crate depends on
+it under another name (`vv = { package = "varlit", … }`) or reaches it
+through a re-export, say where it is once per declaration:
+
+```rust,ignore
+vv::varlit_format! {
+    pub format AppFormat {
+        crate: vv;
+        magic: b"APPDATA";
+        // …
+    }
+}
+
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 100, kind = "fixed", crate = vv)]
+struct Point { x: u32, y: u32 }
+```
+
+The value is a path (`vv`, `::vv`, `crate::deps::varlit`), not a string, and
+may be given once. `crate:` in a format also applies to the blocks it declares
+inline; a block derived on its own takes `#[varlit(crate = …)]`. Instead of
+either, `extern crate vv as varlit;` at the crate root makes the default
+`::varlit` resolve.
 
 ### Keyed storage
 
@@ -111,9 +268,11 @@ ring_growth: 25;                            // optional: the ring may grow to 25
 ```
 
 `ring_bytes` sizes the write-ahead ring new files get: keyed storage's own
-ring, or in a format with matrix blocks the matrix's ring that keyed storage
-shares. Without it keyed storage alone gets 2 MiB and a matrix twice its slot
-bytes, at most 16 MiB. A larger ring checkpoints less often and lets readers
+ring, in a format with matrix blocks the matrix's ring that keyed storage
+shares, or in a log-only format whose log is a region the ring the region
+brings. Without it keyed storage alone gets 2 MiB, a matrix twice its slot
+bytes, at most 16 MiB, and a log-only region `FormatSpec::MIN_RING_BYTES`
+(68 KiB). A larger ring checkpoints less often and lets readers
 keep a snapshot across more publications; it takes its bytes in the file, and
 every handle keeps an index of its ranges of about a fifth of its size. The
 value must lie in `FormatSpec::MIN_RING_BYTES..=FormatSpec::MAX_RING_BYTES`
@@ -129,15 +288,21 @@ place grows by up to that share in exchange for fewer checkpoints. In the
 the file by 35 MB and made 42 % more updates per second than `ring_growth: 0`,
 which keeps the ring at its first segment and the file at its size. `change_budget = B` in `in_place(..)` bounds what one round of
 changes allocates (1 MiB to 1 TiB, default 64 MiB). Both ring options are
-refused in a format with neither keyed storage nor matrix blocks; none of the
-three is part of the schema hash.
+refused in a format with no ring: no keyed storage, no matrix blocks, and a
+log that is not a region (neither `log_storage: region;` nor the default
+region, which needs `schema_hash: computed` and no `log_storage: linear;`).
+None of the three is part of the schema hash.
 
 With this declaration a format stores its keyed blocks in a B-tree inside the
 file, updated in place, instead of appending every update to the log. The file
 then follows the live data rather than the number of updates, and lookup by key
 reads only the pages on the path. Generated methods are `put_<block>`,
-`remove_<block>`, `get_<block>(&key, &mut scratch, &mut out)` and
-`range_<block>(..)`; the manual form is
+`remove_<block>`, `get_<block>(&key, &mut scratch, &mut out)`,
+`range_<block>(..)`, `read_<block>_value_parts(..)` (a value's encoded
+bytes in parts through a buffer of any size) and, on the writer,
+`replace_<block>_range(range, &mut batch)`, which makes a key range hold
+exactly the puts of a `KeyedBatch` (see
+[keyed storage](api-reference.md#keyed-storage)); the manual form is
 `FormatSpec::with_keyed_storage(KeyedStorage::IN_PLACE)` with
 `with_free_space_percent` and `with_change_budget`, and the ring through
 `FormatSpec::with_ring_bytes`.
@@ -149,6 +314,56 @@ a format, `push_*` / `delete_*` of a keyed block fail with
 `defragment`, `replace_block` and `replace_rewrite` refuse the format. See
 [keyed storage](api-reference.md#keyed-storage) for the full API and how
 publication works.
+
+#### Placement per block
+
+`keyed_storage` on the format places every keyed block type in keyed storage.
+A keyed block overrides that for itself with `keyed_storage = log`: its
+records are then appended to the log, every version kept, like the keyed
+blocks of a format without keyed storage.
+
+```rust
+keyed_storage: in_place;
+blocks {
+    variable Balance(id = 1, key = [account]) { account: u64, note: String, }
+    variable Audit(id = 2, key = [account], keyed_storage = log) {
+        account: u64,
+        change: String,
+    }
+}
+```
+
+`Balance` gets `put_balance`, `get_balance`, `remove_balance` and the other
+keyed storage methods; `Audit` gets `push_audit`, `delete_audit` and
+`audits_by_key`, and its writer keeps the keyed tail map of a log block.
+`keyed_storage = in_place` restates the format's choice and changes nothing.
+The derive takes the same setting (`#[varlit(keyed_storage = "log")]`), and a
+manual `FormatSpec` takes it on the block's identity:
+`MyBlock::IDENTITY.with_keyed_placement(KeyedPlacement::Log)`.
+`FormatSpec::keyed_block_in_place(id)` answers where a block type lives.
+
+How the choices combine:
+
+- The tuning (`free_space`, `change_budget`, the ring) belongs to the one
+  keyed storage of the format. A block type chooses only whether it is in it.
+- Only block types in keyed storage count toward its 64 keyed block types.
+- Each block type is written the way it is placed: `put_keyed` and the other
+  keyed storage calls refuse a block placed in the log
+  (`InvalidFormatSpec`), and `push` / `delete` refuse a block in keyed storage
+  (`KeyedStorageRequiresPut`).
+- What refuses a keyed-storage format still refuses it with a block in the
+  log: `keyed_offset_chain`, stream handles, keyed merge and compaction,
+  `defragment`, `replace_block` and `replace_rewrite`.
+- A format without `keyed_storage` has every keyed block in the log.
+  `keyed_storage = log` is accepted there and changes nothing;
+  `keyed_storage = in_place` is refused, as is either value on a block
+  without a key: a compile error where the macro sees it (a block without
+  a key, an inline `in_place` block), and `InvalidFormatSpec` from
+  `FormatSpec::validate` in every case.
+- A block placed in the log changes the computed schema hash, so a build
+  that looks for its records in the other place refuses the file. A format
+  that names no placement, or only restates `in_place`, hashes as it did
+  before: files written by 0.13 open unchanged.
 
 ## Matrix Blocks
 
@@ -217,8 +432,10 @@ variable block.
 Matrix storage uses `(scan, ch)` addressing and fixed-stride slot payloads.
 A block may declare its tile shape (`tile = [rows, cols]`); otherwise it gets
 the largest power of two of cells whose slots fit 64 KiB. The tile shape is
-part of the schema hash. Append-log blocks coexist with the matrix records in
-the same log.
+part of the schema hash. Log blocks coexist with the matrix in the same file:
+in a shared log region where the format gets one (see
+[above](#the-same-declarations-inline-and-derived)), otherwise in the append
+log beside the matrix records.
 
 Each reader captures one confirmed generation of slot bytes, commit bitmaps
 and aux data. The writer overwrites cells in place through a write-ahead ring
@@ -238,12 +455,15 @@ Rules to keep stable:
 - Bump a block `version` for incompatible payload changes.
 - Reuse generated field positions only for the same meaning and compatible codec.
 - Use `= default` only on variable blocks, and only when the Rust default is a valid fallback.
+- Pin `#[varlit(field_id = N)]` on the fields of a variable block that will change; never reuse a retired id.
 - Use `key = [field]` or `key = [a, b]` only on fields that identify the value.
 
 ## Derive-First Form
 
 The older derive-first form remains available when block structs need to live
-outside the format declaration:
+outside the format declaration. It takes the same block and field settings as
+an inline block; see
+[the table above](#the-same-declarations-inline-and-derived).
 
 ```rust
 use varlit::{VarlitBlock, varlit_format};
@@ -319,7 +539,8 @@ not) and must revise it whenever its bytes change; see
 `docs/custom-codec-guide.md`. Reordering field declarations changes the hash
 because it changes the canonical bytes. Omitting `schema_hash` stores 0 and disables the open-time
 comparison entirely — only do that when schema locking is deliberately
-unwanted.
+unwanted. Such a format also keeps the append log in new files: a log region
+needs a pinned schema hash.
 
 For generated API and file sanity checks, use `AppFormat::self_test(path)` with
 representative sample values and `AppFormat::diagnose_file(path)` for existing
@@ -450,8 +671,8 @@ runtime override rather than changing the format's stored integrity policy.
 `integrity: none` performs structural parsing only. It does not detect payload
 bit flips unless decoding happens to fail.
 
-`integrity: crc32` validates each record payload when the `integrity` feature is
-enabled. In `VARVE3` files, the record CRC covers the stored payload plus the
+`integrity: crc32` validates each record payload; no Cargo feature is needed.
+In `VARVE3` files, the record CRC covers the stored payload plus the
 record footer, so commit/offset metadata is validated with the payload.
 
 `integrity: crc32_with_header` additionally covers the native 32-byte record
@@ -551,8 +772,9 @@ checksum is advisory, after it reads verify and writes fail with
 `rolling` is refused rather than ignored, because there is nothing there for it
 to mean.
 
-The checksum is FNV-1a 32 rather than a crc32, so it works without the
-`integrity` feature — a `rolling` region verifies in a default build.
+The checksum is FNV-1a 32 rather than a crc32, and it does not depend on the
+format's `integrity` policy: a `rolling` region verifies in a format that
+declares `integrity: none`.
 
 ### What it costs when you do not declare it
 
@@ -576,6 +798,37 @@ single_barrier)` or `transaction_marker(explicit, single_barrier)` — makes
 the newest transaction's records before trusting it. It requires
 `integrity: crc32_with_header` and refuses `recovery: mark_tail`. See
 [single-barrier commit](durability-model.md#single-barrier-commit).
+
+Adding `linked` instead — `transaction_marker(on_flush, linked)` or
+`transaction_marker(explicit, linked)` — gives the stream format's commit:
+each marker carries the CRC of every byte since the previous one, so records
+need no footer, `commit_durable()` takes one barrier, and no open does work
+that grows with the file or a transaction. `commit()` and `flush()` publish
+nothing under it; readers see durable commits. It requires anchors (the
+default) and refuses `segment_on_flush`, `open_digest_on_flush`,
+`header_tails`, `recovery: mark_tail`, matrix blocks and keyed storage. See
+[linked commit](durability-model.md#linked-commit).
+
+A transaction is bounded: once one holds 4 MiB, the writer commits it on
+its own before the next record (durably under `linked`), so a crash never
+leaves more than about that much for an open to cut. The commit that closes
+the transaction returns `CommitOutcome::Split { last, auto_commits }`
+instead of `Committed(info)`. `max_transaction_bytes: N;` sets another
+limit (at least 4096), and `max_transaction_bytes: inf;` keeps every
+transaction whole, with an open cost that grows with the uncommitted tail.
+The key is accepted only with `commit: transaction_marker(...)`. See
+[transaction limit](durability-model.md#transaction-limit).
+
+```rust
+varlit::varlit_format! {
+    struct Telemetry {
+        magic: b"TELEMTRY"; version: 1; endian: little;
+        commit: transaction_marker(explicit, linked);
+        max_transaction_bytes: 16777216;
+        blocks: [Sample];
+    }
+}
+```
 
 `device_flush: os;` makes every durable sync stop at the operating system's
 plain sync instead of also flushing the drive's write cache; it changes
@@ -1102,6 +1355,44 @@ lock handling is explicit through `inspect_writer_lock` and
 The older `create`, `open`, and `open_readonly` helpers remain available and
 return `VarlitFile` directly. Prefer `create_writer` and `open_reader` in new
 examples when you want API intent to be obvious.
+
+### Pointing from one block at another
+
+A field can name a record of another block, a span of them, a key or a
+matrix region, typed by its target, and the reader checks it when it follows
+it:
+
+```rust
+varlit_format! {
+    pub format Run {
+        magic: b"RUNIDX01";
+        version: 1;
+        schema_hash: computed;
+        keyed_storage: in_place;
+        blocks {
+            variable Event(id = 2) { step: u64, body: Vec<u8>, }
+            variable Phase(id = 1, key = [name]) {
+                name: u64,
+                events: RecordRange<Event>,
+            }
+        }
+    }
+}
+
+let first = RecordRef::from_append(&writer.push_event(&event_a)?);
+let last = RecordRef::from_append(&writer.push_event(&event_b)?);
+writer.put_phase(&Phase { name: 1, events: RecordRange::new(first, last)? })?;
+writer.sync()?; // the phase and the events it names publish together
+
+let page = reader.inner().read_record_range(&phase.events, None, &mut payload, &mut buf)?;
+```
+
+A reference that no longer names what it was made for is refused, not read as
+something else. References and the records they name survive a crash together
+in a file whose log is a region: every new file of a format that declares
+`log_storage: region;`, or that gets a region by default
+(`FormatSpec::log_region_by_default()`)
+([references](api-reference.md#references-between-storage-kinds)).
 
 ## Performance Check
 

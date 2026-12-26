@@ -14,8 +14,8 @@ tempfile = "3"
 
 [dependencies.varlit]
 path = "../crates/varlit"
-version = "0.13.8"
-features = ["integrity", "mmap", "zero-copy", "compression-zstd", "experimental-matrix-reuse", "__test-fault-injection"]
+version = "0.14.0"
+features = ["mmap", "zero-copy", "compression-zstd", "experimental-matrix-reuse", "__test-fault-injection"]
 
 # Use independent workspace for fuzzers
 [workspace]
@@ -123,6 +123,27 @@ bench = false
 [[bin]]
 name = "published_end_damage"
 path = "fuzz_targets/published_end_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "log_region_damage"
+path = "fuzz_targets/log_region_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feature_damage"
+path = "fuzz_targets/feature_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lock_marker"
+path = "fuzz_targets/lock_marker.rs"
 test = false
 doc = false
 bench = false

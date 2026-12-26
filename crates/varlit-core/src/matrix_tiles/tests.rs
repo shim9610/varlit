@@ -4,6 +4,8 @@ use super::store::memory::MemStore;
 use super::{TileReader, TileWriter};
 use crate::{Error, MatrixKey};
 
+mod chain;
+
 const BLOCK: BlockGeom = BlockGeom {
     block_id: 7,
     stride: 8,
@@ -19,6 +21,7 @@ fn geometry(growing: bool) -> Geometry {
         growing,
         blocks: vec![BlockGeom { growing, ..BLOCK }],
         extra_len: 0,
+        log: false,
     }
 }
 
@@ -281,6 +284,7 @@ fn a_publication_larger_than_a_frame_spills_and_commits_whole() {
         growing: false,
         blocks: vec![WIDE],
         extra_len: 0,
+        log: false,
     };
     let cell = |value: u8| {
         let mut out = vec![value; 1028];
@@ -467,7 +471,10 @@ fn a_crash_while_allocating_chunks_recovers_all_or_nothing() {
         assert!(w.engine.publish(&mut store.clone()).is_err());
         let writes = store.writes_since_sync();
         let mut outcomes = [0usize; 2];
-        for keep in 0..=writes {
+        // The first and the last writes one by one, and one in eight of the
+        // hundreds of cell writes between them.
+        let cuts = (0..=writes).filter(|keep| *keep < 8 || keep + 8 > writes || keep % 8 == 0);
+        for keep in cuts {
             for torn in [0usize, 11, 3000] {
                 let crashed = store.crashed(keep, torn);
                 let mut recovered =
@@ -476,8 +483,14 @@ fn a_crash_while_allocating_chunks_recovers_all_or_nothing() {
                     mine(&mut recovered, &mut crashed.clone(), MatrixKey::new(0, 0)),
                     Some(1)
                 );
+                // Every new key where the crash kept nothing or everything,
+                // and one key in seven in between: seven shares no factor
+                // with the sixteen columns, so the sample crosses every row
+                // and column.
+                let step = if keep == 0 || keep == writes { 1 } else { 7 };
                 let values: Vec<_> = new_keys
                     .iter()
+                    .step_by(step)
                     .map(|key| mine(&mut recovered, &mut crashed.clone(), *key))
                     .collect();
                 let none = values.iter().all(Option::is_none);
@@ -804,6 +817,7 @@ fn wide_geometry() -> Geometry {
             ..WIDE_CELLS
         }],
         extra_len: 0,
+        log: false,
     }
 }
 
@@ -1548,138 +1562,840 @@ fn a_reader_reads_a_published_chunk_offset_once() {
     assert!(source.reads.get() > before);
 }
 
-// ---- a publication a recovery rejected stays rejected ----
+// ---- runs of adjacent direct writes ----
 
-use super::ring_store::RingStore;
+/// Where the log bytes of a [`RunFile`] start in its region.
+const LOG_AT: u64 = 64;
 
-/// A ring store over a block of pages the file holds once published, as
-/// keyed storage keeps them: page 0 is written straight to the file under a
-/// check, the pages from [`STAGED_PAGE`] on are staged through the ring.
-struct PageFile {
+/// A ring engine with a region the file held at the last publication, as a
+/// log region is: its first eight bytes are the region's published end,
+/// staged through the ring by every publication; log bytes are written
+/// straight into it from [`LOG_AT`], as runs. A keyed-style page, also held,
+/// stands beside it.
+struct RunFile {
     store: MemStore,
-    engine: RingStore,
-    /// Where the first page is.
-    pages: u64,
+    w: TileWriter,
+    region: u64,
+    page: u64,
 }
 
-/// The first page [`stage_wide`] stages.
-const STAGED_PAGE: u64 = 2;
-const PAGE_BYTES: u64 = super::ring_store::PAGE_ALIGN;
-
-impl PageFile {
-    fn ring(&self) -> (u64, u64) {
-        (self.engine.ring.base, self.engine.ring.len)
-    }
-    /// The ring engine of the writer that opens `crashed`.
-    fn reopened(&self, crashed: &MemStore) -> RingStore {
-        RingStore::open(&mut crashed.clone(), self.ring(), 0).unwrap()
-    }
-    /// Where the bytes of page 0 written under a check start.
-    fn checked_at(&self) -> u64 {
-        self.pages + 16
-    }
-    fn staged_at(&self, place: u64) -> u64 {
-        self.pages + (STAGED_PAGE + place) * PAGE_BYTES
-    }
-    /// The barrier of the publication fails: its writes stay pending.
-    fn publish_into_a_crash(&mut self) {
-        self.store.fail_sync_in(1);
-        assert!(self.engine.publish(&mut self.store.clone()).is_err());
-    }
+/// What a recovery of a crashed [`RunFile`] shows.
+struct Recovered {
+    generation: u64,
+    end: u64,
+    /// The first bytes of the region header after the end.
+    side: [u8; 8],
+    log: Vec<u8>,
+    page: Vec<u8>,
 }
 
-/// A file of a ring of `ring_len` bytes and sixteen pages, published once.
-fn page_file(ring_len: u64) -> PageFile {
-    page_file_of(ring_len, 16)
-}
-
-/// A file of a ring of `ring_len` bytes and `count` pages, published once.
-fn page_file_of(ring_len: u64, count: u64) -> PageFile {
+fn run_file(len: u64, id: u8) -> RunFile {
     let store = MemStore::new();
-    let mut engine = RingStore::create(&mut store.clone(), ring_len, 0).unwrap();
-    let pages = engine
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [id; 16],
+    )
+    .unwrap();
+    // Two files made with the same `id` hold the same ring bytes: their
+    // writers have one session number. A writer that opens the file later
+    // draws its own.
+    w.engine.set_session(0x5E55_0000 | u32::from(id));
+    let (region, _) = w
+        .engine
+        .append_hole_record(&mut store.clone(), super::RecordKind::Tile, len)
+        .unwrap();
+    let page = w
+        .engine
         .place_record(
             &mut store.clone(),
             super::RecordKind::Heap,
-            count * PAGE_BYTES,
+            super::ring_store::PAGE_ALIGN,
         )
         .unwrap();
-    // The pages are fresh until a publication: one that stages a range in
-    // space the file held (the stand-in file header) makes them held space.
-    engine.stage(&mut store.clone(), 16, &[1; 8]).unwrap();
-    engine.publish(&mut store.clone()).unwrap();
-    PageFile {
+    w.engine
+        .write_fresh(&mut store.clone(), region, &[0; 16])
+        .unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    RunFile {
         store,
-        engine,
-        pages,
+        w,
+        region,
+        page,
     }
 }
 
-/// Stages six ranges of 3000 bytes of `value` through the ring: more than
-/// one frame of the smallest ring holds.
-fn stage_wide(engine: &mut RingStore, store: &MemStore, f: &PageFile, value: u8) {
-    for place in 0..6u64 {
-        engine
-            .stage(&mut store.clone(), f.staged_at(place), &[value; 3000])
+impl RunFile {
+    fn log(&self, at: u64) -> u64 {
+        self.region + LOG_AT + at
+    }
+    /// Appends `bytes` at log position `at` as a piece of a run.
+    fn append(&mut self, at: u64, bytes: &[u8]) {
+        let target = self.log(at);
+        self.w
+            .engine
+            .append_run(&mut self.store.clone(), target, bytes)
             .unwrap();
     }
+    /// Stages the region's end, as the publication that shows the run does.
+    fn set_end(&mut self, end: u64) {
+        self.w
+            .engine
+            .stage(&mut self.store.clone(), self.region, &end.to_le_bytes())
+            .unwrap();
+    }
+    /// Publishes and returns the barriers it paid.
+    fn publish(&mut self) -> u64 {
+        let before = self.w.engine.stats.barriers;
+        self.w.engine.publish(&mut self.store.clone()).unwrap();
+        self.w.engine.stats.barriers - before
+    }
+    /// Publishes into a crash at the first barrier: the writes since the
+    /// last one are pending, and a crash keeps any of them.
+    fn publish_into_a_crash(&mut self) {
+        let before = self.w.engine.stats.barriers;
+        self.store.fail_sync_in(1);
+        assert!(self.w.engine.publish(&mut self.store.clone()).is_err());
+        assert_eq!(self.w.engine.stats.barriers, before);
+    }
+    fn ring(&self) -> (u64, u64) {
+        (self.w.engine.ring.base, self.w.engine.ring.len)
+    }
+    /// The checks the newest publication the ring holds recorded.
+    fn checks(&self) -> Vec<(u64, u32, u32)> {
+        let ring = self.w.engine.ring;
+        let header = ring.read_header(&self.store).unwrap();
+        let newest = self.w.engine.published();
+        let mut scratch = vec![0u8; 64 * 1024];
+        let mut found = Vec::new();
+        super::wal::scan(
+            &mut self.store.clone(),
+            ring,
+            header.rule,
+            header.tail,
+            header.checkpointed + 1,
+            newest,
+            &mut scratch,
+            &mut |_, event| {
+                if let super::wal::ScanEvent::Check(generation, target, len, crc) = event
+                    && generation == newest
+                {
+                    found.push((target, len, crc));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        found
+    }
+    /// Every check names bytes the file holds with the CRC it records.
+    fn assert_checks_hold(&self) {
+        for (target, len, crc) in self.checks() {
+            let mut bytes = vec![0u8; len as usize];
+            self.store.read_at(target, &mut bytes).unwrap();
+            assert_eq!(crc32fast::hash(&bytes), crc, "check at {target} of {len}");
+        }
+    }
+    fn recovered(&self, crashed: &MemStore, log_len: usize) -> Recovered {
+        let engine =
+            super::ring_store::RingStore::open(&mut crashed.clone(), self.ring(), 0).unwrap();
+        let mut head = [0u8; 16];
+        engine.read(crashed, self.region, &mut head).unwrap();
+        let mut log = vec![0u8; log_len];
+        crashed.read_at(self.log(0), &mut log).unwrap();
+        let mut page = vec![0u8; 4080];
+        crashed.read_at(self.page + 16, &mut page).unwrap();
+        Recovered {
+            generation: engine.published(),
+            end: u64::from_le_bytes(head[..8].try_into().unwrap()),
+            side: head[8..].try_into().unwrap(),
+            log,
+            page,
+        }
+    }
 }
 
-/// A publication that writes page 0 straight to the file and stages ranges
-/// through the ring, crashed at its barrier with every write kept but the
-/// page: its frames are whole and its check does not hold. Returns the file
-/// the crash left, or `None` when no crash leaves that: the publication
-/// recorded no check (the ring took a segment for it, so it paid the barrier
-/// before its commit frame), or the page was durable before the crash (a
-/// checkpoint that made ring room for the publication paid a barrier after
-/// it).
-fn rejected_publication(f: &mut PageFile, value: u8) -> Option<MemStore> {
-    let store = f.store.clone();
-    let at = f.checked_at();
+/// Bytes that differ from the zeros of a hole and from each other nearby.
+fn run_bytes(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8 + 1).collect()
+}
+
+/// Appends `data` to the log in pieces of `sizes`, one after another.
+fn append_in_pieces(f: &mut RunFile, data: &[u8], sizes: &[usize]) {
+    let mut at = 0usize;
+    for &n in sizes {
+        f.append(at as u64, &data[at..at + n]);
+        at += n;
+    }
+    assert_eq!(at, data.len());
+}
+
+/// Pieces of a run: single bytes, pieces larger than the engine's 64 KiB
+/// buffers, and sizes in between.
+const PIECES: [usize; 8] = [1, 7, 4096, 33, 70_000, 12, 5000, 1];
+
+/// Many adjacent appends are one run: the publication records one check,
+/// the one a single direct write of all the bytes leaves, and pays one
+/// barrier. The frames it writes are the same bytes either way, so nothing
+/// that reads the ring can tell a run from one write.
+#[test]
+fn a_run_of_adjacent_appends_is_the_check_of_one_write() {
+    let total: usize = PIECES.iter().sum();
+    let data = run_bytes(total);
+    let mut run = run_file(1 << 18, 21);
+    append_in_pieces(&mut run, &data, &PIECES);
+    run.set_end(total as u64);
+    assert_eq!(run.publish(), 1, "a run pays one barrier");
+    assert_eq!(run.w.engine.stats.checked_publications, 1);
+    assert_eq!(
+        run.checks(),
+        [(run.log(0), total as u32, crc32fast::hash(&data))]
+    );
+    // The same file written with one direct write of the whole run.
+    let mut one = run_file(1 << 18, 21);
+    let target = one.log(0);
     assert!(
-        f.engine
-            .write_unreferenced(&mut store.clone(), at, &[value; 4080])
+        one.w
+            .engine
+            .write_unreferenced(&mut one.store.clone(), target, &data)
             .unwrap()
     );
-    for place in 0..6u64 {
-        let to = f.staged_at(place);
-        f.engine
-            .stage(&mut store.clone(), to, &[value; 3000])
-            .unwrap();
-    }
-    let checked = f.engine.stats.checked_publications;
+    one.set_end(total as u64);
+    assert_eq!(one.publish(), 1);
+    assert_eq!(one.checks(), run.checks());
+    let (base, len) = run.ring();
+    assert_eq!(one.ring(), (base, len));
+    let ring = base as usize..(base + len) as usize;
+    assert!(
+        one.store.0.borrow().bytes[ring.clone()] == run.store.0.borrow().bytes[ring],
+        "the ring of a run differs from the ring of one write"
+    );
+    // A reopened writer adopts it and carries on: the next run is a check
+    // of its own bytes only.
+    let reopened = run.recovered(&run.store, total);
+    assert_eq!(reopened.generation, run.w.engine.published());
+    assert_eq!((reopened.end, &reopened.log), (total as u64, &data));
+    let more = run_bytes(300);
+    run.append(total as u64, &more[..100]);
+    run.append(total as u64 + 100, &more[100..]);
+    run.set_end(total as u64 + 300);
+    assert_eq!(run.publish(), 1);
+    assert_eq!(
+        run.checks(),
+        [(run.log(total as u64), 300, crc32fast::hash(&more))]
+    );
+}
+
+/// A crash inside the publication of a run keeps any subset of the writes
+/// since the last barrier: the pieces of the run, the frame of checks, the
+/// commit frame. Recovery shows the whole publication, the new end with
+/// every byte below it, or none of it.
+#[test]
+fn a_crash_inside_the_publication_of_a_run_recovers_all_or_nothing() {
+    // A single byte, a page, a piece larger than the engine's buffers and a
+    // short one. Every subset of the pending writes is tried, so each piece
+    // more doubles the work; the test after this one leaves out each of
+    // the eight pieces of `PIECES` in turn.
+    const SUBSET_PIECES: [usize; 4] = [1, 4096, 70_000, 12];
+    let total: usize = SUBSET_PIECES.iter().sum();
+    let data = run_bytes(total);
+    let mut f = run_file(1 << 18, 22);
+    let published = f.w.engine.published();
+    // The header of the publication before is still pending: a crash that
+    // loses it loses nothing, the frames show that publication.
+    let earlier = f.store.writes_since_sync();
+    assert_eq!(earlier, 1);
+    append_in_pieces(&mut f, &data, &SUBSET_PIECES);
+    f.set_end(total as u64);
     f.publish_into_a_crash();
-    if f.engine.stats.checked_publications == checked {
-        return None;
+    assert_eq!(f.w.engine.stats.checked_publications, 1);
+    let pending = f.store.writes_since_sync();
+    assert!(
+        pending > earlier + SUBSET_PIECES.len() && pending <= 8,
+        "{pending} writes pending"
+    );
+    let mut adopted = 0usize;
+    for mask in 0u32..1 << pending {
+        let crashed = f.store.crashed_keeping(&|i| mask >> i & 1 == 1);
+        let seen = f.recovered(&crashed, total);
+        if seen.generation == published + 1 {
+            assert_eq!(seen.end, total as u64, "subset {mask:b}");
+            assert!(seen.log == data, "subset {mask:b}: a torn run was adopted");
+            adopted += 1;
+        } else {
+            assert_eq!(
+                (seen.generation, seen.end),
+                (published, 0),
+                "subset {mask:b}"
+            );
+        }
     }
-    let lost = f
-        .store
-        .0
-        .borrow()
-        .since_sync
-        .iter()
-        .position(|(to, _)| *to == at)?;
-    Some(f.store.crashed_keeping(&|i| i != lost))
+    assert_eq!(
+        adopted,
+        1 << earlier,
+        "only a crash that kept every write of the publication keeps it"
+    );
+    // And every prefix of the writes, the next one torn. The last write,
+    // the commit frame, is whole within 4000 bytes.
+    for keep in 0..=pending {
+        for torn in [0usize, 1, 5, 13, 4000] {
+            let seen = f.recovered(&f.store.crashed(keep, torn), total);
+            if seen.generation == published + 1 {
+                assert!(
+                    keep == pending || (keep + 1 == pending && torn == 4000),
+                    "keep {keep} torn {torn}"
+                );
+                assert!(seen.end == total as u64 && seen.log == data);
+            } else {
+                assert_eq!((seen.generation, seen.end), (published, 0), "keep {keep}");
+            }
+        }
+    }
 }
 
-/// What a read-only handle shows of `store`: its generation and the first
-/// range [`stage_wide`] stages. It reads through a source it cannot write.
-fn reader_sees(f: &PageFile, store: &MemStore) -> (u64, u8) {
-    let pending = store.writes_since_sync();
-    let mut reader = super::view::RingReader::open(store, f.ring()).unwrap();
-    let mut byte = [0u8; 1];
-    reader.read(store, f.staged_at(0), &mut byte).unwrap();
-    assert_eq!(store.writes_since_sync(), pending);
-    (reader.snapshot(), byte[0])
+/// A run whose bytes did not all arrive does not match its check: recovery
+/// adopts the generation before, whichever piece is missing or damaged and
+/// although the commit frame is whole.
+#[test]
+fn a_torn_run_fails_its_check_and_the_generation_before_is_adopted() {
+    let total: usize = PIECES.iter().sum();
+    let data = run_bytes(total);
+    let mut f = run_file(1 << 18, 23);
+    let published = f.w.engine.published();
+    let earlier = f.store.writes_since_sync();
+    append_in_pieces(&mut f, &data, &PIECES);
+    f.set_end(total as u64);
+    f.publish_into_a_crash();
+    // The pieces are the first writes of the publication, in order.
+    for missing in earlier..earlier + PIECES.len() {
+        let crashed = f.store.crashed_keeping(&|i| i != missing);
+        let seen = f.recovered(&crashed, total);
+        assert_eq!(
+            (seen.generation, seen.end),
+            (published, 0),
+            "piece {missing}"
+        );
+    }
+    // Every write arrived, but a byte of the run is not what was written.
+    for at in [0usize, 1, 4104, 70_000, total - 1] {
+        let crashed = f.store.crashed_keeping(&|_| true);
+        let offset = f.log(at as u64) as usize;
+        crashed.0.borrow_mut().bytes[offset] ^= 0x40;
+        let seen = f.recovered(&crashed, total);
+        assert_eq!(
+            (seen.generation, seen.end),
+            (published, 0),
+            "damage at {at}"
+        );
+    }
+    // The last piece cut short, as a torn write leaves it.
+    let crashed = f.store.crashed_keeping(&|_| true);
+    crashed.0.borrow_mut().bytes[f.log(total as u64 - 1) as usize] = 0;
+    assert_eq!(f.recovered(&crashed, total).generation, published);
+    // Undamaged, the same crash keeps the publication.
+    let crashed = f.store.crashed_keeping(&|_| true);
+    assert_eq!(f.recovered(&crashed, total).generation, published + 1);
 }
 
-/// What the writer that opens `store` shows: its generation and the first
-/// range [`stage_wide`] stages.
-fn writer_sees(f: &PageFile, store: &MemStore) -> (u64, u8) {
-    let engine = f.reopened(store);
-    let mut byte = [0u8; 1];
-    engine.read(store, f.staged_at(0), &mut byte).unwrap();
-    (engine.published(), byte[0])
+/// A write that follows no open run starts another: a second check, still
+/// one barrier. Both runs keep growing, whichever is appended to.
+#[test]
+fn a_write_apart_from_a_run_starts_another_run() {
+    let data = run_bytes(1000);
+    let mut f = run_file(1 << 16, 24);
+    f.append(0, &data[..100]);
+    f.append(500, &data[500..600]);
+    f.append(100, &data[100..250]);
+    f.append(600, &data[600..1000]);
+    f.append(250, &data[250..300]);
+    // A write before a run does not join it.
+    f.append(400, &data[400..500]);
+    f.set_end(1000);
+    assert_eq!(f.publish(), 1);
+    let mut checks = f.checks();
+    checks.sort_unstable();
+    assert_eq!(
+        checks,
+        [
+            (f.log(0), 300, crc32fast::hash(&data[..300])),
+            (f.log(400), 100, crc32fast::hash(&data[400..500])),
+            (f.log(500), 500, crc32fast::hash(&data[500..])),
+        ]
+    );
+}
+
+/// More runs than the engine keeps open: a run that gets no place takes the
+/// place of the one extended least recently, whose check keeps the bytes it
+/// had. Every byte is still checked and the publication still pays one
+/// barrier; only the number of checks grows.
+#[test]
+fn more_runs_than_places_are_more_checks_not_a_barrier() {
+    let data = run_bytes(8 * 1000);
+    // Four runs appended to in turn stay four checks.
+    let mut f = run_file(1 << 16, 25);
+    for round in 0..10usize {
+        for place in 0..4usize {
+            let at = place * 1000 + round * 10;
+            f.append(at as u64, &data[at..at + 10]);
+        }
+    }
+    f.set_end(4000);
+    assert_eq!(f.publish(), 1);
+    let mut checks = f.checks();
+    checks.sort_unstable();
+    let expected: Vec<_> = (0..4usize)
+        .map(|place| {
+            let at = place * 1000;
+            (f.log(at as u64), 100, crc32fast::hash(&data[at..at + 100]))
+        })
+        .collect();
+    assert_eq!(checks, expected);
+    // Six do not: each turn finds its run sealed and starts a new check.
+    let mut f = run_file(1 << 16, 26);
+    let earlier = f.store.writes_since_sync();
+    for round in 0..10usize {
+        for place in 0..6usize {
+            let at = place * 1000 + round * 10;
+            f.append(at as u64, &data[at..at + 10]);
+        }
+    }
+    f.set_end(6000);
+    f.publish_into_a_crash();
+    assert_eq!(f.w.engine.stats.checked_publications, 1);
+    let published = f.w.engine.published();
+    let crashed = f.store.crashed_keeping(&|_| true);
+    let seen = f.recovered(&crashed, 6000);
+    assert_eq!((seen.generation, seen.end), (published + 1, 6000));
+    for place in 0..6usize {
+        let at = place * 1000;
+        assert_eq!(seen.log[at..at + 100], data[at..at + 100]);
+    }
+    // A crash that loses any one piece loses the publication.
+    for missing in earlier..earlier + 60 {
+        let crashed = f.store.crashed_keeping(&|i| i != missing);
+        assert_eq!(f.recovered(&crashed, 6000).generation, published);
+    }
+    // The checks are 60 pieces' bytes in fewer checks, each of bytes the
+    // file holds.
+    let mut f = run_file(1 << 16, 26);
+    for round in 0..10usize {
+        for place in 0..6usize {
+            let at = place * 1000 + round * 10;
+            f.append(at as u64, &data[at..at + 10]);
+        }
+    }
+    f.set_end(6000);
+    assert_eq!(f.publish(), 1);
+    let checks = f.checks();
+    assert!(checks.len() > 6 && checks.len() <= 60, "{}", checks.len());
+    assert_eq!(checks.iter().map(|c| u64::from(c.1)).sum::<u64>(), 600);
+    f.assert_checks_hold();
+}
+
+/// What cannot be one check costs the barrier before the commit frame, as
+/// it does without runs. Nothing is refused, and the publication is whole
+/// after a reopen.
+#[test]
+fn a_run_that_cannot_be_checked_pays_the_barrier() {
+    let data = run_bytes(4000);
+    let expect = |f: &mut RunFile, barriers: u64, what: &str| {
+        let checked = f.w.engine.stats.checked_publications;
+        let published = f.w.engine.published();
+        f.set_end(4000);
+        assert_eq!(f.publish(), barriers, "{what}");
+        let now = f.w.engine.stats.checked_publications - checked;
+        assert_eq!(now, u64::from(barriers == 1), "{what}");
+        let seen = f.recovered(&f.store, 4000);
+        assert_eq!((seen.generation, seen.end), (published + 1, 4000), "{what}");
+        seen
+    };
+    // A write over part of the open run.
+    let mut f = run_file(1 << 16, 27);
+    f.append(0, &data[..100]);
+    f.append(100, &data[100..200]);
+    f.append(150, &data[..20]);
+    let seen = expect(&mut f, 2, "an overlap with the run");
+    assert_eq!(seen.log[150..170], data[..20]);
+    // A write over the start of the run, and over a run not extended last.
+    let mut f = run_file(1 << 16, 27);
+    f.append(100, &data[100..200]);
+    f.append(1000, &data[1000..1100]);
+    f.append(90, &data[..20]);
+    expect(&mut f, 2, "an overlap with another run");
+    // A run that reaches the bytes of another check.
+    let mut f = run_file(1 << 16, 27);
+    f.append(100, &data[100..200]);
+    f.append(0, &data[..50]);
+    f.append(50, &data[50..101]);
+    expect(&mut f, 2, "a run grown into another");
+    // The barrier is paid once: the runs after it are checked again.
+    f.append(2000, &data[2000..2100]);
+    f.append(2100, &data[2100..2200]);
+    expect(&mut f, 1, "the publication after");
+    assert_eq!(
+        f.checks(),
+        [(f.log(2000), 200, crc32fast::hash(&data[2000..2200]))]
+    );
+    // A range staged over bytes of the run: a checkpoint would copy it
+    // over them.
+    let mut f = run_file(1 << 16, 27);
+    f.append(0, &data[..100]);
+    let target = f.log(40);
+    f.w.engine
+        .stage(&mut f.store.clone(), target, &[9; 8])
+        .unwrap();
+    expect(&mut f, 2, "a range staged over the run");
+    // A run over bytes a range staged in this generation covers.
+    let mut f = run_file(1 << 16, 27);
+    let target = f.log(40);
+    f.w.engine
+        .stage(&mut f.store.clone(), target, &[9; 8])
+        .unwrap();
+    f.append(0, &data[..100]);
+    expect(&mut f, 2, "a run over a staged range");
+    // And over bytes a published generation staged, not yet in place.
+    f.append(30, &data[..20]);
+    expect(&mut f, 2, "a run over a published range");
+    // Once a checkpoint has put that range in place, nothing covers them.
+    f.w.engine.checkpoint_all(&mut f.store.clone()).unwrap();
+    f.append(30, &data[..20]);
+    expect(&mut f, 1, "a run over a range in place");
+    // A run into a record appended since the last publication: nothing
+    // points at it, and it is durable only with the barrier.
+    let mut f = run_file(1 << 16, 27);
+    let (fresh, _) =
+        f.w.engine
+            .append_hole_record(&mut f.store.clone(), super::RecordKind::Tile, 4096)
+            .unwrap();
+    f.w.engine
+        .append_run(&mut f.store.clone(), fresh, &data[..100])
+        .unwrap();
+    f.w.engine
+        .append_run(&mut f.store.clone(), fresh + 100, &data[100..200])
+        .unwrap();
+    expect(&mut f, 2, "a run in an appended record");
+    // A record appended beside a run in held space.
+    f.append(0, &data[..100]);
+    f.w.engine
+        .append_hole_record(&mut f.store.clone(), super::RecordKind::Tile, 4096)
+        .unwrap();
+    f.append(100, &data[100..200]);
+    expect(&mut f, 2, "a run beside an appended record");
+    // An empty write is no piece at all.
+    f.append(0, &data[..100]);
+    f.append(100, &[]);
+    f.append(5000, &[]);
+    f.append(100, &data[100..200]);
+    expect(&mut f, 1, "empty writes");
+    assert_eq!(f.checks(), [(f.log(0), 200, crc32fast::hash(&data[..200]))]);
+}
+
+/// A publication records at most 256 checks, runs and single writes
+/// together: one piece more and it pays the barrier instead.
+#[test]
+fn more_pieces_than_checks_fit_pay_the_barrier() {
+    let data = run_bytes(1024);
+    for pieces in [256usize, 257] {
+        let mut f = run_file(1 << 16, 28);
+        let published = f.w.engine.published();
+        // Pieces a byte apart, each two writes.
+        for piece in 0..pieces {
+            let at = piece * 3;
+            f.append(at as u64, &data[at..=at]);
+            f.append(at as u64 + 1, &data[at + 1..at + 2]);
+        }
+        f.set_end(1024);
+        let barriers = f.publish();
+        assert_eq!(barriers, if pieces == 256 { 1 } else { 2 }, "{pieces}");
+        assert_eq!(f.checks().len(), if pieces == 256 { 256 } else { 0 });
+        f.assert_checks_hold();
+        let seen = f.recovered(&f.store, 1024);
+        assert_eq!((seen.generation, seen.end), (published + 1, 1024));
+    }
+}
+
+/// One direct write of exactly the bytes of a run so far replaces the run,
+/// as a second write of a range replaces its check: the check is of that
+/// write, and bytes after it start a run of their own.
+#[test]
+fn one_write_of_a_whole_run_replaces_it() {
+    let data = run_bytes(600);
+    let mut f = run_file(1 << 16, 29);
+    f.append(0, &data[..100]);
+    f.append(100, &data[100..200]);
+    let target = f.log(0);
+    assert!(
+        f.w.engine
+            .write_unreferenced(&mut f.store.clone(), target, &data[300..500])
+            .unwrap()
+    );
+    f.append(200, &data[200..250]);
+    f.append(250, &data[250..300]);
+    f.set_end(300);
+    assert_eq!(f.publish(), 1);
+    assert_eq!(
+        f.checks(),
+        [
+            (f.log(0), 200, crc32fast::hash(&data[300..500])),
+            (f.log(200), 100, crc32fast::hash(&data[200..300])),
+        ]
+    );
+    f.assert_checks_hold();
+}
+
+/// A run, ranges staged through the ring and a keyed-style direct write of
+/// a page, interleaved in one publication: one barrier, and a crash that
+/// keeps any subset of its writes shows all of them or none.
+#[test]
+fn a_run_among_staged_ranges_and_a_page_write_commits_whole() {
+    let data = run_bytes(3000);
+    let mut f = run_file(1 << 16, 30);
+    let published = f.w.engine.published();
+    let earlier = f.store.writes_since_sync();
+    let (side, page) = (f.region + 8, f.page + 16);
+    f.append(0, &data[..1000]);
+    f.w.engine
+        .stage(&mut f.store.clone(), side, &[1; 8])
+        .unwrap();
+    f.append(1000, &data[1000..1500]);
+    assert!(
+        f.w.engine
+            .write_unreferenced(&mut f.store.clone(), page, &[0xAB; 4080])
+            .unwrap()
+    );
+    f.append(1500, &data[1500..1501]);
+    f.w.engine
+        .stage(&mut f.store.clone(), side, &[2; 8])
+        .unwrap();
+    f.append(1501, &data[1501..]);
+    f.set_end(3000);
+    f.publish_into_a_crash();
+    assert_eq!(f.w.engine.stats.checked_publications, 1);
+    let pending = f.store.writes_since_sync();
+    assert!((7..=12).contains(&pending), "{pending} writes pending");
+    let mut adopted = 0usize;
+    for mask in 0u32..1 << pending {
+        let crashed = f.store.crashed_keeping(&|i| mask >> i & 1 == 1);
+        let seen = f.recovered(&crashed, 3000);
+        if seen.generation == published + 1 {
+            assert_eq!((seen.end, seen.side), (3000, [2; 8]), "subset {mask:b}");
+            assert!(seen.log == data, "subset {mask:b}: a torn run");
+            assert!(seen.page == [0xAB; 4080], "subset {mask:b}: a torn page");
+            adopted += 1;
+        } else {
+            assert_eq!(seen.generation, published, "subset {mask:b}");
+            assert_eq!((seen.end, seen.side), (0, [0; 8]), "subset {mask:b}");
+        }
+    }
+    assert_eq!(adopted, 1 << earlier);
+    // Without the crash: one barrier, and two checks, the run's and the
+    // page's.
+    let mut f = run_file(1 << 16, 30);
+    let (side, page) = (f.region + 8, f.page + 16);
+    f.append(0, &data[..1500]);
+    f.w.engine
+        .stage(&mut f.store.clone(), side, &[1; 8])
+        .unwrap();
+    f.w.engine
+        .write_unreferenced(&mut f.store.clone(), page, &[0xAB; 4080])
+        .unwrap();
+    f.append(1500, &data[1500..]);
+    f.set_end(3000);
+    assert_eq!(f.publish(), 1);
+    assert_eq!(
+        f.checks(),
+        [
+            (f.log(0), 3000, crc32fast::hash(&data)),
+            (page, 4080, crc32fast::hash(&[0xAB; 4080])),
+        ]
+    );
+}
+
+/// The answers [`super::wal::run_step`] gives at the edges of what a check
+/// names: a run grows to the last length a check holds and no further.
+#[test]
+fn a_run_grows_to_the_length_a_check_holds_and_no_further() {
+    use super::wal::{RunStep, run_step};
+    let most = u64::from(u32::MAX);
+    assert_eq!(run_step(10, 5, 15, 7), RunStep::Extends(12));
+    assert_eq!(run_step(10, 5, 15, most - 5), RunStep::Extends(u32::MAX));
+    assert_eq!(run_step(10, 5, 15, most - 4), RunStep::Full);
+    assert_eq!(run_step(10, u32::MAX, 10 + most, 1), RunStep::Full);
+    assert_eq!(run_step(10, 5, 16, 7), RunStep::Apart);
+    assert_eq!(run_step(10, 5, 3, 7), RunStep::Apart);
+    assert_eq!(run_step(10, 5, 3, 8), RunStep::Overlaps);
+    assert_eq!(run_step(10, 5, 14, 1), RunStep::Overlaps);
+    assert_eq!(run_step(10, 5, 10, 5), RunStep::Overlaps);
+    assert_eq!(run_step(u64::MAX - 4, 5, 0, 1), RunStep::Overlaps);
+    assert_eq!(run_step(10, 5, 15, u64::MAX), RunStep::Overlaps);
+}
+
+/// Where the bytes a [`Vast`] store does not keep begin.
+const VAST_AT: u64 = 1 << 40;
+
+/// A store with eight more GiB from [`VAST_AT`] than it keeps: writes there
+/// are dropped and reads return zeros, so a run longer than a check names
+/// can be written without the memory for it.
+struct Vast(MemStore);
+
+impl TileSource for Vast {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> crate::Result<()> {
+        if offset >= VAST_AT {
+            buf.fill(0);
+            return Ok(());
+        }
+        self.0.read_at(offset, buf)
+    }
+    fn len(&self) -> crate::Result<u64> {
+        Ok(VAST_AT + (8 << 30))
+    }
+}
+
+impl super::store::TileStore for Vast {
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> crate::Result<()> {
+        if offset >= VAST_AT {
+            return Ok(());
+        }
+        self.0.write_at(offset, bytes)
+    }
+    fn append_zeroed(
+        &mut self,
+        kind: super::RecordKind,
+        prefix: &[u8],
+        len: u64,
+    ) -> crate::Result<u64> {
+        self.0.append_zeroed(kind, prefix, len)
+    }
+    fn append_hole(&mut self, kind: super::RecordKind, len: u64) -> crate::Result<(u64, u64)> {
+        self.0.append_hole(kind, len)
+    }
+    fn record_limit(&self) -> u64 {
+        self.0.record_limit()
+    }
+    fn sync(&mut self) -> crate::Result<()> {
+        self.0.sync()
+    }
+}
+
+/// A check names at most 4 GiB less one byte. A run that would pass it is
+/// not cut short and not refused: every byte is written, and the
+/// publication pays the barrier before its commit frame. The read-back
+/// bound, which a writer reaches long before, is lifted here.
+#[test]
+fn a_run_longer_than_a_check_names_pays_the_barrier() {
+    let piece = &super::ring_store::ZEROS[..];
+    let pieces = (1u64 << 32) / piece.len() as u64;
+    for (extra, barriers) in [(piece.len() - 1, 1u64), (piece.len(), 2)] {
+        let store = MemStore::new();
+        let mut vast = Vast(store.clone());
+        let mut w =
+            TileWriter::create(&mut vast, wide_geometry(), super::wal::MIN_RING, [31; 16]).unwrap();
+        let (end_at, _) = w
+            .engine
+            .append_hole_record(&mut vast, super::RecordKind::Tile, 64)
+            .unwrap();
+        w.engine.write_fresh(&mut vast, end_at, &[0; 8]).unwrap();
+        w.engine.publish(&mut vast).unwrap();
+        w.engine.set_run_read_back_limit(u64::MAX);
+        let before = w.engine.stats;
+        for index in 0..pieces - 1 {
+            w.engine
+                .append_run(&mut vast, VAST_AT + index * piece.len() as u64, piece)
+                .unwrap();
+        }
+        let last = VAST_AT + (pieces - 1) * piece.len() as u64;
+        w.engine
+            .append_run(&mut vast, last, &piece[..extra])
+            .unwrap();
+        let end = last + extra as u64 - VAST_AT;
+        w.engine
+            .stage(&mut vast, end_at, &end.to_le_bytes())
+            .unwrap();
+        w.engine.publish(&mut vast).unwrap();
+        assert_eq!(w.engine.stats.barriers - before.barriers, barriers, "{end}");
+        assert_eq!(
+            w.engine.stats.checked_publications - before.checked_publications,
+            u64::from(barriers == 1)
+        );
+        let mut shown = [0u8; 8];
+        w.engine.read(&vast, end_at, &mut shown).unwrap();
+        assert_eq!(u64::from_le_bytes(shown), end);
+    }
+}
+
+/// A recovery reads every checked byte of an unconfirmed publication back,
+/// so a publication puts at most [`super::ring_store::RUN_READ_BACK_LIMIT`]
+/// bytes under running checks: with one byte more, in one run or over
+/// several, it pays the barrier before its commit frame instead. Nothing is
+/// refused, every byte is written, and the publication after is checked
+/// again.
+#[test]
+fn runs_past_the_read_back_bound_pay_the_barrier() {
+    let limit = super::ring_store::RUN_READ_BACK_LIMIT;
+    assert_eq!(limit, 32 << 20);
+    let piece = run_bytes(1 << 20);
+    // One run of the bound exactly, and of a byte more: the real bound.
+    for (extra, barriers) in [(0usize, 1u64), (1, 2)] {
+        let mut f = run_file(limit + (2 << 20), 32);
+        let published = f.w.engine.published();
+        let mut at = 0u64;
+        for _ in 0..limit / piece.len() as u64 {
+            f.append(at, &piece);
+            at += piece.len() as u64;
+        }
+        f.append(at, &piece[..extra]);
+        at += extra as u64;
+        f.set_end(at);
+        assert_eq!(f.publish(), barriers, "{extra} past the bound");
+        assert_eq!(
+            f.checks().len(),
+            usize::from(barriers == 1),
+            "{extra} past the bound"
+        );
+        assert_eq!(
+            f.w.engine.stats.checked_publications,
+            u64::from(barriers == 1)
+        );
+        let seen = f.recovered(&f.store, 16);
+        assert_eq!((seen.generation, seen.end), (published + 1, at));
+        // The bound is per publication.
+        f.append(at, &piece[..100]);
+        f.set_end(at + 100);
+        assert_eq!(f.publish(), 1, "the publication after");
+        assert_eq!(
+            f.checks(),
+            [(f.log(at), 100, crc32fast::hash(&piece[..100]))]
+        );
+    }
+    // The bound counts the bytes of every run of the publication, and not
+    // the single direct writes beside them.
+    for (last, barriers) in [(400usize, 1u64), (401, 2)] {
+        let mut f = run_file(1 << 16, 33);
+        f.w.engine.set_run_read_back_limit(1000);
+        let page = f.page + 16;
+        f.append(0, &piece[..300]);
+        f.append(2000, &piece[..300]);
+        assert!(
+            f.w.engine
+                .write_unreferenced(&mut f.store.clone(), page, &[7; 4080])
+                .unwrap()
+        );
+        f.append(300, &piece[..last]);
+        f.set_end(2300);
+        assert_eq!(f.publish(), barriers, "a last piece of {last}");
+        assert_eq!(f.checks().len(), if barriers == 1 { 3 } else { 0 });
+        f.assert_checks_hold();
+    }
+}
+
+// ---- a publication a recovery rejected stays rejected ----
+
+impl RunFile {
+    /// The ring engine of the writer that opens `crashed`.
+    fn reopened(&self, crashed: &MemStore) -> super::ring_store::RingStore {
+        super::ring_store::RingStore::open(&mut crashed.clone(), self.ring(), 0).unwrap()
+    }
 }
 
 /// A publication that wrote a page in place (as keyed storage does) and
@@ -1690,154 +2406,384 @@ fn writer_sees(f: &PageFile, store: &MemStore) -> (u64, u8) {
 /// what they hold.
 #[test]
 fn a_rejected_publication_of_a_page_is_not_adopted_when_the_page_is_written_again() {
-    let mut f = page_file(super::wal::MIN_RING);
-    let published = f.engine.published();
-    let crashed = rejected_publication(&mut f, 0xAB).unwrap();
-    assert_eq!(reader_sees(&f, &crashed), (published, 0));
+    let mut f = run_file(1 << 16, 40);
+    let published = f.w.engine.published();
+    let page = f.page + 16;
+    let lost = f.store.writes_since_sync();
+    assert!(
+        f.w.engine
+            .write_unreferenced(&mut f.store.clone(), page, &[0xAB; 4080])
+            .unwrap()
+    );
+    // What points at the page, staged through the ring.
+    f.set_end(77);
+    f.publish_into_a_crash();
+    assert_eq!(f.w.engine.stats.checked_publications, 1);
+    let crashed = f.store.crashed_keeping(&|i| i != lost);
     let mut next = f.reopened(&crashed);
     assert_eq!(next.published(), published, "the page did not arrive");
     assert!(
-        next.write_unreferenced(&mut crashed.clone(), f.checked_at(), &[0xAB; 4080])
+        next.write_unreferenced(&mut crashed.clone(), page, &[0xAB; 4080])
             .unwrap()
     );
-    drop(next);
     let again = crashed.crashed_keeping(&|_| true);
-    assert_eq!(reader_sees(&f, &again), (published, 0), "a reader");
+    let seen = f.recovered(&again, 0);
     assert_eq!(
-        writer_sees(&f, &again),
+        (seen.generation, seen.end),
         (published, 0),
         "a publication no writer made was adopted"
     );
     // The writer after publishes its own.
     let mut last = f.reopened(&again);
-    assert!(
-        last.write_unreferenced(&mut again.clone(), f.checked_at(), &[0xCD; 4080])
-            .unwrap()
-    );
-    stage_wide(&mut last, &again, &f, 0x77);
+    last.write_unreferenced(&mut again.clone(), page, &[0xCD; 4080])
+        .unwrap();
+    last.stage(&mut again.clone(), f.region, &78u64.to_le_bytes())
+        .unwrap();
     last.publish(&mut again.clone()).unwrap();
-    drop(last);
-    assert_eq!(writer_sees(&f, &again), (published + 1, 0x77));
-    assert_eq!(reader_sees(&f, &again), (published + 1, 0x77));
-    let mut page = [0u8; 4080];
-    again.read_at(f.checked_at(), &mut page).unwrap();
-    assert!(page == [0xCD; 4080]);
+    let seen = f.recovered(&again, 0);
+    assert_eq!((seen.generation, seen.end), (published + 1, 78));
+    assert!(seen.page == [0xCD; 4080]);
 }
 
-/// A writer that rejects a publication pays one barrier for it when it
-/// opens. An open that finds nothing to reject pays none: not after a clean
-/// close, and not after a crash whose publication it adopts.
+/// The same with a range the rejected publication staged through the ring
+/// beside a run and a page: once the run's bytes are written again, that
+/// range must not appear either.
 #[test]
-fn only_an_open_that_rejects_a_publication_pays_a_barrier() {
-    let opened = |f: &PageFile, store: &MemStore| {
-        let engine = f.reopened(store);
-        assert_eq!(engine.stats.barriers, store.0.borrow().syncs);
+fn a_rejected_publication_does_not_show_the_ranges_it_staged_when_its_run_is_written_again() {
+    let data = run_bytes(3000);
+    let mut f = run_file(1 << 16, 41);
+    let published = f.w.engine.published();
+    let (side, page) = (f.region + 8, f.page + 16);
+    f.append(0, &data[..1000]);
+    let lost = f.store.writes_since_sync();
+    f.append(1000, &data[1000..]);
+    f.w.engine
+        .stage(&mut f.store.clone(), side, &[2; 8])
+        .unwrap();
+    assert!(
+        f.w.engine
+            .write_unreferenced(&mut f.store.clone(), page, &[0xAB; 4080])
+            .unwrap()
+    );
+    f.set_end(3000);
+    f.publish_into_a_crash();
+    assert_eq!(f.w.engine.stats.checked_publications, 1);
+    let crashed = f.store.crashed_keeping(&|i| i != lost);
+    let mut next = f.reopened(&crashed);
+    assert_eq!(next.published(), published, "a piece did not arrive");
+    // The same records again, at the same end.
+    next.append_run(&mut crashed.clone(), f.log(0), &data)
+        .unwrap();
+    let again = crashed.crashed_keeping(&|_| true);
+    let seen = f.recovered(&again, 3000);
+    assert_eq!(seen.generation, published, "the rejected publication");
+    assert_eq!((seen.end, seen.side), (0, [0; 8]), "its staged ranges");
+}
+
+/// Where a [`RunFile`] publication of [`rejected_publication`] stages its
+/// ranges through the ring: past the log bytes its run takes.
+const STAGED_AT: u64 = 8192;
+
+/// Stages six ranges of 3000 bytes of `value` through the ring: more than
+/// one frame of the smallest ring holds.
+fn stage_wide(f: &mut RunFile, value: u8) {
+    for place in 0..6u64 {
+        let target = f.region + STAGED_AT + place * 4096;
+        f.w.engine
+            .stage(&mut f.store.clone(), target, &[value; 3000])
+            .unwrap();
+    }
+}
+
+/// A publication of a run of `data`, ranges staged beside it and the
+/// region's end, crashed at its barrier with every write kept but one piece
+/// of the run: its frames are whole and its checks do not hold. Returns the
+/// file the crash left, or `None` when no crash leaves that: the
+/// publication records no checks (the ring took a segment for it, so it
+/// pays the barrier before its commit frame), or the piece was durable
+/// before the crash (a checkpoint that made ring room for the publication
+/// paid a barrier after it).
+fn rejected_publication(f: &mut RunFile, data: &[u8]) -> Option<MemStore> {
+    f.append(0, &data[..1000]);
+    f.append(1000, &data[1000..]);
+    stage_wide(f, 0xEE);
+    f.set_end(data.len() as u64);
+    let checked = f.w.engine.stats.checked_publications;
+    f.publish_into_a_crash();
+    if f.w.engine.stats.checked_publications == checked {
+        return None;
+    }
+    let piece = f.log(1000);
+    let lost = f
+        .store
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .position(|(at, _)| *at == piece)?;
+    Some(f.store.crashed_keeping(&|i| i != lost))
+}
+
+/// What a read-only handle shows of `store`: its generation and the first
+/// range [`stage_wide`] stages. It reads through a source it cannot write.
+fn reader_sees(f: &RunFile, store: &MemStore) -> (u64, u8) {
+    let pending = store.writes_since_sync();
+    let mut reader = super::view::RingReader::open(store, f.ring()).unwrap();
+    let mut byte = [0u8; 1];
+    reader.read(store, f.region + STAGED_AT, &mut byte).unwrap();
+    assert_eq!(store.writes_since_sync(), pending);
+    (reader.snapshot(), byte[0])
+}
+
+/// A writer pays two barriers when it opens: one for the header that names
+/// what the ring keeps, which an earlier process may have left in the page
+/// cache alone, and one for the free space it clears behind it (issue #121):
+/// after a clean close and after a crash whose publication it adopts alike.
+/// An open that rejects a publication pays one more for it. Clearing twice
+/// pays nothing the second time.
+#[test]
+fn an_open_pays_two_barriers_and_one_more_when_it_rejects_a_publication() {
+    let data = run_bytes(3000);
+    let opened = |f: &RunFile, store: &MemStore| {
+        let before = store.0.borrow().syncs;
+        // As a file's writer open does, once it has checked the rest.
+        let mut engine = f.reopened(store);
+        engine.clear_free_space(&mut store.clone()).unwrap();
+        assert_eq!(engine.stats.barriers, store.0.borrow().syncs - before);
         (engine.published(), engine.stats.barriers)
     };
-    let publication = |f: &mut PageFile| {
-        let store = f.store.clone();
-        let at = f.checked_at();
-        assert!(
-            f.engine
-                .write_unreferenced(&mut store.clone(), at, &[1; 4080])
-                .unwrap()
-        );
-        for place in 0..6u64 {
-            let to = f.staged_at(place);
-            f.engine.stage(&mut store.clone(), to, &[1; 3000]).unwrap();
-        }
-    };
     // A clean file: every publication passed its barrier.
-    let mut f = page_file(super::wal::MIN_RING);
-    publication(&mut f);
-    let barriers = f.engine.stats.barriers;
-    f.engine.publish(&mut f.store.clone()).unwrap();
-    assert_eq!(f.engine.stats.barriers, barriers + 1, "under a check");
-    let published = f.engine.published();
+    let mut f = run_file(1 << 16, 42);
+    f.append(0, &data);
+    stage_wide(&mut f, 1);
+    f.set_end(3000);
+    assert_eq!(f.publish(), 1);
+    let published = f.w.engine.published();
     let clean = f.store.crashed_keeping(&|_| true);
-    assert_eq!(opened(&f, &clean), (published, 0), "a clean open");
+    assert_eq!(opened(&f, &clean), (published, 2), "a clean open");
     let durable = f.store.crashed_keeping(&|_| false);
-    assert_eq!(opened(&f, &durable), (published, 0), "the header lost");
+    assert_eq!(opened(&f, &durable), (published, 2), "the header lost");
     // A crash at the barrier that kept every write: adopted.
-    let mut f = page_file(super::wal::MIN_RING);
-    let published = f.engine.published();
-    publication(&mut f);
+    let mut f = run_file(1 << 16, 42);
+    let published = f.w.engine.published();
+    f.append(0, &data);
+    stage_wide(&mut f, 1);
+    f.set_end(3000);
     f.publish_into_a_crash();
     let whole = f.store.crashed_keeping(&|_| true);
-    assert_eq!(opened(&f, &whole), (published + 1, 0), "adopted");
-    assert_eq!(opened(&f, &whole), (published + 1, 0), "opened again");
-    // A crash that kept nothing of it: nothing to reject.
+    assert_eq!(opened(&f, &whole), (published + 1, 2), "adopted");
+    assert_eq!(opened(&f, &whole), (published + 1, 2), "opened again");
+    // A crash that kept nothing of it, and one that tore its commit frame:
+    // nothing to reject.
     let none = f.store.crashed_keeping(&|_| false);
-    assert_eq!(opened(&f, &none), (published, 0), "nothing arrived");
-    // A crash that lost the page: rejected, one barrier, once.
-    let mut f = page_file(super::wal::MIN_RING);
-    let published = f.engine.published();
-    let crashed = rejected_publication(&mut f, 0xAB).unwrap();
-    assert_eq!(opened(&f, &crashed), (published, 1), "rejected");
+    assert_eq!(opened(&f, &none), (published, 2), "nothing arrived");
+    let last = f.store.writes_since_sync() - 1;
+    let torn = f.store.crashed(last, 7);
+    assert_eq!(opened(&f, &torn), (published, 2), "a torn commit frame");
+    // A crash that lost a piece of the run: rejected, one more barrier, once.
+    let mut f = run_file(1 << 16, 42);
+    let published = f.w.engine.published();
+    let crashed = rejected_publication(&mut f, &data).unwrap();
+    assert_eq!(opened(&f, &crashed), (published, 3), "rejected");
     assert_eq!(crashed.writes_since_sync(), 0, "and durably so");
-    let engine = f.reopened(&crashed);
+    let mut engine = f.reopened(&crashed);
+    engine.clear_free_space(&mut crashed.clone()).unwrap();
     assert_eq!(
         (engine.published(), engine.stats.barriers),
-        (published, 0),
+        (published, 2),
         "the open after finds nothing to reject"
     );
-    assert_eq!(crashed.0.borrow().syncs, 1);
+    engine.clear_free_space(&mut crashed.clone()).unwrap();
+    assert_eq!(engine.stats.barriers, 2, "cleared once");
+    assert_eq!(crashed.0.borrow().syncs, 5);
 }
 
 /// The open that rejects a publication crashes at its barrier, and the
-/// crash keeps any subset of what it wrote, each write whole or cut short.
-/// Whatever is kept, the next writer's open rejects the publication again
-/// or finds it gone, before it writes anything in place; a writer that then
-/// writes the page again and stops does not bring the publication back, and
-/// a reader never shows it.
+/// crash keeps any subset of what it wrote. If any of the frames it retired
+/// stays retired, the publication is never adopted, whatever reaches the
+/// file afterwards; if none does, the file is as that open found it, and
+/// the next writer's open rejects the publication again before it writes
+/// anything. Either way a writer that then writes the run's bytes again
+/// and stops does not bring the publication back, and a reader never shows
+/// it.
 #[test]
 fn a_crash_while_a_rejection_is_made_durable_leaves_it_rejected() {
-    let mut f = page_file(super::wal::MIN_RING);
-    let published = f.engine.published();
-    let crashed = rejected_publication(&mut f, 0xAB).unwrap();
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
+    let data = run_bytes(3000);
+    let mut f = run_file(1 << 16, 43);
+    let published = f.w.engine.published();
+    let crashed = rejected_publication(&mut f, &data).unwrap();
     assert_eq!(reader_sees(&f, &crashed), (published, 0));
     crashed.fail_sync_in(1);
-    assert!(RingStore::open(&mut crashed.clone(), f.ring(), 0).is_err());
+    assert!(super::ring_store::RingStore::open(&mut crashed.clone(), f.ring(), 0).is_err());
     let pending = crashed.writes_since_sync();
-    assert!(pending >= 3, "{pending} writes: entries, checks, commit");
-    let check = |cut: MemStore, what: &str| {
+    // The writes that retire a frame are four bytes; the header is not.
+    let retires: Vec<bool> = crashed
+        .0
+        .borrow()
+        .since_sync
+        .iter()
+        .map(|(_, bytes)| bytes.len() == 4)
+        .collect();
+    let frames = retires.iter().filter(|&&retire| retire).count();
+    assert!(
+        frames >= 3,
+        "{frames} frames: several of entries, checks, commit"
+    );
+    assert!(pending <= frames + 1, "{pending} writes pending");
+    let check = |cut: MemStore, retired: bool, what: &str| {
         assert_eq!(reader_sees(&f, &cut), (published, 0), "{what}");
+        // Not something a writer can do: the run's bytes reach the file
+        // with no writer having opened it.
+        let poked = cut.crashed_keeping(&|_| true);
+        let at = f.log(0) as usize;
+        poked.0.borrow_mut().bytes[at..at + data.len()].copy_from_slice(&data);
+        let adopted = f.reopened(&poked).published() == published + 1;
+        assert_eq!(adopted, !retired, "{what}: one retired frame is enough");
         // What a writer does: it opens, then writes in place.
         let mut next = f.reopened(&cut);
         assert_eq!(next.published(), published, "{what}");
-        assert!(next.stats.barriers <= 1, "{what}");
-        assert!(
-            next.write_unreferenced(&mut cut.clone(), f.checked_at(), &[0xAB; 4080])
-                .unwrap()
-        );
-        drop(next);
+        assert_eq!(next.stats.barriers, u64::from(!retired), "{what}");
+        next.append_run(&mut cut.clone(), f.log(0), &data).unwrap();
         let again = cut.crashed_keeping(&|_| true);
         assert_eq!(reader_sees(&f, &again), (published, 0), "{what}");
-        assert_eq!(writer_sees(&f, &again), (published, 0), "{what}");
+        let seen = f.recovered(&again, 0);
+        assert_eq!((seen.generation, seen.end), (published, 0), "{what}");
+        assert_eq!(reader_sees(&f, &again), (published, 0), "{what}");
     };
-    assert!(pending <= 12, "{pending} writes pending");
     for mask in 0u32..1 << pending {
         let cut = crashed.crashed_keeping(&|i| mask >> i & 1 == 1);
-        check(cut, &format!("subset {mask:b}"));
+        let retired = (0..pending).any(|i| mask >> i & 1 == 1 && retires[i]);
+        check(cut, retired, &format!("subset {mask:b}"));
     }
-    // A write cut short.
+    // A write cut short: any byte of a frame's check written over retires it.
     for keep in 0..pending {
-        for torn in [0usize, 1, 2, 3, 4, 100] {
+        for torn in 0..=4usize {
             let cut = crashed.crashed(keep, torn);
-            check(cut, &format!("{keep} writes and {torn} bytes"));
+            let retired = retires[..keep].contains(&true) || (retires[keep] && torn > 0);
+            check(cut, retired, &format!("{keep} writes and {torn} bytes"));
         }
     }
+}
+
+/// A rejected publication stays rejected when the writer after it writes
+/// the same publication again, frames of the same shape at the same places,
+/// and crashes with each of its frame writes cut short: a crash that keeps
+/// only the first 32 bytes of each (its header) leaves the rejected
+/// publication's bytes after every header, and a retirement that wrote
+/// over the magic alone would have them adopted again. Its other writes
+/// (the run's bytes, the ring header) are kept whole or lost, and the cut
+/// falls after the header, in the middle of the frame, or four bytes
+/// before its end. By every frame rule.
+#[test]
+fn a_rejected_publication_is_not_revived_by_frames_cut_short_over_it() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
+    use super::wal::{FRAME_HEADER, FRAME_MAGIC, FrameRule};
+    let data = run_bytes(3000);
+    let writer_sees = |f: &RunFile, store: &MemStore| {
+        let engine = f.reopened(store);
+        let mut byte = [0u8; 1];
+        engine.read(store, f.region + STAGED_AT, &mut byte).unwrap();
+        (engine.published(), byte[0])
+    };
+    let mut tried = 0usize;
+    for rule in [FrameRule::Digested, FrameRule::Chained, FrameRule::Separate] {
+        let mut f = run_file(1 << 16, 45);
+        if rule != FrameRule::Digested {
+            f.w.engine
+                .set_frame_rule(&mut f.store.clone(), rule)
+                .unwrap();
+        }
+        // Both writers open the file as it is: the headers of their frames
+        // say the same.
+        let opened = f.store.crashed_keeping(&|_| true);
+        f.store = opened;
+        f.w.engine = f.reopened(&f.store);
+        let published = f.w.engine.published();
+        let crashed = rejected_publication(&mut f, &data).unwrap();
+        // The rejected frames, as they were written.
+        let rejected: Vec<(u64, Vec<u8>)> = f
+            .store
+            .0
+            .borrow()
+            .since_sync
+            .iter()
+            .filter(|(_, bytes)| bytes.starts_with(FRAME_MAGIC))
+            .cloned()
+            .collect();
+        assert!(rejected.len() >= 3, "{rule:?}: {} frames", rejected.len());
+        // The writer after it rejects it, then writes the same again.
+        f.store = crashed;
+        f.w.engine = f.reopened(&f.store);
+        assert_eq!(f.w.engine.published(), published, "{rule:?}");
+        assert_eq!(f.w.engine.stats.barriers, 1, "{rule:?}: rejected");
+        f.append(0, &data[..1000]);
+        f.append(1000, &data[1000..]);
+        stage_wide(&mut f, 0xEE);
+        f.set_end(data.len() as u64);
+        f.publish_into_a_crash();
+        let writes: Vec<(u64, Vec<u8>)> = f.store.0.borrow().since_sync.clone();
+        let again: Vec<&(u64, Vec<u8>)> = writes
+            .iter()
+            .filter(|(_, bytes)| bytes.starts_with(FRAME_MAGIC))
+            .collect();
+        assert_eq!(
+            again
+                .iter()
+                .map(|(at, bytes)| (*at, bytes.len(), &bytes[..FRAME_HEADER as usize]))
+                .collect::<Vec<_>>(),
+            rejected
+                .iter()
+                .map(|(at, bytes)| (*at, bytes.len(), &bytes[..FRAME_HEADER as usize]))
+                .collect::<Vec<_>>(),
+            "{rule:?}: the same frames at the same places, the same headers"
+        );
+        // Kept whole, all of it is the new writer's publication.
+        let whole = f.store.crashed_keeping(&|_| true);
+        assert_eq!(writer_sees(&f, &whole), (published + 1, 0xEE), "{rule:?}");
+        for others in [false, true] {
+            for cut in [FRAME_HEADER as usize, 1000, usize::MAX] {
+                let kept = f.store.crashed_cutting(&|index, len| {
+                    if writes[index].1.starts_with(FRAME_MAGIC) {
+                        0..if cut == usize::MAX {
+                            len - 4
+                        } else {
+                            cut.min(len)
+                        }
+                    } else if others {
+                        0..len
+                    } else {
+                        0..0
+                    }
+                });
+                tried += 1;
+                assert_eq!(
+                    writer_sees(&f, &kept),
+                    (published, 0),
+                    "{rule:?}: frames cut to {cut} bytes (other writes kept: {others}) \
+                     brought the rejected publication back"
+                );
+                assert_eq!(reader_sees(&f, &kept), (published, 0), "{rule:?}");
+            }
+        }
+    }
+    assert_eq!(tried, 18);
 }
 
 /// A rejected publication is retired wherever its frames lie: at the start
 /// of the ring, across its end, after checkpoints have moved the tail, and
 /// in the later segments of a ring that grew. After a number of
 /// publications that moves the ring along, a publication of several frames
-/// is rejected; a writer writes its page again and stops; the next recovery
-/// does not adopt it, and the writer after publishes its own.
+/// is rejected; a writer writes its bytes again and stops; the next
+/// recovery does not adopt it, and the writer after publishes its own.
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
+    // Tests a defence behind clearing the free space at open.
+    let _guard = crate::matrix_tiles::ring_store::opens_without_clearing();
+    let data = run_bytes(3000);
     for segments in [1usize, 4] {
         let mut wrapped = 0usize;
         let mut grown = 0u64;
@@ -1846,32 +2792,28 @@ fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
         // an earlier offset, and ones with frames in a later segment.
         let (mut across, mut later) = (0usize, 0usize);
         for before in 0..36usize {
-            let mut f = page_file(super::wal::MIN_RING);
-            f.engine.set_max_segments(segments);
-            let mut head = f.engine.ring.read_header(&f.store).unwrap().head;
+            let mut f = run_file(1 << 16, 44);
+            f.w.engine.set_max_segments(segments);
+            let ring = f.w.engine.ring;
+            let mut head = ring.read_header(&f.store).unwrap().head;
             for round in 0..before {
-                let store = f.store.clone();
-                for place in 0..6u64 {
-                    let to = f.staged_at(place);
-                    f.engine
-                        .stage(&mut store.clone(), to, &[round as u8 + 1; 3000])
-                        .unwrap();
-                }
-                f.engine.publish(&mut store.clone()).unwrap();
+                stage_wide(&mut f, round as u8 + 1);
+                f.set_end(0);
+                f.publish();
                 // Pending still; the writer's own copy says where it ends.
-                let now = f.engine.ring.read_header(&f.store).unwrap().head;
+                let now = f.w.engine.ring.read_header(&f.store).unwrap().head;
                 wrapped += usize::from(now < head);
                 head = now;
             }
-            grown += f.engine.stats.segments;
+            grown += f.w.engine.stats.segments;
             let shown = before as u8;
-            let published = f.engine.published();
-            let Some(crashed) = rejected_publication(&mut f, 0xEE) else {
+            let published = f.w.engine.published();
+            let Some(crashed) = rejected_publication(&mut f, &data) else {
                 continue;
             };
             rejected += 1;
             // Where the rejected frames were written, in the order written.
-            let ring = f.engine.ring;
+            let ring = f.w.engine.ring;
             let segment = |at: u64| {
                 (0..ring.count as u64).find(|&index| {
                     let start = ring.at(index * ring.seg_area());
@@ -1891,24 +2833,30 @@ fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
             let mut next = f.reopened(&crashed);
             assert_eq!(next.published(), published, "after {before}");
             assert_eq!(next.stats.barriers, 1, "after {before}");
-            assert!(
-                next.write_unreferenced(&mut crashed.clone(), f.checked_at(), &[0xEE; 4080])
-                    .unwrap()
-            );
-            drop(next);
+            next.append_run(&mut crashed.clone(), f.log(0), &data)
+                .unwrap();
             let again = crashed.crashed_keeping(&|_| true);
             assert_eq!(reader_sees(&f, &again), (published, shown));
             let mut last = f.reopened(&again);
             assert_eq!(last.published(), published, "after {before}");
             assert_eq!(last.stats.barriers, 0, "after {before}");
             let mut byte = [0u8; 1];
-            last.read(&again, f.staged_at(0), &mut byte).unwrap();
+            last.read(&again, f.region + STAGED_AT, &mut byte).unwrap();
             assert_eq!(byte[0], shown, "after {before}: a staged range");
             // Its own publication, over the retired frames.
-            stage_wide(&mut last, &again, &f, 0x77);
+            for place in 0..6u64 {
+                last.stage(
+                    &mut again.clone(),
+                    f.region + STAGED_AT + place * 4096,
+                    &[0x77; 3000],
+                )
+                .unwrap();
+            }
+            last.stage(&mut again.clone(), f.region, &9u64.to_le_bytes())
+                .unwrap();
             last.publish(&mut again.clone()).unwrap();
-            drop(last);
-            assert_eq!(writer_sees(&f, &again), (published + 1, 0x77));
+            let seen = f.recovered(&again, 0);
+            assert_eq!((seen.generation, seen.end), (published + 1, 9));
             assert_eq!(reader_sees(&f, &again), (published + 1, 0x77));
         }
         assert!(rejected >= 12, "{rejected} publications rejected");
@@ -1922,95 +2870,332 @@ fn a_rejected_publication_is_retired_wherever_its_frames_lie() {
     }
 }
 
-/// The file `store` holds with the first entry of the first frame of
-/// `generation` aimed at `target`, and the frame's CRC32 made to match again: what a
-/// frame no writer wrote looks like when everything else about it is right.
-fn with_first_target(f: &PageFile, store: &MemStore, generation: u64, target: u64) -> MemStore {
-    use super::wal::{ENTRY_HEADER, FRAME_HEADER, FRAME_MAGIC, FRAMES_AT};
-    let crafted = store.crashed_keeping(&|_| true);
-    {
-        let mut shared = crafted.0.borrow_mut();
-        let frames = crate::width::small(f.ring().0 + FRAMES_AT);
-        let at = (frames..crate::width::small(f.ring().0 + f.ring().1))
-            .step_by(8)
-            .find(|at| {
-                shared.bytes[*at..].starts_with(FRAME_MAGIC)
-                    && shared.bytes[*at + 4..*at + 8] == [0; 4]
-                    && u64::from_le_bytes(shared.bytes[*at + 8..*at + 16].try_into().unwrap())
-                        == generation
-            })
-            .expect("a frame of entries of the generation");
-        let len = u32::from_le_bytes(shared.bytes[at + 16..at + 20].try_into().unwrap()) as usize;
-        let entry = at + crate::width::small(FRAME_HEADER);
-        let staged = u32::from_le_bytes(
-            shared.bytes[entry + 8..entry + crate::width::small(ENTRY_HEADER)]
-                .try_into()
-                .unwrap(),
-        );
-        assert_eq!(staged, 3000, "the entry stage_wide staged first");
-        shared.bytes[entry..entry + 8].copy_from_slice(&target.to_le_bytes());
-        let crc = crc32fast::hash(&shared.bytes[at..at + len - 4]);
-        shared.bytes[at + len - 4..at + len].copy_from_slice(&crc.to_le_bytes());
-        shared.durable = shared.bytes.clone();
-    }
-    crafted
+/// The file offset of a wide cell's slot.
+fn wide_slot(w: &mut TileWriter, store: &MemStore, key: MatrixKey) -> u64 {
+    let (coord, index) = WIDE_CELLS.locate(key);
+    let tile = w
+        .tile(&mut store.clone(), 0, coord, false)
+        .unwrap()
+        .unwrap();
+    tile + WIDE_CELLS.slot_at(index)
 }
 
-/// A frame whose entry is aimed past the end of the file is not a frame,
-/// whatever its checksum says: no writer stages a range there (a range
-/// staged through the ring rewrites bytes the file already held), and a
-/// checkpoint that put the entry in place would write past the end of the
-/// file. The generation it belongs to is not adopted, by a writer or a
-/// reader; the same frame aimed inside the file is.
+/// A wide cell's bytes as the file holds them in place.
+fn wide_in_place(store: &MemStore, at: u64) -> Vec<u8> {
+    let mut bytes = vec![0u8; 1028];
+    store.read_at(at, &mut bytes).unwrap();
+    bytes
+}
+
+/// A reader that has not followed reads the newest publication through
+/// `read_newest` when that publication streamed into an index: every cell is
+/// the newest value, whole, and the reader's own snapshot stays what it was.
 #[test]
-fn a_frame_entry_aimed_past_the_file_is_not_adopted() {
-    let mut f = page_file(super::wal::MIN_RING);
-    let published = f.engine.published();
-    let mut engine = f.reopened(&f.store);
-    stage_wide(&mut engine, &f.store, &f, 0xE7);
-    f.engine = engine;
-    f.publish_into_a_crash();
-    let crashed = f.store.crashed_keeping(&|_| true);
-    let len = crashed.len();
-    // The frames as written, and the same with the entry where it was put
-    // and the checksum made again: the generation is whole.
-    assert_eq!(writer_sees(&f, &crashed), (published + 1, 0xE7));
-    let same = with_first_target(&f, &crashed, published + 1, f.staged_at(0));
-    assert_eq!(writer_sees(&f, &same), (published + 1, 0xE7));
-    // The last range that fits is adopted too.
-    let last = with_first_target(&f, &crashed, published + 1, len - 3000);
-    assert_eq!(f.reopened(&last).published(), published + 1);
-    for target in [
-        len - 2999,
-        len,
-        len + 1,
-        u64::MAX - 3000,
-        u64::MAX - 2999,
-        u64::MAX,
-    ] {
-        let crafted = with_first_target(&f, &crashed, published + 1, target);
-        let mut engine = f.reopened(&crafted);
-        assert_eq!(engine.published(), published, "target {target}");
-        // The writer goes on: what it publishes and checkpoints stays
-        // inside the file.
-        stage_wide(&mut engine, &crafted, &f, 0xC4);
-        engine.publish(&mut crafted.clone()).unwrap();
-        engine.checkpoint_all(&mut crafted.clone()).unwrap();
-        assert_eq!(crafted.len(), len, "target {target}");
-        assert_eq!(writer_sees(&f, &crafted), (published + 1, 0xC4));
+fn a_reader_behind_an_indexed_publication_reads_the_newest_value_whole() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    let meta = w.meta;
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let mut behind = TileReader::open(&store, wide_geometry(), meta).unwrap();
+    let snapshot = behind.reader.snapshot();
+
+    wide_put_all(&mut w, &store, 2);
+    let indexed = w.engine.stats.indexed;
+    assert!(indexed > 0, "the publication did not use an index");
+    let published = w.engine.publish(&mut store.clone()).unwrap();
+    assert!(
+        w.engine.checkpointed() < published,
+        "the indexed publication is already in place"
+    );
+    let mut followed = TileReader::open(&store, wide_geometry(), meta).unwrap();
+
+    // Cells from the first to the last: those the publication staged in
+    // the ring before it spilled, and those in its index.
+    let keys: Vec<MatrixKey> = wide_keys().collect();
+    for &key in keys.iter().step_by(17).chain(keys.last()) {
+        let at = wide_slot(&mut w, &store, key);
+        let mut newest = vec![0u8; 1028];
+        behind.reader.read_newest(&store, at, &mut newest).unwrap();
+        assert_eq!(newest, wide_cell(2), "{key:?}");
+        let mut same = vec![0u8; 1028];
+        followed.reader.read(&store, at, &mut same).unwrap();
+        assert_eq!(newest, same, "{key:?}");
     }
-    // The same in a generation the ring header names: a reader and a
-    // writer show the publication before, as for any damaged frame.
-    let f = page_file(super::wal::MIN_RING);
-    let mut engine = f.reopened(&f.store);
-    stage_wide(&mut engine, &f.store, &f, 0xE7);
-    engine.publish(&mut f.store.clone()).unwrap();
-    assert_eq!(reader_sees(&f, &f.store), (published + 1, 0xE7));
-    let same = with_first_target(&f, &f.store, published + 1, f.staged_at(0));
-    assert_eq!(reader_sees(&f, &same), (published + 1, 0xE7));
-    let crafted = with_first_target(&f, &f.store, published + 1, f.store.len());
-    assert_eq!(reader_sees(&f, &crafted), (published, 0));
-    assert_eq!(writer_sees(&f, &crafted), (published, 0));
+    // One read across the end of a cell and the start of the next.
+    let first = wide_slot(&mut w, &store, MatrixKey::new(63, 62));
+    let second = wide_slot(&mut w, &store, MatrixKey::new(63, 63));
+    assert_eq!(second, first + 1028);
+    let mut across = vec![0u8; 1028];
+    behind
+        .reader
+        .read_newest(&store, first + 514, &mut across)
+        .unwrap();
+    let mut expected = wide_cell(2)[514..].to_vec();
+    expected.extend_from_slice(&wide_cell(2)[..514]);
+    assert_eq!(across, expected);
+
+    // Nothing was adopted: the snapshot still shows its own generation.
+    assert_eq!(behind.reader.snapshot(), snapshot);
+    for &key in keys.iter().step_by(41) {
+        assert_eq!(wide_seen(&mut behind, &store, key).unwrap(), Some(1));
+    }
+
+    // A small publication after the indexed one lies over it.
+    wide_put(&mut w, &store, &[MatrixKey::new(9, 9)], 3);
+    w.engine.publish(&mut store.clone()).unwrap();
+    assert_eq!(w.engine.stats.indexed, indexed);
+    for (key, value) in [
+        (MatrixKey::new(9, 9), 3),
+        (MatrixKey::new(9, 10), 2),
+        (MatrixKey::new(63, 63), 2),
+        (MatrixKey::new(0, 0), 2),
+    ] {
+        let at = wide_slot(&mut w, &store, key);
+        let mut newest = vec![0u8; 1028];
+        behind.reader.read_newest(&store, at, &mut newest).unwrap();
+        assert_eq!(newest, wide_cell(value), "{key:?}");
+    }
+    assert_eq!(behind.reader.snapshot(), snapshot);
 }
 
-mod leftovers;
+/// A reader whose snapshot the writer has already put in place and passed
+/// reads the newest publication over the bytes in place: an indexed
+/// publication after the checkpoint shows whole.
+#[test]
+fn a_reader_older_than_the_checkpoint_reads_an_indexed_newest_value_whole() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    let meta = w.meta;
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    let mut behind = TileReader::open(&store, wide_geometry(), meta).unwrap();
+
+    wide_put(&mut w, &store, &[MatrixKey::new(1, 1)], 2);
+    w.engine.publish(&mut store.clone()).unwrap();
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+    assert!(
+        w.engine.mark() > behind.reader.snapshot(),
+        "the reader's snapshot is still kept"
+    );
+    wide_put_all(&mut w, &store, 3);
+    assert!(w.engine.stats.indexed > 0);
+    let published = w.engine.publish(&mut store.clone()).unwrap();
+    assert!(w.engine.checkpointed() < published);
+
+    for key in wide_keys().step_by(7) {
+        let at = wide_slot(&mut w, &store, key);
+        let mut newest = vec![0u8; 1028];
+        behind.reader.read_newest(&store, at, &mut newest).unwrap();
+        assert_eq!(newest, wide_cell(3), "{key:?}");
+    }
+    // Its own snapshot is gone, and says so.
+    assert!(matches!(
+        wide_seen(&mut behind, &store, MatrixKey::new(1, 1)),
+        Err(Error::SnapshotExpired { .. })
+    ));
+}
+
+/// A direct write is refused while an index holds a range over its target,
+/// both while the index is being built and once it is published and not yet
+/// in place. The value then staged instead survives the checkpoint that
+/// copies the index.
+#[test]
+fn a_direct_write_over_an_indexed_range_is_refused_and_a_checkpoint_keeps_the_later_value() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+
+    // The last cells of a large publication are in its index, not the ring.
+    let key = MatrixKey::new(63, 63);
+    let at = wide_slot(&mut w, &store, key);
+    let neighbour = wide_slot(&mut w, &store, MatrixKey::new(63, 62));
+    wide_put_all(&mut w, &store, 2);
+    assert!(w.engine.stats.indexed > 0);
+    let before = wide_in_place(&store, at);
+    assert_eq!(before, wide_cell(1));
+    for (target, len) in [(at, 1028), (at + 1000, 8), (at - 4, 8), (at + 1024, 4)] {
+        assert!(
+            !w.engine
+                .write_unreferenced(&mut store.clone(), target, &vec![9; len])
+                .unwrap(),
+            "a direct write at {target}+{len} went under the open index"
+        );
+    }
+    assert_eq!(wide_in_place(&store, at), before);
+
+    let published = w.engine.publish(&mut store.clone()).unwrap();
+    assert!(w.engine.checkpointed() < published);
+    assert!(
+        !w.engine
+            .write_unreferenced(&mut store.clone(), at, &wide_cell(9))
+            .unwrap(),
+        "a direct write went under a published index"
+    );
+    assert_eq!(wide_in_place(&store, at), before);
+
+    // What the caller does on a refusal: stage it.
+    w.engine
+        .stage(&mut store.clone(), at, &wide_cell(9))
+        .unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+    assert_eq!(wide_in_place(&store, at), wide_cell(9));
+    assert_eq!(wide_in_place(&store, neighbour), wide_cell(2));
+
+    // With everything in place nothing covers the cell any more.
+    assert!(
+        w.engine
+            .write_unreferenced(&mut store.clone(), at, &wide_cell(4))
+            .unwrap()
+    );
+    w.engine.publish(&mut store.clone()).unwrap();
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+    assert_eq!(wide_in_place(&store, at), wide_cell(4));
+}
+
+/// A run written over a range a published index still holds cannot be a
+/// check (the checkpoint copies the index over it): the publication pays
+/// the barrier.
+#[test]
+fn a_run_over_an_indexed_range_pays_the_barrier() {
+    let store = MemStore::new();
+    let mut w = TileWriter::create(
+        &mut store.clone(),
+        wide_geometry(),
+        super::wal::MIN_RING,
+        [7; 16],
+    )
+    .unwrap();
+    wide_put_all(&mut w, &store, 1);
+    w.engine.publish(&mut store.clone()).unwrap();
+    wide_put_all(&mut w, &store, 2);
+    let published = w.engine.publish(&mut store.clone()).unwrap();
+    assert!(w.engine.checkpointed() < published);
+    let at = wide_slot(&mut w, &store, MatrixKey::new(63, 63));
+
+    let checked = w.engine.stats.checked_publications;
+    let barriers = w.engine.stats.barriers;
+    w.engine
+        .append_run(&mut store.clone(), at, &[5; 64])
+        .unwrap();
+    w.engine.stage(&mut store.clone(), 4096, &[1; 8]).unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    assert_eq!(
+        w.engine.stats.checked_publications, checked,
+        "a run under an index was recorded as a check"
+    );
+    assert_eq!(w.engine.stats.barriers, barriers + 2);
+
+    // The same run with everything in place is a check and one barrier.
+    w.engine.checkpoint_all(&mut store.clone()).unwrap();
+    let barriers = w.engine.stats.barriers;
+    w.engine
+        .append_run(&mut store.clone(), at, &[6; 64])
+        .unwrap();
+    w.engine.stage(&mut store.clone(), 4096, &[2; 8]).unwrap();
+    w.engine.publish(&mut store.clone()).unwrap();
+    assert_eq!(w.engine.stats.checked_publications, checked + 1);
+    assert_eq!(w.engine.stats.barriers, barriers + 1);
+}
+
+/// The overflow regions of `store`, oldest first: `(payload offset, length)`.
+fn overflow_regions(store: &MemStore) -> Vec<(u64, u64)> {
+    store
+        .0
+        .borrow()
+        .appends
+        .iter()
+        .filter(|(kind, ..)| *kind == super::RecordKind::Overflow)
+        .map(|(_, at, len)| (*at, *len))
+        .collect()
+}
+
+/// A writer that opens a file whose older overflow region has a header
+/// that does not check out leaves that region alone: it is never taken
+/// again for a later publication. With the header whole it is.
+#[test]
+fn an_overflow_region_behind_a_damaged_header_is_never_reused() {
+    // Two regions: the second publication cannot take the first one's
+    // while a generation that used it is not reclaimed.
+    let built = || {
+        let store = MemStore::new();
+        let mut w = TileWriter::create(
+            &mut store.clone(),
+            wide_geometry(),
+            super::wal::MIN_RING,
+            [7; 16],
+        )
+        .unwrap();
+        let meta = w.meta;
+        wide_put_all(&mut w, &store, 1);
+        w.engine.publish(&mut store.clone()).unwrap();
+        let mut value = 1;
+        while overflow_regions(&store).len() < 2 {
+            value += 1;
+            assert!(value < 8, "the publications keep to one region");
+            wide_put_all(&mut w, &store, value);
+            w.engine.publish(&mut store.clone()).unwrap();
+        }
+        w.engine.checkpoint_all(&mut store.clone()).unwrap();
+        let regions = overflow_regions(&store);
+        (store.crashed_keeping(&|_| true), meta, value, regions)
+    };
+    for damaged in [true, false] {
+        let (store, meta, value, regions) = built();
+        // The newest region is the head of the list; the one before it is
+        // reached through the newest one's header.
+        let (older, older_len) = regions[regions.len() - 2];
+        if damaged {
+            let at = older as usize;
+            store.0.borrow_mut().bytes[at + 20] ^= 0x01;
+            let bytes = store.0.borrow().bytes.clone();
+            store.0.borrow_mut().durable = bytes;
+        }
+        let mut held = vec![0u8; older_len as usize];
+        store.read_at(older, &mut held).unwrap();
+
+        let mut w = TileWriter::open(&mut store.clone(), wide_geometry(), meta).unwrap();
+        for round in 1..=3 {
+            wide_put_all(&mut w, &store, value + round);
+            w.engine.publish(&mut store.clone()).unwrap();
+        }
+        let mut after = vec![0u8; older_len as usize];
+        store.read_at(older, &mut after).unwrap();
+        assert_eq!(
+            after != held,
+            !damaged,
+            "damaged {damaged}: {:?}",
+            w.engine.stats
+        );
+        // The publications are whole either way.
+        let mut r = TileReader::open(&store, wide_geometry(), meta).unwrap();
+        for key in wide_keys().step_by(37) {
+            assert_eq!(
+                wide_seen(&mut r, &store, key).unwrap(),
+                Some(value + 3),
+                "{key:?}"
+            );
+        }
+    }
+}

@@ -73,8 +73,18 @@ pub(crate) struct PrimaryFile {
     /// A writer's `VPUB` block, which `RecordFile::publish_end` moves after
     /// each publication. Never copied to a clone: one writer per file.
     published: Option<WriterPublished>,
+    /// The commit marker the file's `VPUB` block named durable when this
+    /// handle opened it. Nothing up to it may be cut as a torn tail. Never
+    /// copied to a clone: only an open asks.
+    durable_marker: Option<u64>,
+    /// Where the append log starts, once an open has read the header.
+    log_start: Option<u64>,
     /// Whether syncs also flush the drive's write cache.
     flush: crate::DeviceFlush,
+    /// The longest logical length a write may give the file: a writer's
+    /// `max_file_len`. `None` for a reader, which writes nothing, and for a
+    /// format that declares no limit.
+    len_limit: Option<u64>,
 }
 
 /// A writer's published end.
@@ -87,6 +97,9 @@ pub(crate) struct WriterPublished {
     /// The end the newest slot publishes, `None` when it is inactive or
     /// blank.
     pub end: Option<u64>,
+    /// The durable commit marker the newest slot names
+    /// ([`crate::published_end::Slot::durable_marker`]).
+    pub durable: Option<u64>,
 }
 
 /// Where a reader finds the published end, and the bound it last read.
@@ -178,7 +191,10 @@ impl PrimaryFile {
             summary_ready: false,
             bound: None,
             published: None,
+            durable_marker: None,
+            log_start: None,
             flush: crate::DeviceFlush::Full,
+            len_limit: None,
         }
     }
 
@@ -190,20 +206,73 @@ impl PrimaryFile {
     /// Takes over the `VPUB` slots at `slots_at`: later
     /// [`Self::write_published_end`] calls continue after the newest slot.
     pub(crate) fn adopt_writer_published(&mut self, slots_at: u64) -> Result<()> {
-        use crate::published_end::{ACTIVE, SLOT_LEN, decode_slot};
+        use crate::published_end::ACTIVE;
+        let newest = self.newest_slot(slots_at)?;
+        self.published = Some(WriterPublished {
+            slots_at,
+            seq: newest.map_or(0, |slot| slot.seq),
+            end: newest
+                .filter(|slot| slot.flags & ACTIVE != 0)
+                .map(|slot| slot.end),
+            durable: newest.and_then(|slot| slot.durable_marker()),
+        });
+        Ok(())
+    }
+
+    /// The newest of the `VPUB` slots at `slots_at` whose checksum holds.
+    fn newest_slot(&self, slots_at: u64) -> Result<Option<crate::published_end::Slot>> {
+        use crate::published_end::{SLOT_LEN, Slot, decode_slot};
         let mut slots = [0u8; 2 * SLOT_LEN];
         read_exact_at(&self.file, slots_at, &mut slots)?;
-        let mut seq = 0u64;
-        let mut end = None;
+        let mut newest: Option<Slot> = None;
         for bytes in slots.as_chunks::<SLOT_LEN>().0 {
             if let Some(slot) = decode_slot(bytes)
-                && slot.seq >= seq
+                && newest.is_none_or(|newest| slot.seq >= newest.seq)
             {
-                seq = slot.seq;
-                end = (slot.flags & ACTIVE != 0).then_some(slot.end);
+                newest = Some(slot);
             }
         }
-        self.published = Some(WriterPublished { slots_at, seq, end });
+        Ok(newest)
+    }
+
+    /// Notes where the append log starts, for the open that follows.
+    pub(crate) fn set_log_start(&mut self, start: u64) {
+        self.log_start = Some(start);
+    }
+
+    /// Where the append log starts, when this handle read the header.
+    pub(crate) const fn log_start(&self) -> Option<u64> {
+        self.log_start
+    }
+
+    /// Reads which commit marker the `VPUB` slots at `slots_at` name durable,
+    /// for the open that follows.
+    pub(crate) fn read_durable_marker(&mut self, slots_at: u64) -> Result<()> {
+        self.durable_marker = self
+            .newest_slot(slots_at)?
+            .and_then(|slot| slot.durable_marker());
+        Ok(())
+    }
+
+    /// The commit marker known durable, with everything before it, while the
+    /// file still reaches past it. A file that something else cut shorter
+    /// is read as what is left of it.
+    pub(crate) fn durable_marker(&self) -> std::io::Result<Option<u64>> {
+        match self.durable_marker {
+            Some(marker) if marker < self.len()? => Ok(Some(marker)),
+            _ => Ok(None),
+        }
+    }
+
+    /// [`Self::cut`] for an open dropping what a crash left: refused where
+    /// the bytes to drop include a commit marker known durable. A crash
+    /// cannot tear what a barrier covered, so what looked like a torn tail
+    /// is damage.
+    pub(crate) fn cut_torn_tail(&self, len: u64) -> Result<()> {
+        if self.durable_marker()?.is_some_and(|marker| len <= marker) {
+            return Err(crate::Error::ChecksumMismatch { offset: len });
+        }
+        self.cut(len)?;
         Ok(())
     }
 
@@ -212,12 +281,24 @@ impl PrimaryFile {
     /// or the newest slot already says so. One positional write of 24 bytes
     /// in the header, no barrier: a slot torn by a crash fails its checksum
     /// and leaves the previous one.
-    pub(crate) fn write_published_end(&mut self, end: Option<u64>) -> Result<()> {
-        use crate::published_end::{ACTIVE, SLOT_LEN, Slot, encode_slot};
+    ///
+    /// `durable` is the commit marker a completed barrier covers with
+    /// everything before it, when the caller knows one; the slot keeps
+    /// naming the one before it otherwise.
+    pub(crate) fn write_published_end(
+        &mut self,
+        end: Option<u64>,
+        durable: Option<u64>,
+    ) -> Result<()> {
+        use crate::published_end::{SLOT_LEN, Slot, encode_slot};
         let Some(mut published) = self.published else {
             return Ok(());
         };
-        if published.end == end {
+        // Never one the published end does not reach: a file cut shorter
+        // may have a slot that named more.
+        let durable =
+            end.and_then(|end| durable.or(published.durable).filter(|marker| *marker < end));
+        if published.end == end && published.durable == durable {
             return Ok(());
         }
         let seq = published
@@ -226,18 +307,26 @@ impl PrimaryFile {
             .ok_or(crate::Error::LengthOverflow {
                 value: published.seq,
             })?;
-        let bytes = encode_slot(Slot {
-            end: end.unwrap_or(0),
-            seq,
-            flags: if end.is_some() { ACTIVE } else { 0 },
-        });
+        let slot = match end {
+            Some(end) => Slot::active(end, seq, durable),
+            None => Slot {
+                end: 0,
+                seq,
+                flags: 0,
+            },
+        };
+        let bytes = encode_slot(slot);
         // The slot after the newest: a torn write leaves the newest standing.
-        let slot = crate::publication_protocol::slot_after(published.seq);
-        let at = published.slots_at + (slot * SLOT_LEN) as u64;
+        let index = crate::publication_protocol::slot_after(published.seq);
+        let at = published.slots_at + (index * SLOT_LEN) as u64;
         // The header precedes every anchor: a physical write.
         write_all_at(&self.file, at, &bytes)?;
         published.seq = seq;
         published.end = end;
+        // What the caller knows, also when the slot had no room to say it:
+        // the next publication may be able to, and a repeated one writes
+        // nothing.
+        published.durable = durable;
         self.published = Some(published);
         Ok(())
     }
@@ -252,6 +341,15 @@ impl PrimaryFile {
             last: std::sync::atomic::AtomicU64::new(floor),
             seen: std::sync::atomic::AtomicU64::new(0),
         });
+    }
+
+    /// What the `VPUB` slots at `slots_at` publish, for an open that has to
+    /// know before it is bound by them.
+    pub(crate) fn published_at(
+        &self,
+        slots_at: u64,
+    ) -> std::io::Result<crate::published_end::Published> {
+        self.read_published(slots_at)
     }
 
     /// Reads both `VPUB` slots, retrying a read whose slots do not hold (a
@@ -354,7 +452,10 @@ impl PrimaryFile {
                 ),
             }),
             published: None,
+            durable_marker: None,
+            log_start: None,
             flush: self.flush,
+            len_limit: self.len_limit,
         })
     }
 
@@ -399,6 +500,32 @@ impl PrimaryFile {
         self
     }
 
+    /// Holds every later write to `limit`, a writer's `max_file_len`.
+    pub(crate) const fn with_len_limit(mut self, limit: Option<u64>) -> Self {
+        self.len_limit = limit;
+        self
+    }
+
+    /// Refuses a write that would end at logical `end` past the limit, before
+    /// a byte of it is written: the file a writer leaves is one its own
+    /// limits open.
+    pub(crate) fn admit_end(&self, end: Option<u64>) -> Result<()> {
+        let Some(limit) = self.len_limit else {
+            return Ok(());
+        };
+        let end = end.ok_or(Error::ResourceArithmeticOverflow {
+            resource: "file length",
+        })?;
+        if end > limit {
+            return Err(Error::LimitExceeded {
+                resource: crate::format::ReadLimitKey::FileLen.resource(),
+                actual: end,
+                limit,
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn sync_all(&self) -> std::io::Result<()> {
         crate::durability::sync_all(&self.file, self.flush)
     }
@@ -419,6 +546,17 @@ impl PrimaryFile {
         self.file.set_len(physical)
     }
 
+    /// Drops everything from logical offset `len` on and makes that durable.
+    ///
+    /// What an open drops may still be on the disk. A record appended over it
+    /// can reach the disk before the new length does, and a power loss then
+    /// leaves the rest of the dropped bytes after that record, where they
+    /// frame as nothing.
+    pub(crate) fn cut(&self, len: u64) -> std::io::Result<()> {
+        self.set_len(len)?;
+        self.sync_all()
+    }
+
     /// Asks the file system to keep ranges never written as holes. POSIX file
     /// systems that have holes keep them without being asked; NTFS allocates
     /// and zero-fills everything before a write unless the file is marked
@@ -430,8 +568,8 @@ impl PrimaryFile {
     pub(crate) fn mark_sparse(&self) {
         #[cfg(windows)]
         {
+            use crate::win32::{DeviceIoControl, FSCTL_SET_SPARSE};
             use std::{os::windows::io::AsRawHandle, ptr};
-            use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
 
             let mut returned = 0;
             // SAFETY: the handle is this live `File`'s for the whole call;
@@ -542,6 +680,20 @@ impl PrimaryFile {
                     unsafe { libc::posix_fadvise(fd, at, len, libc::POSIX_FADV_WILLNEED) };
                 }
             };
+            // macOS has no `posix_fadvise`; `F_RDADVISE` starts an
+            // asynchronous read of the range into the cache. Measured on an
+            // Apple M4 Mac mini (macOS 27.2, internal SSD, 1 GB per scenario,
+            // 6 interleaved runs per variant, 2026-12-17), it is the fastest
+            // of the paths tried for cold reads. A cold matrix cell read
+            // overlaps its slot with the tile header: without the hint, 20k
+            // cold `oltp` point reads took 3.42 s instead of 2.86 s (p50 166
+            // instead of 88 us), and cold `analytics` queries took 6 to 10 %
+            // longer. Keyed (`oltp-sparse`) and `grid` cold reads did not
+            // change. Turning the kernel's own read-ahead off for the file
+            // (`F_RDAHEAD` 0), with or without the hint, did not help either.
+            // The cost is one system call on every hinted read, warm ones
+            // included: 20k warm `oltp` point reads take 0.046 s with it and
+            // 0.037 s without.
             #[cfg(target_vendor = "apple")]
             let advise = |physical: u64, len: u64| {
                 // `ra_count` is an `int`: a longer range is hinted as far as
@@ -615,6 +767,7 @@ impl PrimaryFile {
         bytes: &[u8],
         anchors: &mut dyn AnchorSource,
     ) -> Result<()> {
+        self.admit_end(offset.checked_add(bytes.len() as u64))?;
         let Some(layout) = self.layout else {
             write_all_at(&self.file, offset, bytes)?;
             return Ok(());

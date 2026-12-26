@@ -7,7 +7,13 @@
 //! while readers keep reading the inputs. Every job must fail with an error,
 //! leave no published output and no scratch behind, and leave the inputs
 //! unchanged; the same jobs must then succeed once space is available again.
-#![cfg(target_os = "linux")]
+//!
+//! Linux and macOS, whose shells both set the limit with `ulimit -S -f`.
+//! Windows has no per-process file-size limit; what it can be given is a
+//! rename that fails (the rename case of
+//! `a_compact_that_fails_to_publish_leaves_what_its_failure_promises` in
+//! `storage_hardening.rs`, and `a_failed_rename_*` in `record_liveness.rs`).
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -145,7 +151,9 @@ fn digest(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 
+/// The merges under the file-size limit, run by its parent with `--ignored`.
 #[test]
+#[ignore = "subprocess entry point; run by concurrent_merges_fail_cleanly_on_a_full_disk_and_succeed_after"]
 fn child_merges_on_a_full_disk() {
     if std::env::var_os(CHILD).is_none() {
         return;
@@ -184,7 +192,12 @@ fn concurrent_merges_fail_cleanly_on_a_full_disk_and_succeed_after() -> varlit::
             "trap '' XFSZ; ulimit -S -f {LIMIT_BLOCKS}; exec \"$0\" \"$@\""
         ))
         .arg(std::env::current_exe()?)
-        .args(["--exact", "child_merges_on_a_full_disk", "--nocapture"])
+        .args([
+            "--exact",
+            "child_merges_on_a_full_disk",
+            "--ignored",
+            "--nocapture",
+        ])
         .env(CHILD, "1")
         .env("VARLIT_STORAGE_FULL_DIR", directory.path())
         .env("VARLIT_SPILL_DIR", spill.path())
@@ -196,6 +209,14 @@ fn concurrent_merges_fail_cleanly_on_a_full_disk_and_succeed_after() -> varlit::
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
     );
+    // The child ran its merges: it prints each job's refusal.
+    let printed = String::from_utf8_lossy(&child.stdout);
+    for job in 0..JOBS {
+        assert!(
+            printed.contains(&format!("job {job}: ")),
+            "the child did not report job {job}:\n{printed}"
+        );
+    }
 
     // Nothing was published, no scratch was left, and the inputs are intact.
     for job in 0..JOBS {

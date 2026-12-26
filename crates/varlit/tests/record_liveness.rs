@@ -25,7 +25,6 @@
 //! is outside the checksum, and the same word really is inside it when the
 //! option is off.
 
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 
@@ -113,6 +112,168 @@ fn marking_embedded_record_bytes_refuses_without_writing() -> varlit::Result<()>
         assert_eq!(std::fs::read(&path)?, before);
         writer.verify_all()?;
     }
+    Ok(())
+}
+
+/// On Windows a rewrite is published by renaming the rewritten file over the
+/// old one, and a renamed file keeps its own access control list. The rewrite
+/// gives it the old file's list first: a file whose list was set apart from
+/// what its directory hands down keeps it.
+///
+/// The control shows the check can fail: a file made in the same directory
+/// and renamed over such a file by `std::fs::rename` has the list a new file
+/// gets, not the one that was there.
+#[cfg(windows)]
+#[test]
+fn a_rewrite_keeps_the_access_control_list_of_the_file() -> varlit::Result<()> {
+    fn icacls(arguments: &[&std::ffi::OsStr]) -> String {
+        let output = std::process::Command::new("icacls")
+            .args(arguments)
+            .output()
+            .expect("icacls runs");
+        assert!(
+            output.status.success(),
+            "icacls {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+    // A list no new file in the directory gets: the inherited entries kept
+    // as the file's own (so the writer can still open it), inheritance off,
+    // and a read entry for Everyone (by SID, so the name's language does not
+    // matter).
+    fn lock_down(path: &std::path::Path) -> String {
+        icacls(&[
+            path.as_os_str(),
+            "/inheritance:d".as_ref(),
+            "/grant".as_ref(),
+            "*S-1-1-0:(R)".as_ref(),
+        ]);
+        icacls(&[path.as_os_str()])
+    }
+
+    let directory = tempfile::tempdir()?;
+    let control = directory.path().join("control.bin");
+    std::fs::write(&control, b"old")?;
+    let inherited = icacls(&[control.as_os_str()]);
+    let locked = lock_down(&control);
+    assert_ne!(locked, inherited, "a new file already has this list");
+    let fresh = directory.path().join("control.tmp");
+    std::fs::write(&fresh, b"new")?;
+    std::fs::rename(&fresh, &control)?;
+    assert_ne!(
+        icacls(&[control.as_os_str()]),
+        locked,
+        "a plain rename kept the list, so this test cannot tell"
+    );
+
+    let path = directory.path().join("locked-down.varlit");
+    let spec = On::spec();
+    let mut writer = spec.create(&path)?;
+    let mut offsets = Vec::new();
+    for value in 0..40u64 {
+        offsets.push(writer.push_info(&Reading { value })?.record_offset);
+    }
+    writer.commit_durable()?;
+    for offset in offsets.iter().step_by(2) {
+        writer.mark_record_dead(*offset)?;
+    }
+    writer.sync()?;
+    let before = std::fs::metadata(&path)?.len();
+    let locked = lock_down(&path);
+
+    writer.defragment()?;
+    assert!(
+        std::fs::metadata(&path)?.len() < before,
+        "nothing was rewritten"
+    );
+    assert_eq!(icacls(&[path.as_os_str()]), locked);
+    writer.push(&Reading { value: 99 })?;
+    writer.commit_durable()?;
+    drop(writer);
+    assert_eq!(icacls(&[path.as_os_str()]), locked);
+    spec.open_readonly(&path)?.verify_all()?;
+    Ok(())
+}
+
+/// A rename that fails before the file system is asked (on Windows, the
+/// rename through a handle could not reserve the buffer for the target
+/// name) leaves the rewritten file with every byte it had and no temp
+/// beside it; the writer goes on reading and writing, and the rewrite
+/// succeeds when asked again.
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn a_failed_rename_leaves_the_file_and_its_writer_as_they_were() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("rename-in-place.varlit");
+    let spec = On::spec();
+    let mut writer = spec.create(&path)?;
+    let mut offsets = Vec::new();
+    for value in 0..40u64 {
+        offsets.push(writer.push_info(&Reading { value })?.record_offset);
+    }
+    writer.commit_durable()?;
+    for offset in offsets.iter().step_by(2) {
+        writer.mark_record_dead(*offset)?;
+    }
+    writer.sync()?;
+    let before = std::fs::read(&path)?;
+    let names = |directory: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.ends_with(".lock"))
+            .collect();
+        names.sort();
+        names
+    };
+
+    varlit::VarlitFile::inject_rename_failures(1);
+    let error = writer
+        .defragment()
+        .expect_err("the injected rename failure must fail the rewrite");
+    varlit::VarlitFile::inject_rename_failures(0);
+    assert!(
+        matches!(&error, varlit::Error::Io(source)
+            if source.kind() == std::io::ErrorKind::OutOfMemory),
+        "expected the rename's own error, got {error:?}"
+    );
+    assert_eq!(
+        std::fs::read(&path)?,
+        before,
+        "a failed rename changed the file"
+    );
+    assert_eq!(names(directory.path()), ["rename-in-place.varlit"]);
+    for (value, offset) in offsets
+        .iter()
+        .enumerate()
+        .filter(|(value, _)| value % 2 == 1)
+    {
+        assert_eq!(
+            read_reading(&writer, *offset)?,
+            Reading {
+                value: value as u64
+            }
+        );
+    }
+
+    writer.defragment()?;
+    writer.push(&Reading { value: 99 })?;
+    writer.commit_durable()?;
+    drop(writer);
+    assert!(std::fs::metadata(&path)?.len() < before.len() as u64);
+    assert_eq!(names(directory.path()), ["rename-in-place.varlit"]);
+    let reader = spec.open_readonly(&path)?;
+    reader.verify_all()?;
+    let (mut payload, mut out) = (Vec::new(), vec![Reading::empty(); 64]);
+    let page = reader.blocks::<Reading>(&mut payload, &mut out)?;
+    let values: Vec<u64> = out[..page.filled]
+        .iter()
+        .map(|reading| reading.value)
+        .collect();
+    let mut expected: Vec<u64> = (0..40).filter(|value| value % 2 == 1).collect();
+    expected.push(99);
+    assert_eq!(values, expected);
     Ok(())
 }
 
@@ -204,20 +365,31 @@ fn write(spec: varlit::FormatSpec, path: &std::path::Path) -> varlit::Result<()>
     Ok(())
 }
 
-/// Off is byte-identical to a file written before the policy existed.
+/// Off leaves the footer's trailing word what it has always been: zero in
+/// every record, on disk.
 #[test]
 fn the_option_is_inert_when_it_is_off() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
-    let a = directory.path().join("a.varlit");
-    let b = directory.path().join("b.varlit");
-    write(Off::spec(), &a)?;
-    write(Off::spec(), &b)?;
-    assert_eq!(std::fs::read(&a)?, std::fs::read(&b)?);
+    let path = directory.path().join("off.varlit");
+    let mut writer = Off::spec().create(&path)?;
+    let mut footers = Vec::new();
+    for value in 0..6 {
+        let record = writer.push_info(&Reading { value })?;
+        footers.push(record.footer_offset.expect("a record footer") as usize);
+    }
+    writer.flush()?;
+    drop(writer);
 
-    // And the trailing word is still zero on disk, which is what the decoder
-    // refuses to see change while the option is off.
-    let bytes = std::fs::read(&a)?;
-    assert!(bytes.len() > 4);
+    // The word is the last four bytes of the 32-byte footer, and the decoder
+    // refuses to see it change while the option is off.
+    let bytes = std::fs::read(&path)?;
+    for footer in footers {
+        assert_eq!(bytes[footer + 28..footer + 32], [0; 4], "footer {footer}");
+    }
+    // The same records written again make the same file.
+    let again = directory.path().join("again.varlit");
+    write(Off::spec(), &again)?;
+    assert_eq!(std::fs::read(&again)?, bytes);
     Ok(())
 }
 
@@ -474,7 +646,9 @@ fn defragment_refuses_payload_damage_without_republishing() -> varlit::Result<()
             .with_computed_schema_hash();
         let mut writer = spec.create(&path)?;
         let offset = writer.push_info(&Reading { value: 42 })?.record_offset;
-        writer.flush()?;
+        // A barrier before the marker: the damage below is to a record the
+        // marker names proven, which no open takes for a torn append.
+        writer.commit_durable()?;
         drop(writer);
         let mut raw = std::fs::OpenOptions::new().write(true).open(&path)?;
         raw.seek(SeekFrom::Start(offset + 32))?;
@@ -493,87 +667,6 @@ fn defragment_refuses_payload_damage_without_republishing() -> varlit::Result<()
             Err(varlit::Error::ChecksumMismatch { .. })
         ));
     }
-    Ok(())
-}
-
-/// On Windows a rewrite is published by renaming the rewritten file over the
-/// old one, and a renamed file keeps its own access control list. The rewrite
-/// gives it the old file's list first: a file whose list was set apart from
-/// what its directory hands down keeps it.
-///
-/// The control shows the check can fail: a file made in the same directory
-/// and renamed over such a file by `std::fs::rename` has the list a new file
-/// gets, not the one that was there.
-#[cfg(windows)]
-#[test]
-fn a_rewrite_keeps_the_access_control_list_of_the_file() -> varlit::Result<()> {
-    fn icacls(arguments: &[&std::ffi::OsStr]) -> String {
-        let output = std::process::Command::new("icacls")
-            .args(arguments)
-            .output()
-            .expect("icacls runs");
-        assert!(
-            output.status.success(),
-            "icacls {arguments:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
-    // A list no new file in the directory gets: the inherited entries kept
-    // as the file's own (so the writer can still open it), inheritance off,
-    // and a read entry for Everyone (by SID, so the name's language does not
-    // matter).
-    fn lock_down(path: &std::path::Path) -> String {
-        icacls(&[
-            path.as_os_str(),
-            "/inheritance:d".as_ref(),
-            "/grant".as_ref(),
-            "*S-1-1-0:(R)".as_ref(),
-        ]);
-        icacls(&[path.as_os_str()])
-    }
-
-    let directory = tempfile::tempdir()?;
-    let control = directory.path().join("control.bin");
-    std::fs::write(&control, b"old")?;
-    let inherited = icacls(&[control.as_os_str()]);
-    let locked = lock_down(&control);
-    assert_ne!(locked, inherited, "a new file already has this list");
-    let fresh = directory.path().join("control.tmp");
-    std::fs::write(&fresh, b"new")?;
-    std::fs::rename(&fresh, &control)?;
-    assert_ne!(
-        icacls(&[control.as_os_str()]),
-        locked,
-        "a plain rename kept the list, so this test cannot tell"
-    );
-
-    let path = directory.path().join("locked-down.varlit");
-    let spec = On::spec();
-    let mut writer = spec.create(&path)?;
-    let mut offsets = Vec::new();
-    for value in 0..40u64 {
-        offsets.push(writer.push_info(&Reading { value })?.record_offset);
-    }
-    writer.commit_durable()?;
-    for offset in offsets.iter().step_by(2) {
-        writer.mark_record_dead(*offset)?;
-    }
-    writer.sync()?;
-    let before = std::fs::metadata(&path)?.len();
-    let locked = lock_down(&path);
-
-    writer.defragment()?;
-    assert!(
-        std::fs::metadata(&path)?.len() < before,
-        "nothing was rewritten"
-    );
-    assert_eq!(icacls(&[path.as_os_str()]), locked);
-    writer.push(&Reading { value: 99 })?;
-    writer.commit_durable()?;
-    drop(writer);
-    assert_eq!(icacls(&[path.as_os_str()]), locked);
-    spec.open_readonly(&path)?.verify_all()?;
     Ok(())
 }
 

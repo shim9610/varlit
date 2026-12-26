@@ -66,6 +66,9 @@ varlit_format! {
         integrity: none;
         index: scan_on_open;
         commit: none;
+        // A rename-published rewrite is what supersedes a generation here, and
+        // a file with a log region refuses it.
+        log_storage: linear;
         blocks: [Reading, Label];
     }
 }
@@ -86,7 +89,8 @@ fn build(path: &std::path::Path) -> varlit::Result<()> {
     for value in 0..COUNT {
         writer.push(&Reading { value })?;
     }
-    writer.flush()?;
+    // `flush` does not publish; a separate reader sees what `sync` published.
+    writer.sync()?;
     Ok(())
 }
 

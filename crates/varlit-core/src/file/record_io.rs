@@ -9,11 +9,24 @@ pub(crate) fn write_file_header(
     file: &mut crate::primary_file::PrimaryFile,
 ) -> Result<Vec<u8>> {
     let extensions = file_header_extensions(spec)?;
+    check_header_fits(spec, &extensions)?;
     // The header precedes every anchor; the layout is installed after it.
     file.set_layout(None);
     let header_len = write_native_file_header(file, spec, &extensions)?;
     file.set_layout(spec.effective_anchors().layout(header_len));
     Ok(extensions)
+}
+
+/// A new file is at least its header: a declared `max_file_len` below that
+/// refuses the create before the header is written.
+fn check_header_fits(spec: FormatSpec, extensions: &[u8]) -> Result<()> {
+    let extension_len =
+        u64::try_from(extensions.len()).map_err(|_| Error::InvalidCompressionHeader)?;
+    spec.read_limits
+        .check_file_len(crate::native_layout::checked_native_file_header_len(
+            spec,
+            extension_len,
+        )?)
 }
 
 /// [`write_file_header`] for a stream writer's new file, which also carries
@@ -23,6 +36,7 @@ pub(crate) fn write_stream_file_header(
     file: &mut crate::primary_file::PrimaryFile,
 ) -> Result<Vec<u8>> {
     let extensions = stream_file_header_extensions(spec)?;
+    check_header_fits(spec, &extensions)?;
     file.set_layout(None);
     let header_len = write_native_file_header(file, spec, &extensions)?;
     file.set_layout(spec.effective_anchors().layout(header_len));
@@ -31,6 +45,17 @@ pub(crate) fn write_stream_file_header(
 
 pub(crate) fn read_file_header(spec: FormatSpec, file: &mut (impl Read + Seek)) -> Result<u64> {
     Ok(read_file_header_parts(spec, file)?.0)
+}
+
+/// [`read_file_header`], with `spec` made to follow the positional rule the
+/// file's container marker records (see `crate::format::PositionalRule`).
+pub(crate) fn read_file_header_ruled(
+    spec: &mut FormatSpec,
+    file: &mut (impl Read + Seek),
+) -> Result<u64> {
+    let (header_len, _, _, legacy_positional) = read_file_header_anchored(*spec, file)?;
+    *spec = spec.with_legacy_positional(legacy_positional);
+    Ok(header_len)
 }
 
 /// The header length *and* the extension region the file carries.
@@ -43,57 +68,28 @@ pub(crate) fn read_file_header_parts(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
 ) -> Result<(u64, Vec<u8>)> {
-    let (header_len, extensions, _) = read_file_header_anchored(spec, file)?;
+    let (header_len, extensions, _, _) = read_file_header_anchored(spec, file)?;
     Ok((header_len, extensions))
 }
 
-/// The refusal of a file whose schema hash is not the spec's.
-///
-/// A later release (0.14) creates a file of a format that declares no
-/// `log_storage` with its log in a shared region, and folds the region into
-/// the hash it stores. That file is of this very declaration, and this build
-/// cannot read it: it is refused as a log layout this build does not read,
-/// not as a changed declaration.
-///
-/// The recovery policy is folded into the hash too, and it is the setting an
-/// open overrides (`open_recover` under `TruncateTail`), so the declaration is
-/// looked for under each policy: the one whose hash is the spec's stored hash
-/// is the declared one.
-#[cold]
-#[inline(never)]
-fn schema_hash_mismatch(spec: FormatSpec, expected: u64, actual: u64) -> Error {
-    for policy in [
-        crate::RecoveryPolicy::Strict,
-        crate::RecoveryPolicy::TruncateTail,
-        crate::RecoveryPolicy::MarkTail,
-    ] {
-        let declared = spec.with_recovery_policy(policy);
-        if declared.computed_schema_hash() == expected
-            && declared.schema_hash_of_a_log_region_file() == actual
-        {
-            return Error::StorageVersionMismatch {
-                storage: "log region",
-                expected: 0,
-                actual: 1,
-            };
-        }
-    }
-    Error::SchemaHashMismatch { expected, actual }
-}
-
-/// [`read_file_header_parts`] and the anchor policy the file was written with.
+/// [`read_file_header_parts`], the anchor policy the file was written with,
+/// and whether its container marker records the unframed positional rule of
+/// 0.13 and earlier.
 pub(crate) fn read_file_header_anchored(
     spec: FormatSpec,
     file: &mut (impl Read + Seek),
-) -> Result<(u64, Vec<u8>, crate::anchor::AnchorPolicy)> {
+) -> Result<(u64, Vec<u8>, crate::anchor::AnchorPolicy, bool)> {
     file.seek(SeekFrom::Start(0))?;
     let header = read_native_file_header(file, spec)?;
     let hash = header.schema_hash;
     if spec.schema_hash != 0 && hash != spec.schema_hash {
-        return Err(schema_hash_mismatch(spec, spec.schema_hash, hash));
+        return Err(Error::SchemaHashMismatch {
+            expected: spec.schema_hash,
+            actual: hash,
+        });
     }
     if uses_format_contract_compression(spec) {
-        let computed = spec.computed_schema_hash();
+        let computed = spec.declared_schema_hash();
         if hash != computed {
             return Err(Error::SchemaHashMismatch {
                 expected: computed,
@@ -103,12 +99,22 @@ pub(crate) fn read_file_header_anchored(
     }
     if header.has_extension_len {
         validate_file_header_extensions(spec, &header.extensions)?;
-        Ok((header.header_len, header.extensions, header.anchors))
+        Ok((
+            header.header_len,
+            header.extensions,
+            header.anchors,
+            header.legacy_positional,
+        ))
     } else {
         if uses_file_explicit_compression(spec) {
             return Err(Error::InvalidCompressionHeader);
         }
-        Ok((native_file_header_len(spec, 0), Vec::new(), header.anchors))
+        Ok((
+            native_file_header_len(spec, 0),
+            Vec::new(),
+            header.anchors,
+            header.legacy_positional,
+        ))
     }
 }
 
@@ -116,13 +122,25 @@ pub(crate) fn read_file_header_anchored(
 /// records, so every later offset on the handle is logical. Anchors count
 /// from the end of the header: a matrix format, whose append log starts after
 /// its matrix region, is never anchored (`FormatSpec::effective_anchors`).
+///
+/// `spec` is made to follow the positional rule the container marker
+/// records, so the handle reads and appends to the file by its own rule
+/// whatever its format would create (see `crate::format::PositionalRule`).
 pub(crate) fn read_primary_header(
-    spec: FormatSpec,
+    spec: &mut FormatSpec,
     file: &mut crate::primary_file::PrimaryFile,
 ) -> Result<(u64, Vec<u8>)> {
     file.set_layout(None);
-    let (header_len, extensions, anchors) = read_file_header_anchored(spec, file)?;
+    let (header_len, extensions, anchors, legacy_positional) =
+        read_file_header_anchored(*spec, file)?;
     file.set_layout(anchors.layout(header_len));
+    *spec = spec.with_legacy_positional(legacy_positional);
+    file.set_log_start(header_len);
+    if spec.commit_policy.is_transaction_marker()
+        && let Some(slots_at) = published_end_slots_at(header_len, &extensions)?
+    {
+        file.read_durable_marker(slots_at)?;
+    }
     Ok((header_len, extensions))
 }
 
@@ -183,16 +201,13 @@ fn fresh_matrix_creation_nonce() -> [u8; MATRIX_CREATION_NONCE_LEN] {
 
 /// The limits a native format must declare before it may be written or opened.
 ///
-/// **`FileLen` is not among them, and that is the point.** Requiring a
-/// declaration for a ceiling that nothing enforces is ceremony: the twenty-one
-/// enforcement sites were removed in this round, and a required declaration
-/// that no check consults refuses a format for a number that could not have
-/// changed any outcome. `max_file_len` remains on `FormatSpec` and the DSL
-/// still accepts `limits { file_len: .. }`, so no format definition breaks —
-/// the value is simply inert.
+/// `FileLen` is not among them. It bounds no allocation, so a format that
+/// leaves it out is not refused; one that declares it has it enforced, at
+/// every open by [`check_open_file_len`] and at every append by
+/// [`admit_append_end`].
 ///
-/// The four that remain each bound a real allocation, and each has a check that
-/// consults it.
+/// The four here each bound an allocation, and each has a check that consults
+/// it.
 pub(crate) fn ensure_native_write_limits(spec: FormatSpec) -> Result<()> {
     for key in [
         ReadLimitKey::Records,
@@ -211,6 +226,29 @@ pub(crate) fn ensure_native_open_limits(spec: FormatSpec) -> Result<()> {
     Ok(())
 }
 
+/// [`admit_append_end`] for a stream writer's chunk ending at `end`. Records
+/// leave room for the sync marker that confirms them, so the sync after an
+/// admitted append is not what the limit refuses; the marker itself needs
+/// none.
+pub(crate) fn admit_stream_append_end(spec: FormatSpec, marker: bool, end: u64) -> Result<()> {
+    let Some(limit) = spec.read_limits.file_len_limit() else {
+        return Ok(());
+    };
+    let reserve = if marker {
+        0
+    } else {
+        RECORD_HEADER_LEN + crate::sync_marker::SYNC_PAYLOAD_LEN as u64 + record_footer_len(spec)
+    };
+    match end.checked_add(reserve) {
+        Some(needed) if needed <= limit => Ok(()),
+        needed => Err(Error::LimitExceeded {
+            resource: ReadLimitKey::FileLen.resource(),
+            actual: needed.unwrap_or(u64::MAX),
+            limit,
+        }),
+    }
+}
+
 /// Whether an anchor interrupts the logical range `[offset, offset + len)`.
 #[cfg(feature = "mmap")]
 pub(crate) fn anchored_range_is_split(
@@ -227,8 +265,43 @@ pub(crate) fn anchored_range_is_split(
     }
 }
 
-pub(crate) fn check_open_file_len(_spec: FormatSpec, file: &PrimaryFile) -> Result<u64> {
-    Ok(file.len()?)
+/// The file's logical length (the append log, without anchors; for a reader
+/// bound by a published end, that end), refused when it is past a declared
+/// `max_file_len`.
+pub(crate) fn check_open_file_len(spec: FormatSpec, file: &PrimaryFile) -> Result<u64> {
+    let len = file.len()?;
+    spec.read_limits.check_file_len(len)?;
+    Ok(len)
+}
+
+/// Refuses the append of a record of `block_id` that would end at logical
+/// offset `end` when that is past a declared `max_file_len`, before anything
+/// is written or reserved: a writer never leaves a file its own limits refuse
+/// to open.
+///
+/// Under a transaction-marker commit policy a user record must also leave
+/// room for one commit marker, so the flush that commits the records already
+/// admitted is not the append that is refused.
+pub(crate) fn admit_append_end(spec: FormatSpec, block_id: u32, end: u64) -> Result<()> {
+    let Some(limit) = spec.read_limits.file_len_limit() else {
+        return Ok(());
+    };
+    let reserve =
+        if block_id < RESERVED_BLOCK_ID_START && spec.commit_policy.is_transaction_marker() {
+            RECORD_HEADER_LEN
+                + (COMMIT_MARKER_V2_LEN.max(crate::linked_commit::PAYLOAD_LEN)) as u64
+                + record_footer_len(spec)
+        } else {
+            0
+        };
+    match end.checked_add(reserve) {
+        Some(needed) if needed <= limit => Ok(()),
+        needed => Err(Error::LimitExceeded {
+            resource: ReadLimitKey::FileLen.resource(),
+            actual: needed.unwrap_or(u64::MAX),
+            limit,
+        }),
+    }
 }
 
 fn ensure_matrix_byte_copy_compatible<From, To>() -> Result<()>
@@ -242,6 +315,12 @@ where
         ));
     }
     Ok(())
+}
+
+/// The length of a linked commit marker record: fixed, so the end of the
+/// newest marker follows from its offset.
+fn linked_marker_record_len(spec: FormatSpec) -> u64 {
+    RECORD_HEADER_LEN + crate::linked_commit::PAYLOAD_LEN as u64 + record_footer_len(spec)
 }
 
 fn record_footer_len(spec: FormatSpec) -> u64 {
@@ -552,7 +631,7 @@ fn fault_record_entry_prefixed<const PREFIX: usize>(
         assert!(PREFIX >= crate::width::small(RECORD_HEADER_LEN));
     }
     fault_record_entry_with::<PREFIX>(
-        snapshot.len(),
+        snapshot.end_for(record_offset),
         spec,
         record_offset,
         committed,

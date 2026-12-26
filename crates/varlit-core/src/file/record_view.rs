@@ -37,9 +37,11 @@ impl FieldSpan {
     pub const fn len(&self) -> u64 {
         self.len
     }
+    /// Returns `true` when the encoded value is zero bytes long.
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
+    /// Returns the wire type of the value.
     pub const fn wire_type(&self) -> WireType {
         self.wire
     }
@@ -101,6 +103,7 @@ impl FieldSpan {
 /// `<Block>View`, one [`FieldSpan`] per field (`Option` for a field with a
 /// default).
 pub trait VarlitView: VarlitBlock {
+    /// The generated view type.
     type View;
     /// Builds the view from a walk over the record's fields. Not called
     /// directly: see [`VarlitFile::view_block`].
@@ -292,6 +295,7 @@ pub(crate) fn decode_field<F: crate::VarlitDecode>(
         .require(ReadLimitKey::MaterializedBytes)?
         .unwrap_or(u64::MAX);
     if let Some(bytes) = span.inline_bytes() {
+        let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
         return crate::codec::Decoder::decode_from_slice_limited(bytes, span.endian, limit);
     }
     // A field read whole must be small: a large one is read with
@@ -322,6 +326,7 @@ pub(crate) fn decode_field<F: crate::VarlitDecode>(
         if page.filled != len {
             return Err(Error::UnexpectedEof);
         }
+        let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
         crate::codec::Decoder::decode_from_slice_limited(
             &bytes[..len],
             span.endian,

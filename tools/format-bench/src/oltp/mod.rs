@@ -44,7 +44,7 @@ pub fn accounts() -> u64 {
         if std::env::var_os("FB_SMALL").is_some() {
             1_000_000
         } else if let Some(gb) = data_gb() {
-            (gb * 1e9 / 52.0) as u64 / 100 * 100
+            (gb * 1e9 / ROW_BYTES as f64) as u64 / 100 * 100
         } else {
             200_000_000
         }
@@ -115,12 +115,24 @@ pub trait Oltp {
     fn finish(&mut self) -> Result<()> {
         Ok(())
     }
+    /// The engine's storage counters, where it has them (see
+    /// [`crate::common::vl_stats`]).
+    fn stats(&self) -> Option<serde_json::Value> {
+        None
+    }
 }
 pub trait OltpRead {
     fn point(&mut self, id: u64) -> Result<Row>;
     /// (sum of balances, number of accounts) of a branch.
     fn branch(&mut self, b: u32) -> Result<(i64, u64)>;
+    /// As [`Oltp::stats`].
+    fn stats(&self) -> Option<serde_json::Value> {
+        None
+    }
 }
+
+/// Bytes of logical data per account: the five fields.
+pub const ROW_BYTES: u64 = 52;
 
 /// The storage each engine is measured with: the one a user of that engine
 /// would choose for this data. Dense ids map straight to positions (a
@@ -254,21 +266,22 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     let mut m = Metrics::default();
     m.set("candidate", cand.as_str());
     m.set("accounts", n);
+    m.set("logical_bytes", n * ROW_BYTES);
     let mut w = create(engine, &cand, &p)?;
-    let t = Timer::start();
+    let ph = Phase::start();
     w.load()?;
-    m.set("load_s", t.secs());
+    let load_s = ph.end(&mut m, "load", n);
+    m.set("load_s", load_s);
+    set_stats(&mut m, "load", w.stats());
     let mut lat = Vec::with_capacity(TXNS);
-    let io = crate::platform::io_calls();
-    let t = Timer::start();
+    let ph = Phase::start();
     for d in &plan {
         let a = Timer::start();
         w.txn(d)?;
         lat.push(a.secs() * 1e3);
     }
-    let txn_s = t.secs();
+    let txn_s = ph.end(&mut m, "txn", TXNS as u64);
     m.set("txn_s", txn_s);
-    io_per(&mut m, "txn", io, TXNS);
     if std::env::var_os("FB_TXN_TRACE").is_some() {
         let slow: Vec<String> = lat
             .iter()
@@ -284,6 +297,7 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     let t = Timer::start();
     w.finish()?;
     m.set("maint_s", t.secs());
+    set_stats(&mut m, "end", w.stats());
     drop(w);
     m.set("bytes", dir_bytes(dir));
     m.set("writer_peak_rss_mb", peak_rss_mb());
@@ -292,36 +306,32 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     let t = Timer::start();
     let mut r = open(engine, &cand, &p)?;
     m.set("cold_open_ms", t.secs() * 1e3);
-    let io = crate::platform::io_calls();
-    let t = Timer::start();
     let mut rows = Vec::with_capacity(POINTS);
-    for &id in &pts {
-        rows.push(r.point(id)?);
-    }
-    let pts_s = t.secs();
+    let mut lat = Vec::with_capacity(POINTS);
+    let pts_s = points(&mut *r, &pts, &mut m, "cold_point", &mut lat, &mut |row| {
+        rows.push(row)
+    })?;
     m.set("cold_points_s", pts_s);
-    io_per(&mut m, "cold_point", io, POINTS);
-    let t = Timer::start();
+    let ph = Phase::start();
     let mut got = Vec::with_capacity(BRANCH_Q);
     for &b in &brs {
         got.push(r.branch(b)?);
     }
-    let br_s = t.secs();
+    let br_s = ph.end(&mut m, "cold_branch", BRANCH_Q as u64);
     m.set("cold_branch_s", br_s);
     m.set("total_s", txn_s + pts_s + br_s);
     // The same queries again on the open handle, OS cache warm.
-    let io = crate::platform::io_calls();
-    let t = Timer::start();
-    for &id in &pts {
-        std::hint::black_box(r.point(id)?);
-    }
-    m.set("warm_points_s", t.secs());
-    io_per(&mut m, "warm_point", io, POINTS);
-    let t = Timer::start();
+    let warm_s = points(&mut *r, &pts, &mut m, "warm_point", &mut lat, &mut |row| {
+        std::hint::black_box(row);
+    })?;
+    m.set("warm_points_s", warm_s);
+    let ph = Phase::start();
     for &b in &brs {
         std::hint::black_box(r.branch(b)?);
     }
-    m.set("warm_branch_s", t.secs());
+    let warm_branch_s = ph.end(&mut m, "warm_branch", BRANCH_Q as u64);
+    m.set("warm_branch_s", warm_branch_s);
+    set_stats(&mut m, "reader", r.stats());
     drop(r);
 
     // Verify (untimed).
@@ -356,14 +366,27 @@ pub fn run(engine: &str, dir: &Path, sparse_keys: bool) -> Result<Metrics> {
     Ok(m)
 }
 
-/// Read and write calls and major faults per operation since `from`.
-fn io_per(m: &mut Metrics, what: &str, from: [u64; 4], ops: usize) {
-    let now = crate::platform::io_calls();
-    for (i, name) in ["reads", "writes", "majflt", "disk_bytes"]
-        .iter()
-        .enumerate()
-    {
-        let per = now[i].saturating_sub(from[i]) as f64 / ops as f64;
-        m.set(&format!("{what}_{name}"), per);
+/// Looks up every key of `pts` as one phase `what` (see [`Phase`]), timing
+/// each lookup: `{what}_p50_us`, `{what}_p99_us`. Returns the seconds.
+fn points(
+    r: &mut dyn OltpRead,
+    pts: &[u64],
+    m: &mut Metrics,
+    what: &str,
+    lat: &mut Vec<f64>,
+    keep: &mut dyn FnMut(Row),
+) -> Result<f64> {
+    lat.clear();
+    let ph = Phase::start();
+    for &id in pts {
+        let a = Timer::start();
+        let row = r.point(id)?;
+        lat.push(a.secs() * 1e6);
+        keep(row);
     }
+    let secs = ph.end(m, what, pts.len() as u64);
+    lat.sort_by(f64::total_cmp);
+    m.set(&format!("{what}_p50_us"), percentile(lat, 0.5));
+    m.set(&format!("{what}_p99_us"), percentile(lat, 0.99));
+    Ok(secs)
 }

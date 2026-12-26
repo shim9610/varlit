@@ -34,7 +34,11 @@ impl Parse for FormatInput {
         let mut header_slots: Option<HeaderSlotsChoice> = None;
         let mut keyed_storage: Option<KeyedStorageChoice> = None;
         let mut ring_bytes: Option<LitInt> = None;
+        let mut transaction_limit: Option<TransactionLimitDecl> = None;
         let mut ring_growth: Option<LitInt> = None;
+        let mut log_region: Option<Ident> = None;
+        let mut log_linear: Option<Ident> = None;
+        let mut hash_chain: Option<(HashChainDecl, Ident)> = None;
         let mut device_flush_os: Option<bool> = None;
         let mut recovery = RecoveryChoice::Strict;
         let mut manifest = ManifestChoice::None;
@@ -49,8 +53,23 @@ impl Parse for FormatInput {
         let mut layout_file_header = None;
         let mut layout_segments: Option<Vec<LayoutSegment>> = None;
         let mut seen_keys = Vec::new();
+        let mut crate_path: Option<syn::Path> = None;
 
         while !content.is_empty() {
+            // `crate` is a keyword, which the `Ident` key below refuses.
+            if content.peek(Token![crate]) {
+                let key: Token![crate] = content.parse()?;
+                if crate_path.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        key,
+                        "duplicate varlit_format key \"crate\"",
+                    ));
+                }
+                content.parse::<Token![:]>()?;
+                crate_path = Some(parse_facade_path(&content)?);
+                content.parse::<Token![;]>()?;
+                continue;
+            }
             let key: Ident = content.parse()?;
             if key == "limits" && content.peek(syn::token::Brace) {
                 note_format_key(&mut seen_keys, &key)?;
@@ -150,6 +169,21 @@ impl Parse for FormatInput {
                 }
             } else if key == "keyed_storage" {
                 keyed_storage = Some(parse_keyed_storage(&content)?);
+            } else if key == "max_transaction_bytes" {
+                transaction_limit = Some(if content.peek(Ident) {
+                    let value: Ident = content.parse()?;
+                    if value != "inf" {
+                        return Err(syn::Error::new_spanned(
+                            value,
+                            "expected a byte count or inf",
+                        ));
+                    }
+                    TransactionLimitDecl::Unbounded(value)
+                } else {
+                    let value: LitInt = content.parse()?;
+                    value.base10_parse::<u64>()?;
+                    TransactionLimitDecl::Bytes(value)
+                });
             } else if key == "ring_bytes" {
                 let value: LitInt = content.parse()?;
                 value.base10_parse::<u64>()?;
@@ -164,6 +198,20 @@ impl Parse for FormatInput {
                     ));
                 }
                 ring_growth = Some(value);
+            } else if key == "log_storage" {
+                let value: Ident = content.parse()?;
+                if value == "region" {
+                    log_region = Some(value);
+                } else if value == "linear" {
+                    log_linear = Some(value);
+                } else {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "expected linear (the append log) or region (a shared log region)",
+                    ));
+                }
+            } else if key == "hash_chain" {
+                hash_chain = Some((parse_hash_chain_decl(&content)?, key.clone()));
             } else if key == "extension" {
                 extension = Some(content.parse()?);
             } else if key == "index" {
@@ -319,22 +367,75 @@ impl Parse for FormatInput {
             return Err(content.error("missing blocks"));
         }
         validate_matrix_format(&dims, matrix_commit.as_ref(), &matrix_aux, &inline_blocks)?;
+        if keyed_storage.is_none()
+            && let Some((_, at)) = inline_blocks.iter().find_map(|block| {
+                block
+                    .keyed_placement
+                    .as_ref()
+                    .filter(|(placement, _)| *placement == KeyedPlacementDecl::InPlace)
+            })
+        {
+            return Err(syn::Error::new_spanned(
+                at,
+                "keyed_storage = in_place places a block in keyed storage; this format declares none: add `keyed_storage: in_place;`",
+            ));
+        }
+        if let Some(limit) = &transaction_limit
+            && !matches!(
+                commit,
+                CommitChoice::TransactionMarkerOnFlush
+                    | CommitChoice::TransactionMarkerExplicit
+                    | CommitChoice::TransactionMarkerOnFlushSingleBarrier
+                    | CommitChoice::TransactionMarkerExplicitSingleBarrier
+                    | CommitChoice::TransactionMarkerOnFlushLinked
+                    | CommitChoice::TransactionMarkerExplicitLinked
+            )
+        {
+            let message = "max_transaction_bytes limits transactions, which only commit: transaction_marker(...) has";
+            return Err(match limit {
+                TransactionLimitDecl::Bytes(value) => syn::Error::new_spanned(value, message),
+                TransactionLimitDecl::Unbounded(value) => syn::Error::new_spanned(value, message),
+            });
+        }
+        // A log-only format has a ring when its log is a region: declared,
+        // or the default, which needs `schema_hash: computed` and no
+        // `log_storage: linear`.
+        let ring = !dims.is_empty()
+            || keyed_storage.is_some()
+            || log_region.is_some()
+            || (log_linear.is_none() && matches!(schema_hash, SchemaHashChoice::Computed));
         if let Some(value) = &ring_bytes
-            && dims.is_empty()
-            && keyed_storage.is_none()
+            && !ring
         {
             return Err(syn::Error::new_spanned(
                 value,
-                "ring_bytes sizes the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
+                "ring_bytes sizes the write-ahead ring of matrix blocks, keyed_storage or a log region; this format has none",
             ));
         }
         if let Some(value) = &ring_growth
-            && dims.is_empty()
-            && keyed_storage.is_none()
+            && !ring
         {
             return Err(syn::Error::new_spanned(
                 value,
-                "ring_growth bounds the write-ahead ring of matrix blocks or keyed_storage; this format has neither",
+                "ring_growth bounds the write-ahead ring of matrix blocks, keyed_storage or a log region; this format has none",
+            ));
+        }
+
+        if let Some(value) = &log_region
+            && !matches!(schema_hash, SchemaHashChoice::Computed)
+        {
+            return Err(syn::Error::new_spanned(
+                value,
+                "log_storage: region requires schema_hash: computed so a build that reads only the append log refuses the file",
+            ));
+        }
+
+        if let Some((_, at)) = &hash_chain
+            && !matches!(schema_hash, SchemaHashChoice::Computed)
+        {
+            return Err(syn::Error::new_spanned(
+                at,
+                "hash_chain requires schema_hash: computed so the chain is bound to the format and a build that cannot check it refuses the file",
             ));
         }
 
@@ -354,6 +455,10 @@ impl Parse for FormatInput {
             keyed_storage,
             ring_bytes,
             ring_growth,
+            transaction_limit,
+            log_region,
+            log_linear,
+            hash_chain,
             device_flush_os: device_flush_os.unwrap_or(false),
             recovery,
             manifest,
@@ -368,6 +473,7 @@ impl Parse for FormatInput {
             layout_file_header,
             layout_segments,
             typed_api,
+            crate_path,
         })
     }
 }

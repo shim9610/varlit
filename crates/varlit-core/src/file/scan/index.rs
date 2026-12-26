@@ -26,6 +26,31 @@ impl ScanTails {
         }
     }
 
+    /// Empties the table and keeps what it allocated.
+    fn clear(&mut self) {
+        match self {
+            Self::Current(map) => map.clear(),
+            Self::WithCommitHistory(map) => map.clear(),
+        }
+    }
+
+    /// Makes room for `blocks` tails, so a scan of a schema with that many
+    /// block identities never grows the table.
+    fn reserve(&mut self, blocks: usize) -> Result<()> {
+        let failed = |_| Error::AllocationFailed {
+            resource: "scan block tails",
+            requested: (blocks as u64).saturating_mul(128),
+        };
+        match self {
+            Self::Current(map) => map
+                .try_reserve(blocks.saturating_sub(map.len()))
+                .map_err(failed),
+            Self::WithCommitHistory(map) => map
+                .try_reserve(blocks.saturating_sub(map.len()))
+                .map_err(failed),
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Current(map) => map.len(),
@@ -108,6 +133,29 @@ impl ScanTails {
 }
 
 impl ScannedIndex {
+    /// Takes over an earlier scan's tail table, emptied, in place of this
+    /// one's empty table: a table only allocates once.
+    fn reuse_tails(&mut self, mut tails: ScanTails) {
+        if std::mem::discriminant(&tails) == std::mem::discriminant(&self.newest) {
+            tails.clear();
+            self.newest = tails;
+        }
+    }
+
+    /// [`Self::reuse_tails`] from a finished scan.
+    pub(super) fn reuse_tails_of(&mut self, finished: ScannedIndex) {
+        self.reuse_tails(finished.newest);
+    }
+
+    /// Makes room for one tail per block identity the schema and the format
+    /// itself use.
+    pub(super) fn reserve_tails(&mut self, spec: &FormatSpec) -> Result<()> {
+        // The schema's blocks plus the format's own (index checkpoint,
+        // commit marker, segment, digest and the rest).
+        self.newest
+            .reserve(spec.block_residency.len().saturating_add(8))
+    }
+
     /// Records one record's contribution to the parts that outlive filtering.
     ///
     /// `physical_end` is where this record ends, which both call sites already
@@ -350,22 +398,307 @@ pub(super) fn load_generation_index<B: ScanBuffer>(
     intent: ScanIntent,
     out: &mut B,
 ) -> Result<ScannedIndex> {
-    let end = file.len()?;
-    let scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
+    load_generation_index_until(spec, file, header_len, intent, out, None)
+}
+
+/// How many newest markers in a row an open takes for torn appends before
+/// it takes them for damage. A crash tears the markers of the transactions
+/// it interrupted, which are few.
+const LOST_MARKERS: usize = 16;
+
+/// [`load_generation_index`] ending at `until` instead of the file's
+/// length when it is given: a linked-commit writer's committed end, which it
+/// finds before it loads anything (see `linked_commit::committed_end`).
+pub(super) fn load_generation_index_until<B: ScanBuffer>(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    header_len: u64,
+    intent: ScanIntent,
+    out: &mut B,
+    until: Option<u64>,
+) -> Result<ScannedIndex> {
+    let end = match until {
+        Some(end) => end,
+        None => file.len()?,
+    };
+    let scanned = match load_generation_index_to(spec, file, header_len, intent, out, end) {
+        Ok(scanned) => scanned,
+        Err(error) => {
+            let Some(cut) = unpublished_storage_start(spec, file, header_len, end, &error)? else {
+                return Err(error);
+            };
+            if !intent.reads_only() {
+                file.cut_torn_tail(cut)?;
+            }
+            load_generation_index_to(spec, file, header_len, intent, out, cut)?
+        }
+    };
+    // A marker known durable is in every index of this file that is whole.
+    // A walk that ended before it met damage, not a torn append, so the
+    // records after the damage are neither hidden nor cut.
+    if let Some(durable) = file.durable_marker()?
+        && scanned.block_tails()?.tail(COMMIT_BLOCK_ID) < Some(durable)
+    {
+        let offset = first_damaged_record(spec, file, header_len, end, durable)?
+            .map_or(durable, |(offset, _)| offset);
+        return Err(Error::ChecksumMismatch { offset });
+    }
     if !spec.commit_policy.single_barrier() {
+        if intent.reads_only()
+            || !spec.commit_policy.is_transaction_marker()
+            || spec.commit_policy.linked()
+        {
+            return Ok(scanned);
+        }
+        // A writer continues past whole records only: what the newest marker
+        // does not name proven is read back, and the file ends before the
+        // first record that does not verify (`unproven_records_end`). A
+        // newest marker that is itself torn leaves the one before it to say
+        // what is proven.
+        //
+        // `mark_tail` keeps the records after the last commit that frame.
+        // What starts at a record that does not verify is not such a tail:
+        // it is cut here, where every other policy cuts it with the
+        // uncommitted tail, so that the marking walk and the next open meet
+        // the same file. The cut waits for the walk to end, so an open that
+        // refuses the file has not shortened it.
+        let cut = spec.recovery_policy == RecoveryPolicy::MarkTail;
+        let whole = end;
+        let (mut scanned, mut end) = (scanned, end);
+        let mut refused = true;
+        for _ in 0..LOST_MARKERS {
+            let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {
+                refused = false;
+                break;
+            };
+            let Some(torn) = unproven_records_end(spec, file, header_len, end, marker)? else {
+                refused = false;
+                break;
+            };
+            end = torn;
+            scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
+            if torn != marker {
+                refused = false;
+                break;
+            }
+        }
+        if refused && let Some(offset) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) {
+            return Err(Error::ChecksumMismatch { offset });
+        }
+        if cut && end != whole {
+            file.cut_torn_tail(end)?;
+        }
         return Ok(scanned);
     }
     // A single-barrier commit is only a commit point once its transaction
     // verifies. If it does not, the file ends where the last transaction known
     // to be durable ends: rescan to there, so every open (and a writer's tail
     // truncation) sees exactly that prefix.
-    let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {
-        return Ok(scanned);
-    };
-    match verify_single_barrier_commit(spec, file, header_len, end, marker)? {
-        None => Ok(scanned),
-        Some(durable_end) => {
-            load_generation_index_to(spec, file, header_len, intent, out, durable_end)
+    //
+    // A newest marker that is itself torn commits nothing: the file is read
+    // as ending where that marker starts, and the marker before it is the
+    // one to verify. A crash tears the markers of the transactions it
+    // interrupted, which are few; more of them in a row than this is damage.
+    let (mut scanned, mut end) = (scanned, end);
+    for _ in 0..LOST_MARKERS {
+        let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {
+            return Ok(scanned);
+        };
+        match verify_single_barrier_commit(spec, file, header_len, end, marker)? {
+            SingleBarrierCommit::Whole => return Ok(scanned),
+            SingleBarrierCommit::Until(durable_end) => {
+                return load_generation_index_to(spec, file, header_len, intent, out, durable_end);
+            }
+            SingleBarrierCommit::MarkerLost => {
+                end = marker;
+                scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
+            }
         }
     }
+    match scanned.block_tails()?.tail(COMMIT_BLOCK_ID) {
+        Some(offset) => Err(Error::ChecksumMismatch { offset }),
+        None => Ok(scanned),
+    }
+}
+
+/// Reads a primary file for [`crate::matrix_tiles::wal::acknowledged_len`].
+///
+/// The ring may be the record that runs past the end of the file. It then
+/// reads as zeros where the file has nothing, so its header and the frames
+/// that are there still say what was published.
+struct WalkedFile<'a> {
+    file: &'a SnapshotFile,
+    ring_end: u64,
+}
+
+impl crate::matrix_tiles::store::TileSource for WalkedFile<'_> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let held = usize::try_from(self.file.len().saturating_sub(offset))
+            .map_or(buf.len(), |held| held.min(buf.len()));
+        let (held, missing) = buf.split_at_mut(held);
+        missing.fill(0);
+        if held.is_empty() {
+            return Ok(());
+        }
+        self.file.read_exact_at(offset, held)
+    }
+    fn len(&self) -> Result<u64> {
+        Ok(self.file.len().max(self.ring_end))
+    }
+}
+
+/// How long the file was when what its ring publishes was made durable.
+/// `None` when the file has no ring, and when the ring does not say or does
+/// not read back. It speaks for the storage of every file, and for the
+/// records beside it where [`FormatSpec::ring_bounds_the_log`].
+#[cold]
+#[inline(never)]
+fn acknowledged_storage_len(
+    spec: FormatSpec,
+    file: &crate::primary_file::PrimaryFile,
+    header_len: u64,
+    end: u64,
+) -> Result<Option<u64>> {
+    let region = appends_only_storage(spec);
+    if spec.keyed_storage.is_none() && !spec.has_matrix_blocks() {
+        return Ok(None);
+    }
+    let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, end)?;
+    // The first record is the metadata that names the ring.
+    let Some(meta) = header_len.checked_add(RECORD_HEADER_LEN) else {
+        return Ok(None);
+    };
+    let keyed = !spec.has_matrix_blocks() && spec.keyed_storage.is_some();
+    let mut bytes = [0u8; 80];
+    if meta.checked_add(bytes.len() as u64).is_none_or(|at| at > end) {
+        return Ok(None);
+    }
+    snapshot.read_exact_at(meta, &mut bytes)?;
+    let ring = if keyed {
+        crate::keyed_heap::ring_of_metadata(&bytes)
+    } else {
+        crate::matrix_tiles::geometry::ring_of_metadata(&bytes)
+    };
+    let Some(ring) = ring else {
+        return Ok(None);
+    };
+    let Some(ring_end) = ring.0.checked_add(ring.1) else {
+        return Ok(None);
+    };
+    let walked = WalkedFile {
+        file: &snapshot,
+        ring_end,
+    };
+    match crate::matrix_tiles::wal::acknowledged_len(&walked, ring, region) {
+        Err(Error::Io(error)) => Err(Error::Io(error)),
+        Ok(needed) => Ok(needed),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Refuses a file whose last record runs past its end and starts before the
+/// length the ring says was durable: that record is published storage a copy
+/// or a truncation cut short, or whose length is damaged, not the unfinished
+/// append of a crash.
+///
+/// The ring of an earlier release does not say. There a header that does not
+/// verify with anything but zeros after it is damage to storage in use.
+#[cold]
+#[inline(never)]
+pub(super) fn refuse_cut_short_storage(
+    spec: FormatSpec,
+    file: &crate::primary_file::PrimaryFile,
+    offset: u64,
+    end: u64,
+    intent: ScanIntent,
+) -> Result<()> {
+    let Some(start) = file.log_start() else {
+        return Ok(());
+    };
+    let mut says = false;
+    // A writer may be publishing while a reader looks, so a reader asks again
+    // before it believes that the ring names more than the file holds.
+    for _ in 0..if intent.reads_only() { 3 } else { 1 } {
+        let needed = acknowledged_storage_len(spec, file, start, end)?;
+        says = needed.is_some();
+        if !says {
+            break;
+        }
+        let lost = needed.is_some_and(|needed| needed > offset);
+        // A writer may also have grown the file since the reader measured it:
+        // only one that is still shorter lost anything.
+        if !lost || intent.reads_only() && needed <= Some(file.unbounded_len()?) {
+            return Ok(());
+        }
+    }
+    if says {
+        return Err(Error::CorruptTail { offset });
+    }
+    let mut source = file.try_clone()?;
+    if end.saturating_sub(offset) < RECORD_HEADER_LEN {
+        return Ok(());
+    }
+    source.seek(SeekFrom::Start(offset))?;
+    let mut accounting = ScanAccounting::default();
+    if let Ok(entry) = read_record_header(&mut source, spec, offset)
+        && entry.is_storage_record()
+        && !storage_header_is_whole(spec, &mut source, &entry)?
+        && !storage_append_lost(&mut source, end, offset, &mut accounting, spec)?
+    {
+        return Err(Error::ChecksumMismatch { offset });
+    }
+    Ok(())
+}
+
+/// Where the appends of a file that nothing acknowledged depends on start,
+/// when the walk of the file failed with `error` among them.
+///
+/// A file whose log is a region appends storage only, and so does one whose
+/// ring bounds its log ([`FormatSpec::ring_bounds_the_log`]) but for the odd
+/// record of an application. Several appends may be pending when the power is
+/// lost: any of them can be torn, or lost with a later one kept. The ring says how much of the file its publications need
+/// (`acknowledged_len`). When every record before that length is whole, what
+/// follows is unpublished and is cut like the torn last append. Damage before
+/// it, or a ring that does not tell, leaves `error` standing.
+#[cold]
+#[inline(never)]
+fn unpublished_storage_start(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    header_len: u64,
+    end: u64,
+    error: &Error,
+) -> Result<Option<u64>> {
+    if matches!(error, Error::Io(_) | Error::LimitExceeded { .. }) {
+        return Ok(None);
+    }
+    let region = appends_only_storage(spec);
+    if !(region || spec.ring_bounds_the_log()) {
+        return Ok(None);
+    }
+    let Some(needed) = acknowledged_storage_len(spec, file, header_len, end)? else {
+        return Ok(None);
+    };
+    let mut accounting = ScanAccounting::default();
+    let checks = ScanChecks {
+        partial_boundary: None,
+        checksum_boundary: None,
+        // A record of an append log is checked: one that did not arrive
+        // whole is where the cut is.
+        verify_checksums: !region,
+        follows_writer: false,
+    };
+    let mut offset = header_len;
+    // Past `needed` a region file has storage only, which nothing names. The
+    // log of any other file may hold whole records an application appended
+    // and did not sync: the cut is at the first that is not whole.
+    while offset < if region { needed } else { end } {
+        match read_record_entry_at(spec, file, end, offset, checks, &mut accounting) {
+            Ok(RecordRead::Entry(entry)) => offset = entry.checked_physical_end()?,
+            Err(Error::Io(error)) => return Err(Error::Io(error)),
+            Ok(RecordRead::RecoverableTail(_)) | Err(_) if offset < needed => return Ok(None),
+            Ok(RecordRead::RecoverableTail(_)) | Err(_) => break,
+        }
+    }
+    Ok((offset < end).then_some(offset))
 }

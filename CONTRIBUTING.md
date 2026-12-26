@@ -67,8 +67,9 @@ with unchanged resource budgets and recorded memory/I/O costs.
 CI and Sanitizers automatically run only for PRs targeting `main`. They also
 support explicit manual dispatch. Updating a PR cancels obsolete runs; merging
 does not duplicate the PR checks. All feature configurations, native Linux/
-Windows/macOS tests, the 32-bit x86 and s390x big-endian (QEMU) test jobs,
-Kani, Verus, Loom, coverage, packaging, dependency checks and CodeQL feed the
+Windows/macOS tests, the 32-bit x86 Linux and Windows and s390x big-endian
+(QEMU) test jobs, Kani, Verus, Loom, coverage, packaging, dependency checks
+and CodeQL feed the
 stable `ci / required` gate. A failed, cancelled, missing or skipped job cannot pass it.
 Separate required checks cover ASan, portable Miri and fuzz smoke.
 

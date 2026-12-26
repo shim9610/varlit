@@ -287,11 +287,6 @@ fn finalized_target_absolute(
             .ok_or(Error::LayoutInvalidSegmentBounds {
                 offset: segment_start,
             })?;
-        if absolute < 0 || absolute > i128::from(u64::MAX) {
-            return Err(Error::LayoutInvalidSegmentBounds {
-                offset: segment_start,
-            });
-        }
         return u64::try_from(absolute).map_err(|_| Error::LayoutInvalidSegmentBounds {
             offset: segment_start,
         });

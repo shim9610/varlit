@@ -18,39 +18,38 @@ mod classification {
     use varlit::{ReplacePublicationFailure, classify_replace_publication_error};
 
     #[test]
-    fn error_1175_is_the_documented_no_mutation_failure() {
-        // ERROR_UNABLE_TO_REMOVE_REPLACED: the replaced file is intact under
-        // its original name.
-        assert_eq!(
-            classify_replace_publication_error(1175),
-            ReplacePublicationFailure::ReplacedFileIntact
-        );
-    }
-
-    #[test]
-    fn errors_1176_and_1177_are_indeterminate_publication() {
-        // ERROR_UNABLE_TO_MOVE_REPLACEMENT and
-        // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: names, streams and attributes
-        // may be partially moved; the target pathname may already be gone.
-        assert_eq!(
-            classify_replace_publication_error(1176),
-            ReplacePublicationFailure::IndeterminatePublication
-        );
-        assert_eq!(
-            classify_replace_publication_error(1177),
-            ReplacePublicationFailure::IndeterminatePublication
-        );
-    }
-
-    #[test]
-    fn every_other_os_error_is_pre_publication() {
-        // Sharing violations, access denied, invalid parameter, and the codes
-        // adjacent to the documented pair must never be treated as having
-        // mutated the target pathname.
-        for raw in [0, 2, 3, 5, 32, 87, 1174, 1178, 6, 123] {
+    fn replace_file_errors_are_classified_by_what_they_leave_behind() {
+        use ReplacePublicationFailure::{
+            IndeterminatePublication, PrePublication, ReplacedFileIntact,
+        };
+        let cases = [
+            // ERROR_UNABLE_TO_REMOVE_REPLACED: the replaced file is intact
+            // under its original name.
+            (1175, ReplacedFileIntact),
+            // ERROR_UNABLE_TO_MOVE_REPLACEMENT and
+            // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: names, streams and
+            // attributes may be partially moved; the target pathname may
+            // already be gone.
+            (1176, IndeterminatePublication),
+            (1177, IndeterminatePublication),
+            // Sharing violations, access denied, invalid parameter, and the
+            // codes adjacent to the documented pair must never be treated as
+            // having mutated the target pathname.
+            (0, PrePublication),
+            (2, PrePublication),
+            (3, PrePublication),
+            (5, PrePublication),
+            (32, PrePublication),
+            (87, PrePublication),
+            (1174, PrePublication),
+            (1178, PrePublication),
+            (6, PrePublication),
+            (123, PrePublication),
+        ];
+        for (raw, expected) in cases {
             assert_eq!(
                 classify_replace_publication_error(raw),
-                ReplacePublicationFailure::PrePublication,
+                expected,
                 "raw os error {raw}",
             );
         }
@@ -405,13 +404,6 @@ mod cross_version_and_keyed_refusals {
         .with_read_limits(ReadLimits::STANDARD)
     }
 
-    fn create_v1(path: &std::path::Path) -> Result<()> {
-        let mut writer = VarlitFile::create(spec(BLOCKS_V1), path)?;
-        writer.push(&RecordV1(1))?;
-        writer.flush()?;
-        Ok(())
-    }
-
     fn assert_version_mismatch(error: Error) {
         match error {
             Error::BlockVersionMismatch {
@@ -427,91 +419,46 @@ mod cross_version_and_keyed_refusals {
         }
     }
 
-    /// The stored file must still be a well-formed v1 file that a v1 reader
-    /// can decode: a refused replacement leaves nothing behind.
-    fn assert_still_v1(path: &std::path::Path) -> Result<()> {
-        let reader = VarlitFile::open_readonly(spec(BLOCKS_V1), path)?;
-        assert_eq!(
-            opt(|o| crate::pages::all_blocks!(reader, RecordV1)?.get(0, o))?,
-            Some(RecordV1(1))
-        );
-        Ok(())
-    }
+    /// A refusal of one replacement entry point, as an error.
+    type Refusal = fn(&mut VarlitFile, usize) -> Error;
 
-    #[test]
-    fn rewrite_replacement_refuses_a_cross_version_target() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("rewrite.varlit");
-        create_v1(&path)?;
-
-        let mut writer = VarlitFile::open(spec(BLOCKS_V2), &path)?;
-        assert_version_mismatch(
+    /// Every replacement entry point, by name.
+    const ENTRY_POINTS: [(&str, Refusal); 5] = [
+        ("replace_rewrite", |writer, ordinal| {
             writer
-                .replace_rewrite(0, &RecordV2(2))
-                .expect_err("a v2 rewrite over a v1 record must be refused"),
-        );
-        drop(writer);
-        assert_still_v1(&path)
-    }
-
-    #[test]
-    fn fixed_replacement_refuses_a_cross_version_target() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("fixed.varlit");
-        create_v1(&path)?;
-
-        let mut writer = VarlitFile::open(spec(BLOCKS_V2), &path)?;
-        assert_version_mismatch(
+                .replace_rewrite(ordinal, &RecordV2(9))
+                .expect_err("rewrite must refuse a cross-version target")
+        }),
+        ("replace_fixed", |writer, ordinal| {
             writer
-                .replace_fixed(0, &RecordV2(2))
-                .expect_err("a v2 fixed replacement over a v1 record must be refused"),
-        );
-        drop(writer);
-        assert_still_v1(&path)
-    }
-
-    #[test]
-    fn block_replacement_refuses_a_cross_version_target() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("block.varlit");
-        create_v1(&path)?;
-
-        let mut writer = VarlitFile::open(spec(BLOCKS_V2), &path)?;
-        assert_version_mismatch(
+                .replace_fixed(ordinal, &RecordV2(9))
+                .expect_err("fixed must refuse a cross-version target")
+        }),
+        ("replace_block", |writer, ordinal| {
             writer
-                .replace_block(0, &RecordV2(2))
-                .expect_err("a v2 block replacement over a v1 record must be refused"),
-        );
-        drop(writer);
-        assert_still_v1(&path)
-    }
+                .replace_block(ordinal, &RecordV2(9))
+                .expect_err("block must refuse a cross-version target")
+        }),
+        ("replace", |writer, ordinal| {
+            writer
+                .replace(ordinal, &RecordV2(9))
+                .expect_err("the strategy wrapper must refuse it too")
+        }),
+        ("replace_fixed_in_place_exclusive", |writer, ordinal| {
+            // SAFETY: this process holds the only handle to the path, and the
+            // call is expected to refuse before it touches the file at all.
+            unsafe { writer.replace_fixed_in_place_exclusive(ordinal, &RecordV2(9)) }
+                .expect_err("in-place must refuse a cross-version target")
+        }),
+    ];
 
-    #[test]
-    fn in_place_replacement_refuses_a_cross_version_target() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("in-place.varlit");
-        create_v1(&path)?;
-
-        let mut writer = VarlitFile::open(spec(BLOCKS_V2), &path)?;
-        // SAFETY: this process holds the only handle to the path, and the call
-        // is expected to refuse before it touches the file at all.
-        let error = unsafe { writer.replace_fixed_in_place_exclusive(0, &RecordV2(2)) }
-            .expect_err("a v2 in-place replacement over a v1 record must be refused");
-        assert_version_mismatch(error);
-        drop(writer);
-        assert_still_v1(&path)
-    }
-
-    /// the re-verification harness, kept as a regression.
-    ///
-    /// Round 12 added one test per entry point at ordinal 0. Re-verification
-    /// went wider — every entry point including both `replace` strategy
-    /// wrappers, at every ordinal of a two-record file — and additionally
-    /// asserted that the file is *byte-identical* after each refusal, which the
-    /// per-path tests did not: `assert_still_v1` proves the file still decodes,
-    /// not that nothing was written. This test is that harness. It also pins
-    /// the negative half: an out-of-range ordinal must still fail as an ordinal
-    /// (`UnexpectedEof`), so the version refusal is not masking resolution.
+    /// A v2 replacement over a v1 record is refused by every entry point, at
+    /// every ordinal of a two-record file, both as the first call on a writer
+    /// and after the other entry points refused, and the file is
+    /// byte-identical after each writer: `open_readonly` proves the file
+    /// still decodes, not that nothing was written. An out-of-range ordinal
+    /// must still fail as an ordinal (`UnexpectedEof`), so the version
+    /// refusal is not masking resolution.
     #[test]
     fn every_replacement_entry_point_refuses_a_cross_version_target_at_every_ordinal() -> Result<()>
     {
@@ -526,48 +473,32 @@ mod cross_version_and_keyed_refusals {
         let original = std::fs::read(&path)?;
 
         for ordinal in [0, 1] {
-            let mut writer = VarlitFile::open(spec(BLOCKS_V2), &path)?;
-            let mut refusals: Vec<Error> = vec![
-                writer
-                    .replace_rewrite(ordinal, &RecordV2(9))
-                    .expect_err("rewrite must refuse a cross-version target"),
-                writer
-                    .replace_fixed(ordinal, &RecordV2(9))
-                    .expect_err("fixed must refuse a cross-version target"),
-                writer
-                    .replace_block(ordinal, &RecordV2(9))
-                    .expect_err("block must refuse a cross-version target"),
-                writer
-                    .replace(ordinal, &RecordV2(9))
-                    .expect_err("the FixedCopyOnWrite wrapper must refuse it too"),
-                writer
-                    .replace(ordinal, &RecordV2(9))
-                    .expect_err("the RewriteFile wrapper must refuse it too"),
-            ];
-            // SAFETY: this process holds the only handle to the path, and the
-            // call is expected to refuse before it touches the file at all.
-            refusals.push(
-                unsafe { writer.replace_fixed_in_place_exclusive(ordinal, &RecordV2(9)) }
-                    .expect_err("in-place must refuse a cross-version target"),
-            );
-            for error in refusals {
-                assert_version_mismatch(error);
-            }
-            // An ordinal that does not exist must still fail as an ordinal.
-            assert!(
-                matches!(
-                    writer.replace_fixed(2, &RecordV2(9)),
-                    Err(Error::UnexpectedEof)
-                ),
-                "an out-of-range ordinal must resolve to UnexpectedEof, not to the version                  refusal, or the refusal would be hiding a resolution failure"
-            );
-            drop(writer);
+            for (first, refuse_first) in ENTRY_POINTS {
+                let mut writer = VarlitFile::open(spec(BLOCKS_V2), &path)?;
+                // On a writer that has refused nothing yet.
+                assert_version_mismatch(refuse_first(&mut writer, ordinal));
+                // And after earlier refusals on the same writer.
+                for (_, refuse) in ENTRY_POINTS {
+                    assert_version_mismatch(refuse(&mut writer, ordinal));
+                }
+                // An ordinal that does not exist must still fail as an ordinal.
+                assert!(
+                    matches!(
+                        writer.replace_fixed(2, &RecordV2(9)),
+                        Err(Error::UnexpectedEof)
+                    ),
+                    "an out-of-range ordinal must resolve to UnexpectedEof, not to the version \
+                     refusal, or the refusal would be hiding a resolution failure"
+                );
+                drop(writer);
 
-            assert_eq!(
-                std::fs::read(&path)?,
-                original,
-                "ordinal {ordinal}: a refused replacement must leave the file byte-identical -                  nothing may be written before the refusal (invariant 3)"
-            );
+                assert_eq!(
+                    std::fs::read(&path)?,
+                    original,
+                    "ordinal {ordinal}, {first} first: a refused replacement must leave the \
+                     file byte-identical - nothing may be written before the refusal"
+                );
+            }
         }
 
         let reader = VarlitFile::open_readonly(spec(BLOCKS_V1), &path)?;

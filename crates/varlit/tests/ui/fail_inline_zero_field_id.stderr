@@ -1,0 +1,5 @@
+error: varlit field_id must be non-zero
+  --> tests/ui/fail_inline_zero_field_id.rs:11:17
+   |
+11 |                 value: u32,
+   |                 ^^^^^

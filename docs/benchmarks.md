@@ -27,7 +27,7 @@ Varlit format built for each workload.
 | oltp | `BANKMTX1` | matrix blocks, one account per cell, branch index as two more matrix blocks | [`oltp/vl_matrix.rs`](../tools/format-bench/src/oltp/vl_matrix.rs) |
 | oltp-sparse | `BANKROW1` | keyed storage (`keyed_storage: in_place`), one record per account key | [`oltp/vl_keyed.rs`](../tools/format-bench/src/oltp/vl_keyed.rs) |
 | analytics | one format per candidate layout | finite-keyed records, one per column chunk, zstd, zone-map record per row group | [`analytics/vl.rs`](../tools/format-bench/src/analytics/vl.rs) |
-| mixed, mixed-live | `MIXEDNSB` | native append log, one record per type per burst, explicit transaction markers with a single-barrier durable commit | [`mixed/vl_native.rs`](../tools/format-bench/src/mixed/vl_native.rs) |
+| mixed, mixed-live | `MIXEDNSB` | native append log, one record per type per burst, explicit transaction markers with a single-barrier durable commit, transactions kept whole (`max_transaction_bytes: inf`) | [`mixed/vl_native.rs`](../tools/format-bench/src/mixed/vl_native.rs) |
 | cells | `CELLGRID` | matrix block, 1 KiB cells overwritten in place | [`cells/varlit_matrix.rs`](../tools/format-bench/src/cells/varlit_matrix.rs) |
 | sim | `SIMGRID1` (`SIMROWS1` for the `keyed` candidates) | a matrix block for the fixed fields and keyed storage for the particle lists, sharing one write-ahead ring (or keyed storage alone, one record per cell) | [`sim/vl.rs`](../tools/format-bench/src/sim/vl.rs) |
 
@@ -83,6 +83,63 @@ Rules that apply to every engine:
 - Numbers from different machines or operating systems are not comparable
   row by row; compare engines within one run, and revisions with `ab.py`.
 
+### Scaling study
+
+The tables below compare engines at one size. A scaling study asks a
+different question of one engine: how its costs per operation change as the
+data grows from well inside memory to several times the memory it may use,
+and, where a cost bends, whether the structure (more pages visited, more read
+calls per lookup) or the hardware (the working set leaving the page cache,
+more bytes read from the device per lookup) caused it. `scale.py` runs the
+scenarios at several sizes (`--sizes 0.25,0.5,1,2,4,10`) and memory caps
+(`--memcaps none,1G`), repeated with the sizes in a shuffled order; the
+harness
+[README](../tools/format-bench/README.md#scaling-study) lists its options and
+recorded fields. Per run it records:
+
+- per phase (load, update, queries) the time, read and write system calls,
+  major faults and device bytes read per operation, and the resident set and
+  its peak during the phase (Linux);
+- file bytes per logical byte;
+- for Varlit, the engine counters `StorageStats` and `KeyedStorageStats`
+  report (see the [API reference](api-reference.md#storage-engine-counters)):
+  the keyed tree height, pages visited and read per lookup, splits,
+  checkpoints and ring frames;
+- the peak memory of the cgroup that held a capped run, the disk probe, the
+  revision and the machine.
+
+`scale_report.py` fits a log-log slope per series over the sizes whose data
+is under half the memory the run had, and flags the sizes that leave the
+fitted band by more than the spread of their repeats or whose local slope
+exceeds the fit by more than 0.2. A flagged step in lookup time is attributed
+to the hardware when device bytes per lookup jump while read calls stay flat,
+and to the structure when read calls or pages visited per lookup rise.
+
+The first full study ran at `4f9b4ea` on a 4-vCPU Linux cloud VM: Varlit
+only, 0.25 to 10 GB, uncapped and under a 1 GiB cgroup v1 cap, three
+repeats
+([results](../tools/format-bench/results-linux/20261217-scaling.md)). The VM
+flushes cheaply (ext4 `nobarrier`), so durable-write costs are understated
+there; how they change with size still holds.
+
+- In every scenario, file size grows linearly with the data and insert cost
+  per operation stays flat.
+- Read calls per lookup stay flat in `oltp`, `cells`, `mixed` and
+  `mixed-live`. In `oltp-sparse` and `sim`, the keyed tree gains a level
+  between 4 and 10 GB, adding one page per lookup, as a B-tree should.
+  `analytics` queries grow with the data because each one covers a fixed
+  share of the table.
+- Under the 1 GiB cap, random lookups slow down once the file passes about
+  1 GB, and read calls stay flat. The device reads the pages the cache no
+  longer holds, so the cost comes from the hardware, not the structure.
+- In `sim`, the step that checkpoints the full write-ahead ring pauses
+  longer as the file grows. Step p99 is 66 ms at 0.25 GB and 540 ms at
+  10 GB, with the median flat. The total checkpoint work stays about the
+  same, but it is done in fewer, longer pauses. This is the pause described
+  under [sim](#sim) below. Calling `checkpoint()` every step still bounds
+  it at 4 GB: step p99 drops from 245 to 94 ms and 1,000 steps take the same
+  time (47.3 s against 48.7 s). At 1 GB the same call gave 47 to 52 ms.
+
 ## Latest results
 
 Two runs of 0.13.0, one per machine. Each table lists, per metric, the value
@@ -115,6 +172,17 @@ longer on macOS (0.034 to 0.044 s for 20,000 reads), branch sums 26.5 %
 longer on macOS. The `cells` growth is write-ahead ring segments, bounded by
 `ring_growth` (default 12 % of the file; see the
 [format author guide](format-author-guide.md)).
+
+The macOS 20k cold point read rows of `oltp` and `oltp-sparse` (marked
+2026-12-17) were measured again with the cold read path chosen for issue #75,
+on the same Mac mini under macOS 27.2.1, as medians of 5 runs; the other
+macOS rows are from the 0.13.0 run. That path is the one 0.13.0 has: on
+macOS, `F_RDADVISE` before the read. Against no hint and against the kernel's
+read-ahead turned off (`F_RDAHEAD`), 6 interleaved runs each, it is the
+fastest for cold `oltp` point reads (2.86 s against 3.42 s without the hint)
+and cold `analytics` queries (6 to 10 %), and ties on `oltp-sparse` and
+`grid`; see
+[results-mac/20261217-cold-read.md](../tools/format-bench/results-mac/20261217-cold-read.md).
 
 Both runs are of the 0.13.0 library code (Linux `e7e453c`, macOS `6b57691`)
 with the harness lock file from before the dependency update (`crc32fast`
@@ -155,7 +223,7 @@ Accounts with dense ids; durable transfers, point reads, aggregates.
 | 1000 transfers (s, lower is better) | Linux 10 GB | 0.65 | 1.59 | 2.17 | 6.96 |
 | Transfer p99 (ms, lower is better) | macOS 1 GB | 8.86 | 79.77 | 14.41 | 14.53 |
 | Transfer p99 (ms, lower is better) | Linux 10 GB | 1.92 | 25.28 | 5.10 | 12.52 |
-| 20k cold point reads (s, lower is better) | macOS 1 GB | 2.81 | 1.86 | 2.80 | 10.62 |
+| 20k cold point reads (s, lower is better) | macOS 1 GB, 2026-12-17 | 2.83 | 1.47 | 2.64 | 11.03 |
 | 20k cold point reads (s, lower is better) | Linux 10 GB | 1.14 | 2.06 | 7.69 | 227.66 |
 | 20k warm point reads (s, lower is better) | macOS 1 GB | 0.045 | 0.049 | 0.812 | 5.700 |
 | 20k warm point reads (s, lower is better) | Linux 10 GB | 0.110 | 0.111 | 2.199 | 213.613 |
@@ -176,7 +244,7 @@ The same accounts with sparse 64-bit keys (Parquet not run).
 | 1000 transfers (s, lower is better) | Linux 10 GB | 1.05 | 1.31 | 8.28 | - |
 | Transfer p99 (ms, lower is better) | macOS 1 GB | 10.15 | 42.08 | 13.06 | - |
 | Transfer p99 (ms, lower is better) | Linux 10 GB | 1.96 | 17.78 | 15.45 | - |
-| 20k cold point reads (s, lower is better) | macOS 1 GB | 2.01 | 1.55 | 5.90 | - |
+| 20k cold point reads (s, lower is better) | macOS 1 GB, 2026-12-17 | 2.01 | 1.60 | 5.79 | - |
 | 20k cold point reads (s, lower is better) | Linux 10 GB | 1.81 | 1.59 | 16.51 | - |
 | 20k warm point reads (s, lower is better) | macOS 1 GB | 0.060 | 0.050 | 3.657 | - |
 | 20k warm point reads (s, lower is better) | Linux 10 GB | 0.169 | 0.089 | 8.058 | - |
@@ -298,6 +366,20 @@ Where a `sim` step's time goes, measured on Linux at 1 GB on 2026-12-08
 - The batch calls did not change throughput either: single puts, a batch
   and a batch sorted by key all ran within each other's range. They are a
   convenience (see the [API reference](api-reference.md)).
+- A checkpoint the caller times (`VarlitFile::checkpoint`, run with
+  `FB_CHECKPOINT_EVERY=1`) moves the pause out of the full-ring steps.
+  Measured on Linux at 1 GB on 2026-12-12, three runs each, against the same
+  build without the call: steps a second 27.6 to 28.4 (24.9 to 27.1
+  without), the whole step p99 with the checkpoint 47 to 52 ms (113 to
+  134 ms measured on 2026-12-11), follower lag p99 8.5 to 9.4 ms (19 to
+  26 ms), publish p99 5.1 to 6.0 ms (5.2 to 6.7 ms), the step median 34 to
+  35 ms (about 15 ms), no torn or corrupt reads. The checkpoints took 22 to
+  23 s of the 35 to 36 s. A call every 2 steps gave a step p99 of 81 to
+  84 ms, every 4 steps 128 to 159 ms.
+- The lazy checkpoint, early ring growth and write-back hint tried for #73
+  were reverted: they raised publish p99 from 5.3 to 217.5 ms and file
+  growth from 308 to 413 MB
+  ([design note](design/one-publication.md#outcome)).
 
 ## Where Varlit is behind
 
@@ -307,7 +389,6 @@ check in the same scenario, the failure is listed beside its value.
 
 | Scenario | Metric | Run | Varlit | Best value |
 | --- | --- | --- | --- | --- |
-| --- | --- | --- | --- | --- |
 | grid | All reads (s) | macOS 1 GB | 1.98 | HDF5 1.28 |
 | grid | All reads (s) | Linux 10 GB | 1.55 | HDF5 1.13 |
 | grid | Time series (ms) | macOS 1 GB | 21 | HDF5 19 |
@@ -316,12 +397,12 @@ check in the same scenario, the failure is listed beside its value.
 | grid | 16 sub-cubes (ms) | Linux 10 GB | 841 | HDF5 544 |
 | grid | Ensemble means (ms) | Linux 10 GB | 41 | SQLite 38 |
 | grid | Write (s) | Linux 10 GB | 25.1 | HDF5 21.8 |
-| oltp | 20k cold point reads (s) | macOS 1 GB | 2.81 | SQLite 1.86 |
+| oltp | 20k cold point reads (s) | macOS 1 GB, 2026-12-17 | 2.83 | SQLite 1.47 |
 | oltp | 200 branch sums (s) | macOS 1 GB | 0.047 | SQLite 0.025 |
 | oltp | 200 branch sums (s) | Linux 10 GB | 0.119 | SQLite 0.073 |
 | oltp | Load (s) | macOS 1 GB | 3.6 | HDF5 0.9 |
 | oltp-sparse | 1000 transfers (s) | macOS 1 GB | 5.06 | SQLite 4.83 |
-| oltp-sparse | 20k cold point reads (s) | macOS 1 GB | 2.01 | SQLite 1.55 |
+| oltp-sparse | 20k cold point reads (s) | macOS 1 GB, 2026-12-17 | 2.01 | SQLite 1.60 |
 | oltp-sparse | 20k cold point reads (s) | Linux 10 GB | 1.81 | SQLite 1.59 |
 | oltp-sparse | 20k warm point reads (s) | macOS 1 GB | 0.060 | SQLite 0.050 |
 | oltp-sparse | 20k warm point reads (s) | Linux 10 GB | 0.169 | SQLite 0.089 |
@@ -358,6 +439,10 @@ cargo build --release --locked --manifest-path tools/format-bench/Cargo.toml
 tools/format-bench/target/release/varlit-format-bench evict-check /abs/real-disk/dir
 python3 tools/format-bench/run.py --data-gb 1 --repeats 3 --gate --out /abs/real-disk/dir
 python3 tools/format-bench/report.py /abs/real-disk/dir
+# scaling study, Varlit only
+python3 tools/format-bench/scale.py --sizes 0.25,0.5,1,2,4,10 --memcaps none,1G \
+    --repeats 3 --formats varlit --gate --resume --out /abs/real-disk/scale
+python3 tools/format-bench/scale_report.py /abs/real-disk/scale
 ```
 
 Add results for a new host under `tools/format-bench/results-<host>/` and a

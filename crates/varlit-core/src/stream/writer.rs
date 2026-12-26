@@ -13,6 +13,8 @@ impl Drop for VarlitStreamWriter {
     }
 }
 
+/// An append-only writer for the native container that keeps no per-record index in memory. Records
+/// are staged in one fixed buffer and written from it.
 pub struct VarlitStreamWriter {
     spec: FormatSpec,
     file: PrimaryFile,
@@ -62,6 +64,13 @@ impl VarlitStreamWriter {
         self.writer_permit(context)
     }
 
+    /// Creates a stream file at `path` and syncs it and its parent directory before returning.
+    ///
+    /// Fails with [`Error::StreamingUnsupported`] when the format declares matrix blocks, keyed
+    /// storage, a hash chain or a log region, when
+    /// another writer holds the lock, and with the I/O error. With
+    /// [`Error::PublishedButParentSyncPending`] the file itself is complete and durable.
+    #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
     pub fn create(
         spec: FormatSpec,
         path: impl AsRef<Path>,
@@ -75,7 +84,7 @@ impl VarlitStreamWriter {
         // verifies from here and a reader never sees a record before it.
         writer
             .file
-            .write_published_end(Some(writer.snapshot.len()))?;
+            .write_published_end(Some(writer.snapshot.len()), None)?;
         crate::scalable_fault_point("create.native_sync");
         let sync = writer.file.sync_all();
         crate::scalable_fault_point("create.native_sync");
@@ -115,7 +124,8 @@ impl VarlitStreamWriter {
             )?,
             None,
         )
-        .with_device_flush(spec.device_flush);
+        .with_device_flush(spec.device_flush)
+        .with_len_limit(spec.read_limits.file_len_limit());
         // Bind the authoritative object lock onto the freshly created file. The
         // acquire-time probe cannot lock a file that did not exist yet, so
         // without this a hard-link alias opened after creation would win a
@@ -197,21 +207,23 @@ impl VarlitStreamWriter {
     /// end is synced and published before the first append. A file with no
     /// published end (one written before the block existed, or last written by
     /// a native writer) is framed from its header to find it.
+    #[deprecated(since = "0.14.0", note = "write with the native handles (`VarlitFile`, `VarlitWriter`) and a `transaction_marker` format; convert existing stream files with `VarlitFile::convert_from_stream`")]
     pub fn open(spec: FormatSpec, path: impl AsRef<Path>, options: StreamOptions) -> Result<Self> {
         refuse_matrix_stream(spec)?;
         Self::open_recovered(spec, path.as_ref(), options)
     }
 
     fn open_recovered(spec: FormatSpec, path: &Path, options: StreamOptions) -> Result<Self> {
-        let spec = stream_spec(spec, options, false)?;
+        let mut spec = stream_spec(spec, options, false)?;
         let path = std::fs::canonicalize(path)?;
         let lock = WriterLock::acquire(&path)?;
         let mut file = PrimaryFile::new(
             crate::primary_file::open_data_file(OpenOptions::new().read(true).write(true), &path)?,
             None,
         )
-        .with_device_flush(spec.device_flush);
-        let (header_len, extensions) = read_primary_header(spec, &mut file)?;
+        .with_device_flush(spec.device_flush)
+        .with_len_limit(spec.read_limits.file_len_limit());
+        let (header_len, extensions) = read_primary_header(&mut spec, &mut file)?;
         let root = RootSource {
             header_len,
             slots_at: crate::file::published_end_slots_at(header_len, &extensions)?,
@@ -222,6 +234,7 @@ impl VarlitStreamWriter {
         // Logical: an anchored file's anchors are not part of the log.
         let header = SnapshotFile::from_file_with_len(file.try_clone()?, header_len)?;
         let (published, len) = root.read(&header, || Ok(file.len()?))?;
+        spec.read_limits.check_file_len(len)?;
         let physical = header.with_len(len)?;
         let mut position = StreamPosition::initial(spec);
         let start = match published {
@@ -232,7 +245,7 @@ impl VarlitStreamWriter {
                 position.check_record_limit(spec)?;
                 // Durable: a record before it that does not frame is damage,
                 // not a torn tail.
-                let reached = frame_until(spec, &physical, from, end, &mut position)?;
+                let reached = frame_until(spec, &physical, header_len, from, end, &mut position)?;
                 if reached != end {
                     return Err(Error::CorruptTail { offset: reached });
                 }
@@ -242,10 +255,10 @@ impl VarlitStreamWriter {
                 scan_root(spec, &physical, header_len, takeover, &mut position)?
             }
         };
-        let mut tail = crate::sync_marker::MarkedTail::new(start);
+        let mut tail = crate::sync_marker::MarkedTail::new(header_len, start);
         tail.advance(spec, &physical)?;
         let kept = tail.committed();
-        let reached = frame_until(spec, &physical, start, kept, &mut position)?;
+        let reached = frame_until(spec, &physical, header_len, start, kept, &mut position)?;
         if reached != kept {
             return Err(Error::CorruptTail { offset: reached });
         }
@@ -275,7 +288,7 @@ impl VarlitStreamWriter {
             // Published once durable, and made durable itself by the next
             // barrier. A crash before then leaves the earlier end, which
             // only lengthens the next open's walk.
-            |file| file.write_published_end(Some(kept)),
+            |file| file.write_published_end(Some(kept), None),
         )?;
         file.seek(SeekFrom::Start(kept))?;
         let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, kept)?;
@@ -297,6 +310,10 @@ impl VarlitStreamWriter {
         Ok(writer)
     }
 
+    /// Appends one record of block `T` and returns where it was written and its sequence.
+    ///
+    /// Fails with [`Error::StreamingUnsupported`] for a keyed block of a format with the keyed
+    /// offset chain, and as [`Self::push_with_prev_key_info`] does.
     pub fn push_info<T: VarlitBlock>(&mut self, value: &T) -> Result<AppendInfo> {
         if self.spec.index_policy.keyed_offset_chain && T::IS_KEYED {
             return Err(Error::StreamingUnsupported);
@@ -304,6 +321,11 @@ impl VarlitStreamWriter {
         self.push_with_prev_key_info(value, None)
     }
 
+    /// Appends the records of `values` in batches bounded by `options` and returns what was
+    /// written.
+    ///
+    /// On failure the error carries what had been written before it. If any record was
+    /// written, the writer then refuses further writes.
     pub fn push_iter<T, I>(
         &mut self,
         values: I,
@@ -341,6 +363,12 @@ impl VarlitStreamWriter {
         Ok(written)
     }
 
+    /// Appends one record of block `T` with `previous` stored as the offset of the previous
+    /// record of the same key, when given.
+    ///
+    /// Fails when `T` is not a block of the format or has a reserved id, with
+    /// [`Error::StreamingUnsupported`] for a matrix block and for a keyed block of a format
+    /// with the keyed offset chain, and when the writer is refusing after an earlier failure.
     pub fn push_with_prev_key_info<T: VarlitBlock>(
         &mut self,
         value: &T,
@@ -390,6 +418,12 @@ impl VarlitStreamWriter {
         Ok(info)
     }
 
+    /// Appends a tombstone for `key` of keyed block `T`, with `previous` stored as the offset
+    /// of the previous record of the key, when given.
+    ///
+    /// Fails when `T` is not a block of the format, with [`Error::StreamingUnsupported`] for a
+    /// format with the keyed offset chain, and when the writer is refusing after an earlier
+    /// failure.
     pub fn delete_with_prev_key_info<T: VarlitKeyedBlock>(
         &mut self,
         key: &T::Key,
@@ -422,6 +456,7 @@ impl VarlitStreamWriter {
         Ok(info)
     }
 
+    /// Flushes the file handle's buffered writes. Does not sync to the storage device.
     pub fn flush(&mut self) -> Result<()> {
         self.check_mutation(STREAM_WRITER_POISON_CONTEXT)?;
         self.file.flush()?;
@@ -459,7 +494,7 @@ impl VarlitStreamWriter {
                     // until then a crash leaves the previous slot, an earlier
                     // boundary, which only lengthens the walk. Best-effort for
                     // the same reason.
-                    let _ = self.file.write_published_end(Some(self.snapshot.len()));
+                    let _ = self.file.write_published_end(Some(self.snapshot.len()), None);
                 }
                 CommitStep::Poison => self.poison.poison(),
                 CommitStep::Finish => self.immediate_state.reset(),
@@ -488,6 +523,10 @@ impl VarlitStreamWriter {
         self.sync()
     }
 
+    /// Installs the conditions under which an append or deletion is persisted at once.
+    ///
+    /// Fails with [`Error::InvalidImmediatePolicy`] for a zero record or byte threshold, and
+    /// then leaves the installed policy unchanged.
     pub fn set_immediate_policy(&mut self, policy: crate::ImmediatePolicy) -> Result<()> {
         let _permit = self.ensure_writable()?;
         self.immediate_state.policy = policy.validate()?;
@@ -518,6 +557,7 @@ impl VarlitStreamWriter {
         self.spec
     }
 
+    /// Returns the counts of what this handle keeps in memory.
     pub fn resident_state(&self) -> StreamResidentState {
         resident_state(self.spec)
     }
@@ -715,11 +755,22 @@ impl VarlitStreamWriter {
         }
         let payload = chain.payload(offset)?;
         let sequence = self.next_sequence()?;
-        let record =
-            crate::file::prepare_stream_sync_record(self.spec, &payload, sequence, offset)?;
-        let info = self
-            .ensure_writable()?
-            .append_prepared(crate::sync_marker::SYNC_BLOCK_ID, record)?;
+        // Framed in the staging buffer, which belongs to the writer: taken
+        // out here and put back on every path, as a push does.
+        let mut bytes = std::mem::take(&mut self.staging);
+        bytes.clear();
+        let result = (|| -> Result<AppendInfo> {
+            let parts = crate::file::prepare_stream_sync_record_into(
+                self.spec, &payload, sequence, offset, &mut bytes,
+            )?;
+            self.ensure_writable()?.append_prepared_chunk(
+                &bytes,
+                &[(crate::sync_marker::SYNC_BLOCK_ID, parts.info)],
+            )?;
+            Ok(parts.info)
+        })();
+        self.staging = bytes;
+        let info = result?;
         self.sync_chain = Some(crate::sync_marker::SyncChain::new(self.snapshot.len()));
         Ok(Some(info))
     }

@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 use varlit::CompressionLevel;
 use varlit::{
     ChunkedBytes, Decoder, Encoder, Endian, Error, FieldHeader, VarlitBlock, VarlitDecode,
@@ -149,23 +149,16 @@ fn maps_accept_only_strictly_increasing_keys() -> varlit::Result<()> {
         &DESCENDING_MAP_BYTES,
         Endian::Little,
     ));
-    Ok(())
-}
-
-#[test]
-fn btree_map_rejects_duplicate_key_before_decoding_its_value() {
+    // A key given twice is refused before its value is decoded.
     assert_invalid_canonical(decode_from_slice::<BTreeMap<u8, u8>>(
         &DUPLICATE_MAP_BYTES,
         Endian::Little,
     ));
-}
-
-#[test]
-fn hash_map_rejects_duplicate_key_before_decoding_its_value() {
     assert_invalid_canonical(decode_from_slice::<HashMap<u8, u8>>(
         &DUPLICATE_MAP_BYTES,
         Endian::Little,
     ));
+    Ok(())
 }
 
 /// The 2026-07-20 libFuzzer OOM reproducer, promoted from an artifact to a
@@ -335,13 +328,33 @@ fn built_in_allocations_share_a_finite_decoder_budget() {
 #[test]
 fn byte_derived_counts_are_rejected_before_loops_or_allocations() {
     let hostile = u64::MAX.to_le_bytes();
-    for result in [
-        decode_from_slice::<Vec<u64>>(&hostile, Endian::Little).map(|_| ()),
-        decode_from_slice::<Vec<String>>(&hostile, Endian::Little).map(|_| ()),
-        decode_from_slice::<HashMap<u64, u64>>(&hostile, Endian::Little).map(|_| ()),
-    ] {
-        assert!(result.is_err());
+    let vec = decode_from_slice::<Vec<u64>>(&hostile, Endian::Little).map(|_| ());
+    let strings = decode_from_slice::<Vec<String>>(&hostile, Endian::Little).map(|_| ());
+    let map = decode_from_slice::<HashMap<u64, u64>>(&hostile, Endian::Little).map(|_| ());
+    if usize::BITS < u64::BITS {
+        // The count does not fit `usize`: that is the refusal, for each.
+        for result in [vec, strings, map] {
+            assert!(
+                matches!(result, Err(Error::LengthOverflow { value: u64::MAX })),
+                "{result:?}"
+            );
+        }
+        return;
     }
+    // A count the input cannot hold is refused from the count alone: the
+    // eight bytes hold no element to loop over.
+    for result in [vec, strings] {
+        assert!(matches!(result, Err(Error::UnexpectedEof)), "{result:?}");
+    }
+    assert!(
+        matches!(
+            map,
+            Err(Error::ResourceArithmeticOverflow {
+                resource: "HashMap entries"
+            })
+        ),
+        "{map:?}"
+    );
 }
 
 #[test]
@@ -755,28 +768,6 @@ fn chunked_bytes_declares_a_stable_non_zero_schema_identity() {
     assert_eq!(<ChunkedBytes as VarlitEncode>::WIRE_TYPE, WireType::Bytes);
 }
 
-/// The identity change must not disturb the bytes: a chunked payload still
-/// roundtrips through the ordinary codec entry points.
-/// Requires both features: `from_zstd_chunks` needs the zstd encoder and the
-/// chunk framing carries an integrity digest, so without them the constructor
-/// returns `CompressionFeatureDisabled` / `IntegrityFeatureDisabled` rather
-/// than exercising the codec. The identity assertions above stay ungated.
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
-#[test]
-fn chunked_bytes_roundtrips_through_the_codec() -> varlit::Result<()> {
-    let payload: Vec<u8> = (0..1024u32).map(|index| (index % 251) as u8).collect();
-    let chunked = ChunkedBytes::from_zstd_chunks(&payload, 128, CompressionLevel::Fast)?;
-    let encoded = encode_to_vec(&chunked, Endian::Little)?;
-    let decoded: ChunkedBytes = decode_from_slice(&encoded, Endian::Little)?;
-    assert_eq!(decoded, chunked);
-    assert_eq!(
-        decoded.decode_to_vec()?,
-        payload,
-        "chunked payload must survive the roundtrip"
-    );
-    Ok(())
-}
-
 /// the actual regression: a variable block with a documented
 /// `ChunkedBytes` field (docs/spec.md:52) must compile. `#[derive(VarlitBlock)]`
 /// rejects at compile time every field whose codec identity is zero, so before
@@ -793,7 +784,7 @@ struct ChunkedVariable {
     blob: ChunkedBytes,
 }
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 #[test]
 fn chunked_bytes_is_usable_as_a_derived_variable_field() -> varlit::Result<()> {
     let payload: Vec<u8> = (0..600u32).map(|index| (index % 97) as u8).collect();

@@ -253,6 +253,7 @@ impl ReuseWriter {
             T::ENDIAN.unwrap_or(self.geometry.spec.endian),
             add(b.stride, 1)?,
             "experimental matrix cell",
+            false,
         )?;
         if encoded.len() as u64 != b.stride {
             return Err(invalid("cell encoding length"));

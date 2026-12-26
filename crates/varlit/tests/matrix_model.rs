@@ -1,9 +1,11 @@
-#![cfg(feature = "integrity")]
 #[path = "support/matrix_model.rs"]
 mod model;
+/// Each seed is one history of 128 operations checked after every step.
+/// Sixteen histories run every operation hundreds of times; the fuzz target
+/// `matrix_state_machine` explores the same oracle further.
 #[test]
 fn seeded_matrix_histories_match_independent_snapshots() {
-    for seed in 0..64u64 {
+    for seed in 0..16u64 {
         let mut state = seed;
         let data: Vec<u8> = (0..384)
             .map(|_| {

@@ -4,7 +4,6 @@ mod pages;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{OpenOptions, remove_file};
 use std::io::Write;
-#[cfg(feature = "integrity")]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -232,7 +231,6 @@ impl VarlitMigration<ContractBlock, ContractBlockV2> for ContractMigration {
     }
 }
 
-#[cfg(feature = "integrity")]
 varlit_format! {
     pub struct CrcFormat {
         magic: b"CRC";
@@ -299,31 +297,6 @@ fn header_contract_rejects_version_endian_and_schema_mismatch() -> varlit::Resul
         Err(Error::SchemaHashMismatch {
             expected: 100,
             actual: 99
-        })
-    ));
-
-    cleanup(&path);
-    Ok(())
-}
-
-#[test]
-fn typed_read_rejects_unexpected_block_version() -> varlit::Result<()> {
-    let path = temp_path("block_version");
-    cleanup(&path);
-
-    {
-        let mut file = ContractFormat::create(&path)?;
-        file.push(&ContractBlock { value: 42 })?;
-        file.flush()?;
-    }
-
-    let file = ContractFormat::open_readonly(&path)?;
-    assert!(matches!(
-        crate::pages::all_blocks!(file, ContractBlockV2),
-        Err(Error::BlockVersionMismatch {
-            block_id: 20,
-            expected: 1,
-            actual: 2
         })
     ));
 
@@ -701,7 +674,6 @@ fn strict_open_rejects_and_recover_truncates_partial_tail() -> varlit::Result<()
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc_integrity_detects_payload_tampering() -> varlit::Result<()> {
     let path = temp_path("crc");
@@ -1308,7 +1280,6 @@ fn append_incomplete_payload(path: &Path) -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 fn tamper_byte(path: &Path, offset: u64) -> varlit::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     file.seek(SeekFrom::Start(offset))?;

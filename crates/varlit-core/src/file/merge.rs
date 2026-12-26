@@ -220,6 +220,12 @@ where
 /// keyed-storage format keeps them in its in-place heap instead, so the
 /// walk would find none and write an empty output: refuse it.
 fn refuse_keyed_storage_merge(spec: FormatSpec) -> Result<()> {
+    // The output would be a new history without the input's chain.
+    if spec.hash_chain().is_some() {
+        return Err(Error::InvalidFormatSpec(
+            "keyed merge and compaction are not supported with a hash chain",
+        ));
+    }
     if spec.keyed_storage.is_some() {
         return Err(Error::InvalidFormatSpec(
             "keyed merge and compaction are not supported for keyed storage",

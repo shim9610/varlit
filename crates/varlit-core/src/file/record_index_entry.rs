@@ -101,7 +101,7 @@ impl RecordIndexEntry {
     ) -> Result<u64> {
         spec.read_limits
             .check(ReadLimitKey::RecordPayloadLen, self.payload_len)?;
-        self.validate_payload_extent(snapshot.len())?;
+        self.validate_payload_extent(snapshot.end_for(self.record_offset))?;
         let logical_len = if !self.is_compressed() {
             self.payload_len
         } else {
@@ -168,7 +168,7 @@ impl RecordIndexEntry {
         }
         spec.read_limits
             .check(ReadLimitKey::RecordPayloadLen, self.payload_len)?;
-        self.validate_payload_extent(snapshot.len())?;
+        self.validate_payload_extent(snapshot.end_for(self.record_offset))?;
         let header_len = crate::width::index(self.payload_offset - self.record_offset)?;
         let payload_end = header_len + crate::width::index(self.payload_len)?;
         let footer = match self.footer_offset {
@@ -195,7 +195,7 @@ impl RecordIndexEntry {
     ) -> Result<()> {
         spec.read_limits
             .check(ReadLimitKey::RecordPayloadLen, self.payload_len)?;
-        self.validate_payload_extent(snapshot.len())?;
+        self.validate_payload_extent(snapshot.end_for(self.record_offset))?;
         // A record that fits one page is read whole — header, payload and
         // footer in one positional read onto the stack — and verified from
         // those bytes. A larger one reads its payload straight into `out` and
@@ -387,6 +387,10 @@ impl RecordIndexEntry {
         self.mutable_flags & RECORD_MUTABLE_FLAG_DEAD != 0
     }
 
+    /// Returns the offset one past the record's last byte: the end of the payload, plus the
+    /// footer when the record has one.
+    ///
+    /// Fails with [`Error::LengthOverflow`] when the sum overflows `u64`.
     pub fn checked_physical_end(&self) -> Result<u64> {
         self.payload_offset
             .checked_add(self.payload_len)
@@ -398,6 +402,7 @@ impl RecordIndexEntry {
             })
     }
 
+    /// [`Self::checked_physical_end`] that saturates at `u64::MAX` instead of failing.
     pub fn physical_end(&self) -> u64 {
         self.payload_offset
             .saturating_add(self.payload_len)

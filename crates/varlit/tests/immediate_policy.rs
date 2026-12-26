@@ -5,6 +5,8 @@
 //! sees exactly what the last boundary covered. A native writer makes each
 //! write visible at once; its boundaries decide only what is synced.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use varlit::{BatchOptions, Error, ImmediatePolicy, StreamOptions, varlit_format};
 
 varlit_format! {

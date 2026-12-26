@@ -1,9 +1,9 @@
 # Durability Model
 
 This document defines what each storage path makes durable and visible, and
-when: append-log transaction markers, stream syncs, matrix and keyed-storage
-publications, ordered barriers for matrix writes, and the boundary for
-post-commit hooks. [How Varlit works](how-it-works.md) shows how the paths fit
+when: append-log transaction markers, stream syncs, matrix, keyed-storage and
+log-region publications, ordered barriers for matrix writes, and the boundary
+for post-commit hooks. [How Varlit works](how-it-works.md) shows how the paths fit
 together.
 
 Append writers also expose [Immediate policies](immediate-policy.md): block
@@ -16,7 +16,9 @@ Without an ordered barrier policy, matrix writers follow the existing Varlit
 durability model:
 
 - writes may be buffered
-- `flush` pushes buffered bytes to the operating system
+- `flush` pushes buffered bytes to the operating system; it publishes no
+  matrix or keyed-storage change and no record of a shared log region, which
+  only `sync` (and `commit_durable`) publish
 - `sync` requests durable persistence
 - no per-cell fsync is implied
 - `sync` (and `commit_durable`) additionally makes a pathname *created by that
@@ -55,7 +57,10 @@ one `Err`:
   *is* committed and `sequence` names the marker record. What is unproven is
   only that it survives a power loss. The correct response is to retry `sync`;
   re-running the transaction appends a second marker for work that is already
-  recorded;
+  recorded. A `sync` under `transaction_marker(on_flush, linked)`, which writes
+  the marker itself before its barrier, reports a failure after that marker
+  the same way; its retry then returns `NotCommitted`, since the commit was
+  already reported;
 - a failure of the created pathname's directory sync after the marker returns
   `Error::PublishedButParentSyncPending`, described in the next section, and
   leaves the request pending so a later `sync` retries it.
@@ -72,7 +77,9 @@ away. The published end is a `VPUB` header block (see the
 
 - `commit_durable` and `sync` publish after their barrier returns;
 - `commit`, `flush` (with `OnFlush` markers) and releasing the writer promise
-  visibility without durability, and publish at once;
+  visibility without durability, and publish at once, except under a
+  `linked` mode, where they publish nothing (see
+  [linked commit](#linked-commit));
 - a read-write open syncs what an earlier writer left and publishes it.
 
 Publishing costs one 24-byte positional write and no barrier. A reader stops
@@ -81,14 +88,30 @@ barrier fails, the commit stays unpublished until a later `sync` succeeds
 (`a_follower_does_not_adopt_a_commit_whose_barrier_did_not_return`); a clean
 release then publishes it, as the paragraph above describes.
 
+A reader bound by a published end does not measure the file on an idle poll:
+`follow()` and `snapshot_status()` read the published end and nothing else
+while it has not moved. A file cut below that end from outside varlit is
+therefore not reported by them; they answer as if nothing had changed. No
+wrong value is returned: a read of a record that is no longer there fails
+with `UnexpectedEof`, and a new open reads the file as it is. varlit
+never shortens a file below its published end
+(`a_marked_file_cut_under_a_follower_fails_its_reads_and_its_status_does_not_say_so`).
+A format without a published end measures the file on every poll and refuses
+the cut file.
+
 After an operating-system crash the newest published end may not have reached
 the disk, since it is never synced on its own. A reader then stops at the end
 published before it (the next barrier makes each end durable), which can hide
 the last durable commit until a writer opens the file again and publishes
-what it holds. It never shows a commit that was not durable.
+what it holds. It never shows a commit that was not durable. A ring header is
+rewritten the same way, so a reader of a file with a ring can likewise show an
+earlier publication, whole, until a writer opens it (see
+[crash and reopen](#crash-and-reopen)).
 
-Formats under other commit policies have no block: their records are visible
-once written, by contract, and no visibility waits on a barrier.
+Formats under other commit policies have no block. In an append log their
+records are visible once written, by contract, and no visibility waits on a
+barrier; in a file whose log is a shared region they are visible from the
+`sync` that publishes them (see [log region publication](#log-region-publication)).
 
 This is the same published-outcome family as `PublishedButRebindFailed`,
 `MatrixCommittedButHookFailed` and `MatrixCommittedButDurabilityUnproven`: a
@@ -164,8 +187,8 @@ names a different file once a replacement is published: the lock leaves that
 object with the writer, and a writer can open it through the link.
 
 On Windows the published file is now the replacement as the writer made it,
-as on Unix. It has the previous file's read-only attribute and, since
-0.13.8, its discretionary access control list, which the writer gives the
+as on Unix. It has the previous file's read-only attribute and its
+discretionary access control list, which the writer gives the
 replacement when it creates it, before any record is written to it, and
 again before the rename, so a file locked down tighter than its
 directory stays so, and whoever that list keeps out cannot open the
@@ -176,7 +199,7 @@ to grant the writer delete access to the file (or its directory to grant
 the deletion of children); without it the rewrite fails with an access
 error before a record is copied, and the file is unchanged. It does not have the owner, the audit list, other
 attributes or alternate data streams that `ReplaceFileW` carried over from
-the replaced file. In 0.13.7 the list was not copied. Handles open on the previous generation keep reading it, as before.
+the replaced file. Handles open on the previous generation keep reading it, as before.
 
 The `<file>.lock` marker is retained only as diagnostic and break-policy
 metadata (content is written below the reserved lock range). It is never the
@@ -195,6 +218,15 @@ gone. A
 zero-length `.lock` file may persist as a stable filesystem identity for future
 guard acquisition; `inspect_writer_lock()` reports it as neither active nor
 stale.
+
+A rewrite, merge or compaction builds the new generation beside the file as
+`.<file>.rewrite.<process id>.<n>.tmp`, up to the size of the whole result.
+A process that dies before the rename leaves that temp behind, and a merge or
+compaction its `.tmp.lock` marker too, also when it dies just after the
+rename. No later open or rewrite reads or removes these files, so repeated
+crashes add up. They can be deleted once the process that made them is gone;
+the file itself is the old generation or the new one, whole
+(`crates/varlit/tests/replacement_crash.rs`, `crates/varlit/tests/merge_crash.rs`).
 
 ## Typed Post-Publication Replace Outcome
 
@@ -308,6 +340,12 @@ adds no fallible step in either direction of the commit.
 
 ## Stream Sync
 
+The stream handles are deprecated in 0.14 and planned for removal in the next
+release; a native format with `transaction_marker(on_flush | explicit, linked)`
+gives the same commit (see [linked commit](#linked-commit)), and
+`VarlitFile::convert_from_stream` converts an existing stream file. The stream
+handles refuse `log_storage: region`.
+
 A stream file's durable boundary is in the file: the `VPUB` published end in
 its header.
 
@@ -326,17 +364,20 @@ a slot torn by the crash fails its checksum and the other slot holds. See
 
 ## Matrix Storage And Publication
 
-A matrix lives inside the primary file. Its metadata record and a fixed-size
-write-ahead ring are the first records of the append log. Each tile (the
-`tile = [rows, cols]` shape a matrix block declares) is an internal record
-appended the first time one of its cells is written, together with the radix
-directory pages that locate it. After that, cell slots, tile commit bitmaps,
-directory entries, single and per-channel commit flags and aux bytes are
-rewritten in place. Overwrites do not grow the file
+A matrix lives inside the primary file. Its metadata record and a write-ahead
+ring are the first records of the append log. Each matrix block's
+tiles (the `tile = [rows, cols]` shape a matrix block declares) lie back to
+back in a region of internal records laid out as holes when the matrix is
+created, so a tile's position is computed from its coordinates; a growing
+dimension appends the region in chunks that double, the first time a write
+reaches one ([design](design/matrix-computed-tile-positions.md)). Cell slots,
+tile headers and commit bitmaps, chunk offsets, single and per-channel commit
+flags and aux bytes are rewritten in place. Overwrites do not grow the file
 (`overwrites_keep_the_file_size_and_new_tiles_add_one_tile`,
 `the_ring_holds_the_disk_space_constant`), except that a publication larger
 than half the ring adds overflow records once, which later large publications
-of the same writer reuse (see below). There is no companion file:
+of the same writer reuse (see below), and that the ring may grow by segments
+(see below). There is no companion file:
 the matrix lives in the file `path()` names, and copying the primary
 copies the whole matrix. Primary-file replacement, rewrite and defragmentation
 are refused for matrix files with `InvalidFormatSpec`. Stream handles refuse
@@ -351,11 +392,12 @@ regardless of slot bytes. A slot holds the payload followed by its CRC32;
 ### What a publication is
 
 Matrix changes are staged in the writer and reach the file when they are
-staged. A change inside a tile appended since the last publication is written
-in place at once, because nothing published points at that tile yet; any other
-change is written into the open ring frame, which is not yet committed, or,
-once the publication outgrows the ring, into overflow space under an on-disk
-index (see [publications larger than the ring](#publications-larger-than-the-ring)).
+staged. A change to a tile no publication has written is written in place at
+once, its header naming the open generation and the writer's session; a
+reader treats a tile newer than its snapshot as not there, so it appears with
+the publication. Any other change is written into the open ring frame,
+which is not yet committed, or, once the publication outgrows the ring, into
+overflow space under an on-disk index (see [publications larger than the ring](#publications-larger-than-the-ring)).
 Bytes are copied through a fixed 64 KiB buffer, so staging holds no growing
 set in memory. A writer handle reads its own staged changes; no other handle
 sees them.
@@ -364,10 +406,18 @@ sees them.
 `commit_durable()` and the durable cell API publish them as the next
 generation. A publication:
 
-1. syncs the file first if it appended tiles or directory pages, so they are
-   durable before a frame points at them;
+1. syncs the file first if it appended records (region chunks, ring
+   segments, overflow data or index pages), so they are durable before a
+   frame points at them;
 2. writes the staged byte ranges to the ring as one or more frames, each with a
-   CRC32, the last one marked as the commit frame;
+   four-byte check, the last one marked as the commit frame. In a ring
+   created by 0.14 or later the frames of a publication are chained: the
+   first holds the writer's session number and each later one's check covers
+   the check of the frame before it, so the commit frame is accepted only
+   after the frames it was written after. In a ring this build creates
+   (version 4) a frame's check also covers an XXH3-64 digest of everything
+   after its header, so a frame written in pieces is accepted only with the
+   pieces it was written with;
 3. syncs the file (`sync_data`);
 4. writes a ring header naming the new generation into one of two alternating
    checksummed header slots.
@@ -381,6 +431,37 @@ durable through the same sync. The header write in step 4 is not synced on its
 own: on reopen the frames, not the header, decide which generations were
 published.
 
+A crash between steps 2 and 3 can keep any of the frames and lose the others,
+and any piece of a frame: a frame larger than the 64 KiB buffer is written
+in pieces, its header last, and a device can keep some sectors of a write and
+lose others. A publication is adopted on reopen only when all its frames are
+read in order up to the commit frame. In a ring created by 0.14 or later that
+also holds when another writer's unpublished frames lie where lost ones
+were: the chain breaks at the first frame that follows a frame of another
+sequence. In a ring this build creates (header version 4) it also holds when
+a lost piece of a frame leaves a piece of another frame of the same layout
+in its place, from another writer or from an earlier generation of the same
+one: the frame's check covers a digest of its body, which ranges that end in
+their own CRC32 (keyed pages, checksummed cells) do not cancel out of, as
+they do out of a CRC32. A ring of header version 3 (created by builds of the
+0.14 line before this check) keeps its rule and stays exposed to that case.
+A file created by an earlier release keeps its ring as it is (header version
+1 or 2, each frame checked alone), stays readable and writable by 0.13, and
+stays exposed to both: if one writer's crash keeps its commit frame and
+loses an earlier frame, and a second writer crashes after leaving a frame of
+the same generation and length in that place, the next open adopts a
+publication made of both writers' ranges. A file is moved to the new ring by
+writing its contents into a file created by this build.
+
+An open that does not adopt a torn publication does not destroy its frames.
+If the frames a crash kept lack only bytes that the next writer then writes
+identically (a frame header of the same generation, length and entry count
+at the same place) and that writer crashes too, a later open finds the first
+writer's frames complete, byte for byte, and adopts that publication. It is
+the whole publication of one writer, whose own crash could have kept all of
+it; nothing is mixed and nothing acknowledged is lost
+(`any_cut_of_a_frame_of_self_checked_ranges_is_one_publication_or_none`).
+
 Under a transaction-marker commit policy, a publication that appended matrix
 records first writes a commit marker when the log has records after the last
 marker, so the matrix records are inside the committed prefix; that marker also
@@ -393,13 +474,32 @@ use `commit_durable()`, or `flush()` followed by `sync()` for `OnFlush` markers.
 
 ### The ring and checkpoints
 
-The ring size is fixed when the matrix is created.
+The ring size is set when the matrix is created.
 `FormatSpec::with_ring_bytes(bytes)` (`ring_bytes` in `varlit_format!`)
 declares it, for keyed storage sharing the ring too; otherwise it is twice
 the slot bytes of the declared extents, kept between 256 KiB and 16 MiB and no
 larger than the `RecordPayloadLen` limit, and at least 2 MiB when keyed
-storage shares it. A ring larger than 64 MiB is refused
+storage shares it. Keyed storage alone takes 2 MiB, and the ring a log-only
+format's [log region](#log-region-publication) brings takes
+`FormatSpec::MIN_RING_BYTES` (68 KiB); a declared ring below that is rounded
+up to it. A ring larger than 64 MiB (`FormatSpec::MAX_RING_BYTES`) is refused
 with `LimitExceeded`. A frame holds at most a quarter of the ring.
+
+A writer may grow the ring by segments appended after its last one, up to
+the share of the file `FormatSpec::with_ring_growth_percent` allows
+(`ring_growth: P;`, 12 % by default, at most 32 segments), before it
+checkpoints to make room. A segment is made durable before the ring names
+it.
+
+A checkpoint puts a generation in place only once both ring header slots on
+the disk name it as published. A reader writes nothing, not even after a power
+loss: it reads the file and lays over it what the header names, so a value put
+in place under an older header would show beside values of the generation
+before. A checkpoint of the newest generations therefore pays one more
+barrier first; the lazy ones of keyed storage leave those generations for the
+next checkpoint instead. The frames a checkpoint frees are reused only when
+both slots record it, since a power loss can tear the newer one
+(`a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication`).
 
 ### Publications larger than the ring
 
@@ -430,13 +530,8 @@ a few regions of doubling size) and at most the record payload limit. The
 metadata record points at a list of the regions, so a reopened writer finds
 and reuses them too.
 
-Free overflow space also takes new tiles and directory pages: one that fits
-is placed at the end of a free region instead of being appended, and the
-region's header records the space as taken with the publication that first
-points at it. Rewriting a large part of the matrix and then extending it
-therefore fills the space the rewrite used before the file grows
-(`new_tiles_fill_free_overflow_space_and_the_space_survives_a_reopen`,
-`a_crash_while_tiles_fill_overflow_space_recovers_all_or_nothing`).
+Overflow space holds only publications: since layout version 3 a tile's
+place is computed, so new tiles never go into it.
 
 ### Memory
 
@@ -445,18 +540,27 @@ A matrix handle allocates what it needs when it is opened: the ring overlay
 buffers, and cell, bitmap and key-order buffers sized by the format. After
 that, writing and committing cells, publishing (through the ring or an
 index), following, reading and checkpointing allocate nothing
-(`matrix_data_paths_allocate_nothing_after_open`). New tiles, directory
-pages and overflow regions are appended as records of zeros written from a
-static page, without a buffer of their size; the file's in-memory record
-index still grows by one entry for each such record.
+(`matrix_data_paths_allocate_nothing_after_open`). Region chunks,
+ring segments and overflow regions are appended as hole records, without a
+buffer of their size; the file's in-memory record index still grows by one
+entry for each such record.
 
-When a frame does not fit, the writer runs a checkpoint inside that call. It
+When a frame does not fit and the ring may not grow, the writer runs a
+checkpoint inside that call. It
 chooses the oldest published generations whose removal leaves room for the
 frame and at least half the ring free, records in the ring header that the
 file is about to hold values of those generations, writes the newest bytes of
 each of their ranges in place, syncs, writes a header that moves the ring's
 tail past them, and syncs again. A publication that needs a checkpoint
-therefore costs two more syncs. Nothing runs in the background.
+therefore costs two more syncs, or three when the generations it puts in
+place include one of the newest (see
+[the ring and checkpoints](#the-ring-and-checkpoints)). Nothing runs in the
+background.
+
+`checkpoint()` runs the same work when the caller asks: it syncs, then puts
+every published generation in place and empties the ring, with the same two
+syncs and the same header order, so a crash during it recovers as one during
+an automatic checkpoint does ([API reference](api-reference.md#matrix-api)).
 
 ### What readers see
 
@@ -514,36 +618,87 @@ takes its number (`a_generation_needing_records_a_recovery_cut_off_is_not_adopte
 
 A crash inside a publication leaves either the previous generation or the
 whole new one (`a_crash_inside_a_publication_recovers_all_or_nothing`,
-`a_crash_while_allocating_tiles_recovers_all_or_nothing`), and a crash inside a
+`a_crash_while_allocating_chunks_recovers_all_or_nothing`), and a crash inside a
 checkpoint loses no published value
 (`a_crash_inside_a_checkpoint_keeps_every_published_value`). These tests run
 the engine on an in-memory store whose crash keeps the synced bytes plus an
-in-order prefix of the later writes, with the next write torn. They do not
-model reordered writes or a storage device's power loss.
+in-order prefix of the later writes, with the next write torn;
+`a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication`
+keeps any subset of them, and also opens a reader on each. None of them is a
+storage device's power loss.
 
-`a_killed_writer_leaves_whole_publications` kills a real writer process 32
+`a_killed_writer_leaves_whole_publications` kills a real writer process 12
 times at varying points and reopens the real file each time. Every cell must
 show one round, the round must be the last acknowledged one or the one after
 it, and it must never go back. A reader may show one round less than the next
 writer adopts: a publication whose frames are complete in the ring but whose
 header update did not happen is finished by that writer's recovery, after
-which readers see it. A killed process loses nothing the kernel accepted, so
+which readers see it. After a power loss a torn header slot can leave the one
+before it, so a reader may show an even earlier publication, always a whole
+one; no acknowledged publication is lost, and the next writer's open shows
+it. A killed process loses nothing the kernel accepted, so
 this checks partial sequences of system calls, not power loss.
 
 Storage that grows the file (a tile, overflow or keyed record, a ring
-segment) is appended as a record whose header is written first and whose
-extent is made after it, so a writer killed between the two leaves a last
-record that runs past the end of the file. No publication names it: a
-publication names storage only after the append that made it returned. A
-reader stops before that record and a writer, or `open_recover`, cuts it off
-and appends from where it began, under every commit policy
-(`an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). The
+segment, a chunk of a log region) is appended as a record whose header is
+written first and whose extent is made after it, so a writer killed between
+the two leaves a last record that runs past the end of the file. No
+publication names it: a publication names storage only after the append that
+made it returned. A reader stops before that record and a writer, or
+`open_recover`, cuts it off and appends from where it began, under every
+commit policy
+(`a_chunk_append_cut_short_by_a_kill_is_dropped_by_the_next_open`,
+`an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open`). The
 header is one positional write, which a kill or power loss can keep only part
 of; once at least its first four bytes reached the file, they carry the
 reserved storage block id and the append is recognised and cut the same way.
+So is a header of which only a part arrived when the file already has its new
+length: one that names storage and does not verify, with nothing but zeros
+from there to the end of the file
+(`a_growth_cut_off_anywhere_leaves_the_published_generation`).
+Storage a publication names is never cut. The ring says how long the file was
+when it published, in every format with storage, so a record before that length
+that runs past the end has a damaged length, or the file was cut short, and
+the open is refused with `CorruptTail`. The ring of an earlier release does not
+say; there a header that does not verify, with data after it, refuses the open
+with `ChecksumMismatch`
+(`damage_to_the_header_of_published_storage_cuts_nothing`,
+`damage_to_a_storage_header_of_a_released_file_cuts_nothing`).
 Fewer than four bytes name no block. A user record that runs past the end, and
 such a short header, are not known to be such an append and are still refused
 with `CorruptTail` where the commit policy cannot tell them from a damaged one.
+A file whose log is a [region](#log-region-publication) appends nothing but
+storage records, so there the end of the file is always such an append: a
+header cut to any length, a header whose kept part decodes as something else
+or as a storage header of no length when nothing follows it, and zeros where
+a header should be with no intact record after them (the file grew and the
+header, or the whole append, did not reach the disk) are cut the same way
+(`a_torn_tail_of_a_region_file_is_cut_by_a_strict_writer`).
+
+Several storage appends can be pending at a power loss, and any of them can be
+lost with a later one kept. In a region file the ring tells such a loss from
+damage: its header and its frames record how long the file was when what they
+publish was made durable. When a walk fails and every record before that length
+is whole, what follows was appended for a publication that never completed;
+readers stop before it and a writer cuts it
+(`an_unpublished_append_lost_before_an_intact_one_is_cut`). A damaged record
+before that length is refused on every route and nothing is cut
+(`a_lost_header_of_published_storage_is_damage`), as is a file shorter than
+that length (`a_published_storage_record_cut_short_is_refused`) and any damage when the
+ring does not read back or does not record the length.
+
+The same holds of an append log whose format has keyed storage or matrix
+blocks, no block that goes to the log, and no policy that a log region refuses:
+its ring speaks for the whole log
+(`a_storage_append_lost_before_an_intact_one_is_cut_from_an_append_log`). What
+an application can still append there beside storage (metadata, tombstones,
+operations) the ring does not publish, so the `sync` that acknowledges such a
+record first makes it durable and records the file's length in the ring header,
+which costs that `sync` one more barrier
+(`damage_to_acknowledged_metadata_of_a_storage_log_is_refused`). A whole record
+appended and not synced is kept: the cut is at the first record that is not
+whole. A file with a ring of header version 3 or below, which earlier releases
+also write to, keeps the older rule.
 
 The checksums detect accidental corruption, not deliberate rewriting. A ring
 header or metadata record whose checksum holds but whose fields are impossible
@@ -554,13 +709,20 @@ the file) is refused with `InvalidMatrixLayout`
 that cannot describe a region, or that puts a tile past `i64::MAX`, is refused
 the same way (`a_region_entry_that_cannot_be_a_region_is_refused`); one
 rewritten to another valid offset is detected only by `verify_matrix_metadata`,
-which checks each tile's header.
+which checks each tile's header against the place it was read from
+(`a_tile_header_that_names_another_tile_is_reported`), and only when tiles
+lie at that offset: where none do, the cells read as never written, as below.
+
+No stored object says which tiles were written. A tile whose header magic or
+creation generation is damaged is not there for any handle: its cells read
+`MatrixNotCommitted`, as cells never written do, and `verify_matrix_metadata`
+does not visit it.
 
 ### Compaction
 
 There is no matrix compaction; `compact_matrix()` was removed in 0.13.0.
-Overwrites happen in place and the ring has a fixed size, so there is nothing
-to reclaim. Tiles, once appended, are never removed.
+Overwrites happen in place and the ring's size is bounded, so there is
+nothing to reclaim. Tiles, once appended, are never removed.
 
 ## Keyed Storage Publication
 
@@ -574,7 +736,10 @@ once and to readers once it is published:
 - A put or remove that ends a *round* — it filled the change budget
   (`KeyedStorage::with_change_budget`, default 64 MiB) or the ring — publishes
   everything staged up to and including it before `sync`. A large load is
-  therefore several publications, each atomic.
+  therefore several publications, each atomic. In a file with a shared
+  [log region](#log-region-publication) no put or remove ends a round: the
+  ring also publishes the region's records, which only `sync` stages, so
+  `sync` alone publishes.
 - A publication pays one barrier. Values it writes straight into space the
   file already held (overflow pages, pages carved from free space) are named
   with their CRC32s in a frame of checks before its commit frame instead of
@@ -582,21 +747,26 @@ once and to readers once it is published:
   unconfirmed by the ring header reads them back and drops the publication if
   any did not arrive. Such a publication never returned from its barrier, so
   nothing acknowledged is lost. The writer whose open drops it makes its
-  frames unreadable and pays one barrier before it writes anything else, so
-  the dropped publication stays dropped: a later recovery cannot adopt it
-  when the same bytes are written again. No other open pays a barrier, and
-  a reader, which shows only what the ring header names, writes nothing.
-  The same holds for ring frames a writer left without publishing them (a
-  crash before the commit frame, or one that kept only some frames): the
-  next writer's open finds their headers in the free ring space, zeroes
-  that space and pays the one barrier before it writes anything else, so a
-  later recovery never reads frames of two writers as one publication. An
-  open that finds none writes no frame and pays no barrier. A
+  frames unreadable (it writes over each frame's check with its complement)
+  and pays one barrier before it writes anything else, so the dropped
+  publication stays dropped: a later recovery cannot adopt it when the same
+  bytes are written again, nor when a later writer writes frames of the same
+  shape over it and a crash keeps only their headers. Every writer's open
+  then pays one barrier (the ring header it read may never have been made
+  durable, and the one on the disk may still need frames it is about to
+  clear), writes zeros over the ring's free space and pays a
+  second, so no
+  frame a torn or rejected publication left survives to be completed by
+  bytes a later writer writes at the same place, in a ring of any version
+  (issue #121; an open of a build before this one does not, see the
+  [known limitations](known-limitations.md#concurrency-and-publication)).
+  A reader, which shows only what the ring header names, writes nothing. A
   publication that appended a record (a new
   block of pages), wrote more than 256 such ranges, or staged a range over
   one of them in the same generation still makes them durable before its
   commit frame: two barriers.
-  The ring grows by segments (8 at most by default) before it checkpoints,
+  The ring grows by segments (up to 12 % of the file by default, see
+  [the ring and checkpoints](#the-ring-and-checkpoints)) before it checkpoints,
   and once publications fill half of what it may grow to, the writer puts
   them all in place in one pass: a few large checkpoints instead of many
   small ones. That checkpoint has no barriers of its own: its pages become
@@ -622,6 +792,45 @@ ring: `sync` publishes both as one generation, and no put or remove ends a
 round (it would publish the matrix's staged changes). A `sync` larger than the
 ring streams past it into a publication index, still one generation.
 
+## Log Region Publication
+
+A new file of a format that declares no `log_storage` keeps its log records
+in a shared log region, not in the append log, where the format can hold one
+(`LogStorage::Auto`, the default; `FormatSpec::log_region_by_default()`): it
+has log blocks, pins its computed schema hash, and declares none of the
+policies a region refuses (transaction markers, index checkpoints, segments,
+open digests, header tails, offset chains, an embedded manifest, liveness
+flags); a log-only format also needs a record limit its ring fits in.
+`log_storage: linear;` keeps the append log, and an existing file
+opens in the form it was written in, so a file written by 0.13 or with the
+append log keeps it. A release before 0.14 does not read a file with a
+region. The format of the region is in the
+[design note](design/log-as-matrix.md#the-format-of-a-shared-log-region).
+
+- **Visibility.** A push writes its record into the region at once, but
+  readers see it only from the `sync` that publishes it: `sync` stages the
+  region's tail entry into the same ring generation as the matrix and keyed
+  changes, so a reader and a crash see all of them or none. `flush` and a
+  writer's drop publish nothing; a writer dropped without `sync` leaves none
+  of the records it pushed since the last one.
+- **The ring.** The region is published through the format's ring: the
+  matrix's, keyed storage's in a format without matrix blocks, or, in a
+  log-only format (no matrix blocks, no keyed storage), a ring of its own of
+  `FormatSpec::MIN_RING_BYTES` (68 KiB) unless the format declares
+  `ring_bytes`. A log block declared `log_region = own` keeps its records in
+  a region of its own; one `sync` publishes every region.
+- **Barriers.** A publication whose log records went into chunks of the
+  region the file already held pays one barrier: the ring records a CRC32 of
+  their bytes, and a recovery that finds the publication unconfirmed reads
+  them back and keeps the publication before it when they did not all
+  arrive. A publication that appends a chunk of the region, puts more than
+  32 MiB of log records under such checks, or records more than 256 checks
+  pays two, as when it appends any other record
+  ([one barrier](design/log-as-matrix.md#what-step-5-changes-one-barrier)).
+- **Hash chain.** With `hash_chain` declared, `sync` folds the records into
+  the chain and stores its head in the region's tail entry, in the same
+  publication.
+
 ## Append-Log Transaction Markers
 
 Append-log transaction markers follow the same explicit durability principle.
@@ -640,6 +849,16 @@ The durable append-log order is:
 
 Then readers may adopt the marker, and any staged matrix or keyed-storage
 changes are published as their own generation, with their own barriers.
+A writer that changes both can therefore be seen half-done, by a follower and
+after a crash; [one publication over the ring and the log](design/one-publication.md)
+lists where. A shared [log region](#log-region-publication) publishes log
+records with the matrix and keyed changes in one `sync`, but holds no
+transaction markers: a transaction-marker format keeps the append log and
+this split.
+
+In a chained log the link the commit adds is one of its records: it is written
+before the barrier of step 1, never beside the marker
+(`a_chain_link_is_durable_before_the_marker_that_commits_it`).
 
 A crash between steps 1 and 2 can leave the file longer than the bytes that
 reached the disk: a filesystem may persist the new length before the data, and
@@ -669,7 +888,29 @@ later one reaches the disk; without a commit marker nothing tells that apart
 from damage, so it is refused too, as 0.13.6 refused it, and nothing is cut.
 A header naming a
 record that runs past the end of the file is cut short like any record that
-does. A record whose header
+does when nothing whole follows it. With a commit marker after it under this
+policy, or without one a record whose payload its checksum verifies, its
+length is damaged: it is refused with `ChecksumMismatch` and nothing is cut
+(`a_length_naming_an_end_past_the_file_with_records_after_it_is_damage`,
+`a_damaged_record_length_before_later_commits_is_reported`). The bytes after
+the header of a torn append are its own, so nothing weaker counts: a format
+with `integrity: none` and no commit marker is cut there as before.
+Bytes of the torn record that merely read as headers are read back and fail
+their checksum, at any length of it that reached the disk
+(`a_torn_record_whose_first_bytes_resemble_headers_is_cut_at_any_length`).
+A run of bytes is read back only when what follows the record it names is a
+record, the end of the file or a torn append, so a payload that is a table of
+small integers, which reads as a header every few bytes, costs the search a
+header read each (`a_lost_header_before_a_table_of_small_integers_is_a_torn_tail`,
+`a_lost_header_before_a_table_with_records_after_it_is_damage`).
+Reading them back is bounded, as every such search is; a torn record with
+more of them than the bound reads is cut as the torn tail it is, where a
+search for records after a lost header refuses instead
+(`a_torn_record_of_more_header_like_bytes_than_are_read_back_is_cut`).
+A `follow` does not make this search: the writer it follows is inside that
+record, and the follow stops before it
+(`a_follow_stops_before_a_half_written_record_at_every_length`).
+A record whose header
 reached the disk and whose payload did not is still a checksum mismatch, which
 only this policy can tell from damage to a committed record. That holds
 whichever field of the torn bytes an open reads first: a record whose fields do
@@ -694,6 +935,107 @@ and never when intact records do
 written but do not decode is damage even on the last record, and nothing is
 cut (`a_written_but_invalid_last_footer_is_damage`).
 
+### What a marker proves
+
+`commit()` and `flush()` write the marker with no barrier between it and the
+records it commits, so after a power loss the marker can be in the file while
+part of a record before it is not. A marker by itself therefore proves nothing
+about the bytes before it. Each marker of a format that is neither
+`single_barrier` nor `linked` names a *proven end*: every byte before that
+offset was whole and under a completed storage barrier of the writing handle
+when the marker was written. `commit_durable` completes its barrier before
+the marker, so its marker names its own offset; a marker written by `flush()`
+or `commit()` names the end of the file at the handle's last `sync()`,
+`commit_durable` or checkpoint, and `0` in a file no barrier has covered.
+
+A record that does not verify is then one of two things
+(`crates/varlit/tests/marker_proven_end.rs`):
+
+- **Before the proven end of a whole marker after it: damage.** A crash
+  cannot tear what a barrier covered. Recovery refuses it
+  (`ChecksumMismatch`), no open cuts it, and the transactions after it stay.
+- **Past the proven end of every marker: a torn transaction.** A writer open
+  and `open_recover` with `truncate_tail` end the file before it, with every
+  transaction after it: none of those was under a barrier either. What the
+  last barrier covered is kept.
+
+A marker is written before the `sync()` that covers it, so it cannot say so
+itself. The [published end](spec.md#published-end) does: after a barrier its
+slot names the newest marker the barrier covered, in every
+`transaction_marker` format. Nothing at or before that marker can be torn. A
+record there that does not verify is damage: an open refuses the file or keeps
+the record, whose read reports the mismatch, and never cuts at or before the
+marker, whatever `recovery` says (`crates/varlit/tests/synced_after_flush.rs`
+flips every third byte of the synced log on six open routes). Records whose
+own checksums hold but which are not the ones a single-barrier marker counted
+would read as values, so they refuse the file
+(`a_stale_record_under_a_whole_marker_uncommits_the_transaction`). The slot is
+not synced on its own: after a power loss right behind a `sync()` it may still
+name the marker before, and an open then judges the records past that one by
+their markers alone.
+
+A read-only open does not verify payloads and does not change the file: it
+shows the transactions up to the newest marker, and reading the torn record
+reports `ChecksumMismatch`. A record whose header is lost is found by every
+open: a reader shows what precedes it.
+
+A writer continues only past whole records, because its next barrier proves
+everything before it. A writer open therefore reads, with their checksums,
+the records between the newest marker's proven end and that marker. Two rules
+keep that read short without adding a barrier to every commit: a marker is
+preceded by a `sync_data` once the file runs 64 MiB past its proven end, and
+a writer that found more than 1 MiB unproven when it opened completes one
+before its first marker. A workload that commits with `flush()` and never
+syncs pays one barrier per 64 MiB written; one that calls `sync()` or
+`commit_durable` pays none of its own. The read costs about what the open's
+scan of the same records costs: measured on 20,200 records of 80 bytes
+committed with `flush()` alone, a writer open ran 93 M instructions where
+0.13.7 ran 40 M; the same file committed with `commit_durable` opens in
+41 M.
+
+A file whose newest marker is the bare `VCMT` of 0.13 and earlier is read
+with its markers taken for what they were: proof of everything before them.
+What 0.13 left in it cannot be told apart afterwards, so a page that release
+lost before one of its unsynced markers is still refused on every route. A
+writer of this release does not add to that: before the first marker it
+writes to such a file it runs `sync_data`, and that marker names the whole
+file before it as proven. Every transaction written from then on is
+recovered as in a file this release created. A 0.13 release refuses a file
+that holds the new marker (`InvalidCommitMarker`) and leaves it unchanged,
+whether this release created the file or continued it.
+
+### Transaction limit
+
+A transaction is everything appended since the last marker, and a writer
+open cuts an uncommitted tail with one `set_len` whose cost grows with the
+tail: the file system frees its extents one by one (about two seconds for
+4 GiB on ext4). Every `transaction_marker` format therefore bounds a
+transaction. Before a push, delete, merge op, metadata record or batch
+chunk appends to a transaction that already holds the limit, the writer
+commits it on its own: with `commit()`'s marker, or under `linked` with
+`commit_durable()`'s, since a linked writer open checks only
+`LINKED_COMMIT_BOUND` past the published end and only a durable commit moves
+that end. A crash then leaves at most about the limit to cut.
+
+- The limit is `max_transaction_bytes: N;` in the DSL
+  (`FormatSpec::with_transaction_limit(TransactionLimit::Bytes(N))`), at
+  least `TransactionLimit::MIN_BYTES` (4096). It is 4 MiB
+  (`TransactionLimit::DEFAULT`) when not declared.
+- A transaction larger than the limit is no longer atomic: its pieces are
+  committed one by one, and a crash keeps the pieces committed before it.
+  `commit`, `commit_durable`, `flush` and `sync` return
+  `CommitOutcome::Split { last, auto_commits }` for the transaction they
+  close when the writer committed pieces of it, `Committed(info)` when they
+  committed it whole, and `NotCommitted` when they wrote no marker.
+- `max_transaction_bytes: inf;` (`TransactionLimit::Unbounded`) keeps every
+  transaction whole, and with it the open cost that grows with the
+  uncommitted tail.
+- The auto-commit runs before the record. When it fails, the push fails
+  with nothing of its own written, so a retry appends the record once.
+
+The limit is a writer setting: it is not part of the schema hash or the
+manifest, and files written under one limit open under any other.
+
 ### Single-barrier commit
 
 `transaction_marker(on_flush, single_barrier)` /
@@ -701,15 +1043,32 @@ cut (`a_written_but_invalid_last_footer_is_damage`).
 are written and made durable by one `sync_all`. Storage may then persist the
 marker without some bytes before it, so the marker (v2 payload `VCM2`) names
 what it commits: the newest marker known durable when it was written (its
-*anchor*, the last marker a completed `commit_durable` barrier covered), and
+*anchor*, the last marker a completed `commit_durable` or `sync` barrier
+covered), and
 the count and order-sensitive checksum chain of every record after the
 anchor's commit point. Every open route (scan, segment chain, header tails,
 open digest) verifies the newest marker's run of records with full checksums
 before treating it as a commit point; `crates/varlit/tests/single_barrier_commit.rs`
 covers the scan, lazy-or-scan, header-tails and anchored routes. A run that does not verify is not
-committed: the file ends at the anchor's commit point, a read-only open shows
-exactly that prefix without changing the file, and a writer open truncates the
-rest. Non-durable `commit()` markers after the anchor roll back with it.
+committed: the file ends at the newest commit point that does verify, a
+read-only open shows exactly that prefix without changing the file, and a
+writer open truncates the rest. That commit point is the anchor's, or that of
+a non-durable `commit()` marker after it whose own records all arrived: such a
+marker names the same anchor and its own count and chain, so a tear of a later
+transaction does not take it back
+(`a_tear_of_the_newest_transaction_keeps_the_whole_ones_before_it`), and a
+tear of an earlier one takes back every marker after the tear. A newest
+marker that does not itself verify commits nothing and the marker before it
+is judged in its place
+(`a_torn_newest_marker_commits_nothing_and_takes_nothing_back`). Only what
+was written after the anchor can be torn: a whole marker whose anchor no
+longer verifies is damage, and the open is refused with the file unchanged
+(`a_damaged_anchor_is_refused_and_nothing_is_cut`), as is a record before
+the anchor when it is read
+(`damage_before_a_synced_marker_is_not_a_torn_transaction`).
+Whatever part of a record was lost, header and footer included, a marker
+proves it was durable only when its anchor lies past the record
+(`any_part_of_a_record_lost_beside_its_marker_uncommits_the_transaction`).
 
 The mode requires `integrity: crc32_with_header` (so every byte of every record
 is under a checksum open can check) and refuses `recovery: mark_tail`. A writer
@@ -717,6 +1076,49 @@ handle pays one extra `sync_all` before its first record, so that what an
 earlier handle left unsynced is durable before it becomes the anchor. Strict
 `open_*_lazy` routes return an error for an unverified newest transaction;
 `*_lazy_or_scan` falls back to the scan.
+
+Opening a single-barrier file re-reads every record of the newest
+transaction, so its cost grows with that transaction; a writer open also
+walks back over an uncommitted tail that has no marker after the newest
+anchor. Linked commits, below, have neither cost.
+
+### Linked commit
+
+`transaction_marker(on_flush, linked)` / `transaction_marker(explicit,
+linked)` give native files the stream format's commit: one storage barrier per
+durable commit, no per-record footer, and opens whose cost depends on neither
+the file's size nor any transaction's. The design note is
+[linked commits](design/linked-commits.md).
+
+- **The marker.** A linked marker (v3 payload `VCM3`) names where its link
+  starts (the end of the previous marker) and how long it is, and carries
+  the CRC-32 of every logical byte in the link, record headers included. A
+  link longer than `LINKED_COMMIT_BOUND` (4 MiB) carries no CRC; under the
+  default [transaction limit](#transaction-limit) a writer commits durably
+  before a transaction grows past it.
+- **`commit_durable`** (and `sync` under `on_flush`) writes the marker, takes
+  one barrier, then publishes its end. When the commit leaves more than the
+  bound between the previous durable end and its own, a second barrier makes
+  the published end durable before the call returns.
+- **`commit` and `flush`** (under `on_flush`) write a marker and publish
+  nothing: readers see those commits after the next durable commit or
+  `sync`, as stream readers saw only synced data.
+- **Readers** adopt the published end without checking anything: every
+  published end was written after a barrier. They frame from the newest
+  anchor to it, at most one anchor spacing.
+- **A writer open** frames forward from the published end through at most
+  the bound, keeps everything up to the last marker whose link verifies, and
+  cuts the rest. An acknowledged durable commit always ends within that
+  window. When a durable marker's link fails and a later marker follows, the
+  failed bytes were behind a completed barrier: the open returns
+  `ChecksumMismatch` instead of cutting them.
+
+The mode requires anchors and refuses the options that would walk history
+or rewrite bytes a marker has hashed: `segment_on_flush`,
+`open_digest_on_flush`, `header_tails`, `recovery: mark_tail`, matrix blocks,
+keyed storage, and record replacement or defragmentation. It needs no
+particular integrity policy. `crates/varlit/tests/linked_commits.rs` writes
+each crash state the protocol allows.
 
 Matrix `commit_*` calls stage commit bits without a sync. A reader sees them
 only after a publication (see "What a publication is" above).
@@ -751,8 +1153,8 @@ run (`matrix_durable_barrier_observes_data_then_commit_sync_then_hook`). A
 callback failure is returned as is, poisons the writer, and leaves readers on
 the previous generation
 (`barrier_failures_before_generation_publication_leave_readers_unchanged`).
-Before step 5 the staged slot and commit bit are in a tile appended since the
-last publication, in uncommitted ring frames or in overflow space, none of
+Before step 5 the staged slot and commit bit are in a tile no publication has
+written, in uncommitted ring frames or in overflow space, none of
 which a reader or an open adopts, so the barriers alone do not make the new
 value durable; the publication's commit frame and its sync do. Other staged matrix changes are published with the
 cell.
@@ -865,7 +1267,9 @@ without changing the logical barrier.
 With the default `FileMatrixDurabilityBarrier`, `write_matrix_cell_durable`
 calls `sync_data` on the primary file as the data barrier and `sync_all` as the
 commit barrier, then publishes with the publication's own sync (two if the
-write appended a tile), then invokes the hook.
+write appended a region chunk), then invokes the hook. The first write of a
+generation into a tile no publication has written pays one more barrier
+before it.
 `write_matrix_cell_durable_with_barrier` takes a caller-supplied
 `MatrixDurabilityBarrier` for the two barrier phases, which lets tests and
 policy adapters record or replace them; the publication's sync is not part of
@@ -895,4 +1299,3 @@ verified without depending on real crash behavior:
 
 The injectable recorder verifies that a fresh reader still sees the previous
 generation during both barrier callbacks, and sees the new generation after success.
-- verified sidecar envelopes can be rejected before resume signal publication

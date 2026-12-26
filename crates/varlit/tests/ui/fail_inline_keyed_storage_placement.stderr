@@ -1,0 +1,5 @@
+error: expected in_place or log
+  --> tests/ui/fail_inline_keyed_storage_placement.rs:10:63
+   |
+10 |             variable Item(id = 1, key = [id], keyed_storage = sidecar) { id: u64 }
+   |                                                               ^^^^^^^

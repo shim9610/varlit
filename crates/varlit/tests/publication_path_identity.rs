@@ -17,7 +17,7 @@
 //! The `__test-fault-injection` publication-window hook runs at the exact point
 //! between the two uses and changes the directory entry there.
 
-#![cfg(all(unix, feature = "__test-fault-injection", feature = "integrity"))]
+#![cfg(all(unix, feature = "__test-fault-injection"))]
 #![allow(unexpected_cfgs)]
 
 use std::path::Path;
@@ -250,12 +250,15 @@ varlit_format! {
 }
 
 // No footer: `replace_fixed` for the fixed block, `replace_rewrite` otherwise.
+// Both are refused on a file with a log region, which a computed hash gives a
+// new file by default, so this format keeps the append log.
 varlit_format! {
     pub struct Plain {
         magic: b"VPIDP";
         version: 1;
         endian: little;
         schema_hash: computed;
+        log_storage: linear;
         integrity: crc32;
         index: scan_on_open;
         commit: none;

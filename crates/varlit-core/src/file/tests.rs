@@ -430,7 +430,7 @@ fn every_index_entry_can_be_rebuilt_from_its_own_record() -> Result<()> {
     assert!(resident.len() >= 64, "fixture is too small to say anything");
 
     let mut file = PrimaryFile::new(OpenOptions::new().read(true).open(&path)?, None);
-    read_primary_header(spec, &mut file)?;
+    read_primary_header(&mut spec.clone(), &mut file)?;
     let file_len = file.len()?;
     let mut accounting = ScanAccounting::default();
     let mut committed_differed = 0usize;
@@ -444,6 +444,7 @@ fn every_index_entry_can_be_rebuilt_from_its_own_record() -> Result<()> {
                 partial_boundary: None,
                 checksum_boundary: None,
                 verify_checksums: true,
+                follows_writer: false,
             },
             &mut accounting,
         )? {
@@ -586,7 +587,6 @@ fn keyed_tail_spill_allocation_failures_preserve_entries_and_retry() -> Result<(
 /// A segment-chained writer opened at an anchor keeps writing a chain the
 /// segment walk accepts: the cursor it resumed with (from the anchor summary
 /// or the scanned tail) names exactly the records each new segment covers.
-#[cfg(feature = "integrity")]
 #[test]
 fn an_anchored_writer_open_keeps_the_segment_chain_exact() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -629,7 +629,7 @@ fn an_anchored_writer_open_keeps_the_segment_chain_exact() -> Result<()> {
     // The segment chain, walked on its own, must describe the same records as
     // a full scan.
     let mut primary = crate::primary_file::PrimaryFile::new(std::fs::File::open(&path)?, None);
-    let (header_len, _) = read_primary_header(spec, &mut primary)?;
+    let (header_len, _) = read_primary_header(&mut spec.clone(), &mut primary)?;
     let end = primary.len()?;
     let mut chained = Vec::new();
     walk_segment_chain(spec, &mut primary, header_len, &mut chained, end)?;
@@ -779,5 +779,8 @@ include!("tests/checkpoints.rs");
 include!("tests/digest.rs");
 include!("tests/residency.rs");
 include!("tests/replacement.rs");
+include!("tests/batch.rs");
 include!("tests/windows.rs");
 include!("tests/cut_under_scan.rs");
+include!("tests/chain_barrier.rs");
+include!("tests/durable_cut.rs");

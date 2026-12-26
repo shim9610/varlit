@@ -3,10 +3,13 @@
 // Included into `file.rs` with `include!`, so it shares that module's scope.
 
 impl VarlitFile {
+    /// The format this handle operates under, with its read limits resolved against the standard
+    /// defaults.
     pub fn spec(&self) -> FormatSpec {
         self.spec.ordinary_read()
     }
 
+    /// The path this handle was opened or created with.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -15,10 +18,13 @@ impl VarlitFile {
         &self.snapshot
     }
 
+    /// Whether this handle is read-only or read-write.
     pub fn mode(&self) -> OpenMode {
         self.mode
     }
 
+    /// Appends `block` and returns the record's sequence. See [`Self::push_info`] for
+    /// what is refused.
     pub fn push<T: VarlitBlock>(&mut self, block: &T) -> Result<u64> {
         Ok(self.push_info(block)?.sequence)
     }
@@ -237,6 +243,10 @@ impl VarlitFile {
         }
     }
 
+    /// Appends `block` with a caller-supplied link to the previous record of the same key
+    /// (`prev_same_key_offset`, a record offset) and returns its [`AppendInfo`]. A `Some` link is
+    /// refused with [`Error::KeyedChainNotDeclared`] unless the format declares
+    /// `keyed_offset_chain`. Drops the tail map [`Self::push_keyed`] keeps for this block id.
     pub fn push_with_prev_key_info<T: VarlitBlock>(
         &mut self,
         block: &T,
@@ -256,9 +266,10 @@ impl VarlitFile {
         prev_same_key_offset: Option<u64>,
     ) -> Result<AppendInfo> {
         self.check_write()?;
-        // A keyed block of an in-place format lives in the heap: a log copy
-        // would be a second, stale version no keyed read sees.
-        if T::IS_KEYED && self.spec.keyed_storage.is_some() {
+        self.commit_if_transaction_full()?;
+        // A keyed block placed in keyed storage lives in the heap: a log
+        // copy would be a second, stale version no keyed read sees.
+        if T::IS_KEYED && self.spec.keyed_block_in_place(T::ID) {
             return Err(Error::KeyedStorageRequiresPut { block_id: T::ID });
         }
         let mandatory = T::IMMEDIATE || block.immediate_if();
@@ -377,6 +388,8 @@ impl VarlitFile {
         Ok(())
     }
 
+    /// Appends a tombstone for `key` with a caller-supplied link to the previous record of that
+    /// key. The link is refused, and the tail map dropped, as in [`Self::push_with_prev_key_info`].
     pub fn delete_with_prev_key_info<T>(
         &mut self,
         key: &T::Key,
@@ -416,7 +429,7 @@ impl VarlitFile {
         // stays as the runtime backstop. This terminal site also covers the
         // VarlitFile::delete and VarlitReader/VarlitWriter delete wrappers.
         let () = crate::traits::KeyedBlockContract::<T>::OK;
-        if self.spec.keyed_storage.is_some() {
+        if self.spec.keyed_block_in_place(T::ID) {
             return Err(Error::KeyedStorageRequiresPut { block_id: T::ID });
         }
         let _permit = self.ensure_write()?;
@@ -448,6 +461,7 @@ impl VarlitFile {
         self.check_write()?;
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
+        self.commit_if_transaction_full()?;
         let info = self.ensure_write()?.write_record_with_prev_key(
             TOMBSTONE_BLOCK_ID,
             1,
@@ -460,6 +474,9 @@ impl VarlitFile {
         Ok(info)
     }
 
+    /// Appends the merge operation `op` for `key` as an internal record and returns its sequence.
+    /// `T` must be a block of the format. Merging applies it to the key's value with
+    /// [`VarlitMerge::apply_op`](crate::VarlitMerge::apply_op).
     pub fn push_op<T>(&mut self, key: &T::Key, op: &T::Op) -> Result<u64>
     where
         T: VarlitMerge,
@@ -468,9 +485,12 @@ impl VarlitFile {
         self.ensure_user_block::<T>()?;
         crate::collections::ensure_registered_block::<T>(self.spec)?;
         let payload = encode_internal_op_payload::<T>(self.spec, key, op)?;
+        self.commit_if_transaction_full()?;
         self.write_record(OP_BLOCK_ID, 1, RECORD_FLAG_INTERNAL, &payload)
     }
 
+    /// Appends the metadata entry `key` = `value` as an internal record and returns its sequence.
+    /// The entry's size is checked against the logical payload limit before it is encoded.
     pub fn write_metadata(&mut self, key: &str, value: &[u8]) -> Result<u64> {
         // Encoded as (String, Vec<u8>): an 8-byte length prefix per part.
         const METADATA_ENVELOPE_LEN: u64 = 16;
@@ -491,256 +511,13 @@ impl VarlitFile {
             &(key.to_string(), value.to_vec()),
             self.spec.endian,
         )?;
+        self.commit_if_transaction_full()?;
         self.write_record(METADATA_BLOCK_ID, 1, RECORD_FLAG_INTERNAL, &payload)
-    }
-
-    pub fn flush(&mut self) -> Result<()> {
-        let _permit = self.ensure_not_poisoned()?;
-        self.write_embedded_manifest_if_needed()?;
-        // First, before the checkpoint and before the marker. A chunk is an
-        // ordinary record: writing the chunk after the marker would leave it outside the
-        // committed prefix, and writing it after the checkpoint would leave it out
-        // of the index that checkpoint serialises.
-        if self.mode == OpenMode::ReadWrite
-            && self.spec.commit_policy.marker_on_flush()
-            && self.has_uncommitted_since_last_commit()
-        {
-            self.write_commit_marker()?;
-        }
-        // Last, and after the marker: the chain is found from the end of the
-        // file, so anything appended behind this record hides it.
-        self.close_commit_point();
-        self.file.flush()?;
-        self.publish_visible_end();
-        Ok(())
-    }
-
-    pub fn commit(&mut self) -> Result<AppendInfo> {
-        let _permit = self.ensure_write()?;
-        if !self.spec.commit_policy.is_transaction_marker() {
-            return Err(Error::InvalidFormatSpec(
-                "commit markers require transaction_marker commit policy",
-            ));
-        }
-        self.write_embedded_manifest_if_needed()?;
-        if !self.has_uncommitted_since_last_commit()
-            && let Some(entry) = self.newest_commit_marker()?
-        {
-            let info = AppendInfo::from(&entry);
-            self.close_commit_point();
-            self.publish_visible_end();
-            return Ok(info);
-        }
-        let info = self.write_commit_marker()?;
-        self.close_commit_point();
-        // A commit without a barrier is visible at once, by contract.
-        self.publish_visible_end();
-        Ok(info)
-    }
-
-    pub fn commit_durable(&mut self) -> Result<AppendInfo> {
-        let _permit = self.ensure_write()?;
-        if !self.spec.commit_policy.is_transaction_marker() {
-            return Err(Error::InvalidFormatSpec(
-                "commit markers require transaction_marker commit policy",
-            ));
-        }
-        self.write_embedded_manifest_if_needed()?;
-        if !self.has_uncommitted_since_last_commit()
-            && let Some(entry) = self.newest_commit_marker()?
-        {
-            let info = AppendInfo::from(&entry);
-            self.close_commit_point();
-            self.file.flush()?;
-            self.file.sync_all()?;
-            // After a completed barrier the newest marker is the anchor.
-            self.anchor_after_barrier(entry.record_offset);
-            self.publish_visible_end();
-            // a durable commit on a file this handle created must
-            // also establish the pathname; this happens once, not per commit.
-            let publication = self.publish_matrix_generation();
-            self.poison_after_started_matrix_error(publication)?;
-            self.sync_created_pathname_once()?;
-            self.immediate_state.reset();
-            return Ok(info);
-        }
-        self.file.flush()?;
-        // A single-barrier commit does not order the records before the
-        // marker: the marker names them, and open verifies that they arrived
-        // whole before treating it as a commit point.
-        if !self.spec.commit_policy.single_barrier() {
-            self.file.sync_data()?;
-        }
-        let info = self.write_commit_marker()?;
-        // The segment closes the commit point, so it is appended after the
-        // marker and before the durability request that makes both durable.
-        // `close_commit_point` cannot report a failure for the same
-        // reason the two steps below do not report theirs as a bare `Err`: the
-        // commit has happened.
-        self.close_commit_point();
-        // INVARIANT 3: `write_commit_marker` is the authoritative commit. From
-        // here the marker record is in the file and a reader that opens it
-        // after a clean process exit sees the transaction as committed, so a
-        // failure of the durability request that follows must not be reported
-        // as a bare `Err` — that would entitle the caller to believe nothing
-        // happened and re-run the transaction, appending a second marker for
-        // work already recorded. Both remaining steps therefore report typed
-        // published outcomes: content durability as
-        // `CommittedButDurabilityUnproven`, and the created pathname's
-        // directory entry as `PublishedButParentSyncPending`, which
-        // `sync_created_pathname_once` already produces and which leaves the
-        // request pending so a later `sync` retries it.
-        if let Err(source) = self.flush_and_sync_all() {
-            return Err(crate::fallible::boxed_error(
-                source,
-                Error::ErrorContextAllocationFailed {
-                    context: crate::AllocationFailureContext::Committed {
-                        sequence: info.sequence,
-                    },
-                },
-                |source| Error::CommittedButDurabilityUnproven {
-                    sequence: info.sequence,
-                    source,
-                },
-            ));
-        }
-        self.anchor_after_barrier(info.record_offset);
-        // Only now, with the barrier complete, may readers adopt the marker.
-        self.publish_visible_end();
-        let publication = self.publish_matrix_generation();
-        self.poison_after_started_matrix_error(publication)?;
-        self.sync_created_pathname_once()?;
-        self.immediate_state.reset();
-        Ok(info)
-    }
-
-    /// A completed storage barrier makes `marker_offset` the newest marker
-    /// known durable, so a single-barrier scope restarts after it.
-    fn anchor_after_barrier(&mut self, marker_offset: u64) {
-        if self.spec.commit_policy.single_barrier() {
-            self.commit_scope.anchor_at(Some(marker_offset));
-        }
-    }
-
-    /// Flushes the buffered writer and syncs the file contents.
-    ///
-    /// Split out so the post-commit-marker durability request in
-    /// [`Self::commit_durable`] has exactly one failure point to classify.
-    fn flush_and_sync_all(&mut self) -> Result<()> {
-        take_injected_commit_durability_failure()?;
-        self.file.flush()?;
-        self.file.sync_all()?;
-        Ok(())
-    }
-
-    /// Publishes this writer's staged matrix and keyed storage changes, if
-    /// any. A format with both publishes them through one ring, as one
-    /// generation: keyed storage stages its part and publishes the ring.
-    fn publish_matrix_generation(&mut self) -> Result<()> {
-        if self.spec.keyed_storage.is_some() && self.spec.has_matrix_blocks() {
-            if self.keyed.get().is_some() {
-                self.publish_keyed()?;
-            }
-            return self.publish_tiles();
-        }
-        self.publish_tiles()?;
-        self.publish_keyed().map(drop)
-    }
-
-    /// Whether this writer holds matrix or keyed storage changes not yet
-    /// published.
-    fn in_place_is_dirty(&self) -> bool {
-        self.matrix_is_dirty() || self.keyed_is_dirty()
-    }
-
-    /// Requests durable persistence of everything written so far.
-    ///
-    /// This syncs the file's contents and, for a pathname this handle created,
-    /// its parent directory entry exactly once. Without the second
-    /// step a power loss could leave a fully synced object with no name on
-    /// platforms that require an explicit directory sync, which would not be
-    /// "durably persisted" in any useful sense; the atomic replacement path
-    /// already syncs the parent and reports a pending parent sync, so creation
-    /// now makes the same guarantee through the same machinery.
-    ///
-    /// The parent sync costs one directory fsync per created file, never
-    /// recurs, and is not on the append path. A failed parent sync is reported
-    /// as [`Error::PublishedButParentSyncPending`] - the contents are durable
-    /// and the pathname is visible, only its directory entry's durability is
-    /// unconfirmed - and leaves the request pending, so a later `sync` retries
-    /// it.
-    pub fn sync(&mut self) -> Result<()> {
-        let _permit = self.ensure_not_poisoned()?;
-        // A committed chunked cell lives in memory until its chunk is written,
-        // so syncing the file without writing the chunk made `sync()` return `Ok` having
-        // made nothing durable — while the same call on a region row did.
-        if self.mode == OpenMode::ReadWrite {
-            // The write is an ordinary record append, so it lands *past* any
-            // digest or segment this file already ends with — and a digest that
-            // is not the last record is one no lazy open can use. `flush` writes out
-            // before it closes the commit point for exactly this reason; `sync`
-            // written and stopped, silently demoting every later
-            // `open_readonly_lazy` on the file to a full scan.
-            //
-            // Re-closing is cheap but no longer free, and the count matters:
-            // the segment and the digest are each predicated on there being
-            // something new to describe, so an idle close appends nothing. The
-            // header tail region is not — it has no such predicate, because its
-            // write is an overwrite of a fixed extent rather than an append, so
-            // an idle close costs one positional slot-sized write — 176
-            // bytes on a two-block format, 12 more per declared block; the 360
-            // the author guide quotes is the whole two-slot region — and advances
-            // the slot generation. It never grows the file and it is never on
-            // the append path; `the_region_write_is_one_write_per_commit_point`
-            // is what holds that to a count.
-            self.close_commit_point();
-        }
-        // A matrix publication ends in a full barrier of this same file, which
-        // makes every record appended before it durable too: one barrier, not
-        // a second one for the records alone.
-        if self.mode == OpenMode::ReadWrite && self.in_place_is_dirty() {
-            if let Err(error) = self.publish_matrix_generation() {
-                self.poison.poison();
-                return Err(error);
-            }
-        } else {
-            self.file.sync_all()?;
-        }
-        // The barrier above covers every record appended before it.
-        self.publish_visible_end();
-        self.sync_created_pathname_once()?;
-        self.immediate_state.reset();
-        Ok(())
-    }
-
-    /// Syncs, then releases the writer, reporting the failures a drop has
-    /// to swallow.
-    ///
-    /// Dropping a writer releases it too, but promises no durability and
-    /// cannot report an error. `close` makes everything appended durable
-    /// with [`Self::sync`], marks the file cleanly closed and gives back the
-    /// writer lock, each step reporting its own failure. On a read-only
-    /// handle it does nothing.
-    ///
-    /// A failed sync leaves the handle to its drop, which keeps the file
-    /// marked for recovery when the failure poisoned it.
-    pub fn close(mut self) -> Result<()> {
-        if self.mode != OpenMode::ReadWrite {
-            return Ok(());
-        }
-        self.sync()?;
-        self.mark_writer_closed()?;
-        // Released: the drop that follows has nothing left to do.
-        self.mode = OpenMode::ReadOnly;
-        if let Some(lock) = self._lock.take() {
-            lock.release()?;
-        }
-        Ok(())
     }
 
     /// Persist all preceding writes. Does not append a transaction commit marker.
     pub fn immediate(&mut self) -> Result<()> {
-        self.sync()
+        self.sync().map(|_| ())
     }
 
     /// Install OR-combined conditions for native user appends and deletions.
@@ -779,9 +556,14 @@ impl VarlitFile {
         if !self.pending_pathname_parent_sync {
             return Ok(());
         }
-        match sync_parent_directory(&self.path, self.spec.device_flush) {
+        match sync_parent_directory_with(
+            &self.path,
+            self.pending_parent_directory.as_ref(),
+            self.spec.device_flush,
+        ) {
             Ok(()) => {
                 self.pending_pathname_parent_sync = false;
+                self.pending_parent_directory = None;
                 Ok(())
             }
             Err(error) => Err(crate::fallible::boxed_path_error(
@@ -795,6 +577,9 @@ impl VarlitFile {
         }
     }
 
+    /// Reads the writer lock marker of the file at `path` without opening the file. `None` when
+    /// there is no marker or it is empty; [`Error::WriterLockMalformed`] when the marker cannot be
+    /// read.
     pub fn inspect_writer_lock<P: AsRef<Path>>(path: P) -> Result<Option<WriterLockInfo>> {
         read_writer_lock_info(path.as_ref())
     }
@@ -929,6 +714,32 @@ impl VarlitFile {
     }
 }
 
+/// A failure of a `sync` step that follows the linked marker it wrote.
+///
+/// With a marker the transaction is committed, so the failure is
+/// [`Error::CommittedButDurabilityUnproven`], as from
+/// [`VarlitFile::commit_durable`]: a bare `Err` would let the caller re-run
+/// work already recorded, since the retried `sync` finds nothing to commit.
+/// Without one it is the failure as it is.
+#[cold]
+fn after_linked_marker(linked_commit: Option<AppendInfo>, source: Error) -> Error {
+    match linked_commit {
+        Some(info) => crate::fallible::boxed_error(
+            source,
+            Error::ErrorContextAllocationFailed {
+                context: crate::AllocationFailureContext::Committed {
+                    sequence: info.sequence,
+                },
+            },
+            |source| Error::CommittedButDurabilityUnproven {
+                sequence: info.sequence,
+                source,
+            },
+        ),
+        None => source,
+    }
+}
+
 /// The `left` resident records a segment covers, framed from the file.
 struct CoveredEntries<'w, 'a> {
     walk: &'w mut RecordMap<'a>,
@@ -972,3 +783,4 @@ impl VarlitFile {
 
 include!("append/probes.rs");
 include!("append/durability.rs");
+include!("append/commit.rs");

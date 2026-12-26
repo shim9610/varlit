@@ -7,7 +7,12 @@
 //! transaction damaged — and require every open route to end the file at the
 //! newest transaction known durable instead of exposing the damaged one, and a
 //! writer open to cut it off.
-#![cfg(feature = "integrity")]
+//!
+//! The transaction such a test tears is ended by `commit()`, which completes
+//! no barrier: once `commit_durable` or `sync` returned, the file says so and
+//! the same bytes are damage (`damage_before_a_synced_marker_is_not_a_torn_transaction`).
+//! What a power loss inside `commit_durable` leaves is
+//! `any_part_of_a_record_lost_beside_its_marker_uncommits_the_transaction`.
 
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -138,7 +143,7 @@ fn a_torn_newest_transaction_is_not_committed_on_any_open_route() -> varlit::Res
     let dir = tempfile::tempdir().unwrap();
     for spec in [Single::spec(), SingleTails::spec()] {
         let path = dir.path().join(format!("torn-{:?}", spec.magic()));
-        let b = write_two(spec, &path, |f| f.commit_durable().map(|_| ()))?;
+        let b = write_two(spec, &path, |f| f.commit().map(|_| ()))?;
         tear(&path, b[1]);
         let len_before = std::fs::metadata(&path).unwrap().len();
 
@@ -169,7 +174,7 @@ fn a_header_tails_summary_does_not_vouch_for_a_torn_transaction() -> varlit::Res
     let dir = tempfile::tempdir().unwrap();
     let spec = SingleTails::spec();
     let path = dir.path().join("strict-lazy");
-    let b = write_two(spec, &path, |f| f.commit_durable().map(|_| ()))?;
+    let b = write_two(spec, &path, |f| f.commit().map(|_| ()))?;
     // Intact: the strict lazy route serves it from the summary.
     assert_eq!(
         tags(&VarlitFile::open_readonly_lazy(spec, &path)?)?.len(),
@@ -192,7 +197,7 @@ fn transactions_since_the_last_completed_barrier_roll_back_together() -> varlit:
     let b = write_two(spec, &path, |f| {
         f.commit()?;
         f.push(&sample(30))?;
-        f.commit_durable().map(|_| ())
+        f.commit().map(|_| ())
     })?;
     {
         let file = VarlitFile::open_readonly(spec, &path)?;
@@ -237,7 +242,7 @@ fn a_torn_transaction_is_cut_when_the_open_resumes_at_an_anchor() -> varlit::Res
         for tag in 1_000..1_003 {
             last.push(file.push_info(&sample(tag))?.payload_offset);
         }
-        file.commit_durable()?;
+        file.commit()?;
         last
     };
     // `tear` writes at a physical offset; translate around the anchors.
@@ -261,5 +266,309 @@ fn a_torn_transaction_is_cut_when_the_open_resumes_at_an_anchor() -> varlit::Res
     expected.push(2_000);
     let file = VarlitFile::open_readonly(spec, &path)?;
     assert_eq!(tags(&file)?, expected, "after recovery");
+    Ok(())
+}
+
+varlit_format! {
+    struct SingleStrict {
+        magic: b"SBARR003";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        index: [scan_on_open, block_offset_chain];
+        commit: transaction_marker(explicit, single_barrier);
+        blocks: [Sample];
+    }
+}
+
+/// What a power loss during the only barrier of a commit can leave of one of
+/// its records, header and footer included, while its marker arrived: every
+/// open ends at the transaction before.
+#[test]
+fn any_part_of_a_record_lost_beside_its_marker_uncommits_the_transaction() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("single");
+    let spec = SingleStrict::spec();
+    let mut writer = VarlitFile::create(spec, &path)?;
+    let mut at = Vec::new();
+    let mut before = Vec::new();
+    for round in 0..3 {
+        // The header as the last completed barrier left it.
+        before = std::fs::read(&path)?;
+        for step in 0..3 {
+            at.push(
+                usize::try_from(writer.push_info(&sample(round * 10 + step))?.record_offset)
+                    .unwrap(),
+            );
+        }
+        writer.commit_durable()?;
+    }
+    drop(writer);
+    let whole = std::fs::read(&path)?;
+    let committed: Vec<u64> = vec![0, 1, 2, 10, 11, 12];
+    let record_len = at[1] - at[0];
+    for record in &at[6..] {
+        let half = record_len / 2;
+        for (name, from, to) in [
+            ("all of it", 0, record_len),
+            ("its header", 0, 32),
+            ("the head of its header", 0, 8),
+            ("its payload", 100, half),
+            ("its second half", half, record_len),
+        ] {
+            let mut torn = whole.clone();
+            torn[record + from..record + to].fill(0);
+            torn[..at[0]].copy_from_slice(&before[..at[0]]);
+            let fresh = || std::fs::write(&path, &torn);
+            fresh()?;
+            assert_eq!(
+                tags(&VarlitFile::open_readonly(spec, &path)?)?,
+                committed,
+                "{name}: reader"
+            );
+            assert_eq!(
+                tags(&VarlitFile::open(spec, &path)?)?,
+                committed,
+                "{name}: writer"
+            );
+            fresh()?;
+            let truncating = spec.with_recovery_policy(varlit::RecoveryPolicy::TruncateTail);
+            let mut file = VarlitFile::open_recover(truncating, &path)?;
+            assert_eq!(tags(&file)?, committed, "{name}: recovery");
+            file.push(&sample(99))?;
+            file.commit_durable()?;
+            drop(file);
+            let mut after = committed.clone();
+            after.push(99);
+            assert_eq!(
+                tags(&VarlitFile::open(spec, &path)?)?,
+                after,
+                "{name}: written on"
+            );
+        }
+    }
+
+    // A record an anchor covers was durable: the same loss there is damage.
+    let mut damaged = whole.clone();
+    damaged[at[1]..at[1] + 32].fill(0);
+    std::fs::write(&path, &damaged)?;
+    assert!(VarlitFile::open(spec, &path).is_err());
+    assert_eq!(std::fs::read(&path)?, damaged, "nothing is cut");
+    Ok(())
+}
+
+/// Three transactions of one sample each (tags 1, 2, 3), each ended by
+/// `end`. Returns the payload offset of each sample and the length of the
+/// file after each transaction.
+fn write_three(
+    spec: FormatSpec,
+    path: &Path,
+    end: impl Fn(&mut VarlitFile) -> varlit::Result<()>,
+) -> varlit::Result<(Vec<u64>, Vec<u64>)> {
+    let mut file = VarlitFile::create(spec, path)?;
+    let (mut payloads, mut ends) = (Vec::new(), Vec::new());
+    for tag in 1..=3 {
+        payloads.push(file.push_info(&sample(tag))?.payload_offset);
+        end(&mut file)?;
+        ends.push(std::fs::metadata(path)?.len());
+    }
+    drop(file);
+    Ok((payloads, ends))
+}
+
+/// What every open route shows of the file at `path`, which must be `tags`,
+/// and that the writer open leaves a file a later commit continues.
+fn every_route_reads(spec: FormatSpec, path: &Path, expected: &[u64]) -> varlit::Result<()> {
+    let before = std::fs::read(path)?;
+    let file = VarlitFile::open_readonly(spec, path)?;
+    assert_eq!(tags(&file)?, expected, "scan open");
+    drop(file);
+    let lazy = VarlitFile::open_readonly_lazy_or_scan(spec, path)?;
+    assert_eq!(tags(&lazy)?, expected, "lazy-or-scan open");
+    drop(lazy);
+    assert_eq!(std::fs::read(path)?, before, "a read-only open wrote");
+    let mut writer = VarlitFile::open(spec, path)?;
+    assert_eq!(tags(&writer)?, expected, "writer open");
+    writer.push(&sample(40))?;
+    writer.commit_durable()?;
+    drop(writer);
+    let file = VarlitFile::open_readonly(spec, path)?;
+    let mut continued = expected.to_vec();
+    continued.push(40);
+    assert_eq!(tags(&file)?, continued, "after the writer continued");
+    Ok(())
+}
+
+/// `sync()` ends in a storage barrier as `commit_durable` does, so what was
+/// committed before it is durable: a tear of a later transaction takes back
+/// that transaction and nothing a sync covered.
+#[test]
+fn a_tear_after_a_sync_takes_back_nothing_the_sync_covered() -> varlit::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    for spec in [Single::spec(), SingleTails::spec()] {
+        let path = dir.path().join(format!("synced-{:?}", spec.magic()));
+        let ended = std::cell::Cell::new(0);
+        let (payloads, _) = write_three(spec, &path, |f| {
+            // The third transaction is the one no barrier covered.
+            ended.set(ended.get() + 1);
+            f.commit()?;
+            if ended.get() < 3 {
+                f.sync()?;
+            }
+            Ok(())
+        })?;
+        // The anchor moved with each sync: the last marker names the second.
+        tear(&path, payloads[2]);
+        every_route_reads(spec, &path, &[1, 2])?;
+    }
+    Ok(())
+}
+
+/// Markers written without a barrier between them name one anchor, and each
+/// names its own count and chain. A tear of the newest transaction leaves
+/// the ones before it whole, and their markers still verify: they stay.
+#[test]
+fn a_tear_of_the_newest_transaction_keeps_the_whole_ones_before_it() -> varlit::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    for spec in [Single::spec(), SingleTails::spec()] {
+        let path = dir.path().join(format!("unsynced-{:?}", spec.magic()));
+        let (payloads, _) = write_three(spec, &path, |f| f.commit().map(|_| ()))?;
+        tear(&path, payloads[2]);
+        every_route_reads(spec, &path, &[1, 2])?;
+
+        // A tear of the middle one takes the newest with it: its marker
+        // counts the torn record too.
+        let path = dir
+            .path()
+            .join(format!("unsynced-middle-{:?}", spec.magic()));
+        let (payloads, _) = write_three(spec, &path, |f| f.commit().map(|_| ()))?;
+        tear(&path, payloads[1]);
+        every_route_reads(spec, &path, &[1])?;
+    }
+    Ok(())
+}
+
+/// A newest marker that does not verify is a torn append: it commits
+/// nothing, and the transactions before it are judged by their own markers.
+#[test]
+fn a_torn_newest_marker_commits_nothing_and_takes_nothing_back() -> varlit::Result<()> {
+    const HEADER_LEN: u64 = 32;
+    const MARKER_PAYLOAD_LEN: u64 = 28;
+    let dir = tempfile::tempdir().unwrap();
+    let spec = Single::spec();
+    // The marker is the last record of the file: its sequence, its checksum
+    // and each field of its payload, one damaged byte at a time.
+    let good = dir.path().join("good");
+    let ended = std::cell::Cell::new(0);
+    let (_, ends) = write_three(spec, &good, |f| {
+        ended.set(ended.get() + 1);
+        if ended.get() < 3 {
+            f.commit_durable()?;
+        } else {
+            f.commit()?;
+        }
+        Ok(())
+    })?;
+    let bytes = std::fs::read(&good)?;
+    let marker = (0..ends[2] - 4)
+        .rev()
+        .find(|at| bytes[*at as usize..][..4] == *b"VCM2")
+        .expect("the last marker's payload")
+        - HEADER_LEN;
+    for at in [
+        8,
+        15,
+        24,
+        27,
+        HEADER_LEN + 4,
+        HEADER_LEN + 12,
+        HEADER_LEN + 20,
+    ] {
+        assert!(at < HEADER_LEN + MARKER_PAYLOAD_LEN);
+        let path = dir.path().join(format!("marker-{at}"));
+        let mut damaged = bytes.clone();
+        damaged[(marker + at) as usize] ^= 0x40;
+        std::fs::write(&path, &damaged)?;
+        every_route_reads(spec, &path, &[1, 2])?;
+    }
+    Ok(())
+}
+
+/// A marker names the anchor it was written after, which a completed barrier
+/// had made durable. An anchor that no longer verifies is not what a crash
+/// leaves: the file is refused as it is, on every route, and not cut.
+#[test]
+fn a_damaged_anchor_is_refused_and_nothing_is_cut() -> varlit::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = Single::spec();
+    let path = dir.path().join("anchor");
+    let (_, ends) = write_three(spec, &path, |f| f.commit_durable().map(|_| ()))?;
+    let mut bytes = std::fs::read(&path)?;
+    // The second transaction's marker is the third one's anchor.
+    let anchor = (0..ends[1] - 4)
+        .rev()
+        .find(|at| bytes[*at as usize..][..4] == *b"VCM2")
+        .expect("the second marker's payload");
+    bytes[anchor as usize + 12] ^= 0x40;
+    std::fs::write(&path, &bytes)?;
+    type Open = fn(FormatSpec, &Path) -> varlit::Result<VarlitFile>;
+    let opens: [(&str, Open); 3] = [
+        ("scan", |spec, path| VarlitFile::open_readonly(spec, path)),
+        ("lazy-or-scan", |spec, path| {
+            VarlitFile::open_readonly_lazy_or_scan(spec, path)
+        }),
+        ("writer", |spec, path| VarlitFile::open(spec, path)),
+    ];
+    for (route, open) in opens {
+        match open(spec, &path) {
+            Err(Error::ChecksumMismatch { .. }) => {}
+            Err(other) => panic!("{route}: {other:?}"),
+            Ok(file) => panic!("{route}: opened with {:?}", tags(&file)?),
+        }
+        assert_eq!(std::fs::read(&path)?, bytes, "{route}: the refusal wrote");
+    }
+    Ok(())
+}
+
+/// Only what was written after the newest barrier can be torn. A record a
+/// sync covered that no longer verifies is damage, which no open may cut at:
+/// the file keeps its length and its three transactions, and reading the
+/// damaged record says so.
+#[test]
+fn damage_before_a_synced_marker_is_not_a_torn_transaction() -> varlit::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, durable) in [("sync", false), ("commit_durable", true)] {
+        let spec = Single::spec();
+        let path = dir.path().join(name);
+        let (payloads, ends) = write_three(spec, &path, |f| {
+            if durable {
+                return f.commit_durable().map(|_| ());
+            }
+            f.commit()?;
+            f.sync().map(|_| ())
+        })?;
+        tear(&path, payloads[0]);
+        let damaged = std::fs::read(&path)?;
+        for writer in [false, true] {
+            let file = if writer {
+                VarlitFile::open(spec, &path)?
+            } else {
+                VarlitFile::open_readonly(spec, &path)?
+            };
+            assert_eq!(
+                file.block_chain(Sample::ID)?.count(),
+                3,
+                "{name}, writer {writer}: a transaction was taken back"
+            );
+            assert!(
+                matches!(tags(&file), Err(Error::ChecksumMismatch { .. })),
+                "{name}, writer {writer}: the damaged record was read"
+            );
+            drop(file);
+            assert_eq!(std::fs::metadata(&path)?.len(), ends[2], "{name}: cut");
+            assert_eq!(std::fs::read(&path)?, damaged, "{name}: the open wrote");
+        }
+    }
     Ok(())
 }

@@ -9,6 +9,11 @@ use vstd::prelude::*;
 pub(crate) const TILE_MAGIC: &[u8; 4] = b"VTIL";
 pub(crate) const META_MAGIC: &[u8; 4] = b"VMTA";
 pub(crate) const LAYOUT_VERSION: u16 = 3;
+/// The layout version of a metadata record that holds a log region area
+/// ([`super::log_region`]). The record is laid out as version
+/// [`LAYOUT_VERSION`] is, with the area in its extra area; the version is
+/// what makes a build that reads only the append log refuse the file.
+pub(crate) const LOG_LAYOUT_VERSION: u16 = 4;
 
 /// A tile: fixed header, then the commit bitmap and its checksum (one unit,
 /// rewritten whole with the header), then the slots (each the cell bytes and
@@ -370,6 +375,24 @@ pub(crate) struct Geometry {
     pub blocks: Vec<BlockGeom>,
     /// Bytes of the metadata area after the roots.
     pub extra_len: u64,
+    /// Whether the metadata record holds a log region area: such a record
+    /// carries [`LOG_LAYOUT_VERSION`].
+    pub log: bool,
+}
+
+/// The ring (payload offset, length) an intact metadata record names, from
+/// its first bytes, for a caller without the geometry. Its bounds are the
+/// ring's to check.
+pub(crate) fn ring_of_metadata(bytes: &[u8]) -> Option<(u64, u64)> {
+    let bytes = bytes.get(..crate::width::small(META_FIXED_LEN))?;
+    if &bytes[0..4] != META_MAGIC
+        || crc32fast::hash(&bytes[..64])
+            != u32::from_le_bytes(bytes[64..68].try_into().expect("four"))
+    {
+        return None;
+    }
+    let field = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight"));
+    Some((field(32), field(40)))
 }
 
 impl Geometry {
@@ -388,7 +411,17 @@ impl Geometry {
             growing: self.growing,
             blocks,
             extra_len: self.extra_len,
+            log: self.log,
         })
+    }
+
+    /// The layout version this matrix's metadata record carries.
+    pub(crate) const fn layout_version(&self) -> u16 {
+        if self.log {
+            LOG_LAYOUT_VERSION
+        } else {
+            LAYOUT_VERSION
+        }
     }
 
     /// Refuses a key outside `block`'s extents (dimension 0 is unbounded
@@ -557,7 +590,7 @@ impl Geometry {
     pub(crate) fn encode_meta(&self, ring: (u64, u64), creation_id: [u8; 16], out: &mut [u8]) {
         out.fill(0);
         out[0..4].copy_from_slice(META_MAGIC);
-        out[4..6].copy_from_slice(&LAYOUT_VERSION.to_le_bytes());
+        out[4..6].copy_from_slice(&self.layout_version().to_le_bytes());
         out[6..8].copy_from_slice(&u16::from(self.growing).to_le_bytes());
         #[allow(
             clippy::cast_possible_truncation,
@@ -586,10 +619,10 @@ impl Geometry {
         }
         // An intact record of another layout version is not damage.
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != LAYOUT_VERSION {
+        if version != self.layout_version() {
             return Err(Error::StorageVersionMismatch {
                 storage: "matrix",
-                expected: LAYOUT_VERSION,
+                expected: self.layout_version(),
                 actual: version,
             });
         }

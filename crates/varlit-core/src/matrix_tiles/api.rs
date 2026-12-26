@@ -53,6 +53,9 @@ pub(crate) struct Names {
     /// for a format that also declares keyed storage (which then shares the
     /// matrix's ring).
     pub(crate) keyed: Option<u64>,
+    /// Where in the metadata record the log region area is, for a format
+    /// that declares a log region ([`super::log_region`]).
+    pub(crate) log: Option<u64>,
 }
 
 /// The two ways a handle holds the engine.
@@ -220,6 +223,7 @@ pub(crate) fn plan(
         per_channel: Vec::new(),
         aux: Vec::new(),
         keyed: None,
+        log: None,
     };
     // A block's extents are its own two dimensions; an open reads the
     // stored ones from the block's region entry.
@@ -259,6 +263,7 @@ pub(crate) fn plan(
         growing: spec.growing_rows_per_chunk().is_some(),
         blocks,
         extra_len: 0,
+        log: matches!(spec.log_storage(), crate::LogStorage::Region),
     };
     let mut at = geom.extra_at();
     for commit in spec.matrix_commits {
@@ -293,8 +298,28 @@ pub(crate) fn plan(
         names.keyed = Some(at);
         at = after_pages(at, 8, EXTRA_PAGE).ok_or(Error::InvalidMatrixLayout)?;
     }
+    // The log region area: last, on a page boundary, with room for a tail
+    // entry that carries a hash chain head.
+    if geom.log {
+        names.log = Some(at);
+        // One area per region: the shared one, then each own one.
+        let areas = super::log_region::LOG_AREA_MAX_LEN
+            .checked_mul(1 + u64::from(own_regions(spec)?))
+            .ok_or(Error::InvalidMatrixLayout)?;
+        at = after_pages(at, areas, EXTRA_PAGE).ok_or(Error::InvalidMatrixLayout)?;
+    }
     geom.extra_len = at - geom.extra_at();
     Ok((geom, names))
+}
+
+/// How many own log regions a spec's files have, as their areas count them.
+pub(crate) fn own_regions(spec: FormatSpec) -> Result<u8> {
+    u8::try_from(spec.own_log_regions())
+        .ok()
+        .filter(|own| usize::from(*own) < super::log_region::MAX_REGIONS)
+        .ok_or(Error::InvalidFormatSpec(
+            "at most 7 blocks may have a log region of their own",
+        ))
 }
 
 /// The extents a spec's dimensions take, in declaration order, from create.
@@ -455,6 +480,19 @@ impl TiledMatrix {
         // The block pair's extents are in the metadata record, so an open
         // needs no dims.
         let meta = writer.meta;
+        // The log region: its area and chunk 0, durable before the handle
+        // is handed out. A create that stops before this leaves a metadata
+        // record without the area's fixed part, which every open refuses.
+        if let Some(at) = names.log {
+            super::log_io::lay_out(
+                &mut writer.engine,
+                store,
+                meta + at,
+                spec.hash_chain().is_some(),
+                own_regions(spec)?,
+            )?;
+            store.sync()?;
+        }
         let scratch = MatrixScratch::for_geometry(&geom)?;
         let payloads = MatrixScratch::payload_batch(&geom)?;
         Ok(Self {
@@ -536,12 +574,12 @@ impl TiledMatrix {
         }
         check_shape_limits(spec, &geom, false)?;
         // The layout these extents give is the one the record was created
-        // with: create appends the record exactly this long. A longer layout
-        // would put flags, aux bytes and the areas after them past the
-        // record's end, a shorter one in the wrong place. The one extent the
-        // file may not store is that of a channel dimension no block spans;
-        // the flags of such a format are only required to end inside the
-        // record.
+        // with: create appends the record exactly this long, for both
+        // layout versions. A longer layout would put flags, aux bytes and
+        // the areas after them past the record's end, a shorter one in the
+        // wrong place. The one extent the file may not store is that of a
+        // channel dimension no block spans; the flags of such a format are
+        // only required to end inside the record.
         let channel = channel_dimension(spec);
         let channels_stored = !spec
             .matrix_commits
@@ -689,6 +727,88 @@ impl TiledMatrix {
                 .map_err(|_| Error::InvalidMatrixLayout)?
                 .reader),
             Engine::Writer(_) => Err(Error::InvalidMatrixLayout),
+        }
+    }
+
+    /// The file offset of the log region area, when the format declares a
+    /// log region.
+    pub(crate) fn log_area(&self) -> Option<u64> {
+        self.names.log.map(|at| self.meta + at)
+    }
+
+    /// The metadata record, as `[start, end)` file offsets with its record
+    /// header: storage no log region chunk may share a byte with.
+    pub(crate) fn meta_extent(&self) -> (u64, u64) {
+        (
+            self.meta.saturating_sub(crate::file::RECORD_HEADER_LEN),
+            self.meta.saturating_add(self.geom.meta_len()),
+        )
+    }
+
+    /// The write-ahead ring's records as this handle knows them: its first
+    /// record and the segments it grew by.
+    pub(crate) fn ring_place(&self) -> Result<super::wal::Ring> {
+        match &self.engine {
+            Engine::Writer(writer) => Ok(writer.engine.ring),
+            Engine::Reader(reader) => Ok(reader
+                .lock()
+                .map_err(|_| Error::InvalidMatrixLayout)?
+                .reader
+                .ring),
+        }
+    }
+
+    /// The tiles `block` was created with (chunk 0 of its region), as
+    /// `[start, end)` file offsets from the first region record's header
+    /// to the end of the last tile. `None` for a block this matrix does
+    /// not have, or a region whose end is no file offset.
+    pub(crate) fn tile_region_extent(&self, block: usize) -> Option<(u64, u64)> {
+        let geom = self.geom.blocks.get(block)?;
+        let last = self.geom.chunk_tiles(block, 0).ok()?.checked_sub(1)?;
+        let end = self
+            .geom
+            .tile_at(block, geom.region.base, last)
+            .ok()?
+            .checked_add(geom.tile_bytes())?;
+        Some((
+            geom.region
+                .base
+                .saturating_sub(crate::file::RECORD_HEADER_LEN),
+            end,
+        ))
+    }
+
+    /// Reads `buf.len()` bytes at `at` as this handle's generation shows
+    /// them: a writer's own view, or a reader's snapshot.
+    pub(crate) fn read_generation(
+        &self,
+        source: &dyn TileSource,
+        at: u64,
+        buf: &mut [u8],
+    ) -> Result<()> {
+        match &self.engine {
+            Engine::Writer(writer) => writer.engine.read(source, at, buf),
+            Engine::Reader(reader) => {
+                let mut reader = reader.lock().map_err(|_| Error::InvalidMatrixLayout)?;
+                reader.reader.read(source, at, buf)
+            }
+        }
+    }
+
+    /// [`Self::read_generation`] as the newest publication shows the
+    /// bytes, without moving a reader to it.
+    pub(crate) fn read_newest(
+        &self,
+        source: &dyn TileSource,
+        at: u64,
+        buf: &mut [u8],
+    ) -> Result<()> {
+        match &self.engine {
+            Engine::Writer(writer) => writer.engine.read(source, at, buf),
+            Engine::Reader(reader) => {
+                let mut reader = reader.lock().map_err(|_| Error::InvalidMatrixLayout)?;
+                reader.reader.read_newest(source, at, buf)
+            }
         }
     }
 

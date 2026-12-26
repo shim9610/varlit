@@ -30,6 +30,9 @@ impl VarlitFile {
     /// publication or an explicit directory sync).
     pub fn replace_rewrite<T: VarlitBlock>(&mut self, index: usize, block: &T) -> Result<u64> {
         let _permit = self.ensure_write()?;
+        self.refuse_with_hash_chain(
+            "replace_rewrite is not supported with a hash chain: it changes a record the chain covers",
+        )?;
         if self.spec.spec_needs_record_footer() {
             return Err(Error::InvalidFormatSpec(
                 "replace is not supported for record-footer formats",
@@ -40,6 +43,7 @@ impl VarlitFile {
                 "native rewrite is not supported for matrix files",
             ));
         }
+        self.refuse_with_log_region("native rewrite is not supported on a file with a log region")?;
         if self.spec.keyed_storage.is_some() {
             return Err(Error::InvalidFormatSpec(
                 "native rewrite is not supported for keyed storage",
@@ -67,7 +71,9 @@ impl VarlitFile {
         let mut new_index = RewriteDirectory::new(self.spec);
 
         let (temp_path, temp_file) = create_rewrite_temp_file(&self.path, Some(&self.file))?;
-        let mut temp_file = temp_file.with_device_flush(self.spec.device_flush);
+        let mut temp_file = temp_file
+            .with_device_flush(self.spec.device_flush)
+            .with_len_limit(self.spec.read_limits.file_len_limit());
         let prepare_result = (|| -> Result<()> {
             if let Ok(permissions) = self.file.permissions() {
                 temp_file.raw().set_permissions(permissions)?;
@@ -280,8 +286,12 @@ impl VarlitFile {
 
         match rebind {
             Ok((file, snapshot)) => {
-                self.file = RecordFile::new(file.with_device_flush(self.spec.device_flush));
+                self.file = RecordFile::new(
+                    file.with_device_flush(self.spec.device_flush)
+                        .with_len_limit(self.spec.read_limits.file_len_limit()),
+                );
                 self.snapshot = snapshot;
+                self.forget_proven_end();
                 let Some(new_index) = new_index else {
                     // Same-size, same-place: offsets, tails and the segment
                     // cursor all stand; the count is unchanged.
@@ -385,7 +395,7 @@ impl VarlitFile {
         )?;
         published.ensure_is(&reopened)?;
         let mut file = PrimaryFile::new(reopened, None);
-        let (_, _, anchors) = read_file_header_anchored(self.spec, &mut file)?;
+        let (_, _, anchors, _) = read_file_header_anchored(self.spec, &mut file)?;
         file.set_layout(anchors.layout(append_log_start_for_file(self)?));
         Ok(file)
     }
@@ -426,8 +436,12 @@ impl VarlitFile {
 
         match rebind {
             Ok((file, snapshot)) => {
-                self.file = RecordFile::new(file.with_device_flush(self.spec.device_flush));
+                self.file = RecordFile::new(
+                    file.with_device_flush(self.spec.device_flush)
+                        .with_len_limit(self.spec.read_limits.file_len_limit()),
+                );
                 self.snapshot = snapshot;
+                self.forget_proven_end();
                 let last_resident_block_id = new_index.last().map(|entry| entry.block_id);
                 // Rebinding succeeded and the complete new directory is ready.
                 // Release the old private rows before optional compaction; an

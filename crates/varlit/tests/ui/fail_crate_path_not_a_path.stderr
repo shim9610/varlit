@@ -1,0 +1,17 @@
+error: expected a path to the varlit facade, such as `vv`, `::vv` or `crate::deps::varlit`; the string form is not supported
+ --> tests/ui/fail_crate_path_not_a_path.rs:4:26
+  |
+4 | #[varlit(id = 1, crate = "varlit")]
+  |                          ^^^^^^^^
+
+error: expected a path to the varlit facade, such as `vv`, `::vv` or `crate::deps::varlit`
+  --> tests/ui/fail_crate_path_not_a_path.rs:10:26
+   |
+10 | #[varlit(id = 2, crate = 7)]
+   |                          ^
+
+error: expected a path to the varlit facade, such as `vv`, `::vv` or `crate::deps::varlit`; the string form is not supported
+  --> tests/ui/fail_crate_path_not_a_path.rs:17:16
+   |
+17 |         crate: "varlit";
+   |                ^^^^^^^^

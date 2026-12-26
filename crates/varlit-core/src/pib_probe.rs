@@ -164,19 +164,9 @@ impl Drop for CleanupGuard {
 
 static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(feature = "integrity")]
-fn require_integrity() {}
-
-#[cfg(not(feature = "integrity"))]
-fn require_integrity() {
-    panic!("sparse offset probe requires --features integrity for CRC verification");
-}
-
 #[test]
 #[ignore = "creates and probes a real sparse file with a logical offset of one PiB"]
 fn real_file_positional_io_at_one_pib() {
-    require_integrity();
-
     let required =
         env::var_os("VARLIT_REQUIRE_PIB_SPARSE").is_some_and(|value| value == OsStr::new("1"));
     match run_probe() {
@@ -204,7 +194,6 @@ fn real_file_positional_io_at_one_pib() {
 #[test]
 #[ignore = "creates and probes a real sparse file with a logical offset of one TiB"]
 fn real_file_positional_io_at_one_tib_smoke() {
-    require_integrity();
     match run_probe_at(TIB) {
         Ok(report) => eprintln!(
             "sparse offset smoke passed: os={} arch={} filesystem={} record_offset={} logical_len={} allocated_bytes={}",
@@ -495,8 +484,8 @@ fn prepare_sparse_file(_file: &File) -> std::result::Result<(), ProbeError> {
 
 #[cfg(windows)]
 fn prepare_sparse_file(file: &File) -> std::result::Result<(), ProbeError> {
+    use crate::win32::{DeviceIoControl, FSCTL_SET_SPARSE};
     use std::{os::windows::io::AsRawHandle, ptr};
-    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
 
     let mut returned = 0;
     // SAFETY: the handle is borrowed from a live `File`; `FSCTL_SET_SPARSE`
@@ -594,13 +583,11 @@ fn allocation_info(_path: &Path, file: &File) -> std::result::Result<AllocationI
 
 #[cfg(windows)]
 fn allocation_info(path: &Path, _file: &File) -> std::result::Result<AllocationInfo, ProbeError> {
-    use std::{os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::{
-        Foundation::{GetLastError, SetLastError},
-        Storage::FileSystem::{
-            GetCompressedFileSizeW, GetVolumeInformationW, GetVolumePathNameW, INVALID_FILE_SIZE,
-        },
+    use crate::win32::{
+        GetCompressedFileSizeW, GetLastError, GetVolumeInformationW, GetVolumePathNameW,
+        INVALID_FILE_SIZE, SetLastError,
     };
+    use std::{os::windows::ffi::OsStrExt, ptr};
 
     let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut high = 0u32;

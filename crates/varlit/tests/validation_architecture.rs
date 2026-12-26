@@ -62,7 +62,7 @@ fn checker_rejects_reintroduced_bypasses_independent_of_formatting() {
     }
     let accepted = fixture(
         r#"
-        #[cfg(all(test, feature = "integrity"))]
+        #[cfg(test)]
         mod tests { fn fixture() { spec.with_integrity_policy(None); } }
         #[cfg(kani)] mod proofs { fn havoc() { decoder.endian = Endian::Big; } }
         fn read() {

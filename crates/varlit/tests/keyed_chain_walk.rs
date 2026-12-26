@@ -18,15 +18,14 @@
 //! - `a_hand_written_walk_reaches_every_generation` — the primitive alone is
 //!   enough; 54 hops, by hand, no iterator.
 //! - `keyed_chain_walks_the_same_54_hops` — the iterator agrees with the hand
-//!   walk, hop for hop.
+//!   walk, hop for hop, with unrelated records written after the key's last.
 //! - `the_walk_crosses_a_tombstone` — the difference from `block_chain` that
 //!   makes this a separate type. A delete must not end the history.
-//! - `the_walk_costs_the_hops_and_not_the_file` — the reason it is lazy: the
-//!   same 54 hops over a file with 20,000 unrelated records.
 //! - `keyed_chain_is_refused_without_the_declaration` — without
 //!   `keyed_offset_chain` there is no predecessor to follow, and saying so
 //!   beats returning one record and looking like an answer.
-//! - `a_chain_that_does_not_decrease_is_refused` — the loop guard.
+//! - `a_record_that_names_itself_as_predecessor_ends_the_walk` — a damaged
+//!   chain is an error and the end of the walk, not a loop.
 
 use std::collections::HashMap;
 
@@ -179,7 +178,9 @@ fn a_hand_written_walk_reaches_every_generation() {
 fn keyed_chain_walks_the_same_54_hops() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("k.varlit");
-    let written = build(&path, 0);
+    // Unrelated records after the key's newest: the walk starts behind the
+    // end of the file and frames only the records it is sent to.
+    let written = build(&path, 100);
 
     let file = Keyed::open_readonly(&path).expect("open");
     let mut seen = Vec::new();
@@ -255,29 +256,6 @@ fn the_walk_crosses_a_tombstone() {
 }
 
 #[test]
-fn the_walk_costs_the_hops_and_not_the_file() {
-    // 20,000 unrelated records behind the same 54 hops. The walk holds one
-    // offset, so this is the property that makes it usable on a file larger
-    // than memory: it never frames a record it was not sent to.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("k.varlit");
-    let written = build(&path, 20_000);
-
-    let file = Keyed::open_readonly(&path).expect("open");
-    let seen: Vec<u64> = file
-        .keyed_chain(newest_offset(&file, SENSORS[0]))
-        .expect("chain")
-        .map(|step| {
-            let entry = step.expect("step");
-            reading_value_at(&file, entry.record_offset())
-        })
-        .collect();
-
-    assert_eq!(seen.len() as u64, HOPS);
-    assert_eq!(seen.iter().rev().copied().collect::<Vec<_>>(), written);
-}
-
-#[test]
 fn keyed_chain_is_refused_without_the_declaration() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("u.varlit");
@@ -287,6 +265,7 @@ fn keyed_chain_is_refused_without_the_declaration() {
             .push_reading2(&Reading2 { sensor: 1, value })
             .expect("append");
     }
+    writer.sync().expect("sync");
     drop(writer);
 
     let file = Unchained::open_readonly(&path).expect("open");
@@ -309,32 +288,74 @@ fn keyed_chain_is_refused_without_the_declaration() {
 }
 
 #[test]
-fn a_chain_that_does_not_decrease_is_refused() {
-    // The loop guard. A caller seeding the walk from an offset whose record
-    // points at itself or forwards would otherwise walk forever; the offsets a
-    // writer produces are strictly decreasing, so this can only be damage or a
-    // craft, and either way the walk ends.
+fn a_record_that_names_itself_as_predecessor_ends_the_walk() {
+    // The offsets a writer produces are strictly decreasing, so a record whose
+    // predecessor is itself can only be damage or a craft, and a walk that
+    // followed it would never end. Decoding the record's footer refuses a
+    // predecessor that is not before the record, which is what the walk
+    // reports; its own check of the same thing sits behind that one.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("k.varlit");
     build(&path, 0);
 
     let file = Keyed::open_readonly(&path).expect("open");
-    // Seed from the *oldest* generation: its predecessor is `None`, so a
-    // well-formed walk is exactly one step and terminates. This is the control
-    // that the guard is not what ends an ordinary walk.
-    let oldest = {
-        let mut at = newest_offset(&file, SENSORS[0]);
-        while let Some(previous) = file
-            .record_entry_at(at)
-            .expect("frame")
-            .prev_same_key_offset()
-        {
-            at = previous;
-        }
-        at
+    let newest = newest_offset(&file, SENSORS[0]);
+    let chain: Vec<u64> = file
+        .keyed_chain(newest)
+        .expect("chain")
+        .map(|step| step.expect("step").record_offset())
+        .collect();
+    assert_eq!(chain.len() as u64, HOPS);
+    // The second generation of the key, the oldest one it points at, and the
+    // record written after it.
+    let (second, oldest) = (chain[chain.len() - 2], chain[chain.len() - 1]);
+    let mut all = Vec::new();
+    file.index_entries_into(&mut all).expect("index");
+    let following = all
+        .iter()
+        .map(|entry| entry.record_offset())
+        .filter(|offset| *offset > second)
+        .min()
+        .expect("a record follows the second generation");
+
+    // Under the open reader, rewrite the predecessor the second generation
+    // stores so that it names the record itself.
+    let bytes = std::fs::read(&path).expect("read");
+    let stored: Vec<u64> = bytes[second as usize..following as usize]
+        .windows(8)
+        .enumerate()
+        .filter(|(_, window)| *window == oldest.to_le_bytes())
+        .map(|(at, _)| second + at as u64)
+        .collect();
+    assert_eq!(stored.len(), 1, "the record stores its predecessor once");
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut raw = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open for damage");
+        raw.seek(SeekFrom::Start(stored[0])).expect("seek");
+        raw.write_all(&second.to_le_bytes()).expect("damage");
+    }
+
+    let refused = |step: Option<varlit::Result<varlit::RecordIndexEntry>>| {
+        assert!(
+            matches!(step, Some(Err(Error::InvalidRecordFooter { .. }))),
+            "expected the damaged record to be refused, got {step:?}",
+        );
     };
-    let steps = file.keyed_chain(oldest).expect("chain").count();
-    assert_eq!(steps, 1, "the oldest generation ends the walk by itself");
+    // Seeded at the damaged record: refused at once, and the walk is over.
+    let mut walk = file.keyed_chain(second).expect("chain");
+    refused(walk.next());
+    assert!(walk.next().is_none(), "a refused walk ends");
+    // Seeded at the newest: every generation before the damaged record, then
+    // the refusal.
+    let mut walk = file.keyed_chain(newest).expect("chain");
+    for _ in 0..HOPS - 2 {
+        walk.next().expect("a step").expect("an intact record");
+    }
+    refused(walk.next());
+    assert!(walk.next().is_none(), "a refused walk ends");
 }
 
 #[test]

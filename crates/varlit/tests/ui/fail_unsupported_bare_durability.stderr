@@ -1,0 +1,5 @@
+error: expected immediate or deferred
+ --> tests/ui/fail_unsupported_bare_durability.rs:4:34
+  |
+4 | #[varlit(id = 424, kind = fixed, durability = eventually)]
+  |                                  ^^^^^^^^^^^^^^^^^^^^^^^

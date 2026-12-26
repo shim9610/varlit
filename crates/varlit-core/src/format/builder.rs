@@ -1,6 +1,8 @@
 // The `FormatSpecBuilder` setters and `build`. Included by `format.rs`, whose
 // module it shares.
 impl FormatSpecBuilder {
+    /// Creates a builder with no magic, version 1, little-endian byte order, schema hash 0, no
+    /// blocks, and the default of every policy. [`Self::build`] requires a magic.
     pub const fn new() -> Self {
         Self {
             magic: None,
@@ -32,39 +34,47 @@ impl FormatSpecBuilder {
             read_limits: ReadLimits::MISSING,
             anchors: crate::AnchorPolicy::DEFAULT,
             device_flush: crate::DeviceFlush::Full,
+            transaction_limit: TransactionLimit::DEFAULT,
         }
     }
 
+    /// Sets the magic bytes of the format. Required.
     pub const fn magic(mut self, magic: &'static [u8]) -> Self {
         self.magic = Some(magic);
         self
     }
 
+    /// Sets the format version. The default is 1.
     pub const fn version(mut self, version: u16) -> Self {
         self.version = version;
         self
     }
 
+    /// Sets the byte order. The default is little-endian.
     pub const fn endian(mut self, endian: Endian) -> Self {
         self.endian = endian;
         self
     }
 
+    /// Sets the declared schema hash. The default is 0.
     pub const fn schema_hash(mut self, schema_hash: u64) -> Self {
         self.schema_hash = schema_hash;
         self
     }
 
+    /// Sets the file extension of the format, or none.
     pub const fn extension(mut self, extension: Option<&'static str>) -> Self {
         self.extension = extension;
         self
     }
 
+    /// Sets the index policy. The default is [`IndexPolicy::ScanOnOpen`].
     pub const fn index_policy(mut self, index_policy: IndexPolicy) -> Self {
         self.index_policy = index_policy;
         self
     }
 
+    /// Sets the commit policy. The default is [`CommitPolicy::None`].
     pub const fn commit_policy(mut self, commit_policy: CommitPolicy) -> Self {
         self.commit_policy = commit_policy;
         self
@@ -76,31 +86,37 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// Sets the liveness policy. The default is [`LivenessPolicy::None`].
     pub const fn liveness_policy(mut self, liveness_policy: LivenessPolicy) -> Self {
         self.liveness_policy = liveness_policy;
         self
     }
 
+    /// Sets the integrity policy. The default is [`IntegrityPolicy::None`].
     pub const fn integrity_policy(mut self, integrity_policy: IntegrityPolicy) -> Self {
         self.integrity_policy = integrity_policy;
         self
     }
 
+    /// Sets the recovery policy. The default is [`RecoveryPolicy::Strict`].
     pub const fn recovery_policy(mut self, recovery_policy: RecoveryPolicy) -> Self {
         self.recovery_policy = recovery_policy;
         self
     }
 
+    /// Sets the manifest policy. The default is [`ManifestPolicy::None`].
     pub const fn manifest_policy(mut self, manifest_policy: ManifestPolicy) -> Self {
         self.manifest_policy = manifest_policy;
         self
     }
 
+    /// Sets the compression policy. The default is [`CompressionPolicy::None`].
     pub const fn compression_policy(mut self, compression_policy: CompressionPolicy) -> Self {
         self.compression_policy = compression_policy;
         self
     }
 
+    /// Sets the per-block compression descriptors. The default is none.
     pub const fn block_compression(
         mut self,
         block_compression: &'static [BlockCompressionDescriptor],
@@ -109,6 +125,7 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// Sets the per-block residency descriptors. The default is none.
     pub const fn block_residency(
         mut self,
         block_residency: &'static [BlockResidencyDescriptor],
@@ -117,11 +134,14 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// Sets the block descriptors of the format. The default is none.
     pub const fn blocks(mut self, blocks: &'static [BlockDescriptor]) -> Self {
         self.blocks = blocks;
         self
     }
 
+    /// Sets the matrix dimensions, commit descriptors and matrix blocks. The default is none of
+    /// each.
     pub const fn matrix_spec(
         mut self,
         dimensions: &'static [MatrixDimensionDescriptor],
@@ -134,6 +154,7 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// Sets the matrix auxiliary region descriptors. The default is none.
     pub const fn matrix_aux(mut self, aux: &'static [MatrixAuxDescriptor]) -> Self {
         self.matrix_aux = aux;
         self
@@ -145,6 +166,7 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// Declares the matrix dimension `name` as growing, in chunks of `rows_per_chunk` rows.
     pub const fn growing_matrix_dimension(
         mut self,
         name: &'static str,
@@ -187,16 +209,28 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// See [`FormatSpec::with_transaction_limit`].
+    pub const fn transaction_limit(mut self, limit: TransactionLimit) -> Self {
+        self.transaction_limit = limit;
+        self
+    }
+
+    /// Sets the physical layout. The default is [`LayoutSpec::varlit_native`].
     pub const fn layout(mut self, layout: LayoutSpec) -> Self {
         self.layout = layout;
         self
     }
 
+    /// Sets the resource limits. The default is [`ReadLimits::MISSING`].
     pub const fn read_limits(mut self, read_limits: ReadLimits) -> Self {
         self.read_limits = read_limits;
         self
     }
 
+    /// Builds the format and validates it.
+    ///
+    /// Fails with [`Error::InvalidFormatSpec`] when no magic was set, and with the error of
+    /// [`FormatSpec::validate`] when the settings are not a valid format.
     pub fn build(self) -> Result<FormatSpec> {
         let magic = self
             .magic
@@ -235,7 +269,8 @@ impl FormatSpecBuilder {
         .with_read_limits(self.read_limits)
         .with_ring_growth_percent(self.ring_growth_percent)
         .with_anchors(self.anchors)
-        .with_device_flush(self.device_flush);
+        .with_device_flush(self.device_flush)
+        .with_transaction_limit(self.transaction_limit);
         let spec = match self.ring_bytes {
             Some(bytes) => spec.with_ring_bytes(bytes),
             None => spec,

@@ -22,10 +22,7 @@
 //! The first test captures the file's bytes at the `"replace.published"` window
 //! (after the rename, before the rebind), and writes them back after the writer
 //! is dropped: exactly the state a crash there leaves, without leaking the
-//! handle. It needs the `__test-fault-injection` feature for the hook. The
-//! `Live` format checks record CRCs, so the file needs the `integrity` feature.
-
-#![cfg(feature = "integrity")]
+//! handle. It needs the `__test-fault-injection` feature for the hook.
 
 #[path = "support/pages.rs"]
 mod pages;

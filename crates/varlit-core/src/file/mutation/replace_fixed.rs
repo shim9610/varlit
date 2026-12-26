@@ -3,6 +3,11 @@
 // Included by `mutation.rs`, whose module it shares.
 
 impl VarlitFile {
+    /// Replaces the `index`-th record of the fixed block `T` (counting only `T`'s records, from
+    /// zero) with `block`, which must encode to the same length ([`Error::ReplaceSizeMismatch`]
+    /// otherwise). The file is copied with that one record patched and the copy published in its
+    /// place. The record takes a new sequence, which is returned. Not supported with a hash chain,
+    /// a log region or `segment_on_flush`.
     pub fn replace_fixed<T: VarlitBlock>(&mut self, index: usize, block: &T) -> Result<u64> {
         let _permit = self.ensure_write()?;
         self.ensure_in_place_replacement_allowed()?;
@@ -96,7 +101,9 @@ impl VarlitFile {
         let cold_tails = self.header_tails_invalidation()?;
 
         let (temp_path, temp_file) = create_rewrite_temp_file(&self.path, Some(&self.file))?;
-        let mut temp_file = temp_file.with_device_flush(self.spec.device_flush);
+        let mut temp_file = temp_file
+            .with_device_flush(self.spec.device_flush)
+            .with_len_limit(self.spec.read_limits.file_len_limit());
         let prepare_result = (|| -> Result<()> {
             if let Ok(permissions) = self.file.permissions() {
                 temp_file.raw().set_permissions(permissions)?;
@@ -137,6 +144,7 @@ impl VarlitFile {
                             partial_boundary: None,
                             checksum_boundary: None,
                             verify_checksums: true,
+                            follows_writer: false,
                         },
                         &mut accounting,
                     )? {

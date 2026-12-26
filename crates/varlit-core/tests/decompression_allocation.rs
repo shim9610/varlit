@@ -45,7 +45,6 @@ unsafe impl GlobalAlloc for Meter {
 #[global_allocator]
 static ALLOCATOR: Meter = Meter;
 
-#[cfg(feature = "integrity")]
 #[test]
 fn range_streaming_never_requests_a_rust_output_allocation() -> Result<()> {
     let _lock = LOCK.lock().unwrap();
@@ -76,7 +75,6 @@ fn range_streaming_never_requests_a_rust_output_allocation() -> Result<()> {
     // C zstd allocation is checked separately by the native malloc refusal test.
     Ok(())
 }
-#[cfg(feature = "integrity")]
 #[test]
 fn verified_decoding_buffers_one_chunk_not_the_payload() -> Result<()> {
     let _lock = LOCK.lock().unwrap();
@@ -101,9 +99,7 @@ fn verified_decoding_buffers_one_chunk_not_the_payload() -> Result<()> {
     assert_eq!(hasher.finalize(), crc32fast::hash(&data));
     Ok(())
 }
-#[cfg(feature = "integrity")]
 struct HashingSink<'a>(&'a mut crc32fast::Hasher, u64);
-#[cfg(feature = "integrity")]
 impl std::io::Write for HashingSink<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.update(bytes);
@@ -126,15 +122,10 @@ fn untrusted_sizes_do_not_request_the_declared_maximum() {
         assert!(result.is_err());
         let denied = DENIED.load(Relaxed);
         println!("input_bytes={} denied_large_requests={denied}", input.len());
-        if std::env::var_os("VARLIT_BASELINE_PROBE").is_some() {
-            assert!(denied > 0);
-        } else {
-            assert_eq!(denied, 0, "invalid input requested the declared output");
-        }
+        assert_eq!(denied, 0, "invalid input requested the declared output");
     }
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn chunk_headers_do_not_authorize_container_allocation() {
     let _lock = LOCK.lock().unwrap();

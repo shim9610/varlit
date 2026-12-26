@@ -24,16 +24,36 @@ mod finite_key;
 /// | Key | Meaning |
 /// | --- | --- |
 /// | `id = <u32>` | block id, below `0xFFFF_FF00` (ids at or above that are reserved for internal records) |
-/// | `version = <u16>` | block version; defaults to `1` |
-/// | `kind = "fixed" \| "variable" \| "matrix"` | encoding shape |
-/// | `key = "<field>"` | marks the block keyed and names the key field |
+/// | `version = <u16>` | block version, non-zero; defaults to `1` |
+/// | `kind = "fixed" \| "variable" \| "matrix"` | encoding shape; defaults to `fixed` |
+/// | `key = "<field>, .."` | marks the block keyed and names the key fields |
 /// | `endian = "little" \| "big"` | per-block byte-order override; otherwise the format's byte order applies |
 /// | `durability = "immediate" \| "deferred"` | append/delete durability boundary; defaults to deferred |
 /// | `immediate_if = "path::predicate"` | pure `fn(&Self) -> bool` condition on appended values |
+/// | `hash_chain = "on" \| "off"` | whether the format's hash chain covers this block's records; defaults to `on`, and a format without `hash_chain` ignores it |
+/// | `log_region = "own" \| "shared"` | whether the block's records go into a log region of their own; defaults to `shared`. `FormatSpec::validate` refuses `own` on a keyed or matrix block, on more than seven blocks, and in a format whose log is not a region |
+/// | `crate = <path>` | path to the `varlit` facade; defaults to `::varlit` (see below) |
+///
+/// Each key may be given once. The values also have the bare spellings an
+/// inline block of `varlit_format!` uses: `kind = variable`, `key = [id]`,
+/// `endian = big`, `durability = immediate`, `immediate_if = path::predicate`.
+/// An inline block takes these same settings, with the same checks; see "The
+/// same declarations inline and derived" in `docs/format-author-guide.md`.
 ///
 /// Fields of a `variable` block take `#[varlit(field_id = <u32>)]`, which is the
-/// wire identity that lets readers skip unknown fields. `fixed` blocks are
-/// positional and take no field ids.
+/// wire identity that lets readers skip unknown fields, and
+/// `#[varlit(default)]`, which fills a field missing from a record with its
+/// `Default`. A field id is non-zero and unique in its block; a field without
+/// one takes its position, counted from 1. `fixed` blocks are positional.
+///
+/// # Facade path
+///
+/// Generated code names the facade as `::varlit::…`. A crate that depends on
+/// `varlit` under another name (`vv = { package = "varlit", … }`) or reaches it
+/// through a re-export declares the path once per block with
+/// `#[varlit(crate = vv)]` (any path: `::vv`, `crate::deps::varlit`, …). The
+/// value is a path, not a string. Alternatively, `extern crate vv as varlit;`
+/// at the crate root makes the default `::varlit` resolve.
 ///
 /// ```no_run
 /// #[derive(Clone, Debug, PartialEq, varlit::VarlitBlock)]
@@ -75,7 +95,7 @@ mod finite_key;
 #[proc_macro_derive(VarlitBlock, attributes(varlit))]
 pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
     match expand_varlit_block(parse_macro_input!(input as DeriveInput)) {
-        Ok(tokens) => rebrand_facade(tokens).into(),
+        Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
 }
@@ -129,11 +149,14 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// | `endian` | format byte order; a block may override it |
 /// | `schema_hash` | `computed` (derived from the declaration) or a pinned literal |
 /// | `index`, `commit`, `manifest`, `integrity`, `compression` | policies |
-/// | `keyed_storage` | keep keyed blocks once per key in an in-file B-tree, updated in place |
+/// | `keyed_storage` | keep keyed blocks once per key in an in-file B-tree, updated in place; a keyed block opts out with `keyed_storage = log` |
+/// | `log_storage` | undeclared (the default): a new file keeps its log in a shared region published through the write-ahead ring where the format can hold one (log blocks, `schema_hash: computed`, no policy a region refuses; a log-only format, with no matrix blocks or `keyed_storage`, gets a minimal ring of its own when its record limit fits in it), and in the append log otherwise; an existing file opens in the form it was written in. `linear`: every new file keeps the append log. `region`: always a region, and the format is refused where one cannot hold. A file whose log is a region keeps its log records there, and `sync` publishes them together with matrix and keyed changes; the policies and calls a region does not hold are refused (`docs/design/log-as-matrix.md`) |
+/// | `hash_chain` | `sha256`, `hmac_sha256` (both need the `hash-chain` cargo feature) or `custom(N)` with `N` from 128 to 255 (a caller-supplied `ChainHash`): fold every log record into a running hash and keep the head, so a reader can prove the log was not changed (`docs/design/log-hash-chain.md`). Needs `schema_hash: computed`, and `commit: transaction_marker` or a log region (declared, or the one a new file gets by default); a block opts out with `hash_chain = off`, and the calls that rewrite history are refused |
 /// | `device_flush` | whether durable syncs flush the drive cache (`full`, the default) or stop at the OS (`os`); runtime policy, not stored in the file |
 /// | `dims`, `commit: cell_bitmap`, `aux` | tiled-matrix declarations |
 /// | `layout { … }` | custom physical layout, for non-Varlit-native byte shapes |
-/// | `blocks { … }` | `fixed` / `variable` / `matrix` block declarations |
+/// | `blocks { … }` | `fixed` / `variable` / `matrix` block declarations, with the block and field settings of `#[derive(VarlitBlock)]` |
+/// | `crate` | path to the `varlit` facade (`crate: vv;`); defaults to `::varlit` |
 ///
 /// # What is generated
 ///
@@ -144,44 +167,46 @@ pub fn derive_varlit_block(input: TokenStream) -> TokenStream {
 /// `write_cell`/`commit_cell`/`cell`/`cell_status` plus a key struct such as
 /// `CellKey { scan, ch }`.
 ///
-/// Generated code refers to the facade as `::varlit::…` and rewrites that path
-/// when the dependency is renamed (`vv = { package = "varlit", … }`), so no
-/// `extern crate` alias is needed downstream.
+/// Generated code refers to the facade as `::varlit::…`. A crate that depends
+/// on `varlit` under another name (`vv = { package = "varlit", … }`) or reaches
+/// it through a re-export declares the path with the `crate: vv;` setting,
+/// which also applies to the blocks the format declares inline. The value is
+/// a path (`vv`, `::vv`, `crate::deps::varlit`), not a string. Alternatively,
+/// `extern crate vv as varlit;` at the crate root makes the default resolve.
 ///
 /// See `docs/spec.md` ("Macro Contract") for the normative grammar and
 /// `docs/format-author-guide.md` for a clause-by-clause walkthrough of it.
 #[proc_macro]
 pub fn varlit_format(input: TokenStream) -> TokenStream {
     match syn::parse::<FormatInput>(input) {
-        Ok(input) => rebrand_facade(expand_format(input)).into(),
+        Ok(input) => {
+            let facade = input.crate_path.clone();
+            rebrand_facade(expand_format(input), facade.as_ref()).into()
+        }
         Err(error) => error.to_compile_error().into(),
     }
 }
 
-/// Name under which the calling crate depends on the `varlit` facade, when it
-/// differs from the literal `varlit` .
+/// Parses the value of the `crate` setting: a path to the `varlit` facade,
+/// such as `vv`, `::vv` or `crate::deps::varlit`.
 ///
-/// Generated code references the facade as `::varlit::__core::…`, which fails
-/// with E0433 when the dependency is renamed (`vv = { package = "varlit", … }`).
-/// `proc-macro-crate` resolves the rename from the calling crate's manifest.
-/// `FoundCrate::Itself` (the facade's own integration tests, where `::varlit`
-/// resolves normally) and resolution errors both fall back to the literal
-/// `varlit` name.
-fn renamed_facade_ident() -> Option<Ident> {
-    match proc_macro_crate::crate_name("varlit") {
-        Ok(proc_macro_crate::FoundCrate::Name(name)) if name != "varlit" => {
-            Some(Ident::new(&name, proc_macro2::Span::call_site()))
-        }
-        Ok(proc_macro_crate::FoundCrate::Name(_) | proc_macro_crate::FoundCrate::Itself)
-        | Err(_) => None,
+/// Only the path form is accepted. A string (`crate = "vv"`) and paths with
+/// generic arguments are refused with a message that names the expected form.
+fn parse_facade_path(input: ParseStream<'_>) -> Result<syn::Path> {
+    const EXPECTED: &str =
+        "expected a path to the varlit facade, such as `vv`, `::vv` or `crate::deps::varlit`";
+    if input.peek(LitStr) {
+        return Err(input.error(format!("{EXPECTED}; the string form is not supported")));
     }
+    syn::Path::parse_mod_style(input).map_err(|error| syn::Error::new(error.span(), EXPECTED))
 }
 
-/// Rewrites path-leading `::varlit` segments in generated tokens to the
-/// resolved facade name. No-op in the common non-renamed case.
-fn rebrand_facade(tokens: TokenStream2) -> TokenStream2 {
-    match renamed_facade_ident() {
-        Some(facade) => rebrand_facade_tokens(tokens, &facade),
+/// Rewrites path-leading `::varlit` in generated tokens to the facade path
+/// the caller declared with `crate = …`. No-op when none was declared, so the
+/// generated code names the facade as `::varlit`.
+fn rebrand_facade(tokens: TokenStream2, facade: Option<&syn::Path>) -> TokenStream2 {
+    match facade {
+        Some(path) => rebrand_facade_tokens(tokens, &quote!(#path)),
         None => tokens,
     }
 }
@@ -233,12 +258,15 @@ fn ident_can_end_path_prefix(ident: &Ident) -> bool {
         )
 }
 
-/// Replaces every ident spelled `varlit` that begins an absolute path
-/// (`::varlit`) with `facade`, recursing into groups.
+/// Replaces every absolute path root `::varlit` with the `facade` path
+/// tokens, recursing into groups. The leading `::` goes with it, so a
+/// relative facade path (`vv`, `crate::deps::varlit`) stays relative and an
+/// absolute one (`::vv`) brings its own.
 ///
 /// Only generated code produces absolute `::varlit` paths: a user crate that
-/// renamed the dependency cannot name `::varlit` in the field types or
-/// attributes the macros embed, so the rewrite never touches user tokens.
+/// declares another facade path normally cannot name `::varlit` in the field
+/// types or attributes the macros embed, and where it can, `::varlit` is the
+/// same crate the declared path names.
 /// Idents preceded by a path prefix (`crate::varlit`, `<T as Tr>::varlit`) or
 /// with no leading `::` (`self.varlit`) are left alone.
 ///
@@ -251,7 +279,7 @@ fn ident_can_end_path_prefix(ident: &Ident) -> bool {
 ///   generated shape `IDENT: ::varlit::__core::…`. `run_is_leading` is latched
 ///   at the run's first colon (the ascription colon, which follows an ident),
 ///   so this shape must be accepted by run length rather than by the latch.
-fn rebrand_facade_tokens(tokens: TokenStream2, facade: &Ident) -> TokenStream2 {
+fn rebrand_facade_tokens(tokens: TokenStream2, facade: &TokenStream2) -> TokenStream2 {
     let mut output: Vec<TokenTree> = Vec::new();
     // Consecutive `:` puncts seen immediately before the current token, and
     // whether that colon run begins a path rather than continuing one.
@@ -276,9 +304,10 @@ fn rebrand_facade_tokens(tokens: TokenStream2, facade: &Ident) -> TokenStream2 {
             TokenTree::Ident(ident) => {
                 prev_ends_path = ident_can_end_path_prefix(&ident);
                 if colon_run >= 2 && (run_is_leading || colon_run >= 3) && ident == "varlit" {
-                    let mut renamed = facade.clone();
-                    renamed.set_span(ident.span());
-                    output.push(TokenTree::Ident(renamed));
+                    // Drop the `::` that rooted `varlit`; the facade path
+                    // carries its own root, if it has one.
+                    output.truncate(output.len() - 2);
+                    output.extend(facade.clone());
                 } else {
                     output.push(TokenTree::Ident(ident));
                 }
@@ -352,445 +381,11 @@ struct FieldDescriptor {
     default: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use quote::quote;
+include!("tests.rs");
 
-    fn parse_inline_test_block(block: TokenStream2) -> Result<InlineBlock> {
-        let parser = |input: ParseStream<'_>| parse_inline_block(input);
-        syn::parse::Parser::parse2(parser, block)
-    }
-
-    #[test]
-    fn immediate_declarations_reject_invalid_or_ambiguous_policies() {
-        for tokens in [
-            quote! { fixed B(id = 1, durability = eventually) { value: u64 } },
-            quote! { fixed B(id = 1, durability = immediate, durability = deferred) { value: u64 } },
-            quote! { fixed B(id = 1, immediate_if = first, immediate_if = second) { value: u64 } },
-        ] {
-            assert!(parse_inline_test_block(tokens).is_err());
-        }
-        for tokens in [
-            quote! { #[varlit(id = 1, durability = "eventually")] struct B { value: u64 } },
-            quote! { #[varlit(id = 1, durability = "immediate", durability = "deferred")] struct B { value: u64 } },
-            quote! { #[varlit(id = 1, kind = "matrix", durability = "immediate")] struct B { value: u64 } },
-        ] {
-            assert!(expand_varlit_block(syn::parse2(tokens).unwrap()).is_err());
-        }
-    }
-
-    fn expand_format_source(tokens: TokenStream2) -> String {
-        let input: FormatInput = syn::parse2(tokens).expect("format input parses");
-        expand_format(input).to_string()
-    }
-
-    /// F36: the reader, the writer and BOTH generated traits carry the
-    /// visibility the format was declared with. Emitting `pub` unconditionally
-    /// made a non-`pub` format's handles reachable from outside the module the
-    /// author put them in.
-    #[test]
-    fn declared_visibility_reaches_the_generated_record_api() {
-        let rendered = expand_format_source(quote! {
-            pub(crate) format Scoped {
-                magic: b"SCOP";
-                version: 1;
-                endian: little;
-                blocks {
-                    fixed Point(id = 1) {
-                        x: u32,
-                    }
-                }
-            }
-        });
-
-        for item in [
-            "pub (crate) struct Scoped",
-            "pub (crate) trait ScopedRead",
-            "pub (crate) trait ScopedWrite",
-            "pub (crate) struct ScopedReader",
-            "pub (crate) struct ScopedWriter",
-        ] {
-            assert!(
-                rendered.contains(item),
-                "expected `{item}` in the expansion"
-            );
-        }
-        // The two traits are the ones a partial fix leaves behind: relaxing the
-        // structs alone still exports `ScopedRead`/`ScopedWrite`.
-        for leaked in [
-            "pub trait ScopedRead",
-            "pub trait ScopedWrite",
-            "pub struct ScopedReader",
-            "pub struct ScopedWriter",
-        ] {
-            assert!(
-                !rendered.contains(leaked),
-                "`{leaked}` ignores the declared visibility"
-            );
-        }
-    }
-
-    /// F36, layout surface: the typed layout reader/writer, the per-segment
-    /// info and write types, and the caller-field structs they expose.
-    #[test]
-    fn declared_visibility_reaches_the_generated_layout_api() {
-        let rendered = expand_format_source(quote! {
-            pub(crate) format ScopedLayout {
-                magic: b"SCPL";
-                version: 1;
-                endian: little;
-                preset: none;
-
-                layout {
-                    file_header ScopedHeader {
-                        bytes signature = b"SCP!";
-                        u16 header_version = 1;
-                    }
-
-                    segment Chunk repeat until_eof {
-                        lead_in ChunkLeadIn {
-                            bytes tag = b"CHNK";
-                            u32 kind;
-                            i64 next_segment_offset =
-                                finalize(target = segment_end, relative_to = after_lead_in);
-                            i64 raw_data_offset =
-                                finalize(target = raw_region_start, relative_to = after_lead_in);
-                        }
-
-                        metadata ChunkMetadata;
-                        raw_region ChunkRaw;
-                    }
-                }
-            }
-        });
-
-        for item in [
-            "pub (crate) struct ScopedLayoutLayoutReader",
-            "pub (crate) struct ScopedLayoutLayoutWriter",
-            "pub (crate) struct ScopedLayoutScopedHeaderLayoutInfo",
-            "pub (crate) struct ScopedLayoutChunkLayoutInfo",
-            "pub (crate) struct ScopedLayoutChunkLayoutWrite",
-            "pub (crate) struct ScopedLayoutChunkLayoutFields",
-        ] {
-            assert!(
-                rendered.contains(item),
-                "expected `{item}` in the expansion"
-            );
-        }
-        for leaked in [
-            "pub struct ScopedLayoutLayoutReader",
-            "pub struct ScopedLayoutLayoutWriter",
-            "pub struct ScopedLayoutChunkLayoutInfo",
-            "pub struct ScopedLayoutChunkLayoutWrite",
-        ] {
-            assert!(
-                !rendered.contains(leaked),
-                "`{leaked}` ignores the declared visibility"
-            );
-        }
-    }
-
-    /// F36 control: a format declared `pub` still generates `pub` items, so the
-    /// substitution threads the declaration through rather than narrowing
-    /// everything.
-    #[test]
-    fn public_format_still_generates_public_handles() {
-        let rendered = expand_format_source(quote! {
-            pub format Open {
-                magic: b"OPEN";
-                version: 1;
-                endian: little;
-                blocks {
-                    fixed Point(id = 1) {
-                        x: u32,
-                    }
-                }
-            }
-        });
-
-        for item in [
-            "pub trait OpenRead",
-            "pub trait OpenWrite",
-            "pub struct OpenReader",
-            "pub struct OpenWriter",
-        ] {
-            assert!(
-                rendered.contains(item),
-                "expected `{item}` in the expansion"
-            );
-        }
-    }
-
-    /// One ring setting: `ring_bytes` reaches the spec once, through
-    /// `FormatSpec::with_ring_bytes`, whatever uses the ring; `ring_growth`
-    /// and keyed storage's `change_budget` reach their setters.
-    #[test]
-    fn ring_options_emit_their_setters() {
-        let rendered = expand_format_source(quote! {
-            pub format Shared {
-                magic: b"SHAR";
-                version: 1;
-                keyed_storage: in_place(change_budget = 8_388_608, free_space = 2%);
-                ring_bytes: 4_194_304;
-                ring_growth: 25;
-                dims { cell: u32, one: u32, }
-                commit: cell_bitmap { keyspace = [cell, one]; categories = [field]; };
-                blocks {
-                    matrix Field(id = 1, dims = [cell, one], category = field, tile = [64, 1]) { v: u64, }
-                    variable Entry(id = 2, key = [key]) { key: u64, }
-                }
-            }
-        });
-        assert_eq!(rendered.matches(". with_ring_bytes (4_194_304)").count(), 1);
-        assert!(rendered.contains(". with_ring_growth_percent (25)"));
-        assert!(rendered.contains(". with_change_budget (8_388_608)"));
-        assert!(rendered.contains(". with_free_space_percent (2u16)"));
-        assert!(!rendered.contains("matrix_ring_bytes"));
-    }
-
-    /// Ring options without a ring, and options out of range, are refused
-    /// when the format is parsed.
-    #[test]
-    fn ring_options_are_refused_where_they_make_no_sense() {
-        let refused = |tokens: TokenStream2, message: &str| {
-            let error = match syn::parse2::<FormatInput>(tokens) {
-                Ok(_) => panic!("expected {message:?}"),
-                Err(error) => error.to_string(),
-            };
-            assert!(error.contains(message), "{error}");
-        };
-        refused(
-            quote! {
-                pub format NoRing {
-                    magic: b"NORI";
-                    version: 1;
-                    ring_growth: 20;
-                    blocks { fixed Item(id = 1) { id: u64 } }
-                }
-            },
-            "ring_growth bounds the write-ahead ring of matrix blocks or keyed_storage",
-        );
-        refused(
-            quote! {
-                pub format Over {
-                    magic: b"OVER";
-                    version: 1;
-                    keyed_storage: in_place;
-                    ring_growth: 101;
-                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
-                }
-            },
-            "ring_growth is a percent of the file, 0 to 100",
-        );
-        for budget in [quote!(1_048_575), quote!(1_099_511_627_777)] {
-            refused(
-                quote! {
-                    pub format Budget {
-                        magic: b"BUDG";
-                        version: 1;
-                        keyed_storage: in_place(change_budget = #budget);
-                        blocks { variable Item(id = 1, key = [id]) { id: u64 } }
-                    }
-                },
-                "change_budget must be 1 MiB to 1 TiB",
-            );
-        }
-        refused(
-            quote! {
-                pub format Twice {
-                    magic: b"TWIC";
-                    version: 1;
-                    keyed_storage: in_place(change_budget = 1_048_576, change_budget = 2_097_152);
-                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
-                }
-            },
-            "duplicate change_budget",
-        );
-    }
-
-    /// absolute facade paths are rewritten to the renamed dependency.
-    #[test]
-    fn rebrand_rewrites_absolute_facade_paths() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
-        let tokens = quote! {
-            impl ::varlit::__core::VarlitBlock for Foo {
-                const ID: u32 = <Bar as ::varlit::__core::VarlitBlock>::ID;
-            }
-        };
-        let rebranded = rebrand_facade_tokens(tokens, &facade).to_string();
-        assert!(rebranded.contains(":: vv :: __core :: VarlitBlock"));
-        assert!(!rebranded.contains("varlit"));
-    }
-
-    ///  regression: `IDENT: ::varlit::…` merges the type-ascription
-    /// colon with the leading `::` into a 3-colon run, whose leading-ness the
-    /// first-colon latch misjudges (it follows an ident). Rust has no `:::`
-    /// token, so the final `::` of a 3+ colon run always begins an absolute
-    /// path and must be rewritten. This is the pervasive generated shape
-    /// (`const WIRE_TYPE: ::varlit::__core::WireType`, typed fn params, trait
-    /// bounds, struct-literal fields) that the original fix missed.
-    #[test]
-    fn rebrand_rewrites_absolute_paths_after_type_ascription_colon() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
-        let tokens = quote! {
-            const WIRE_TYPE: ::varlit::__core::WireType =
-                ::varlit::__core::WireType::Fixed;
-            static SPEC: ::varlit::__core::FormatSpec = make();
-            fn probe<T: ::varlit::__core::VarlitBlock>(
-                spec: ::varlit::__core::FormatSpec,
-            ) -> u32
-            where
-                T: ::varlit::__core::VarlitKeyedBlock,
-            {
-                let descriptor = Descriptor {
-                    kind: ::varlit::__core::BlockKind::Fixed,
-                };
-                let bound: ::varlit::__core::WireType = descriptor.kind.wire();
-                <T as ::varlit::__core::VarlitBlock>::ID
-            }
-        };
-        let rebranded = rebrand_facade_tokens(tokens, &facade).to_string();
-        assert!(
-            !rebranded.contains("varlit"),
-            "unrewritten facade path survived: {rebranded}"
-        );
-        assert!(rebranded.contains("WIRE_TYPE : :: vv :: __core :: WireType"));
-        assert!(rebranded.contains("spec : :: vv :: __core :: FormatSpec"));
-        assert!(rebranded.contains("T : :: vv :: __core :: VarlitKeyedBlock"));
-        assert!(rebranded.contains("kind : :: vv :: __core :: BlockKind"));
-        assert!(rebranded.contains("< T as :: vv :: __core :: VarlitBlock > :: ID"));
-    }
-
-    /// user tokens that merely contain the ident `varlit` without a
-    /// leading `::` (field access, relative paths, qualified-path members,
-    /// strings) survive the rewrite unchanged.
-    #[test]
-    fn rebrand_leaves_non_facade_tokens_alone() {
-        let facade = Ident::new("vv", proc_macro2::Span::call_site());
-        let tokens = quote! {
-            fn probe(value: crate::varlit::Local, other: some::varlit::Path) {
-                let _ = value.varlit;
-                let _ = <T as Trait>::varlit;
-                let _ = "::varlit::__core";
-            }
-        };
-        let rebranded = rebrand_facade_tokens(tokens.clone(), &facade).to_string();
-        assert_eq!(rebranded, tokens.to_string());
-    }
-
-    /// the rewrite recurses into delimited groups.
-    #[test]
-    fn rebrand_recurses_into_groups() {
-        let facade = Ident::new("renamed_facade", proc_macro2::Span::call_site());
-        let tokens = quote! {
-            fn body() -> ::varlit::__core::Result<()> {
-                ::core::result::Result::Ok(::varlit::__core::noop())
-            }
-        };
-        let rebranded = rebrand_facade_tokens(tokens, &facade).to_string();
-        assert!(rebranded.contains(":: renamed_facade :: __core :: Result"));
-        assert!(rebranded.contains(":: renamed_facade :: __core :: noop"));
-        assert!(rebranded.contains(":: core :: result :: Result :: Ok"));
-        assert!(!rebranded.contains(":: varlit"));
-    }
-
-    #[test]
-    fn key_index_is_refused_with_a_pointer_to_the_design() {
-        let error = parse_inline_test_block(quote! {
-            variable Item(id = 1, key = [id], key_index = disk) { id: u64 }
-        })
-        .err()
-        .expect("key_index should be refused");
-
-        assert!(error.to_string().contains("key_index was removed"));
-    }
-
-    #[test]
-    fn generated_batch_method_uses_plural_and_borrowed_iterator() {
-        let block = parse_inline_test_block(quote! {
-            variable Frame(id = 1) { payload: Vec<u8> }
-        })
-        .expect("variable block should parse");
-        let (_, api) = high_cardinality_api_tokens(
-            &syn::parse_quote!(pub),
-            &format_ident!("Test"),
-            &[block],
-            false,
-        );
-        let tokens = api.to_string();
-
-        assert!(tokens.contains("push_frames"));
-        assert!(tokens.contains("BatchOptions"));
-        assert!(tokens.contains("BatchAppendInfo"));
-        assert!(tokens.contains("BatchAppendError"));
-        assert!(tokens.contains("Borrow < Frame >"));
-        assert!(tokens.contains("push_iter :: < Frame , _ >"));
-    }
-
-    #[test]
-    fn keyed_blocks_generate_a_stream_reader() {
-        let block = parse_inline_test_block(quote! {
-            variable Item(id = 1, key = [id]) { id: u64 }
-        })
-        .expect("a keyed block should parse");
-        let (constructors, api) = high_cardinality_api_tokens(
-            &syn::parse_quote!(pub),
-            &format_ident!("Test"),
-            &[block],
-            false,
-        );
-        let tokens = format!("{constructors} {api}");
-
-        assert!(tokens.contains("TestStreamReader"));
-    }
-
-    #[test]
-    fn parses_matrix_format_syntax() {
-        let input = syn::parse2::<FormatInput>(quote! {
-            pub format AnalysisFormat {
-                magic: b"ANALYSIS";
-                version: 1;
-                limits: trusted_unbounded;
-                endian: little;
-                schema_hash: computed;
-                extension: "vrv";
-
-                dims {
-                    n_scans: u32,
-                    n_channels: u32,
-                }
-
-                commit: cell_bitmap {
-                    keyspace = [scan, ch];
-                    categories = [analysis];
-                    singles = [master_grid];
-                    per_channel = [threshold];
-                };
-
-                aux {
-                    thumbnail: 64,
-                }
-
-                blocks {
-                    matrix AnalysisCell(id = 10, dims = [scan, ch], category = analysis) {
-                        value: u32,
-                    }
-                }
-            }
-        })
-        .expect("matrix format syntax should parse");
-
-        assert_eq!(input.dims.len(), 2);
-        assert!(input.matrix_commit.is_some());
-        assert_eq!(input.matrix_aux.len(), 1);
-        assert_eq!(input.inline_blocks.len(), 1);
-        assert!(matches!(
-            input.inline_blocks[0].kind,
-            InlineBlockKind::Matrix(_)
-        ));
-    }
-}
+#[path = "modules/block_decl.rs"]
+mod block_decl;
+use block_decl::*;
 
 #[path = "modules/block_derive.rs"]
 mod block_derive;

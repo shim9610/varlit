@@ -16,6 +16,7 @@ use crate::{
 /// Names this writer in [`Error::WriterPoisoned`].
 const LAYOUT_WRITER_POISON_CONTEXT: &str = "layout";
 
+/// The value of a layout field: bytes or an integer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutValue {
@@ -28,6 +29,10 @@ pub enum LayoutValue {
 }
 
 impl LayoutValue {
+    /// Returns a copy of a `Bytes` value.
+    ///
+    /// Fails with [`Error::LayoutFieldTypeMismatch`] naming `field` for any other variant, and
+    /// when the copy cannot be allocated.
     pub fn to_bytes(&self, field: &'static str) -> Result<Vec<u8>> {
         match self {
             Self::Bytes(bytes) => bytes.try_clone(),
@@ -35,6 +40,10 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as a `u8`.
+    ///
+    /// Fails with [`Error::LayoutFieldTypeMismatch`] naming `field` when the value is `Bytes` or
+    /// does not fit.
     pub fn to_u8(&self, field: &'static str) -> Result<u8> {
         match self {
             Self::U8(value) => Ok(*value),
@@ -54,6 +63,7 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as a `u16`; fails as [`Self::to_u8`] does.
     pub fn to_u16(&self, field: &'static str) -> Result<u16> {
         match self {
             Self::U8(value) => Ok(u16::from(*value)),
@@ -71,6 +81,7 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as a `u32`; fails as [`Self::to_u8`] does.
     pub fn to_u32(&self, field: &'static str) -> Result<u32> {
         match self {
             Self::U8(value) => Ok(u32::from(*value)),
@@ -86,6 +97,7 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as a `u64`; fails as [`Self::to_u8`] does.
     pub fn to_u64(&self, field: &'static str) -> Result<u64> {
         match self {
             Self::U8(value) => Ok(u64::from(*value)),
@@ -99,6 +111,7 @@ impl LayoutValue {
         }
     }
 
+    /// Returns an integer value as an `i64`; fails as [`Self::to_u8`] does.
     pub fn to_i64(&self, field: &'static str) -> Result<i64> {
         match self {
             Self::U8(value) => Ok(i64::from(*value)),
@@ -113,6 +126,8 @@ impl LayoutValue {
     }
 }
 
+/// The name of a layout field with its value: supplied by the caller when writing, returned when
+/// reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutFieldValue {
@@ -128,6 +143,8 @@ impl LayoutFieldValue {
     }
 }
 
+/// One segment to write with [`LayoutWriter::write_segment`]: the name of its kind, the
+/// caller-supplied lead-in and footer field values, and the metadata and raw bytes.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct SegmentWrite<'a> {
@@ -158,6 +175,8 @@ impl<'a> SegmentWrite<'a> {
     }
 }
 
+/// As [`SegmentWrite`], with the metadata and the raw bytes produced by callbacks that write them
+/// into the file. For [`LayoutWriter::write_segment_streamed`].
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct SegmentWriteStream<'a, M, R> {
@@ -188,6 +207,8 @@ impl<'a, M, R> SegmentWriteStream<'a, M, R> {
     }
 }
 
+/// One segment found in, or written to, a custom-layout file: its kind, its field values, and the
+/// file offsets and lengths of its lead-in, metadata, raw region and footer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutSegmentInfo {
@@ -205,6 +226,8 @@ pub struct LayoutSegmentInfo {
     pub segment_end: u64,
 }
 
+/// What [`FormatSpec::inspect_layout_file`] read: the layout plan, the file header and every
+/// segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutFileInfo {
@@ -214,6 +237,8 @@ pub struct LayoutFileInfo {
     pub segments: Vec<LayoutSegmentInfo>,
 }
 
+/// As [`LayoutFileInfo`], for a file that may be incomplete: `tail` says where and why the scan
+/// stopped before the end of the file, and is `None` for a complete file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutScanReport {
@@ -225,11 +250,13 @@ pub struct LayoutScanReport {
 }
 
 impl LayoutScanReport {
+    /// Returns `true` when the scan ended without an incomplete tail.
     pub fn is_complete(&self) -> bool {
         self.tail.is_none()
     }
 }
 
+/// Where a layout scan stopped before the end of the file, the length of the file and the reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayoutTailInfo {
@@ -250,6 +277,7 @@ impl LayoutTailInfo {
     }
 }
 
+/// Why a layout scan stopped before the end of the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutTailKind {
@@ -283,6 +311,7 @@ impl LayoutSegmentInfo {
         }
     }
 
+    /// Returns the value of the header field `name`, or `None` when there is none.
     pub fn field(&self, name: &str) -> Option<&LayoutValue> {
         self.fields
             .iter()
@@ -290,6 +319,7 @@ impl LayoutSegmentInfo {
             .map(|field| &field.value)
     }
 
+    /// Returns the value of the footer field `name`, or `None` when there is none.
     pub fn footer_field(&self, name: &str) -> Option<&LayoutValue> {
         self.footer_fields
             .iter()
@@ -298,6 +328,8 @@ impl LayoutSegmentInfo {
     }
 }
 
+/// Writes a custom-layout file one segment at a time and holds its writer lock. The format must
+/// declare `preset: none` or `preset: custom`.
 #[derive(Debug)]
 pub struct LayoutWriter {
     spec: FormatSpec,
@@ -339,6 +371,8 @@ impl SegmentSlot {
     }
 }
 
+/// Reads a custom-layout file: its header fields and, by index, each segment's fields, metadata and
+/// raw bytes. The segments are located when the reader is opened.
 #[derive(Debug)]
 pub struct LayoutReader {
     spec: FormatSpec,
@@ -415,6 +449,7 @@ struct CountingWriter<'a, W: Write> {
     start_offset: u64,
     max_region_len: Option<u64>,
     max_scan_len: Option<u64>,
+    max_file_len: Option<u64>,
     failure: Option<CountingWriteFailure>,
 }
 
@@ -424,6 +459,7 @@ impl<'a, W: Write> CountingWriter<'a, W> {
         start_offset: u64,
         max_region_len: Option<u64>,
         max_scan_len: Option<u64>,
+        max_file_len: Option<u64>,
     ) -> Self {
         Self {
             inner,
@@ -431,6 +467,7 @@ impl<'a, W: Write> CountingWriter<'a, W> {
             start_offset,
             max_region_len,
             max_scan_len,
+            max_file_len,
             failure: None,
         }
     }
@@ -513,10 +550,17 @@ impl<W: Write> Write for CountingWriter<'_, W> {
                 });
             }
         };
-        // No file-length ceiling. A segment write is refused for exceeding
-        // what it actually consumes — its own payload, and the scan a later
-        // open will have to do — not for making the file longer. `max_scan_len`
-        // below is the bound that follows a resource.
+        // A declared `max_file_len` refuses the write that would pass it,
+        // before the bytes go down.
+        if let Some(limit) = self.max_file_len
+            && prospective_file_len > limit
+        {
+            return self.reject(CountingWriteFailure::LimitExceeded {
+                resource: "file length",
+                actual: prospective_file_len,
+                limit,
+            });
+        }
         if let Some(limit) = self.max_scan_len
             && prospective_file_len > limit
         {
@@ -558,3 +602,6 @@ include!("layout/reader.rs");
 include!("layout/fields.rs");
 include!("layout/scan.rs");
 include!("layout/values.rs");
+
+#[cfg(test)]
+mod dispatch_tests;

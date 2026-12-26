@@ -1,8 +1,13 @@
 // `ReadLimits` presets, setters and resolution. Included by `format.rs`,
 // whose module it shares.
 impl ReadLimits {
+    /// Every limit undeclared ([`ReadLimit::Missing`]). This is the `Default`.
     pub const MISSING: Self = Self::all(ReadLimit::Missing);
+    /// Every limit [`ReadLimit::TrustedUnbounded`].
     pub const TRUSTED_UNBOUNDED: Self = Self::all(ReadLimit::TrustedUnbounded);
+    /// The limits that undeclared ones resolve to; see [`Self::resolve`]. Held memory is finite
+    /// (for example 1 GiB of index and of materialized bytes, 64 MiB per record payload), while
+    /// file length, record and segment counts and scan bytes are `u64::MAX`.
     pub const STANDARD: Self = Self {
         max_file_len: ReadLimit::Finite(u64::MAX),
         max_records: ReadLimit::Finite(u64::MAX),
@@ -32,18 +37,12 @@ impl ReadLimits {
         is_trusted_api: false,
     };
     /// Finite companion to [`Self::STANDARD`] for input from untrusted
-    /// sources. The aggregate dimensions that `STANDARD` leaves effectively
-    /// unbounded and that an open or scan checks (record count, scan bytes,
-    /// segment count) are finite here, and resident index bytes are capped as
-    /// in `STANDARD`, so a hostile file cannot choose the reader's CPU, I/O,
-    /// or memory. This is the recommended default when opening files from
-    /// untrusted sources with the resident API; large trusted files should
-    /// use the scalable APIs or explicit wider limits.
-    ///
-    /// `max_file_len` is set to 16 GiB here, but native, stream and layout
-    /// handles do not check a file's length against it: the value is
-    /// accepted and has no effect on them. What bounds the work on a long
-    /// file is `max_scan_bytes` and `max_records`.
+    /// sources. Every aggregate dimension that `STANDARD` leaves effectively
+    /// unbounded (total file length, record count, scan bytes, resident index
+    /// bytes, segment count) is finite here, so a hostile file cannot choose
+    /// the reader's CPU, I/O, or memory. This is the recommended default when
+    /// opening files from untrusted sources with the resident API; large
+    /// trusted files should use the scalable APIs or explicit wider limits.
     pub const UNTRUSTED: Self = Self {
         max_file_len: ReadLimit::Finite(16 * 1024 * 1024 * 1024),
         max_records: ReadLimit::Finite(16_000_000),
@@ -139,22 +138,27 @@ impl ReadLimits {
         }
     }
 
+    /// Returns [`Self::MISSING`].
     pub const fn missing() -> Self {
         Self::MISSING
     }
 
+    /// Returns [`Self::TRUSTED_UNBOUNDED`].
     pub const fn trusted_unbounded() -> Self {
         Self::TRUSTED_UNBOUNDED
     }
 
+    /// Returns limits with every limit set to the finite ceiling `value`.
     pub const fn finite_all(value: u64) -> Self {
         Self::all(ReadLimit::Finite(value))
     }
 
+    /// Returns [`Self::STANDARD`].
     pub const fn standard() -> Self {
         Self::STANDARD
     }
 
+    /// Returns [`Self::UNTRUSTED`].
     pub const fn untrusted() -> Self {
         Self::UNTRUSTED
     }
@@ -179,6 +183,9 @@ impl ReadLimits {
         (with_max_file_header_extension_len, max_file_header_extension_len),
     }
 
+    /// Combines these limits with `runtime` so that no limit becomes looser: a limit `runtime`
+    /// leaves undeclared keeps its value, and otherwise the result is [`ReadLimit::meet`] of the
+    /// two. The read validation of `self` wins when declared.
     pub const fn tighten(self, runtime: Self) -> Self {
         Self {
             integrity_verification: self
@@ -281,6 +288,7 @@ impl ReadLimits {
         }
     }
 
+    /// Returns these limits with every undeclared one replaced by its [`Self::STANDARD`] value.
     pub const fn resolve(self) -> Self {
         Self::STANDARD.overlay(self)
     }
@@ -306,6 +314,31 @@ impl ReadLimits {
             ReadLimit::TrustedUnbounded => Err(Error::TrustedUnboundedRequiresExplicitApi {
                 resource: key.resource(),
             }),
+        }
+    }
+
+    /// The longest file a handle may open or write, if one is declared.
+    ///
+    /// Unlike [`Self::require`], an undeclared `max_file_len` is no limit and
+    /// no error: the length bounds no allocation, so a format is not refused
+    /// for leaving it out.
+    pub(crate) const fn file_len_limit(self) -> Option<u64> {
+        match self.max_file_len {
+            // No length is past `u64::MAX`: the standard default is no limit.
+            ReadLimit::Finite(u64::MAX) | ReadLimit::Missing | ReadLimit::TrustedUnbounded => None,
+            ReadLimit::Finite(limit) => Some(limit),
+        }
+    }
+
+    /// Refuses a file length past [`Self::file_len_limit`].
+    pub(crate) fn check_file_len(self, len: u64) -> Result<()> {
+        match self.file_len_limit() {
+            Some(limit) if len > limit => Err(Error::LimitExceeded {
+                resource: ReadLimitKey::FileLen.resource(),
+                actual: len,
+                limit,
+            }),
+            _ => Ok(()),
         }
     }
 

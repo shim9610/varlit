@@ -4,8 +4,9 @@ use super::*;
 
 impl KeyedHeap {
     /// Checks the tree (page kinds, keys in order within their separators'
-    /// bounds, overflow chains), the free list, and the counts the state
-    /// keeps.
+    /// bounds, overflow chains, page identities: every page and overflow
+    /// page stamped no later than the page that names it was written), the
+    /// free list, and the counts the state keeps.
     pub(crate) fn check_consistency(
         &self,
         store: &dyn TileSource,
@@ -26,6 +27,7 @@ impl KeyedHeap {
         };
         let chain = |head: u64,
                      len: u64,
+                     bound: u64,
                      seen: &mut std::collections::HashSet<u64>|
          -> std::result::Result<u64, String> {
             let mut page = head;
@@ -34,9 +36,11 @@ impl KeyedHeap {
                 if !seen.insert(page) {
                     return Err(format!("overflow page {page} reached twice"));
                 }
-                let mut header = [0u8; 16];
-                self.read(store, ring, page + 16, &mut header)
-                    .map_err(text)?;
+                let mut header = [0u8; 32];
+                self.read(store, ring, page, &mut header).map_err(text)?;
+                identity::check_stamp(&header, bound)
+                    .map_err(|error| format!("overflow page {page}: {}", error.0))?;
+                let header = &header[16..];
                 if &header[..4] != tree::OVERFLOW_MAGIC {
                     return Err(format!("page {page} is not an overflow page"));
                 }
@@ -49,20 +53,22 @@ impl KeyedHeap {
             }
             Ok(pages)
         };
-        let mut stack: Vec<(u64, usize, Bound, Bound)> = Vec::new();
+        let mut stack: Vec<(u64, usize, Bound, Bound, u64)> = Vec::new();
         let mut roots = Vec::new();
         for slot in &self.roots.slots[..self.roots.used()] {
             let height = usize::try_from(slot.height).map_err(|e| e.to_string())?;
-            stack.push((slot.page, height - 1, None, None));
+            stack.push((slot.page, height - 1, None, None, identity::UNCHECKED));
             roots.push(slot.page);
         }
-        while let Some((page, level, low, high)) = stack.pop() {
+        while let Some((page, level, low, high, parent_bound)) = stack.pop() {
             if !seen.insert(page) {
                 return Err(format!("tree page {page} reached twice"));
             }
             self.read(store, ring, page, &mut page_bytes)
                 .map_err(text)?;
             let kind = node::kind(&page_bytes).map_err(|error| text(error.into()))?;
+            let bound = identity::check_tree(&page_bytes, parent_bound, self.fixed.identity)
+                .map_err(|error| format!("tree page {page}: {}", error.0))?;
             let interior = level > 0;
             if (kind == node::Kind::Interior) != interior {
                 return Err(format!("page {page} at level {level} is {kind:?}"));
@@ -86,7 +92,12 @@ impl KeyedHeap {
                 let body = tree::held_body(&page_bytes, page, index, interior).map_err(text)?;
                 let total = body.key.len + body.value_len;
                 if body.overflowed() {
-                    overflow += chain(body.key.overflow, total - body.key.local, &mut seen)?;
+                    overflow += chain(
+                        body.key.overflow,
+                        total - body.key.local,
+                        body.key.bound,
+                        &mut seen,
+                    )?;
                 }
                 if !interior {
                     bytes += total;
@@ -114,7 +125,7 @@ impl KeyedHeap {
                 let child_high = children
                     .get(index + 1)
                     .map_or_else(|| high.clone(), |next| next.1.clone());
-                stack.push((*child, level - 1, child_low.clone(), child_high));
+                stack.push((*child, level - 1, child_low.clone(), child_high, bound));
             }
         }
         let mut free = 0u64;

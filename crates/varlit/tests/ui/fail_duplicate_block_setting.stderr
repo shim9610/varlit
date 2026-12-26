@@ -1,0 +1,5 @@
+error: duplicate kind
+ --> tests/ui/fail_duplicate_block_setting.rs:5:10
+  |
+5 | #[varlit(kind = "variable")]
+  |          ^^^^

@@ -1,5 +1,513 @@
 # API Changes
 
+## 0.14.0
+
+### The stream handles are deprecated
+
+`VarlitStreamWriter::create` and `open`, `VarlitStreamReader::open`, and the
+generated `create_stream_writer`, `open_stream_writer` and
+`open_stream_reader` carry `#[deprecated]` and are planned for removal in the
+release after 0.14. The handles they return work as before; only opening one
+warns.
+
+What replaces each part:
+
+| Stream | Native |
+| --- | --- |
+| sync marker per `sync` | `transaction_marker(on_flush \| explicit, linked)`; `commit_durable`, or `sync` under `on_flush` |
+| `follow`, `follow_events`, `follow_blocks` | `VarlitReader::follow`, then a paged read from `Page::resume` |
+| `snapshot_status`, `committed_len` | `VarlitReader::snapshot_status`, `committed_len` |
+| `verify_all_with_progress` | `VarlitReader::verify_all_with_progress` |
+| `push_iter` with `BatchOptions` | `VarlitWriter::push_iter` or `push_batch` |
+
+Existing stream files are converted once with
+`VarlitFile::convert_from_stream`, into a format that declares the same blocks
+with the new commit policy; see
+[converting a stream file](api-reference.md#converting-a-stream-file-into-a-native-file).
+To keep a stream file as it is for now, allow the lint where it is opened:
+`#[allow(deprecated)]`.
+
+### Integrity checking is always compiled in
+
+The CRC code behind `integrity: crc32` and `integrity: crc32_with_header`,
+the per-chunk CRCs of `ChunkedBytes`, the `header_tails` index and the
+verified copy of `defragment` is now part of every build. Through 0.13.7 it
+needed the `integrity` cargo feature, and a build without it refused these
+operations with `Error::IntegrityFeatureDisabled`: whether a format could be
+used depended on the features chosen elsewhere in the dependency graph.
+
+What to change:
+
+- Remove `integrity` from the feature list of the dependency:
+
+  ```toml
+  varlit = "0.14"
+  ```
+
+  The feature still exists on `varlit` and `varlit-core` and enables nothing,
+  so a manifest that names it keeps building. It is deprecated and will be
+  removed in a later release.
+- `Error::IntegrityFeatureDisabled` is deprecated and is no longer returned.
+  A `match` arm that names it now gets a deprecation warning; delete the arm.
+  The variant will be removed together with the feature.
+- `diagnose_spec` no longer reports the `feature.integrity.disabled`
+  diagnostic.
+- A `#[cfg(feature = "integrity")]` in a dependent crate refers to that
+  crate's own feature, not to varlit's, and is unaffected.
+
+Files are unchanged: the bytes written and the checks made for a given format
+are the ones a 0.13 build with the feature wrote and made. No dependency is
+added, because `crc32fast` was already compiled in every configuration for the
+matrix, keyed-storage and sync-marker checksums.
+
+### Facade path for the macros
+
+`#[derive(VarlitBlock)]` and `varlit_format!` no longer read the calling
+crate's `Cargo.toml` (through `proc-macro-crate`) to find out whether the
+`varlit` dependency is renamed. Generated code names the facade `::varlit`
+unless the declaration names another path. A crate that depends on `varlit`
+under its own name needs no change. A crate that renames it, or reaches it
+through a re-export, now fails to compile with E0433 ("cannot find `varlit`")
+until it says where the facade is.
+
+Before (0.13), with `vv = { package = "varlit", … }` in `Cargo.toml`:
+
+```rust,ignore
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 1, kind = "fixed")]
+struct Point { x: u32 }
+
+vv::varlit_format! {
+    pub format App {
+        magic: b"APP1";
+        version: 1;
+        blocks { fixed Cell(id = 2) { a: u32 } }
+    }
+}
+```
+
+After:
+
+```rust,ignore
+#[derive(vv::VarlitBlock)]
+#[varlit(id = 1, kind = "fixed", crate = vv)]
+struct Point { x: u32 }
+
+vv::varlit_format! {
+    pub format App {
+        crate: vv;
+        magic: b"APP1";
+        version: 1;
+        blocks { fixed Cell(id = 2) { a: u32 } }
+    }
+}
+```
+
+The value is a path (`vv`, `::vv`, `crate::deps::varlit`), not a string, and
+a second `crate` on one declaration is a compile error. A format's `crate:`
+also applies to the blocks it declares inline, matrix blocks included; a block
+derived on its own needs its own `#[varlit(crate = …)]`.
+
+Instead of adding the setting to each declaration, a crate can make the
+default path resolve with one line at its root:
+
+```rust,ignore
+extern crate vv as varlit;
+```
+
+`varlit-macros` no longer depends on `proc-macro-crate`, which removes it and
+`toml_edit`, `toml_parser`, `toml_datetime`, `winnow`, `indexmap`, `hashbrown`
+and `equivalent` from the build of a crate that uses only varlit.
+
+### Block declarations checked the same inline and derived
+
+An inline block of `varlit_format!` and `#[derive(VarlitBlock)]` now read
+their settings through one parser. Two declarations that compiled before are
+refused:
+
+- A setting given twice on one block or field. `#[varlit(id = 1, id = 2)]`,
+  `fixed Point(id = 1, version = 1, version = 2)`, two `kind`, `key`,
+  `endian`, `dims` or `category` settings, and two `field_id` or `default`
+  settings on one field are compile errors ("duplicate id"). The last value
+  used to be taken. Remove the one that is not meant.
+- `#[varlit(version = 0)]` on a derived block ("block version must be
+  non-zero"). An inline block already refused it, and `FormatSpec` validation
+  refused to register such a block. Use a version from 1.
+
+Nothing else changes for existing declarations. New spellings are accepted:
+an inline block takes `endian = little|big`, `#[varlit(field_id = N)]` and
+`#[varlit(default)]` on fields, doc comments, and string values
+(`key = "id"`, `durability = "immediate"`); the derive takes bare values
+(`kind = variable`, `key = [id]`, `endian = big`, `durability = immediate`,
+`immediate_if = path`). The wire format and the schema fingerprint of an
+existing block do not change. See
+[the declaration table](format-author-guide.md#the-same-declarations-inline-and-derived).
+
+### A declared `max_file_len` is enforced
+
+`limits { file_len: N; }`, `ReadLimits::with_max_file_len` and the 16 GiB of
+`ReadLimits::UNTRUSTED` were accepted and checked by nothing. They now bound
+the append log's length: every open refuses a longer file with
+`Error::LimitExceeded { resource: "file length", .. }`, a writer refuses the
+append that would make the file longer before it writes anything, and a
+`follow` that finds the file grown past the limit returns the same error and
+keeps its snapshot.
+
+What to change:
+
+- A format that declares a `file_len` smaller than the files it writes must
+  raise the value or remove the declaration. `ReadLimits::STANDARD`
+  (`u64::MAX`) is no limit, and the declaration is optional.
+- Code that opens existing files under `ReadLimits::UNTRUSTED` now gets
+  `LimitExceeded` for a file over 16 GiB; pass a wider `max_file_len` for
+  files you expect to be larger.
+- A writer near its limit returns `LimitExceeded` from `push` or a batch
+  push. The call changed nothing; the writer can still flush and close. A
+  matrix or keyed write that has to extend the file returns the same error,
+  and the file stays within the limit.
+
+### Transactions are bounded and commits return `CommitOutcome`
+
+A writer open cuts an uncommitted tail with one `set_len` whose cost grows
+with the tail, about two seconds for 4 GiB on ext4. Every
+`transaction_marker` format now bounds a transaction at 4 MiB
+(`TransactionLimit::DEFAULT`): before a record that would append to a
+transaction already holding the limit, the writer commits it on its own,
+durably under `linked`. See
+[transaction limit](durability-model.md#transaction-limit).
+
+`VarlitFile` and `VarlitWriter`'s `commit`, `commit_durable`, `flush` and
+`sync`, and the generated typed writers' methods, return
+`Result<CommitOutcome>` instead of `Result<()>`:
+
+| Outcome | Meaning |
+| --- | --- |
+| `Committed(info)` | the transaction was committed whole; `info` names its marker |
+| `Split { last, auto_commits }` | the writer committed `auto_commits` pieces before `last` |
+| `NotCommitted` | the call wrote no marker |
+
+What to change:
+
+- `writer.commit()?;` compiles as before. A function that ended with
+  `writer.sync()` as its `Result<()>` value needs `.map(|_| ())`, or
+  `writer.sync()?; Ok(())`. A match arm that returned the call's value
+  needs the same.
+- Code that relied on a transaction larger than 4 MiB being all or nothing
+  must declare `max_transaction_bytes: inf;`
+  (`FormatSpec::with_transaction_limit(TransactionLimit::Unbounded)`), or
+  a limit larger than its transactions.
+- `max_transaction_bytes: N;` sets another limit, at least
+  `TransactionLimit::MIN_BYTES` (4096). The DSL refuses the key without
+  `commit: transaction_marker(...)`.
+
+### A new file keeps its log in a shared region by default
+
+`LogStorage` has a new default, `LogStorage::Auto`. A format that declares
+no `log_storage` and can hold a shared log region (log blocks,
+`schema_hash: computed`, none of the policies a region refuses and, for a
+log-only format, a record limit the ring fits in;
+`FormatSpec::log_region_by_default()`) creates every new file with one. A
+log-only format (no matrix blocks, no keyed storage) is one of them: its
+file gets a 68 KiB write-ahead ring for the region (#154). A
+file's log records are then published by the `sync` that publishes its
+matrix and keyed changes, so a reader never sees the log ahead of the ring
+or behind it (#85). An existing file opens in the form its schema hash
+names: a file written by 0.13 or with the append log opens, and a writer
+continues it, with the append log.
+
+What to change:
+
+- A file that a release before 0.14 must read, or that uses a call a
+  region refuses (`seek_sequence`, mmap record views, manifests and
+  markers), needs `log_storage: linear;`
+  (`FormatSpec::with_log_storage(LogStorage::Linear)`) in its format. The
+  hash does not change, so existing files open as before. A format with
+  matrix blocks or keyed storage is refused by 0.13 releases even then;
+  see [the next section](#new-files-with-a-ring-are-refused-by-013).
+- A record pushed into a region file is visible to readers from the next
+  `sync`, not from the push or a `flush`: in such a file `flush` publishes
+  nothing, and a writer dropped without `sync` leaves none of the records
+  it pushed since the last one.
+- A log-only format's new file is at least about 134 KiB (its ring), and
+  `replace_block`, native rewrite, in-place replacement (`replace_fixed`),
+  `defragment` and layout inspection refuse it; a format that needs small files or those calls declares
+  `log_storage: linear;`. A spec with `schema_hash` 0 refuses to open a
+  log-only region file instead of reading it as an empty append log.
+- `FormatSpec::log_storage()` of a declared spec now answers `Auto` where
+  it answered `Linear`; a handle's `spec().log_storage()` answers the form
+  the file has. Code that matched on the enum needs an arm for `Auto`
+  (the enum is `#[non_exhaustive]`).
+
+### New files with a ring are refused by 0.13
+
+A file this release creates with a write-ahead ring (a format with matrix
+blocks, keyed storage or a log region) has ring header version 4, whose
+frames are chained and checked over a digest of their bodies (#111, #121),
+and keyed storage it creates carries metadata version 9, or 10 with a log
+region area, whose pages carry an identity. 0.13 releases refuse such a
+file on every open and write nothing to it. A file with a matrix is refused
+with `InvalidMatrixLayout`. 0.13.0 to 0.13.6 refuse a file whose log is a
+region with `SchemaHashMismatch` (the region is folded into the schema hash),
+and keyed storage alone with `InvalidCanonicalEncoding("keyed storage
+metadata is missing: the file's creation did not finish; create it
+again")`, whose advice does not apply to these files; 0.13.7 refuses both
+with `StorageVersionMismatch`. No setting creates the
+earlier versions: a file that 0.13 must read has to be created by 0.13. A file
+created by an earlier release keeps its ring and keyed storage versions
+when this release writes to it, and 0.13 still reads it
+([write-ahead ring](spec.md#write-ahead-ring),
+[page identity](spec.md#page-identity)).
+
+An open of keyed storage whose metadata record is intact but of a version
+the build does not read now answers `StorageVersionMismatch { storage:
+"keyed storage", .. }` instead of `InvalidCanonicalEncoding`, which stays
+the answer for a missing or damaged record.
+
+### `transaction_marker` files this release writes to are refused by 0.13
+
+A `transaction_marker` format that is neither `single_barrier` nor `linked`
+writes a new commit marker in a file this release creates: 12 bytes,
+`"VCM4"` and the offset up to which the file was under a completed storage
+barrier, in place of the 4-byte `"VCMT"`. It is what lets an open tell a
+transaction torn by a power loss from damage
+([What a marker proves](durability-model.md#what-a-marker-proves)). 0.13
+releases refuse a file that holds one with `InvalidCommitMarker` and write
+nothing to it. No setting writes the earlier marker. A file created by 0.13
+is continued with the new one too: the first marker this release writes to
+it follows a `sync_data` and names the whole file before it, and from then on
+0.13 refuses the file. Reading such a file with this release changes nothing
+in it; a file that 0.13 must go on reading has to be written by 0.13 alone.
+
+What changes for such a format:
+
+- After a power loss, a writer open or `open_recover` with `truncate_tail`
+  ends the file before the first record that did not reach storage and keeps
+  everything the last `sync()`, `commit_durable` or checkpoint covered.
+  Earlier releases refused the file on every route when the marker of a
+  `flush()` or `commit()` had arrived and part of a record before it had not.
+- A writer open reads back, with their checksums, the records the newest
+  marker does not name proven: at most what was written since the last
+  barrier.
+- A writer that commits with `flush()` or `commit()` and never syncs gets a
+  `sync_data` before a marker once per 64 MiB written, and before its first
+  marker when it opened a file with more than 1 MiB unproven.
+
+### A log block can have a region of its own
+
+New, nothing to change in existing code: `log_region = own` on a plain log
+block of a format whose log is a region puts the block's records in a
+region of their own (#153). The items: `BlockIdentity::with_own_log_region`
+and `has_own_log_region`, `VarlitBlock::OWN_LOG_REGION` (default `false`),
+`FormatSpec::own_log_regions`, `FormatSpec::log_region_of` and
+`FormatSpec::MAX_OWN_LOG_REGIONS`. A format that uses it computes another
+schema hash, so a build without it refuses the file; a format that does not
+hashes as before. In such a file a record offset of an own region is
+`region << 56 | position`, `record_map_from` resumes only from the start
+and `verify_chain` only from genesis
+([API reference](api-reference.md#a-log-region-of-a-blocks-own)).
+
+### Replacing a keyed range from a batch
+
+New, nothing to change in existing code: `VarlitFile::replace_keyed_range`
+(also on `VarlitWriter`, and the generated `replace_<block>_range` on the
+writer of a format with keyed storage) makes a key range hold exactly the
+puts of a `KeyedBatch` (#92). It returns the new `ReplaceReport`; a batch
+operation outside the range is refused with the new
+`Error::KeyedBatchOutsideRange`. A `match` on `Error` already has a
+wildcard arm, since the enum is `#[non_exhaustive]`
+([API reference](api-reference.md#keyed-storage),
+[design note](design/keyed-range-replace.md)).
+
+### References between storage kinds
+
+New, nothing to change in existing code: `RecordRef<T>`, `RecordRange<T>`,
+`KeyRef<T>` and `MatrixRef<T>` are field types that name a log record, a
+span of log records, a key in keyed storage or a region of a matrix block,
+and `read_record_ref`, `read_record_range`, `read_key_ref` and
+`read_matrix_ref` on `VarlitFile`, `VarlitReader` and `VarlitWriter` resolve
+them, refusing a reference that names something else (#86). Three error
+variants are new: `Error::ReferenceTypeMismatch`,
+`Error::DanglingReference` and `Error::InvalidReference`
+([API reference](api-reference.md#references-between-storage-kinds),
+[design note](design/typed-references.md)).
+
+### Batch writes are applied in key and tile order
+
+`put_keyed_many` and `remove_keyed_many` (and the generated `_many`
+methods) apply a batch a chunk of `KeyedStorage::batch_order()` items
+(16,384 by default) at a time, each chunk sorted by key, and
+`put_matrix_cells` puts a batch in tile order (#82). The result is the same
+as before: a key given twice keeps its later value. What changes:
+
+- A batch put or remove that fails while storing (an I/O error) may leave
+  some items stored and others not, in no particular order, where it used
+  to leave a prefix of the batch. Each key or cell holds its old value or
+  its new one. Code that resumed a failed batch after the prefix it
+  assumed stored must store the whole batch again.
+- A keyed writer reserves the order, 16 bytes per entry, when it opens.
+  `KeyedStorage::with_batch_order(0)` keeps the order given and reserves
+  nothing.
+
+New with it: `KeyedBatch<T>` and `put_keyed_batch` (generated
+`put_<block>_batch`), a batch in buffers the caller owns, sorted whole, and
+`put_matrix_region` (generated `put_<block>_region`)
+([keyed storage](api-reference.md#keyed-storage),
+[matrix API](api-reference.md#matrix-api)).
+
+### Reading a keyed value in parts
+
+New, nothing to change in existing code: `read_keyed_value_parts(key,
+offset, buf, visit)` on `VarlitFile`, `VarlitReader` and `VarlitWriter`
+(generated `read_<block>_value_parts`) reads a keyed value as stored, from
+any offset, through a buffer of the caller's of any size, passing each
+part to `visit` as a `KeyedValuePart`; it returns the value's length, or
+`None` for a key with no record (#91). A value up to the record payload
+limit no longer needs a buffer of its size
+([keyed storage](api-reference.md#keyed-storage)).
+
+### A hash chain over the log (experimental)
+
+New, nothing to change in existing code: `hash_chain: sha256 | hmac_sha256
+| custom(N);` in `varlit_format!` (`FormatSpec::with_hash_chain`) folds
+every log record into a running hash whose head the file keeps (#99).
+`chain_head`, `verify_chain`, `verify_chain_with` and `set_chain_hash` are
+on `VarlitFile`; a block opts out with `hash_chain = off`. SHA-256 and
+HMAC-SHA-256 need the new off-by-default `hash-chain` cargo feature, which
+adds `sha2`; without it such a format answers
+`Error::HashChainFeatureDisabled`. A function of the application's own
+(ids 128 to 255, the `ChainHash` trait) needs no feature. New errors:
+`HashChainFeatureDisabled`, `ChainHashRequired` and `ChainMismatch`. A
+format that declares no chain hashes as before
+([format author guide](format-author-guide.md#a-hash-chain-over-the-log-hash_chain),
+[design note](design/log-hash-chain.md#implementation)).
+
+### Variable blocks in positional slots
+
+A variable block has no end marker of its own. 0.13 wrote one in a
+positional slot (an element of `Vec<T>`, a field of a fixed block,
+`Option<T>`, `[T; N]`, a tuple, a map key or value, one field of a key of
+several fields) with nothing around it, so the next decode read it to the
+end of the record: such a value read back only when the variable block
+ended the record, and otherwise failed or came back changed (#196).
+
+0.13.3 refused these values instead: a fixed or matrix block field holding
+a variable block that is not the last field was a compile error, and an
+encode that would put a byte after a variable block returned
+`InvalidCanonicalEncoding`. 0.14 lifts both, since it writes and reads such
+values.
+
+| Change | Effect |
+| --- | --- |
+| Standalone codec (`encode_to_vec`, `encode_into`, `decode_from_slice` and the other `*_limited`/`*_accounted`/`*_into` forms) | A variable block in a positional slot is now `u64 length` followed by its bytes, in every slot, the last one included. Bytes such a value encoded to under 0.13 do not decode; a whole variable block and a variable block's field keep their bytes |
+| New files | A format with a variable block in a positional slot writes the container marker `VARVF1/2/3` and the framed rule. 0.13 refuses such a file at open with `UnsupportedContainer`. Every other format writes `VARVE1/2/3` and the bytes it wrote before |
+| Existing files | A `VARVE` file is read and appended to by the 0.13 rule, so what 0.13 read back from it still reads back. A value that rule cannot read back is refused with `InvalidCanonicalEncoding`, as in 0.13.3. `convert` keeps the source file's rule |
+| `keyed_batch` | Refused with `InvalidFormatSpec` when the block holds a variable block in a positional slot and the file's rule differs from the codec's, as the batch encodes values without the file |
+| Hand-built `BlockIdentity::new` | Carries no positional information: a new file of such a spec keeps the `VARVE` rule. Use `VarlitBlock::IDENTITY` or `varlit_format!` |
+
+See [the spec](spec.md#variable-blocks-in-positional-slots).
+
+### Other additions
+
+New, nothing to change in existing code (details in the
+[changelog](../CHANGELOG.md#0140---unreleased)):
+
+- linked commits, `transaction_marker(on_flush | explicit, linked)`, under
+  which `commit` and `flush` publish nothing and `commit_durable` (or
+  `sync` under `on_flush`) publishes
+  ([linked commit](durability-model.md#linked-commit));
+- `VarlitWriter::push_batch` and `push_iter`, with `lend_batch_buffer` and
+  `take_batch_buffer` (generated `push_<blocks>_in` and `push_<blocks>`);
+- `committed_len`, `snapshot_status`, `verify_all_with_progress` on the
+  native handles and `Page::resume`
+  ([following a writer](api-reference.md#following-a-writer-with-a-native-reader));
+- `checkpoint` on `VarlitFile`, `VarlitWriter` and the generated writers;
+- `storage_stats()` and `StorageStats`
+  ([counters](api-reference.md#storage-engine-counters));
+- keyed placement per block, `keyed_storage = log | in_place`
+  (`KeyedPlacement`, `BlockIdentity::with_keyed_placement`), which changes
+  the computed schema hash of a format that uses it;
+- in a file whose log is a region, `delete` of a keyed block kept in the
+  log, `push_op` and `write_metadata` are accepted instead of refused.
+
+### Behaviour fixed
+
+- A record with a `HashMap` field is no longer refused with `LimitExceeded`
+  when it fits the limit; it is accepted and refused at exactly the sizes
+  the same record with a `BTreeMap` field is. `KeyedBatch::push` of such a
+  block no longer fails once the batch holds more bytes than one record may;
+  it fails only when the batch is full, with `"keyed batch bytes"`, as for
+  any other block (#199).
+- Crash recovery, as in 0.13.7: zeros in the place of a whole record header
+  are a torn tail under every commit policy (0.13.6 failed every open with
+  `InvalidCanonicalEncoding("duplicate native record sequence")`); under
+  `transaction_marker`, an uncommitted record whose footer does not decode is
+  cut like one whose checksum fails; a lock marker that is zero bytes
+  followed by the rest of a marker is broken as stale under policies other
+  than `Refuse`; a last record header with block version 0 is a torn tail
+  like an all-zero one; and a record whose fields do not decode but whose
+  checksum fails returns `ChecksumMismatch` instead of the decoding error
+  (`InvalidCanonicalEncoding`, `InvalidCompressionHeader`,
+  `InvalidCommitMarker` and the like). With a matching checksum the decoding
+  error is returned as before. Only a tail is cut: a header of block version
+  0 with an intact record after it (under `transaction_marker`, an intact
+  commit marker) is damage, and damage before a verifying commit marker is
+  refused on every route. A checksum mismatch between two
+  commit markers, which 0.13.6 cut back to the first under
+  `recovery: truncate_tail` and on writer opens with
+  `IntegrityVerification::AtOpen`, deleting committed transactions, is now
+  refused with `ChecksumMismatch` and nothing is cut. A last record whose
+  footer is all zeros, with nothing intact after it, is a torn tail where
+  the walk may stop before an unfinished record (under `record_footer` with
+  an appended log, and under `recovery: truncate_tail`) instead of failing
+  every open with `InvalidRecordFooter`. Classifying a damaged record reads
+  its payload only within `max_record_payload_len` and charges what it reads
+  to `max_scan_bytes`.
+- A copy-on-write replacement (`replace_block`, `replace_rewrite`,
+  `replace_fixed`, `defragment`) holds the single-writer lock on the
+  published file from before publication, and an open keeps the lock its
+  probe took, as in 0.13.7. A second writer that opened the file through a
+  hard link while a replacement was being published could acquire it, and
+  the first writer's next call then failed with `PublishedButRebindFailed`;
+  it is now refused with `WriterLockHeld`. On Windows this publishes by a
+  rename through the locked handle (POSIX semantics) instead of
+  `ReplaceFileW`, so the published file keeps the replacement's security
+  descriptor and attributes (read-only is still copied) and not the replaced
+  file's; a volume without that rename still uses `ReplaceFileW`. See the
+  [durability model](durability-model.md#single-writer-lock-on-the-native-file-object).
+- A reader's open or `follow()` that a writer's recovery overtakes (the
+  recovery cuts a crashed writer's tail below the length the reader
+  measured) ends at the cut instead of returning `Io(UnexpectedEof)`, as in
+  0.13.7.
+- In a file whose log is a region, a writer and `open_recover` cut a torn
+  storage append at the end of the file under every recovery policy: a
+  header of any length, a header that does not decode with nothing after
+  it, and zeros where a header should be when no intact record follows
+  them. Zeros followed by an intact record are still refused, with
+  `ChecksumMismatch` at the zeros.
+- Appending to a `VARVE` file refuses a value that puts bytes after an
+  unframed variable block with `InvalidCanonicalEncoding` and writes
+  nothing, as 0.13.3 did; such a value could not be read back. A `KeyRef`
+  to a key of a variable block is framed like the key itself.
+- `snapshot_status` on a reader of a region file reports what `follow`
+  adopts, also after a checkpoint has passed the reader's snapshot.
+- Opening a log-only region file under read limits too tight for its ring
+  returns `InvalidFormatSpec("the write-ahead ring is larger than the record
+  payload limit")` instead of `SchemaHashMismatch`. The message lost the
+  word "declared", since the ring may be the default one.
+- An open of a region file frames the newest record the region's tail
+  entry names and refuses, with `InvalidCanonicalEncoding`, an end, newest
+  start or newest sequence that does not match it; `verify_all` refuses a
+  record count that does not match the records walked. `diagnose_file`
+  names the open's refusal `file.log_region.record_invalid`.
+
+### Dependencies
+
+`varlit-core` no longer depends on `windows-sys` (#76) and depends on
+`tempfile` only for its tests (#79), and `varlit-macros` no longer depends
+on `proc-macro-crate` (see [above](#facade-path-for-the-macros)). Nothing
+in the API changes with them. The new `hash-chain` feature is the only one
+that adds a dependency.
+
 ## 0.13.8
 
 Update the Cargo dependency requirement to `0.13.8`. No API or file format
@@ -49,9 +557,10 @@ Also changed:
   next call then failed with `PublishedButRebindFailed`; it is now refused
   with `WriterLockHeld`. On Windows this publishes by a rename through the
   locked handle (POSIX semantics) instead of `ReplaceFileW`, so the published
-  file keeps the replacement's security descriptor and attributes (read-only
-  is still copied) and not the replaced file's; a volume without that rename
-  still uses `ReplaceFileW`. See the
+  file is the replacement itself: it is given the replaced file's access
+  control list and read-only attribute before the rename, and not its owner,
+  audit list, other attributes or alternate data streams; a volume without
+  that rename still uses `ReplaceFileW`. See the
   [durability model](durability-model.md#single-writer-lock-on-the-native-file-object).
 - A reader's open or `follow()` that a writer's recovery overtakes (the
   recovery cuts a crashed writer's tail below the length the reader
@@ -377,6 +886,7 @@ unspecified contents.
 
 | Change | Effect |
 | --- | --- |
+| `transaction_marker(<mode>, linked)` (`TransactionMarkerMode::{OnFlushLinked, ExplicitLinked}`, `CommitPolicy::linked`, `LINKED_COMMIT_BOUND`) | Stream-style commits for native files: one barrier per `commit_durable`, no record footer, and opens whose cost does not grow with the file or any transaction. Requires anchors; refuses segments, open digests, header tails, `mark_tail`, matrix blocks, keyed storage and record replacement. See [durability model](durability-model.md#linked-commit) |
 | `transaction_marker(<mode>, single_barrier)` (`TransactionMarkerMode::{OnFlushSingleBarrier, ExplicitSingleBarrier}`, `CommitPolicy::single_barrier`) | `commit_durable` with one storage barrier instead of two; open verifies the newest transaction before committing it. Opt-in; requires `crc32_with_header`. See [durability model](durability-model.md#single-barrier-commit) |
 | Stream `sync()` | One storage barrier per sync: a sync marker closes the records since the last sync, `sync_all` makes them durable, and the end is then written into the file's `VPUB` block (one 24-byte write, made durable by the next barrier). Readers open at that end and verify the markers after it; a writer open recovers automatically. See [stream state sidecar removal](#stream-state-sidecar-removal) |
 | `MmapPayloads::decode_block_into(&entry, &mut scratch, &mut out)` | Decode straight from a read-only mapping, with the same id/version, checksum, length and materialization checks as the copying read |
@@ -392,7 +902,7 @@ Additions supporting this:
 | `VarlitEmpty` (`T::empty()`) | A starting value for `out`; derived for every `VarlitBlock` and finite key, implemented for scalars, `String`, `Vec`, `Option`, arrays, maps and tuples up to 4. A hand-written `VarlitBlock` used as an output implements it itself |
 | `VarlitDecode::decode_varlit_into` | In-place decode hook; the default decodes a fresh value and assigns it. Derived blocks, `Vec` of fixed-width values, `Vec<u8>`, `String`, `Option`, `Vec<String>` and record sequences override it to reuse capacity |
 | `Decoder::decode_value_into`, `decode_nested_into`, `decode_from_slice_limited_into`, `decode_from_slice_accounted_into`, `decode_from_slice_into` | In-place counterparts of the value decodes, through the same checked decoder frame and budget |
-| `Vec<T: VarlitBlock>` as a block field | Whole records as one field (compound-array layout), bounded and fallible like other sequences. A `kind = "variable"` `T` has no length of its own, so such a `Vec` holds at most one element; from 0.13.3 a longer one is refused at encode ([details](#a-variable-block-is-refused-where-it-cannot-be-read-back)) |
+| `Vec<T: VarlitBlock>` as a block field | Whole records as one field (compound-array layout), bounded and fallible like other sequences. In 0.13 a `Vec` of a variable block read back only when it held at most one element; 0.14 frames each element ([variable blocks in positional slots](#variable-blocks-in-positional-slots)) |
 
 ### Lazy open and explicit scan selection
 

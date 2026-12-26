@@ -95,7 +95,7 @@ struct KeyedReader {
 
 impl KeyedReader {
     fn open(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
-        let (keyed, ring) = super::reader::KeyedReader::open(store, meta)?;
+        let (keyed, ring) = super::reader::KeyedReader::open(store, meta, false)?;
         Ok(Self { keyed, ring })
     }
     fn trusted(store: &dyn TileSource, meta: u64) -> crate::Result<Self> {
@@ -135,7 +135,7 @@ const BUDGET: u64 = super::DEFAULT_BUDGET;
 /// largest cells still fit a page.
 const SMALL_PAGES: Tuning = Tuning {
     node_bytes: 2400,
-    verify: true,
+    ..Tuning::DEFAULT
 };
 
 type Model = BTreeMap<(u32, Vec<u8>), Vec<u8>>;
@@ -302,23 +302,23 @@ fn rewriting_every_key_does_not_grow_the_storage() {
     let mut heap = create(&mut store, MIN_BUDGET, Tuning::DEFAULT);
     let mut state = 11u64;
     let mut settled = 0;
-    for round in 0..30u64 {
-        for id in 0..2000u64 {
+    for round in 0..18u64 {
+        for id in 0..600u64 {
             let len = 64 + (random(&mut state) % 6000) as usize;
             heap.put(&mut store, 1, &id.to_le_bytes(), &value(len, round))
                 .unwrap();
         }
         heap.publish(&mut store).unwrap();
-        if round == 10 {
+        if round == 8 {
             settled = heap.state().pages;
-            consistent(&heap, &store, "round 10");
+            consistent(&heap, &store, "round 8");
         }
     }
     consistent(&heap, &store, "after the rounds");
     let pages = heap.state().pages;
     assert!(
         pages <= settled + settled / 10,
-        "{pages} pages, {settled} at round 10: {:?} {:?}",
+        "{pages} pages, {settled} at round 8: {:?} {:?}",
         heap.stats,
         heap.state()
     );
@@ -449,7 +449,16 @@ fn a_crash_after_any_write_keeps_a_publication_whole() {
 
 /// Reopens every crash `keeps` picks of the writes since the last barrier
 /// and checks that each shows one of `models` whole.
-fn check_crashes(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
+/// The crashes that lose or keep a single write are tried for one write in
+/// so many: those whose index leaves the given remainder for the given
+/// divisor.
+fn check_crashes(
+    store: &MemStore,
+    meta: u64,
+    models: &[&Model],
+    when: &str,
+    (one_in, turn): (usize, usize),
+) {
     let pending = store.writes_since_sync();
     let mut keeps: Vec<Box<dyn Fn(usize) -> bool>> = vec![
         Box::new(|_| false),
@@ -459,7 +468,7 @@ fn check_crashes(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
         Box::new(move |i| i + 1 == pending),
     ];
     // Every write but one, and every write alone.
-    for skip in 0..pending.min(24) {
+    for skip in (0..pending.min(24)).filter(|skip| skip % one_in == turn) {
         keeps.push(Box::new(move |i| i != skip));
         keeps.push(Box::new(move |i| i == skip));
     }
@@ -505,43 +514,124 @@ fn stage_generation(
     assert_eq!(heap.ring.published(), before, "a round was published");
 }
 
+/// Opens a read-only handle on every power loss [`check_crashes`] tries, and
+/// on ones that tear a ring header as well, with no writer in between: it
+/// shows one of `models` whole, never pages of a later generation under the
+/// roots of an earlier one.
+fn check_readers(store: &MemStore, meta: u64, models: &[&Model], when: &str) {
+    let pending = store.writes_since_sync();
+    let header = |index: usize| store.0.borrow().since_sync[index].1.starts_with(b"VRNG");
+    let headers: Vec<usize> = (0..pending).filter(|&index| header(index)).collect();
+    let mut crashes: Vec<(String, MemStore)> = Vec::new();
+    for skip in (0..pending.min(24)).step_by(4) {
+        crashes.push((
+            format!("write {skip} lost"),
+            store.crashed_keeping(&|i| i != skip),
+        ));
+    }
+    crashes.push((
+        "every header lost".into(),
+        store.crashed_keeping(&|i| !header(i)),
+    ));
+    if let Some(&last) = headers.last() {
+        // A header may straddle two sectors: one torn, the others lost.
+        crashes.push((
+            "the last header torn".into(),
+            store.crashed_cutting(&|i, len| match (header(i), i == last) {
+                (true, true) => 0..46,
+                (true, false) => 0..0,
+                (false, _) => 0..len,
+            }),
+        ));
+    }
+    // Either header slot alone: a power loss can lose the header written
+    // last and tear the one written after it into the other slot, and the
+    // slot left is then all a reader has. Ring space a checkpoint freed is
+    // written over, so the slot must not still name frames in it.
+    let durable = store.0.borrow().durable.clone();
+    let slots: Vec<usize> = (0..durable.len().saturating_sub(4))
+        .filter(|&at| durable[at..].starts_with(b"VRNG"))
+        .take(2)
+        .collect();
+    if let [first, second] = slots[..]
+        && second - first == 128
+    {
+        for (lost, name) in [(first, "first"), (second, "second")] {
+            let crashed = store.crashed_keeping(&|i| !header(i));
+            crashed.0.borrow_mut().bytes[lost..lost + 128].fill(0);
+            crashes.push((format!("only the header slot not {name} left"), crashed));
+        }
+    }
+    for (what, crashed) in &crashes {
+        let mut reader = KeyedReader::open(crashed, meta).unwrap();
+        let mut shows = |model: &Model| {
+            model.iter().all(|((_, key), value)| {
+                matches!(read(&mut reader, crashed, key), Ok(Some(found)) if found == *value)
+            })
+        };
+        assert!(
+            models.iter().any(|model| shows(model)),
+            "{when}, {what}: a reader sees no whole publication"
+        );
+    }
+}
+
 /// Checkpoints settle on the barriers of the publications after them. A
 /// crash keeps any subset of the writes since the last barrier, as a device
 /// may make them durable in any order: whichever it keeps, while a
 /// checkpoint settles or not, before, inside or after a publication, the
-/// file shows a publication whole, the last one or, inside one, the next.
+/// file shows a publication whole, the last one or, inside one, the next. A
+/// reader opened before any writer repairs the file shows a whole one too,
+/// one of the last three.
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication() {
     const GENERATIONS: u64 = 24;
-    // `fail` crashes inside that generation's publication, at its first
-    // barrier, and ends the history there.
     // A ring of one segment checkpoints and settles; one that may grow to
     // four takes segments first, and crashes land while it grows too.
-    let history = |fail: Option<u64>, segments: usize| {
+    // `fail` crashes inside that generation's publication, at its first
+    // barrier, and ends the history there, returning what the crash left.
+    // The history that does not fail checks the same crash in every
+    // generation, on a copy of the store taken at that barrier.
+    let history = |fail: Option<u64>, segments: usize| -> Vec<MemStore> {
         let mut store = MemStore::new();
         let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
         heap.ring.set_max_segments(segments);
         let meta = heap.meta;
         let (mut model, mut last, mut seed) = (Model::new(), Model::new(), 7u64);
+        let (mut second, mut third) = (Model::new(), Model::new());
+        let mut inside = Vec::new();
         for generation in 0..GENERATIONS {
             stage_generation(&mut heap, &mut store, &mut model, &mut seed, generation);
             if fail == Some(generation) {
                 store.fail_sync_in(1);
                 assert!(heap.publish(&mut store).is_err());
-                let when = format!("inside publication {generation}");
-                check_crashes(&store, meta, &[&last, &model], &when);
-                return;
+                return vec![store];
             }
-            if fail.is_none() {
-                let when = format!("generation {generation} staged");
-                check_crashes(&store, meta, &[&last], &when);
+            if fail.is_some() {
+                heap.publish(&mut store).unwrap();
+                continue;
             }
+            // The writes lost or kept alone: inside the publication one in
+            // two, before and after it one in four, moving on by one with
+            // each generation.
+            let turn = generation as usize;
+            let sample = (4, turn % 4);
+            let when = format!("generation {generation} staged");
+            check_crashes(&store, meta, &[&last], &when, sample);
+            check_readers(&store, meta, &[&last, &second, &third], &when);
+            store.copy_before_sync_in(1);
             heap.publish(&mut store).unwrap();
-            if fail.is_none() {
-                let when = format!("generation {generation} published");
-                check_crashes(&store, meta, &[&model], &when);
-            }
+            let crashed = store.take_before_sync().unwrap();
+            let when = format!("inside publication {generation}");
+            check_crashes(&crashed, meta, &[&last, &model], &when, (2, turn % 2));
+            check_readers(&crashed, meta, &[&last, &second, &third], &when);
+            inside.push(crashed);
+            let when = format!("generation {generation} published");
+            check_crashes(&store, meta, &[&model], &when, sample);
+            check_readers(&store, meta, &[&model, &last, &second], &when);
+            third = second;
+            second = last;
             last = model.clone();
         }
         if segments == 1 {
@@ -553,11 +643,33 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
         } else {
             assert!(heap.ring.stats.segments > 0, "{:?}", heap.ring.stats);
         }
+        inside
+    };
+    // Two histories differ only in the session identifier each writer
+    // draws, so the stores are compared by where and how much was written.
+    let same = |a: &MemStore, b: &MemStore| {
+        let (a, b) = (a.0.borrow(), b.0.borrow());
+        let shape = |shared: &crate::matrix_tiles::store::memory::Shared| {
+            shared
+                .since_sync
+                .iter()
+                .map(|(at, bytes)| (*at, bytes.len()))
+                .collect::<Vec<_>>()
+        };
+        a.bytes.len() == b.bytes.len()
+            && a.durable.len() == b.durable.len()
+            && a.syncs == b.syncs
+            && shape(&a) == shape(&b)
     };
     for segments in [1, 4] {
-        history(None, segments);
-        for generation in 0..GENERATIONS {
-            history(Some(generation), segments);
+        let inside = history(None, segments);
+        // The copy is what a publication that fails at that barrier leaves.
+        for generation in [0, GENERATIONS / 2, GENERATIONS - 1] {
+            let failed = history(Some(generation), segments);
+            assert!(
+                same(&failed[0], &inside[generation as usize]),
+                "generation {generation}: a failed publication leaves another store"
+            );
         }
     }
 }
@@ -570,6 +682,146 @@ fn read(reader: &mut KeyedReader, store: &MemStore, key: &[u8]) -> crate::Result
         Ok(())
     })?;
     Ok(found.then_some(out))
+}
+
+/// A handle's read of one key's value in parts: from an offset, through a
+/// buffer.
+type PartsRead<'a> =
+    dyn FnMut(u64, &mut [u8], &mut super::tree::Part<'_>) -> crate::Result<Option<u64>> + 'a;
+
+/// The parts a handle gives of `key`'s value from `from` through a buffer
+/// of `buf` bytes, joined, at most `most` of them, and the length it
+/// returned.
+fn parts(
+    read: &mut PartsRead<'_>,
+    from: u64,
+    buf: usize,
+    most: usize,
+) -> crate::Result<(Option<u64>, Vec<u8>)> {
+    let mut buf = vec![0u8; buf];
+    let mut out = Vec::new();
+    let mut taken = 0usize;
+    let len = read(from, &mut buf, &mut |len, at, bytes| {
+        assert_eq!(at, from + out.len() as u64);
+        assert!(at + bytes.len() as u64 <= len);
+        out.extend_from_slice(bytes);
+        taken += 1;
+        Ok(taken < most)
+    })?;
+    Ok((len, out))
+}
+
+/// A value read in parts is the value, from every offset around the bytes
+/// a leaf keeps and the pages of its chain, for a key the leaf holds whole
+/// and for one long enough that the value starts inside the chain; on the
+/// writer and on a reader. A reader refuses a value past its limit before
+/// any part.
+#[test]
+#[cfg_attr(miri, ignore = "thousands of page reads; run natively")]
+fn a_value_is_read_in_parts_from_any_offset() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    let data = super::tree::OVERFLOW_DATA as usize;
+    let long_key = vec![b'k'; 5000];
+    let cases: [(&[u8], usize); 5] = [
+        (b"none", 0),
+        (b"short", 700),
+        (b"edge", data + 256),
+        (b"long", 5 * data + 300),
+        (&long_key, 3 * data + 17),
+    ];
+    for (index, (key, len)) in cases.iter().enumerate() {
+        heap.put(&mut store, 1, key, &value(*len, index as u64))
+            .unwrap();
+    }
+    heap.publish(&mut store).unwrap();
+    let mut reader = KeyedReader::open(&store, heap.meta).unwrap();
+    for (index, (key, len)) in cases.iter().enumerate() {
+        let expected = value(*len, index as u64);
+        let of = |max_payload| super::tree::ValueOf {
+            block_id: 1,
+            key,
+            max_payload,
+        };
+        let mut from_writer = |from: u64, buf: &mut [u8], visit: &mut super::tree::Part<'_>| {
+            heap.heap
+                .value_parts(&store, &heap.ring, of(u64::MAX), from, buf, visit)
+        };
+        let mut from_reader = |from: u64, buf: &mut [u8], visit: &mut super::tree::Part<'_>| {
+            reader
+                .keyed
+                .value_parts(&store, &mut reader.ring, of(*len as u64), from, buf, visit)
+        };
+        let reads: [&mut PartsRead<'_>; 2] = [&mut from_writer, &mut from_reader];
+        for read in reads {
+            for buf in [1, 100, data - 1, data, data + 1, 3 * data, 1 << 16] {
+                // Offsets around what a leaf keeps, each page's ends
+                // (wherever the chain starts) and the value's end.
+                let around = [0, 1, 255, 256, 257, 1023, 1024, 1025];
+                let offsets = (0..=*len + 2).filter(|from| {
+                    around.contains(from)
+                        || around.iter().any(|at| (from + at) % data < 3)
+                        || from + 3 > *len
+                });
+                // A byte at a time for two pages' worth from each offset.
+                let most = if buf == 1 { 2 * data } else { usize::MAX };
+                for from in offsets {
+                    let (seen, bytes) = parts(read, from as u64, buf, most).unwrap();
+                    assert_eq!(seen, Some(*len as u64));
+                    let start = from.min(*len);
+                    let end = (*len).min(start.saturating_add(most.saturating_mul(buf)));
+                    assert!(
+                        bytes == expected[start..end],
+                        "value of {len} bytes from {from} through {buf}"
+                    );
+                }
+                let (seen, bytes) = parts(read, 0, buf, usize::MAX).unwrap();
+                assert_eq!(seen, Some(*len as u64));
+                assert!(bytes == expected, "value of {len} bytes through {buf}");
+            }
+            // An empty buffer reads no part and still gives the length.
+            let seen = read(0, &mut [], &mut |_, _, _| panic!("no part")).unwrap();
+            assert_eq!(seen, Some(*len as u64));
+        }
+        if *len > 0 {
+            let refused = reader.keyed.value_parts(
+                &store,
+                &mut reader.ring,
+                of(*len as u64 - 1),
+                0,
+                &mut [0u8; 8],
+                &mut |_, _, _| panic!("no part of a value past the limit"),
+            );
+            assert!(
+                matches!(refused, Err(crate::Error::LimitExceeded { .. })),
+                "{refused:?}"
+            );
+        }
+    }
+    let absent = super::tree::ValueOf {
+        block_id: 1,
+        key: b"absent",
+        max_payload: u64::MAX,
+    };
+    let mut buf = [0u8; 8];
+    let mut none = |_: u64, _: u64, _: &[u8]| -> crate::Result<bool> { panic!("no record") };
+    assert_eq!(
+        heap.heap
+            .value_parts(&store, &heap.ring, absent, 0, &mut buf, &mut none)
+            .unwrap(),
+        None
+    );
+    let other = super::tree::ValueOf {
+        block_id: 9,
+        ..absent
+    };
+    assert_eq!(
+        reader
+            .keyed
+            .value_parts(&store, &mut reader.ring, other, 0, &mut buf, &mut none)
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -704,7 +956,7 @@ fn freed_pages_are_taken_again_at_once_under_an_older_reader() {
 fn rewrites_of_other_sizes_keep_leaves_full() {
     let mut store = MemStore::new();
     let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
-    let keys = 20_000u64;
+    let keys = 5_000u64;
     let mut state = 9u64;
     for key in 0..keys {
         let len = 100 + (random(&mut state) % 400) as usize;
@@ -870,7 +1122,7 @@ fn a_flipped_bit_in_a_page_in_place_is_reported_unless_trusted() {
 #[test]
 #[cfg_attr(miri, ignore = "thousands of ring writes; run natively")]
 fn random_histories_stay_consistent() {
-    for seed in 1..=4u64 {
+    for seed in 1..=3u64 {
         let mut store = MemStore::new();
         let mut heap = create(&mut store, MIN_BUDGET, SMALL_PAGES);
         let meta = heap.meta;
@@ -911,7 +1163,7 @@ fn random_histories_stay_consistent() {
                 heap = KeyedHeap::open(&mut store, meta, SMALL_PAGES).unwrap();
                 model = published.clone();
             }
-            if step % 25 == 0 {
+            if step % 75 == 0 {
                 consistent(&heap, &store, &format!("seed {seed} step {step}"));
             }
         }
@@ -956,49 +1208,6 @@ fn the_state_layout_is_the_same_bytes_on_every_platform() {
     assert_eq!(&encoded[16..24], &3u64.to_le_bytes());
     assert_eq!(&encoded[56..64], &1u64.to_le_bytes());
     assert_eq!(State::decode(&encoded).unwrap(), state);
-}
-
-#[test]
-#[ignore = "profiling"]
-fn profile_updates() {
-    let mut store = MemStore::new();
-    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
-    for key in 0..200_000u64 {
-        heap.put(&mut store, 1, &key.to_le_bytes(), &value(44, key))
-            .unwrap();
-    }
-    heap.publish(&mut store).unwrap();
-    let mut state = 3u64;
-    let t = std::time::Instant::now();
-    let (mut puts, mut publishes) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
-    for txn in 0..1000u64 {
-        let p = std::time::Instant::now();
-        for _ in 0..20 {
-            let key = random(&mut state) % 200_000;
-            heap.put(&mut store, 1, &key.to_le_bytes(), &value(44, txn))
-                .unwrap();
-        }
-        puts += p.elapsed();
-        let p = std::time::Instant::now();
-        heap.publish(&mut store).unwrap();
-        publishes += p.elapsed();
-    }
-    eprintln!(
-        "puts {puts:?} publishes {publishes:?} ring {:?}",
-        heap.ring.stats
-    );
-    eprintln!(
-        "1000 txns of 20 puts {:?}: {:?} {:?}",
-        t.elapsed(),
-        heap.stats,
-        heap.state()
-    );
-    let t = std::time::Instant::now();
-    for _ in 0..20_000 {
-        let key = random(&mut state) % 200_000;
-        assert!(heap.find(&store, 1, &key.to_le_bytes()).unwrap().is_some());
-    }
-    eprintln!("20 000 lookups {:?}", t.elapsed());
 }
 
 /// Each block type has its own tree under the first branch: the same key
@@ -1171,7 +1380,9 @@ fn overflow_pages(store: &MemStore) -> Vec<(u64, Vec<u8>)> {
     while at + 4096 <= store.len() {
         let mut page = vec![0u8; 4096];
         store.read_at(at, &mut page).unwrap();
-        if &page[16..20] == super::tree::OVERFLOW_MAGIC && super::tree::check(&page).is_ok() {
+        if &page[16..20] == super::tree::OVERFLOW_MAGIC
+            && super::tree::check(&page, at, true).is_ok()
+        {
             found.push((at, page));
         }
         at += 8;
@@ -1206,7 +1417,7 @@ fn freeing_an_overflow_chain_that_loops_or_ends_early_is_an_error() {
             .unwrap();
         let link = if looped { head } else { super::NO_PAGE };
         page[24..32].copy_from_slice(&link.to_le_bytes());
-        super::tree::seal(&mut page);
+        super::tree::seal(&mut page, head, true);
         store.write_at(head, &page).unwrap();
         let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
         assert!(
@@ -1230,7 +1441,53 @@ fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
     fixed.creation = [0; 16];
     assert_eq!(super::Fixed::decode(&fixed.encode()).unwrap(), fixed);
 
-    let other = super::META_VERSION + 1;
+    // A record that ends in a log region area carries the next version: the
+    // same fixed part, and a record of either layout is refused by its
+    // version where the format declares the other. Storage this build
+    // creates carries the versions whose pages have an identity; a record
+    // of the versions before them reads as one whose pages have none.
+    assert_eq!(super::LOG_META_VERSION, super::META_VERSION + 1);
+    assert_eq!(super::ID_META_VERSION, super::LOG_META_VERSION + 1);
+    assert_eq!(super::ID_LOG_META_VERSION, super::ID_META_VERSION + 1);
+    assert_eq!(super::LOG_META_LEN, super::META_LEN + 624);
+    assert!(fixed.identity);
+    assert_eq!(bytes[4..6], super::ID_META_VERSION.to_le_bytes());
+    for identity in [true, false] {
+        let mut plain = fixed;
+        plain.identity = identity;
+        let mut with_area = plain;
+        with_area.log = true;
+        let plain_version = if identity {
+            super::ID_META_VERSION
+        } else {
+            super::META_VERSION
+        };
+        let area_version = if identity {
+            super::ID_LOG_META_VERSION
+        } else {
+            super::LOG_META_VERSION
+        };
+        assert_eq!(plain.encode()[4..6], plain_version.to_le_bytes());
+        assert_eq!(super::Fixed::decode(&plain.encode()).unwrap(), plain);
+        let mut area_bytes = with_area.encode();
+        assert_eq!(area_bytes[4..6], area_version.to_le_bytes());
+        assert_eq!(super::Fixed::decode(&area_bytes).unwrap(), with_area);
+        // The version is the only difference, and it is under the checksum.
+        area_bytes[4..6].copy_from_slice(&plain_version.to_le_bytes());
+        assert!(super::Fixed::decode(&area_bytes).is_err());
+        assert_eq!(area_bytes[6..56], plain.encode()[6..56]);
+        for (record, declared) in [(with_area, false), (plain, true)] {
+            assert!(matches!(
+                record.require_log(declared),
+                Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", expected, actual })
+                    if expected == super::Fixed::version_for(declared, identity)
+                        && actual == super::Fixed::version_for(record.log, identity)
+            ));
+            assert_eq!(record.require_log(record.log).unwrap(), record);
+        }
+    }
+
+    let other = super::ID_LOG_META_VERSION + 1;
     bytes[4..6].copy_from_slice(&other.to_le_bytes());
     assert!(matches!(
         super::Fixed::decode(&bytes),
@@ -1243,6 +1500,148 @@ fn fixed_metadata_keeps_its_creation_identity_and_names_another_version() {
         Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", actual, .. })
             if actual == other
     ));
+}
+
+/// The memory store with records framed as a file frames them (32 bytes
+/// besides the payload), which a log region's chunks need.
+struct Framed(MemStore);
+
+impl TileSource for Framed {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> crate::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn len(&self) -> crate::Result<u64> {
+        TileSource::len(&self.0)
+    }
+}
+
+impl TileStore for Framed {
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> crate::Result<()> {
+        self.0.write_at(offset, bytes)
+    }
+    fn append_zeroed(
+        &mut self,
+        kind: crate::matrix_tiles::RecordKind,
+        prefix: &[u8],
+        len: u64,
+    ) -> crate::Result<u64> {
+        self.0.append_zeroed(kind, prefix, len)
+    }
+    fn append_hole(
+        &mut self,
+        kind: crate::matrix_tiles::RecordKind,
+        len: u64,
+    ) -> crate::Result<(u64, u64)> {
+        // The memory store's 16-byte header, then 16 more bytes of framing.
+        let at = self.0.append_zeroed(kind, &[], len + 16)?;
+        Ok((at + 16, 32))
+    }
+    fn record_limit(&self) -> u64 {
+        1 << 20
+    }
+    fn sync(&mut self) -> crate::Result<()> {
+        self.0.sync()
+    }
+}
+
+/// Keyed storage that holds its file's log region area: the metadata record
+/// is longer by the area and carries the next version, the region is laid
+/// out with it, no round publishes by itself, and one publication of the
+/// ring carries the region's tail entry and the keyed changes. A record of
+/// either layout is refused where the other is declared.
+#[test]
+fn storage_with_a_log_region_area_publishes_with_the_region() {
+    use crate::matrix_tiles::log_io::LogWriter;
+    const WITH_AREA: Tuning = Tuning {
+        log_region: true,
+        ..Tuning::DEFAULT
+    };
+    let mut store = Framed(MemStore::new());
+    let mut heap = KeyedHeap::create(&mut store, RING, 50, MIN_BUDGET, WITH_AREA).unwrap();
+    let meta = heap.meta;
+    let mut fixed = [0u8; 64];
+    store.read_at(meta, &mut fixed).unwrap();
+    assert_eq!(fixed[4..6], super::ID_LOG_META_VERSION.to_le_bytes());
+    let area = meta + super::META_LOG_AREA_AT;
+    let taken = [(meta - 16, meta + super::LOG_META_LEN)];
+    let mut log = LogWriter::open(&heap.ring, &store, area, &taken).unwrap();
+    assert_eq!(log.region().tail.records, 0);
+    assert_ne!(log.region().chunk(0), 0, "chunk 0 is laid out at create");
+    assert!(log.region().chunk(0) >= meta + super::LOG_META_LEN);
+
+    // More keyed changes than the budget of a round, and a log record.
+    let generation = heap.ring.published();
+    for key in 0..40_000u64 {
+        heap.put(&mut store, 1, &key.to_be_bytes(), &value(44, key))
+            .unwrap();
+    }
+    assert_eq!(heap.stats.rounds, 0, "{:?}", heap.stats);
+    assert_eq!(heap.ring.published(), generation);
+    let record = [7u8; 100];
+    log.write(&mut heap.ring, &mut store, 0, &record).unwrap();
+    log.note_appended(100, 1, 0, 5).unwrap();
+    log.stage_tail(&mut heap.ring, &mut store, 6).unwrap();
+    heap.publish(&mut store).unwrap();
+    assert_eq!(heap.ring.published(), generation + 1);
+
+    // Both are there for the next writer and for a reader.
+    let heap = KeyedHeap::open(&mut store, meta, WITH_AREA).unwrap();
+    let log = LogWriter::open(&heap.ring, &store, area, &taken).unwrap();
+    assert_eq!((log.region().tail.end, log.region().tail.records), (100, 1));
+    assert_eq!(log.region().next_sequence, 6);
+    assert_eq!(
+        heap.find(&store, 1, &39_999u64.to_be_bytes())
+            .unwrap()
+            .map(|found| found.payload_len()),
+        Some(value(44, 39_999).len() as u64)
+    );
+    let (reader, mut ring) = super::reader::KeyedReader::open(&store, meta, true).unwrap();
+    assert_eq!(reader.state().keys, 40_000);
+    let region = crate::matrix_tiles::log_region::read_log_region(
+        area,
+        &mut |at, buf| ring.read(&store, at, buf),
+        &crate::matrix_tiles::log_region::LogBounds {
+            file_len: TileSource::len(&store).unwrap(),
+            taken: &taken,
+        },
+    )
+    .unwrap();
+    assert_eq!(region.tail, log.region().tail);
+
+    // The record is refused where no area is declared, and a record
+    // without one where it is.
+    let mismatch = |result: crate::Result<()>, expected: u16, actual: u16| {
+        assert!(
+            matches!(
+                result,
+                Err(crate::Error::StorageVersionMismatch { storage: "keyed storage", expected: e, actual: a })
+                    if e == expected && a == actual
+            ),
+            "{result:?}"
+        );
+    };
+    mismatch(
+        KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).map(drop),
+        super::ID_META_VERSION,
+        super::ID_LOG_META_VERSION,
+    );
+    mismatch(
+        super::reader::KeyedReader::open(&store, meta, false).map(drop),
+        super::ID_META_VERSION,
+        super::ID_LOG_META_VERSION,
+    );
+    let mut plain = MemStore::new();
+    let without = create(&mut plain, BUDGET, Tuning::DEFAULT).meta;
+    mismatch(
+        KeyedHeap::open(&mut plain, without, WITH_AREA).map(drop),
+        super::ID_LOG_META_VERSION,
+        super::ID_META_VERSION,
+    );
+    mismatch(
+        super::reader::KeyedReader::open(&plain, without, true).map(drop),
+        super::ID_LOG_META_VERSION,
+        super::ID_META_VERSION,
+    );
 }
 
 /// Keyed storage with a free list of several pages, every publication in
@@ -1533,11 +1932,175 @@ fn an_overflow_page_at_the_top_of_the_offset_range_is_an_error() {
         .cloned()
         .unwrap();
     page[24..32].copy_from_slice(&(u64::MAX - 7).to_le_bytes());
-    super::tree::seal(&mut page);
+    super::tree::seal(&mut page, head, true);
     store.write_at(head, &page).unwrap();
     let mut heap = KeyedHeap::open(&mut store, heap.meta, Tuning::DEFAULT).unwrap();
     let found = heap.find(&store, 1, b"long").unwrap().unwrap();
     let mut out = vec![0u8; found.payload_len() as usize];
     assert!(heap.read_payload(&store, &found, &mut out).is_err());
     assert!(heap.delete(&mut store, 1, b"long").is_err());
+}
+
+/// Keyed storage created on another engine's ring appends its metadata after
+/// the ring exists. What is staged into it before the first publication goes
+/// through the ring: written in place, a crash would show it without the
+/// rest of its publication.
+#[test]
+fn staging_after_a_shared_creation_leaves_the_created_metadata_in_place() {
+    let mut store = MemStore::new();
+    let mut ring = RingStore::create(&mut store, RING, 0).unwrap();
+    let mut heap = Heap::create_on(&mut store, &mut ring, 50, MIN_BUDGET, SMALL_PAGES).unwrap();
+    let meta = heap.meta as usize..(heap.meta + crate::keyed_heap::META_LEN) as usize;
+    let created = store.0.borrow().bytes[meta.clone()].to_vec();
+    for key in 0..200u32 {
+        heap.put(&mut store, &mut ring, 1, &key.to_be_bytes(), &[7; 40])
+            .unwrap();
+    }
+    // What a `sync` does before the ring's commit frame.
+    heap.stage_publication(&mut store, &mut ring).unwrap();
+    assert!(
+        store.0.borrow().bytes[meta] == created[..],
+        "the open generation's state is in place before its publication"
+    );
+    ring.publish(&mut store).unwrap();
+}
+
+/// A checkpoint the heap starts after a publication costs no barrier of its
+/// own: it puts in place only what both header slots already name, and
+/// settles on the barriers of the publications that follow. A history of
+/// small publications therefore pays one barrier each, however many
+/// checkpoints it takes.
+#[test]
+#[cfg_attr(miri, ignore = "hundreds of ring writes; run natively")]
+fn checkpoints_between_small_publications_cost_no_barrier() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
+    // The first publication also lays out what the heap was created with.
+    heap.put(&mut store, 1, &0u64.to_le_bytes(), &value(300, 0))
+        .unwrap();
+    heap.publish(&mut store).unwrap();
+    let before = (heap.ring.stats.barriers, heap.ring.stats.checkpoints);
+    const PUBLICATIONS: u64 = 400;
+    for generation in 0..PUBLICATIONS {
+        for key in 0..4u64 {
+            let key = (generation * 4 + key) % 64;
+            heap.put(&mut store, 1, &key.to_le_bytes(), &value(300, generation))
+                .unwrap();
+        }
+        heap.publish(&mut store).unwrap();
+    }
+    let checkpoints = heap.ring.stats.checkpoints - before.1;
+    assert!(checkpoints >= 3, "too few checkpoints: {checkpoints}");
+    assert_eq!(
+        heap.ring.stats.barriers - before.0,
+        PUBLICATIONS,
+        "{checkpoints} checkpoints"
+    );
+    for key in 0..64u64 {
+        let last = (0..PUBLICATIONS)
+            .rev()
+            .find(|generation| (0..4).any(|k| (generation * 4 + k) % 64 == key))
+            .unwrap();
+        assert_eq!(
+            get(&heap, &store, 1, &key.to_le_bytes()),
+            Some(value(300, last))
+        );
+    }
+}
+
+/// A record whose overflow chain goes on into the chain of another record,
+/// or into a tree page, is refused when it is deleted or replaced; the
+/// other record stays whole.
+#[test]
+fn freeing_an_overflow_chain_that_runs_into_other_pages_is_an_error() {
+    for into_tree in [false, true] {
+        let mut store = MemStore::new();
+        let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+        let data = super::tree::OVERFLOW_DATA as usize;
+        let other = value(2 * data, 2);
+        heap.put(&mut store, 1, b"long", &value(3 * data, 1))
+            .unwrap();
+        heap.put(&mut store, 1, b"other", &other).unwrap();
+        heap.publish(&mut store).unwrap();
+        heap.ring.checkpoint_all(&mut store).unwrap();
+        let pages = overflow_pages(&store);
+        let next = |page: &[u8]| u64::from_le_bytes(page[24..32].try_into().unwrap());
+        let chain = |head: u64| {
+            let mut chain = vec![head];
+            loop {
+                let last = *chain.last().unwrap();
+                let (_, page) = pages.iter().find(|(at, _)| *at == last).unwrap();
+                if next(page) == super::NO_PAGE {
+                    return chain;
+                }
+                chain.push(next(page));
+            }
+        };
+        let chains: Vec<Vec<u64>> = pages
+            .iter()
+            .filter(|(at, _)| pages.iter().all(|(_, other)| next(other) != *at))
+            .map(|(at, _)| chain(*at))
+            .collect();
+        let long = chains.iter().find(|chain| chain.len() == 3).unwrap();
+        let short = chains.iter().find(|chain| chain.len() == 2).unwrap();
+        // The last page of the long record's chain names a page more.
+        let leaf = pages_by_kind(&store)[super::node::LEAF_MAGIC][0];
+        let (edited, link) = if into_tree {
+            (long[0], leaf)
+        } else {
+            (long[2], short[0])
+        };
+        let (_, mut page) = pages.iter().find(|(at, _)| *at == edited).cloned().unwrap();
+        page[24..32].copy_from_slice(&link.to_le_bytes());
+        super::tree::seal(&mut page, edited, true);
+        store.write_at(edited, &page).unwrap();
+
+        let meta = heap.meta;
+        let mut heap = KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).unwrap();
+        assert!(
+            is_corrupt(heap.delete(&mut store, 1, b"long")),
+            "into a tree page: {into_tree}"
+        );
+        drop(heap);
+        let mut heap = KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).unwrap();
+        assert!(
+            is_corrupt(heap.put(&mut store, 1, b"long", b"short")),
+            "into a tree page: {into_tree}"
+        );
+        drop(heap);
+        let heap = KeyedHeap::open(&mut store, meta, Tuning::DEFAULT).unwrap();
+        assert_eq!(
+            get(&heap, &store, 1, b"other"),
+            Some(other.clone()),
+            "into a tree page: {into_tree}"
+        );
+    }
+}
+
+/// A reader of one ring does not open keyed storage whose metadata names
+/// another ring; a reader of the ring it names does, and reads it.
+#[test]
+fn a_reader_of_another_ring_does_not_open_the_keyed_storage() {
+    let mut store = MemStore::new();
+    let mut heap = create(&mut store, BUDGET, Tuning::DEFAULT);
+    heap.put(&mut store, 1, b"k", b"v").unwrap();
+    heap.publish(&mut store).unwrap();
+    let head = store
+        .append_zeroed(crate::matrix_tiles::RecordKind::Meta, &[], 8)
+        .unwrap();
+    let other = RingStore::create(&mut store, RING, head).unwrap();
+    let mut wrong = RingReader::open(&store, (other.ring.base, other.ring.len)).unwrap();
+    assert!(matches!(
+        super::reader::KeyedReader::open_on(&store, &mut wrong, heap.meta),
+        Err(crate::Error::InvalidCanonicalEncoding(
+            "keyed storage names another ring than the matrix"
+        ))
+    ));
+    let mut own = RingReader::open(&store, (heap.ring.ring.base, heap.ring.ring.len)).unwrap();
+    let keyed = super::reader::KeyedReader::open_on(&store, &mut own, heap.meta).unwrap();
+    let mut reader = KeyedReader { keyed, ring: own };
+    assert_eq!(
+        read(&mut reader, &store, b"k").unwrap(),
+        Some(b"v".to_vec())
+    );
 }

@@ -132,6 +132,14 @@ impl VarlitFile {
         self.tiles_read().ok().map(|(tiles, _)| tiles.generation())
     }
 
+    /// The end of the append log this handle reads: everything before it was
+    /// published when the handle opened or last followed, and nothing after
+    /// it is visible here until [`follow`](Self::follow) adopts it. A paged
+    /// read's [`Page::resume`] never passes it.
+    pub fn committed_len(&self) -> u64 {
+        self.snapshot.len()
+    }
+
     /// Extends this handle to records appended since it opened.
     ///
     /// A handle fixes its snapshot length when it opens, and every read is
@@ -230,6 +238,15 @@ impl VarlitFile {
         if !self.same_creation()? {
             return Err(Error::FileRecreated);
         }
+        // What an open of the file as it is now would refuse, a follow does
+        // not adopt, in any part: checked before the matrix and keyed
+        // generations move. Only a format that declares a limit pays for the
+        // measurement.
+        if self.spec.read_limits.file_len_limit().is_some() {
+            self.spec
+                .read_limits
+                .check_file_len(self.snapshot.file_len()?)?;
+        }
         if self.spec.has_matrix_blocks() {
             if self.tiles.get().is_none() {
                 self.tiles_read()?;
@@ -240,7 +257,80 @@ impl VarlitFile {
         // Keyed storage likewise: its generation is adopted where its ring
         // is, and a keyed-only publication answers `0`.
         self.follow_keyed()?;
+        // A log region's records are published with the file's ring (the
+        // matrix's, or keyed storage's own in a file without a matrix): the
+        // generation just adopted names their end, and the file's length
+        // says nothing about them.
+        if self.has_log_region() {
+            return self.follow_log_region();
+        }
         let from = self.snapshot.len();
+        if !self.frame_published_records(from)? {
+            return Ok(0);
+        }
+        self.adopt_framed_records(from)
+    }
+
+    /// How far this handle trails what the file has published: what
+    /// [`follow`](Self::follow) would adopt now, without adopting it.
+    ///
+    /// `committed_len` is this handle's end ([`Self::committed_len`]);
+    /// `records_behind` and `bytes_behind` are the records and bytes past it
+    /// up to the newest commit point (under a transaction-marker policy) or
+    /// the last whole record (under any other). A record written and not yet
+    /// committed is not counted, as `follow` would not adopt it. Bookkeeping
+    /// records a commit appends after its marker (segments, open digests)
+    /// are not counted either, so `follow` may report a few more bytes.
+    ///
+    /// The records are framed once: they are kept in the handle's follow
+    /// buffer, and the `follow` that adopts them does not read them again.
+    /// A read-write handle is never behind. Matrix and keyed generations are
+    /// not counted; `matrix_generation` reports those.
+    pub fn snapshot_status(&mut self) -> Result<crate::SnapshotStatus> {
+        let _permit = self.ensure_not_poisoned()?;
+        let from = self.snapshot.len();
+        let mut status = crate::SnapshotStatus {
+            committed_len: from,
+            records_behind: 0,
+            bytes_behind: 0,
+        };
+        if self.mode == OpenMode::ReadWrite {
+            return Ok(status);
+        }
+        if !self.same_creation()? {
+            return Err(Error::FileRecreated);
+        }
+        if self.has_log_region() {
+            (status.records_behind, status.bytes_behind) = self.log_region_behind()?;
+            return Ok(status);
+        }
+        if !self.frame_published_records(from)? {
+            return Ok(status);
+        }
+        let pending = self
+            .follow_scan
+            .as_ref()
+            .expect("a framed run is held by the follow scan");
+        let progress = pending
+            .progress
+            .as_ref()
+            .expect("pending scan owns progress");
+        let end = if self.spec.commit_policy.is_transaction_marker() {
+            progress.scanned.physical_end_at_commit.unwrap_or(from)
+        } else {
+            progress.scanned.physical_end(from)
+        };
+        status.bytes_behind = end.saturating_sub(from);
+        status.records_behind =
+            u64::try_from(pending.rows.adoptable_records(self.spec)).unwrap_or(u64::MAX);
+        Ok(status)
+    }
+
+    /// Frames the records published past `from` into the follow scan, which
+    /// keeps them for [`Self::adopt_framed_records`]: `true` when a commit
+    /// point makes some of them adoptable. Adopts nothing, so a status query
+    /// and the follow after it frame each record once.
+    fn frame_published_records(&mut self, from: u64) -> Result<bool> {
         // The object, not the pathname. A rename may have put a different file
         // at the path, and framing *that* file's bytes at this handle's offsets
         // is the one thing this must never do. An idle poll reads the length
@@ -250,8 +340,10 @@ impl VarlitFile {
             return Err(Error::InvalidMatrixLayout);
         }
         if file_len == from {
-            return Ok(0);
+            return Ok(false);
         }
+        // The length this follow frames to, measured after the check above.
+        self.spec.read_limits.check_file_len(file_len)?;
         let mut file = self.snapshot.try_clone_file()?;
         let modified = file.raw().metadata()?.modified().ok();
         let mut pending = match self.follow_scan.take() {
@@ -268,9 +360,12 @@ impl VarlitFile {
             && modified == pending.observed_modified
             && epoch == pending.writer_epoch;
         if unchanged_input {
+            // Nothing new to frame. What was framed is adoptable only when a
+            // status query framed a commit point and nothing adopted it yet.
+            let adoptable = adoptable_run(self.spec, &progress, from);
             pending.progress = Some(progress);
             self.follow_scan = Some(pending);
-            return Ok(0);
+            return Ok(adoptable);
         }
         let reusable = progress.from == from
             && file_len >= pending.observed_len
@@ -278,7 +373,7 @@ impl VarlitFile {
             && (!cached || (epoch.is_some() && epoch == pending.writer_epoch));
         if !reusable {
             pending.rows.reset();
-            progress = ScanProgress::new(self.spec, from, 0, Some(from))?;
+            progress = progress.renewed(self.spec, from, Some(from))?;
         }
         let resumed = progress.next > from;
         progress = resume_record_scan(
@@ -288,6 +383,7 @@ impl VarlitFile {
             ScanIntent::Follow,
             &mut pending.rows,
             file_len,
+            &mut pending.window,
         )?;
         // A pending prefix can change before it is committed (replacement or
         // writer recovery). Cached parse state must never authorize publication.
@@ -299,29 +395,33 @@ impl VarlitFile {
                 .is_some_and(|end| end > from)
         {
             pending.rows.rewind_for_replay();
-            drop(progress);
             progress = resume_record_scan(
                 self.spec,
                 &mut file,
-                ScanProgress::new(self.spec, from, 0, Some(from))?,
+                progress.renewed(self.spec, from, Some(from))?,
                 ScanIntent::Follow,
                 &mut pending.rows,
                 file_len,
+                &mut pending.window,
             )?;
         }
         pending.observed_len = file_len;
         pending.observed_modified = modified;
         pending.writer_epoch = epoch;
-        let has_commit = !self.spec.commit_policy.is_transaction_marker()
-            || progress
-                .scanned
-                .physical_end_at_commit
-                .is_some_and(|end| end > from);
-        if !has_commit {
-            pending.progress = Some(progress);
-            self.follow_scan = Some(pending);
-            return Ok(0);
-        }
+        let adoptable = adoptable_run(self.spec, &progress, from);
+        pending.progress = Some(progress);
+        self.follow_scan = Some(pending);
+        Ok(adoptable)
+    }
+
+    /// Adopts the run [`Self::frame_published_records`] framed and found
+    /// adoptable: the records up to its commit point join this handle.
+    fn adopt_framed_records(&mut self, from: u64) -> Result<u64> {
+        let mut pending = self
+            .follow_scan
+            .take()
+            .expect("a framed run is held by the follow scan");
+        let mut progress = pending.progress.take().expect("pending scan owns progress");
         pending.rows.finish(self.spec, &mut progress.scanned)?;
         let ScanProgress {
             scanned,
@@ -352,7 +452,7 @@ impl VarlitFile {
                 "followed records repeat a sequence this handle already holds",
             ));
         }
-        let next_progress = ScanProgress::new(self.spec, logical_len, 0, Some(logical_len))?;
+        let mut next_progress = ScanProgress::new(self.spec, logical_len, 0, Some(logical_len))?;
         let snapshot = self.snapshot.with_len(logical_len)?;
         // A handle that keeps a list, or only a whole-file count, takes the
         // new records in; `extend` stores rows or bumps the count.
@@ -396,6 +496,7 @@ impl VarlitFile {
         // Chunk records in the adopted run, filed into the directory if this
         // handle built one; read before the run's rows are released.
         pending.rows.reset();
+        next_progress.scanned.reuse_tails_of(scanned);
         pending.progress = Some(next_progress);
         self.follow_scan = Some(pending);
         // And a matrix chunk record is an ordinary append-log record, so a run
@@ -405,5 +506,19 @@ impl VarlitFile {
         // (A matrix generation that advanced without records leaves the
         // directory alone: it is built from records only.)
         Ok(logical_len - from)
+    }
+}
+
+/// Whether a framed run holds records a follow adopts: under a
+/// transaction-marker policy those up to a commit point past `from`, under
+/// any other policy every whole record framed past it.
+fn adoptable_run(spec: FormatSpec, progress: &ScanProgress, from: u64) -> bool {
+    if spec.commit_policy.is_transaction_marker() {
+        progress
+            .scanned
+            .physical_end_at_commit
+            .is_some_and(|end| end > from)
+    } else {
+        progress.scanned.physical_end(from) > from
     }
 }

@@ -256,6 +256,26 @@ impl BlockTails {
         Self { tails: Vec::new() }
     }
 
+    /// Room for one tail per block identity the schema and the format itself
+    /// use, made when a writable handle opens so its first append of each
+    /// block makes no allocator call. A file that carries more identities
+    /// than that (blocks a newer schema skipped) grows it once per identity.
+    fn reserve_for(&mut self, spec: FormatSpec) -> Result<()> {
+        let wanted = spec.block_residency.len().saturating_add(8);
+        let more = wanted.saturating_sub(self.tails.len());
+        self.tails
+            .try_reserve_exact(more)
+            .map_err(|_| Error::AllocationFailed {
+                resource: "block tails",
+                requested: (wanted as u64).saturating_mul(16),
+            })
+    }
+
+    fn for_writer(mut self, spec: FormatSpec) -> Result<Self> {
+        self.reserve_for(spec)?;
+        Ok(self)
+    }
+
     /// Recovers the tails with one forward pass over the resident index, so a
     /// reopen pays the pass exactly once instead of every append paying its own
     /// reverse scan.
@@ -598,7 +618,8 @@ fn take_injected_keyed_tail_commit_loss() -> bool {
 /// Consumes one armed post-commit-marker durability failure.
 ///
 /// Models a `flush`/`fsync` that fails *after* the commit marker has been
-/// appended, which a real filesystem will not produce on demand. Inert without
+/// appended (by `commit_durable`, or by a `sync` that writes a linked
+/// marker), which a real filesystem will not produce on demand. Inert without
 /// the `__test-fault-injection` feature.
 #[inline]
 fn take_injected_commit_durability_failure() -> Result<()> {
@@ -636,6 +657,14 @@ pub(crate) struct CommitScope {
     anchor: Option<u64>,
     count: u64,
     chain: u64,
+    /// The marker a format that is neither single-barrier nor linked writes
+    /// next (`scan::PlainMarker`): unknown until the handle first needs it,
+    /// then the form of the newest marker in the file, and for the form that
+    /// names one the end of what this handle's barriers have covered.
+    plain: Option<scan::PlainMarker>,
+    /// How much of the file its newest marker did not name proven when this
+    /// handle first read it, until the handle completes a barrier.
+    unproven_at_open: u64,
 }
 
 impl CommitScope {
@@ -644,6 +673,8 @@ impl CommitScope {
         anchor: None,
         count: 0,
         chain: 0,
+        plain: None,
+        unproven_at_open: 0,
     };
 
     fn note(&mut self, entry: &RecordIndexEntry) {
@@ -656,12 +687,19 @@ impl CommitScope {
         );
     }
 
+    fn forget_plain_marker(&mut self) {
+        self.plain = None;
+        self.unproven_at_open = 0;
+    }
+
     fn anchor_at(&mut self, marker_offset: Option<u64>) {
         *self = Self {
             initialized: true,
             anchor: marker_offset,
             count: 0,
             chain: 0,
+            plain: self.plain,
+            unproven_at_open: self.unproven_at_open,
         };
     }
 

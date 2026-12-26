@@ -215,6 +215,10 @@ pub struct RecordMap<'a> {
     end: u64,
     accounting: ScanAccounting,
     window: ReadAhead,
+    /// In a file where some blocks have a log region of their own: the
+    /// walk over every region, merged by sequence. `next` and `end` are
+    /// then the shared region's.
+    merge: Option<Box<RegionMerge>>,
 }
 
 impl<'a> RecordMap<'a> {
@@ -232,7 +236,7 @@ impl<'a> RecordMap<'a> {
         // in place.
         window.start = 0;
         window.len = 0;
-        let start = append_log_start_for_file(file)?;
+        let start = file.record_log_start()?;
         entries.clear();
         let mut accounting = ScanAccounting::default();
         // The header bytes the walk skips are charged the way the open scan
@@ -248,6 +252,7 @@ impl<'a> RecordMap<'a> {
             end: file.snapshot.len(),
             accounting,
             window,
+            merge: RegionMerge::new(&file.snapshot)?,
         })
     }
 
@@ -265,6 +270,12 @@ impl<'a> RecordMap<'a> {
         if offset < map.start || offset > map.end {
             return Err(Error::InvalidFollowCursor(
                 "record_map_from offset is outside this handle's append log",
+            ));
+        }
+        // One offset cannot say where each of several regions stands.
+        if map.merge.is_some() && offset != map.start {
+            return Err(Error::InvalidFollowCursor(
+                "record_map_from resumes one stream: a file whose blocks have log regions of their own resumes from a page cursor",
             ));
         }
         // The bytes before `offset` are not framed by this walk, but they are
@@ -292,16 +303,70 @@ impl<'a> RecordMap<'a> {
                     "page cursor is outside this handle's append log",
                 ));
             }
+            if let Some(merge) = map.merge.as_mut() {
+                merge.resume_from(cursor)?;
+            }
             map.next = cursor.offset;
         }
         map.accounting = ScanAccounting::default();
         Ok(map)
     }
 
+    /// A walk of log region `region` alone from record offset `at`: what
+    /// a record range reads. In a file read as one stream `region` is 0 and
+    /// the walk reads that stream from `at`.
+    pub(crate) fn new_range(
+        file: &VarlitFile,
+        entries: &'a mut Vec<RecordIndexEntry>,
+        region: u8,
+        at: u64,
+        window: ReadAhead,
+    ) -> Result<Self> {
+        let mut map = Self::new_through(file, entries, window)?;
+        if let Some(merge) = map.merge.as_mut() {
+            merge.start_alone(region, at)?;
+            map.next = merge.shared_next();
+        } else {
+            if region != 0 || at < map.start || at > map.end {
+                return Err(Error::InvalidFollowCursor(
+                    "record range start is outside this handle's append log",
+                ));
+            }
+            map.next = at;
+        }
+        map.accounting = ScanAccounting::default();
+        Ok(map)
+    }
+
+    /// Reads the own log region of `block_id` alone, when the file has
+    /// one for it: the walk then gives that block's records, in order, and
+    /// reads nothing of any other region. Nothing changes otherwise.
+    pub(crate) fn only_block(&mut self, block_id: u32) {
+        let region = self.spec.log_region_of(block_id);
+        if region != 0
+            && let Some(merge) = self.merge.as_mut()
+        {
+            merge.only(region);
+            self.next = merge.shared_next();
+        }
+    }
+
     /// The cursor a page that stopped here hands back: `None` once the walk
     /// has reached the end of the file.
     pub(crate) fn page_cursor(&self) -> Option<PageCursor> {
-        (!self.is_complete()).then_some(PageCursor { offset: self.next })
+        if let Some(merge) = &self.merge {
+            return (!merge.is_complete()).then(|| merge.cursor());
+        }
+        (!self.is_complete()).then_some(PageCursor::at(self.next))
+    }
+
+    /// Where the walk stopped, whether or not it reached the end: the cursor
+    /// a later page resumes from once the handle has followed.
+    pub(crate) fn resume_cursor(&self) -> PageCursor {
+        if let Some(merge) = &self.merge {
+            return merge.cursor();
+        }
+        PageCursor::at(self.next.min(self.end))
     }
 
     /// Frames the next record, appends it, and returns it; `None` at the end of
@@ -324,11 +389,40 @@ impl<'a> RecordMap<'a> {
     /// walk's window still holds it from framing, so a reader of a small
     /// record needs no read of its own.
     pub(crate) fn buffered_record(&self, entry: &RecordIndexEntry) -> Option<&[u8]> {
+        if let Some(merge) = &self.merge {
+            return merge.buffered(&self.window, entry);
+        }
         self.window
             .buffered(entry.record_offset, entry.whole_record_len()?)
     }
 
     pub(crate) fn frame(&mut self) -> Result<Option<RecordIndexEntry>> {
+        self.frame_where(true)
+    }
+
+    /// Frames the next record, resident or not: what a hash chain walks.
+    pub(crate) fn frame_any(&mut self) -> Result<Option<RecordIndexEntry>> {
+        self.frame_where(false)
+    }
+
+    /// Where the next frame starts.
+    pub(crate) const fn position(&self) -> u64 {
+        self.next
+    }
+
+    fn frame_where(&mut self, resident_only: bool) -> Result<Option<RecordIndexEntry>> {
+        if let Some(merge) = self.merge.as_mut() {
+            let (spec, accounting) = (self.spec, &mut self.accounting);
+            let entry = merge.take(
+                &self.snapshot,
+                spec,
+                &mut self.window,
+                resident_only,
+                &mut |bytes| accounting.advance(spec, bytes),
+            )?;
+            self.next = merge.shared_next();
+            return Ok(entry);
+        }
         loop {
             if self.next >= self.end {
                 return Ok(None);
@@ -346,21 +440,18 @@ impl<'a> RecordMap<'a> {
                     .map_err(|_| Error::ResourceArithmeticOverflow {
                         resource: "record extent",
                     })?;
-            // A record whose extent runs past the snapshot end is not a record
-            // this handle may see. The open scan cannot produce one — its end
-            // *is* a record boundary — so this is a torn-file guard, not a
-            // routine branch, and it stops rather than reporting corruption
-            // the scan already decided to tolerate.
+            // The end of a handle's view is a record boundary, so a record
+            // that claims to run past it has a damaged length: the walk has
+            // not reached the end and must not read as if it had.
             if record_end > self.end {
-                self.next = self.end;
-                return Ok(None);
+                return Err(Error::CorruptTail { offset: self.next });
             }
             self.accounting
                 .advance(self.spec, record_end.saturating_sub(self.next))?;
             self.next = record_end;
             // Framed and skipped, exactly as the open scan skips it: a
             // non-resident block's records are on disk and not in the index.
-            if !record_is_resident(self.spec, entry.block_id) {
+            if resident_only && !record_is_resident(self.spec, entry.block_id) {
                 continue;
             }
             return Ok(Some(entry));
@@ -412,10 +503,12 @@ impl<'a> RecordMap<'a> {
         self.entries
     }
 
+    /// Returns the number of records framed so far.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Returns `true` when no records are held.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -425,10 +518,16 @@ impl<'a> RecordMap<'a> {
     /// A complete map is the whole index; an incomplete one is a prefix, and
     /// every read answered against it is answered against that prefix.
     pub fn is_complete(&self) -> bool {
-        self.next >= self.end
+        match &self.merge {
+            Some(merge) => merge.is_complete(),
+            None => self.next >= self.end,
+        }
     }
 
-    /// The file offset the next [`Self::advance`] will frame.
+    /// The file offset the next [`Self::advance`] will frame. In a file
+    /// whose blocks have log regions of their own, the next record of the
+    /// shared region: a paged read ([`VarlitFile::index_entries`]) says
+    /// where every region stands.
     pub fn resume_offset(&self) -> u64 {
         self.next
     }
@@ -441,6 +540,9 @@ impl<'a> RecordMap<'a> {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.next = self.start;
+        if let Some(merge) = self.merge.as_mut() {
+            merge.rewind();
+        }
     }
 
     /// Empties the buffer but keeps the walk where it is.
@@ -504,8 +606,12 @@ impl ReadAhead {
             return snapshot.read_exact_at(offset, into);
         }
         if offset < self.start || end > self.start + self.len as u64 {
-            let len =
-                crate::width::index(snapshot.len().saturating_sub(offset).min(READ_AHEAD as u64))?;
+            let len = crate::width::index(
+                snapshot
+                    .end_for(offset)
+                    .saturating_sub(offset)
+                    .min(READ_AHEAD as u64),
+            )?;
             if len < into.len() {
                 return Err(Error::UnexpectedEof);
             }
@@ -526,7 +632,7 @@ impl ReadAhead {
         offset: u64,
     ) -> Result<RecordIndexEntry> {
         fault_record_entry_with::<{ crate::width::small(RECORD_HEADER_LEN) }>(
-            snapshot.len(),
+            snapshot.end_for(offset),
             spec,
             offset,
             true,
@@ -556,11 +662,14 @@ pub(crate) struct WalkedRecords {
     /// The position the next frame produces, and the offset it frames at.
     cursor: std::cell::Cell<(usize, u64)>,
     window: std::cell::RefCell<ReadAhead>,
+    /// In a file whose blocks have log regions of their own: the walk over
+    /// every region, merged by sequence, standing where `cursor` says.
+    merge: std::cell::RefCell<Option<Box<RegionMerge>>>,
 }
 
 impl WalkedRecords {
     pub(crate) fn new(file: &VarlitFile) -> Result<Self> {
-        let start = append_log_start_for_file(file)?;
+        let start = file.record_log_start()?;
         // A handle that already knows how many records the file holds skips
         // the counting pass.
         if let Some(count) = file.index.whole_file_count() {
@@ -572,6 +681,7 @@ impl WalkedRecords {
                 count,
                 cursor: std::cell::Cell::new((0, start)),
                 window: std::cell::RefCell::new(ReadAhead::new()?),
+                merge: std::cell::RefCell::new(RegionMerge::new(&file.snapshot)?),
             });
         }
         let mut walk = Self {
@@ -582,6 +692,7 @@ impl WalkedRecords {
             count: 0,
             cursor: std::cell::Cell::new((0, start)),
             window: std::cell::RefCell::new(ReadAhead::new()?),
+            merge: std::cell::RefCell::new(RegionMerge::new(&file.snapshot)?),
         };
         let mut count = 0usize;
         let mut next = start;
@@ -589,6 +700,7 @@ impl WalkedRecords {
             count += 1;
         }
         walk.count = count;
+        walk.rewind_merge();
         Ok(walk)
     }
 
@@ -596,6 +708,17 @@ impl WalkedRecords {
     /// it; `None` at the end of the log. The same rule `RecordMap::frame`
     /// applies, so a walk lists exactly what an open scan indexes.
     fn frame_from(&self, next: &mut u64) -> Result<Option<RecordIndexEntry>> {
+        if let Some(merge) = self.merge.borrow_mut().as_mut() {
+            let entry = merge.take(
+                &self.snapshot,
+                self.spec,
+                &mut self.window.borrow_mut(),
+                true,
+                &mut |_| Ok(()),
+            )?;
+            *next = merge.shared_next();
+            return Ok(entry);
+        }
         loop {
             if *next >= self.end {
                 return Ok(None);
@@ -612,8 +735,7 @@ impl WalkedRecords {
                         resource: "record extent",
                     })?;
             if record_end > self.end {
-                *next = self.end;
-                return Ok(None);
+                return Err(Error::CorruptTail { offset: *next });
             }
             *next = record_end;
             if record_is_resident(self.spec, entry.block_id) {
@@ -626,7 +748,52 @@ impl WalkedRecords {
         self.count
     }
 
+    /// The records of `block_id`, when the file keeps them in a log region
+    /// of the block's own: a walk of that region alone, counted by one pass
+    /// over it. `None` for any other block or file, which
+    /// [`Self::new`] walks whole.
+    pub(crate) fn of_own_block(file: &VarlitFile, block_id: u32) -> Result<Option<Self>> {
+        let region = file.spec.log_region_of(block_id);
+        let Some(mut merge) = RegionMerge::new(&file.snapshot)?.filter(|_| region != 0) else {
+            return Ok(None);
+        };
+        merge.only(region);
+        let start = file.record_log_start()?;
+        let mut walk = Self {
+            spec: file.spec,
+            snapshot: file.snapshot.clone(),
+            start,
+            end: file.snapshot.len(),
+            count: 0,
+            cursor: std::cell::Cell::new((0, start)),
+            window: std::cell::RefCell::new(ReadAhead::new()?),
+            merge: std::cell::RefCell::new(Some(merge)),
+        };
+        let mut count = 0usize;
+        let mut next = start;
+        while walk.frame_from(&mut next)?.is_some() {
+            count += 1;
+        }
+        walk.count = count;
+        walk.rewind_merge();
+        Ok(Some(walk))
+    }
+
+    /// Puts a merged walk back at the start of every region.
+    fn rewind_merge(&self) {
+        if let Some(merge) = self.merge.borrow_mut().as_mut() {
+            merge.rewind();
+        }
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = Result<RecordIndexEntry>> + '_ {
+        // One walk at a time: the iterator takes the walk from its start, as
+        // a positional read that goes back does.
+        if self.merge.borrow().is_some() {
+            self.rewind_merge();
+            // A positional read after this starts again from the beginning.
+            self.cursor.set((usize::MAX, self.start));
+        }
         let mut next = self.start;
         let mut left = self.count;
         std::iter::from_fn(move || {
@@ -655,6 +822,7 @@ impl RecordDirectory for WalkedRecords {
         let (mut at, mut next) = self.cursor.get();
         if position < at {
             (at, next) = (0, self.start);
+            self.rewind_merge();
         }
         loop {
             let entry = self.frame_from(&mut next)?.ok_or(Error::UnexpectedEof)?;
@@ -733,9 +901,34 @@ impl std::fmt::Debug for RecordMap<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PageCursor {
     offset: u64,
+    /// In a file whose blocks have log regions of their own: the stream
+    /// position each own region's walk stands at, own region `i` at
+    /// `own[i - 1]`. Zero in every other file.
+    own: crate::snapshot::OwnEnds,
 }
 
 impl PageCursor {
+    /// A cursor at `offset` of a file read as one stream.
+    pub(crate) const fn at(offset: u64) -> Self {
+        Self {
+            offset,
+            own: [0; crate::matrix_tiles::log_region::MAX_REGIONS - 1],
+        }
+    }
+
+    /// Sets where region `index` stands (0 for the shared region, whose
+    /// position is the cursor's offset).
+    pub(crate) fn set_region(&mut self, index: usize, position: u64) {
+        match index {
+            0 => self.offset = position,
+            own => {
+                if let Some(slot) = self.own.get_mut(own - 1) {
+                    *slot = position;
+                }
+            }
+        }
+    }
+
     /// The append-log offset the next page starts at, which is also what
     /// [`VarlitFile::record_map_from`] takes.
     pub const fn offset(self) -> u64 {
@@ -750,12 +943,19 @@ impl PageCursor {
 /// walk reached the end of the file. A full buffer whose remaining records turn
 /// out not to match still reports `Some`, and the next call returns an empty,
 /// final page: the walk does not read ahead to find out.
+///
+/// `resume` is where this walk stopped, also at the end of the file: hand it
+/// to the same `_from` method after [`VarlitFile::follow`] to read only the
+/// records published since, without reading the ones already seen again.
+/// This is how a follower tails a file in pages: read until `next` is
+/// `None`, keep `resume`, follow, read from `resume`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 #[non_exhaustive]
 pub struct Page {
     pub filled: usize,
     pub next: Option<PageCursor>,
+    pub resume: PageCursor,
 }
 
 /// A [`VarlitFile`]'s reads, resolved through a caller-supplied directory.
@@ -775,10 +975,12 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
         self.directory.record_count()
     }
 
+    /// See [`VarlitFile::scan`]; iterates over the records the supplied directory describes.
     pub fn scan(&self) -> impl Iterator<Item = Result<BlockEvent>> + '_ {
         VarlitFile::scan_in(self.directory)
     }
 
+    /// See [`VarlitFile::metadata`]; answered from the supplied directory.
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
         let Some(entry) = self.file.metadata_in(self.directory, key)? else {
             return Ok(None);
@@ -803,18 +1005,23 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
         Ok(true)
     }
 
+    /// See [`VarlitFile::all_metadata_into`]; answered from the supplied directory.
     pub fn all_metadata_into(&self, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
         self.file.all_metadata_into_in(self.directory, out)
     }
 
+    /// See [`VarlitFile::schema_manifest`]; answered from the supplied directory.
     pub fn schema_manifest(&self) -> Result<Option<SchemaManifest>> {
         self.file.schema_manifest_in(self.directory)
     }
 
+    /// Returns the records of block `T` that the supplied directory describes, as a
+    /// [`BlockVec`].
     pub fn blocks<T: VarlitBlock>(&self) -> Result<BlockVec<T>> {
         self.file.blocks_in(self.directory)
     }
 
+    /// See [`VarlitFile::block_entries_into`]; answered from the supplied directory.
     pub fn block_entries_into<T: VarlitBlock>(
         &self,
         out: &mut Vec<RecordIndexEntry>,
@@ -822,10 +1029,12 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
         self.file.block_entries_into_in::<T, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::decode_blocks_into`]; answered from the supplied directory.
     pub fn decode_blocks_into<T: VarlitBlock>(&self, out: &mut Vec<T>) -> Result<()> {
         self.file.decode_blocks_into_in::<T, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::blocks_migrated_into`]; answered from the supplied directory.
     pub fn blocks_migrated_into<From, To, M>(&self, out: &mut Vec<To>) -> Result<()>
     where
         From: VarlitBlock,
@@ -836,6 +1045,7 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
             .blocks_migrated_into_in::<From, To, M, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::keyed_blocks_into`]; answered from the supplied directory.
     pub fn keyed_blocks_into<T>(
         &self,
         entries: &mut Vec<RecordIndexEntry>,
@@ -849,6 +1059,7 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
             .keyed_blocks_into_in::<T, _>(self.directory, entries, by_key)
     }
 
+    /// See [`VarlitFile::materialized_keyed_blocks_into`]; answered from the supplied directory.
     pub fn materialized_keyed_blocks_into<T>(&self, out: &mut HashMap<T::Key, T>) -> Result<()>
     where
         T: VarlitMerge,
@@ -858,6 +1069,7 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
             .materialized_keyed_blocks_into_in::<T, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::key_tail_offsets_into`]; answered from the supplied directory.
     pub fn key_tail_offsets_into<T>(&self, out: &mut HashMap<T::Key, u64>) -> Result<()>
     where
         T: VarlitKeyedBlock,
@@ -867,12 +1079,14 @@ impl<D: RecordDirectory + ?Sized> DirectoryRead<'_, D> {
             .key_tail_offsets_into_in::<T, _>(self.directory, out)
     }
 
+    /// See [`VarlitFile::index_entries_into`]; answered from the supplied directory.
     pub fn index_entries_into(&self, out: &mut Vec<RecordIndexEntry>) -> Result<()> {
         self.file.index_entries_into_in(self.directory, out)
     }
 
+    /// See [`VarlitFile::verify_all`]; verifies the records the supplied directory describes.
     pub fn verify_all(&self) -> Result<usize> {
-        self.file.verify_all_in(self.directory)
+        self.file.verify_all_in_directory(self.directory)
     }
 
     /// Reads through an entry the caller holds; see

@@ -1,0 +1,5 @@
+error: keyed_storage places a keyed block; this block declares no key
+ --> tests/ui/fail_derive_keyed_storage_without_key.rs:5:34
+  |
+5 | #[varlit(id = 1, kind = "fixed", keyed_storage = "log")]
+  |                                  ^^^^^^^^^^^^^

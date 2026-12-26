@@ -43,7 +43,7 @@ impl VarlitFile {
         // A non-resident block is not framed by the walk, and an empty page
         // would say "nothing was written" rather than "not through this door".
         crate::collections::ensure_resident_block::<T>(self.spec)?;
-        self.fill_page(from, out.len(), |filled, entry, whole| {
+        self.fill_page(from, Some(T::ID), out.len(), |filled, entry, whole| {
             if entry.block_id != T::ID {
                 return Ok(false);
             }
@@ -54,39 +54,54 @@ impl VarlitFile {
                     actual: entry.block_version,
                 });
             }
-            // A budget per record, owned by this call: each block is charged
-            // on its own, and the budget never leaves the closure as a loan.
-            let mut budget = MaterializationBudget::new(self.spec);
-            // A small plain record the walk's window already holds is checked
-            // and decoded from there, with the same checks and charge as the
-            // read below; this was one read per record.
-            if let Some(whole) = whole
-                && let Some(bytes) = entry.payload_from_whole(self.spec, &self.snapshot, whole)?
-            {
-                // `logical_payload_len_snapshot`'s last check, for a record
-                // whose logical length is its stored length.
-                self.spec
-                    .read_limits
-                    .check(ReadLimitKey::LogicalPayloadLen, entry.payload_len)?;
-                budget.consume(entry.payload_len)?;
-                budget.decode_into(
-                    bytes,
-                    T::ENDIAN.unwrap_or(self.spec.endian),
-                    &mut out[filled],
-                )?;
-                return Ok(true);
-            }
-            decode_record_into(
-                self.spec,
-                &self.snapshot,
-                entry,
-                payload,
-                &mut budget,
-                &self.record_cache,
-                &mut out[filled],
-            )?;
+            self.decode_page_entry(entry, whole, payload, &mut out[filled])?;
             Ok(true)
         })
+    }
+
+    /// Decodes one record a page walk framed into `out`: from the walk's
+    /// window when it holds the whole record (`whole`), else through
+    /// `payload`.
+    #[inline]
+    fn decode_page_entry<T: VarlitBlock>(
+        &self,
+        entry: &RecordIndexEntry,
+        whole: Option<&[u8]>,
+        payload: &mut Vec<u8>,
+        out: &mut T,
+    ) -> Result<()> {
+        // A budget per record, owned by this call: each block is charged
+        // on its own, and the budget never leaves the call as a loan.
+        let mut budget = MaterializationBudget::new(self.spec);
+        // A small plain record the walk's window already holds is checked
+        // and decoded from there, with the same checks and charge as the
+        // read below; this was one read per record.
+        if let Some(whole) = whole
+            && let Some(bytes) = entry.payload_from_whole(self.spec, &self.snapshot, whole)?
+        {
+            // `logical_payload_len_snapshot`'s last check, for a record
+            // whose logical length is its stored length.
+            self.spec
+                .read_limits
+                .check(ReadLimitKey::LogicalPayloadLen, entry.payload_len)?;
+            budget.consume(entry.payload_len)?;
+            budget.decode_into(
+                bytes,
+                T::ENDIAN.unwrap_or(self.spec.endian),
+                out,
+            )?;
+            return Ok(());
+        }
+        decode_record_into(
+            self.spec,
+            &self.snapshot,
+            entry,
+            payload,
+            &mut budget,
+            &self.record_cache,
+            out,
+        )?;
+        Ok(())
     }
 
     fn blocks_in<T: VarlitBlock, D: RecordDirectory + ?Sized>(
@@ -142,7 +157,7 @@ impl VarlitFile {
         &self,
         out: &mut Vec<RecordIndexEntry>,
     ) -> Result<()> {
-        self.block_entries_into_in::<T, _>(&self.resident_directory("block_entries_into")?, out)
+        self.block_entries_into_in::<T, _>(&self.block_directory(T::ID, "block_entries_into")?, out)
     }
 
     fn block_entries_into_in<T: VarlitBlock, D: RecordDirectory + ?Sized>(
@@ -197,7 +212,7 @@ impl VarlitFile {
     /// The per-record charge is unchanged from `BlockVec::get`: the
     /// materialization ceiling bounds one payload, not the sum over the walk.
     pub fn decode_blocks_into<T: VarlitBlock>(&self, out: &mut Vec<T>) -> Result<()> {
-        self.decode_blocks_into_in::<T, _>(&self.resident_directory("decode_blocks_into")?, out)
+        self.decode_blocks_into_in::<T, _>(&self.block_directory(T::ID, "decode_blocks_into")?, out)
     }
 
     fn decode_blocks_into_in<T: VarlitBlock, D: RecordDirectory + ?Sized>(
@@ -286,7 +301,7 @@ impl VarlitFile {
         M: VarlitMigration<From, To>,
     {
         self.blocks_migrated_into_in::<From, To, M, _>(
-            &self.resident_directory("blocks_migrated")?,
+            &self.block_directory(From::ID, "blocks_migrated")?,
             out,
         )
     }

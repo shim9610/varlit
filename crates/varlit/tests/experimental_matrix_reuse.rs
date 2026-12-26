@@ -72,6 +72,11 @@ fn verify(r: &MatrixReader, n: u64, epoch: u64) {
         assert_eq!(v.pad, [epoch as u8; 40]);
     }
 }
+/// Whether `result` is the refusal `message` names, and no other error.
+fn refused<T>(result: Result<T, MatrixReuseError>, message: &str) -> bool {
+    matches!(result, Err(MatrixReuseError::Invalid(found)) if found == message)
+}
+
 #[test]
 fn reuse_is_opt_in_and_off_keeps_native_snapshots() {
     assert!(!MatrixOptions::default().reuse);
@@ -172,9 +177,12 @@ fn bounds_geometry_and_single_writer_are_checked() {
     let fixed = ReuseFormat::spec();
     let mut w = MatrixWriter::create(fixed, &path, dims(), opts()).unwrap();
     assert!(MatrixWriter::open(fixed, &path, dims(), opts()).is_err());
-    assert!(w.put(key(12), &value(12, 1)).is_err());
+    assert!(refused(
+        w.put(key(12), &value(12, 1)),
+        "matrix key out of bounds"
+    ));
     fill(&mut w, 12, 1);
-    assert!(
+    assert!(refused(
         MatrixReader::open(
             fixed,
             &path,
@@ -183,9 +191,9 @@ fn bounds_geometry_and_single_writer_are_checked() {
                 rows_per_chunk: 8,
                 ..opts()
             }
-        )
-        .is_err()
-    );
+        ),
+        "reuse mode, schema, geometry, pathname or metadata checksum mismatch"
+    ));
     let r = MatrixReader::open(
         fixed,
         &path,
@@ -198,10 +206,16 @@ fn bounds_geometry_and_single_writer_are_checked() {
     .unwrap();
     verify(&r, 12, 1);
     let mut out = vec![value(0, 0); 13];
-    assert!(r.read_run_into(key(0), &mut out).is_err());
+    assert!(refused(
+        r.read_run_into(key(0), &mut out),
+        "range exceeds fixed extent"
+    ));
     assert_eq!(out[0].epoch, 0);
-    assert!(r.get_owned::<Value>(MatrixKey::new(u64::MAX, 0)).is_err());
-    assert!(
+    assert!(refused(
+        r.get_owned::<Value>(MatrixKey::new(u64::MAX, 0)),
+        "matrix key out of bounds"
+    ));
+    assert!(refused(
         MatrixWriter::create(
             fixed,
             dir.path().join("small"),
@@ -210,9 +224,9 @@ fn bounds_geometry_and_single_writer_are_checked() {
                 max_chunk_bytes: 1,
                 ..opts()
             }
-        )
-        .is_err()
-    );
+        ),
+        "zero geometry/budget or invalid retry count"
+    ));
 }
 #[test]
 fn payload_corruption_is_not_hidden_by_an_older_slot() {
@@ -239,7 +253,10 @@ fn payload_corruption_is_not_hidden_by_an_older_slot() {
     file.write_all(&byte).unwrap();
     file.sync_all().unwrap();
     let r = MatrixReader::open(spec(), &path, dims(), opts()).unwrap();
-    assert!(r.get_owned::<Value>(key(0)).is_err());
+    assert!(refused(
+        r.get_owned::<Value>(key(0)),
+        "page payload checksum"
+    ));
 }
 #[test]
 fn model_histories_match_across_evictions_deletes_and_reopens() {
@@ -503,7 +520,10 @@ fn erased_latest_header_and_truncation_do_not_return_old_values() {
         }
         drop(f);
         match MatrixReader::open(spec(), &path, dims(), opts()) {
-            Ok(r) => assert!(r.get_owned::<Value>(key(0)).is_err()),
+            Ok(r) => assert!(refused(
+                r.get_owned::<Value>(key(0)),
+                "confirmed page missing; predecessor is retired"
+            )),
             Err(_) => assert!(truncate),
         }
     }
@@ -789,7 +809,7 @@ fn writer_factory_does_not_rebind_to_a_replaced_path() {
     }
     let mut replacement = MatrixWriter::create(spec(), &path, dims(), opts()).unwrap();
     fill(&mut replacement, 12, 2);
-    assert!(w.reader().is_err());
+    assert!(refused(w.reader(), "writer pathname was replaced"));
 }
 #[cfg(feature = "__test-fault-injection")]
 #[test]
@@ -913,7 +933,7 @@ fn old_experimental_format_and_invalid_page_geometry_are_refused() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     for page_bytes in [0, 1, 4095, 12288, 131072] {
-        assert!(
+        assert!(refused(
             MatrixWriter::create(
                 spec(),
                 dir.path().join(page_bytes.to_string()),
@@ -922,9 +942,9 @@ fn old_experimental_format_and_invalid_page_geometry_are_refused() {
                     page_bytes,
                     ..opts()
                 }
-            )
-            .is_err()
-        );
+            ),
+            "zero geometry/budget or invalid retry count"
+        ));
     }
     let path = dir.path().join("old");
     let w = MatrixWriter::create(spec(), &path, dims(), opts()).unwrap();
@@ -932,8 +952,14 @@ fn old_experimental_format_and_invalid_page_geometry_are_refused() {
     let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     f.write_all(b"STREUSE1").unwrap();
     drop(f);
-    assert!(MatrixReader::open(spec(), &path, dims(), opts()).is_err());
-    assert!(MatrixWriter::open(spec(), &path, dims(), opts()).is_err());
+    assert!(refused(
+        MatrixReader::open(spec(), &path, dims(), opts()),
+        "reuse mode, schema, geometry, pathname or metadata checksum mismatch"
+    ));
+    assert!(refused(
+        MatrixWriter::open(spec(), &path, dims(), opts()),
+        "reuse mode, schema, geometry, pathname or metadata checksum mismatch"
+    ));
 }
 
 #[cfg(feature = "__test-fault-injection")]
@@ -1092,73 +1118,6 @@ fn one_page_writer_does_not_stage_a_full_data_page_for_each_bitmap_lookup() {
                 );
                 assert_eq!(v.pad, [4; 40]);
             }
-        }
-    }
-}
-
-#[cfg(feature = "__test-fault-injection")]
-#[test]
-#[ignore = "paired writer-cache I/O benchmark; run release with --ignored --nocapture"]
-fn one_page_cache_io_benchmark() {
-    use varlit::experimental_matrix::take_test_io;
-    let selected = std::env::var("VARLIT_CACHE_BENCH_BUDGET")
-        .ok()
-        .map(|s| s.parse::<u64>().unwrap());
-    let epochs = std::env::var("VARLIT_CACHE_BENCH_EPOCHS")
-        .ok()
-        .map(|s| s.parse::<u64>().unwrap())
-        .unwrap_or(5);
-    assert!((5..=100).contains(&epochs));
-    assert!(selected.is_none_or(|v| [8192, 16 * 1024 * 1024].contains(&v)));
-    for budget in [8192, 16 * 1024 * 1024] {
-        if selected.is_some_and(|v| v != budget) {
-            continue;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bench");
-        let options = MatrixOptions {
-            reuse: true,
-            rows_per_chunk: 4096,
-            max_chunk_bytes: budget,
-            ..MatrixOptions::default()
-        };
-        let spec = ReuseFormat::spec().with_growing_matrix_dimension("row", 4096);
-        let dims = MatrixDimensions::from_pairs([("row", 4096), ("col", 1)]);
-        let mut writer = MatrixWriter::create(spec, &path, dims, options).unwrap();
-        let count = 262_144;
-        for epoch in 0..epochs {
-            take_test_io();
-            let started = std::time::Instant::now();
-            for row in 0..count {
-                writer
-                    .put(
-                        MatrixKey::new(row, 0),
-                        &Value {
-                            epoch,
-                            row,
-                            col: 0,
-                            pad: [epoch as u8; 40],
-                        },
-                    )
-                    .unwrap();
-            }
-            writer.sync().unwrap();
-            let seconds = started.elapsed().as_secs_f64();
-            let io = take_test_io();
-            println!(
-                "cache_io budget={budget} epoch={epoch} payload_bytes={} write_bytes={} write_calls={} seconds={seconds:.6}",
-                count * 64,
-                io.write_bytes,
-                io.write_calls
-            );
-            let reader = writer.reader().unwrap();
-            assert_eq!(
-                reader
-                    .get_owned::<Value>(MatrixKey::new(count - 1, 0))
-                    .unwrap()
-                    .epoch,
-                epoch
-            );
         }
     }
 }

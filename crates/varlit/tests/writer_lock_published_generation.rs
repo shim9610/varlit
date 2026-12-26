@@ -16,7 +16,7 @@
 //! makes the second writer's attempt. Hard links need NTFS on Windows, which
 //! the test directory is on wherever these tests run.
 
-#![cfg(all(feature = "__test-fault-injection", feature = "integrity"))]
+#![cfg(feature = "__test-fault-injection")]
 #![allow(unexpected_cfgs)]
 
 use std::path::Path;
@@ -53,12 +53,15 @@ varlit_format! {
 }
 
 // No footer: `replace_fixed` for the fixed block, `replace_rewrite` otherwise.
+// Both are refused on a file with a log region, so this format keeps the
+// append log.
 varlit_format! {
     pub struct Plain {
         magic: b"VWLGP";
         version: 1;
         endian: little;
         schema_hash: computed;
+        log_storage: linear;
         integrity: crc32;
         index: scan_on_open;
         commit: none;

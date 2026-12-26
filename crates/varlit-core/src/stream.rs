@@ -43,6 +43,7 @@ pub(crate) const INTERNAL_BLOCK_IDS: [u32; 3] = [
     CREATION_NONCE_BLOCK_ID,
 ];
 
+#[cfg(feature = "__test-fault-injection")]
 thread_local! {
     /// Armed native-append write failures whose rollback also fails (round 12,
     /// F-05).
@@ -85,6 +86,7 @@ fn take_injected_append_rollback_failure() -> bool {
     false
 }
 
+/// Options for opening a stream handle: the resource limits it enforces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StreamOptions {
@@ -108,6 +110,8 @@ impl StreamOptions {
     }
 }
 
+/// Bounds on one batch write of a stream writer: the most records and the most encoded bytes it
+/// carries. A zero bound is refused with [`Error::InvalidBatchOptions`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BatchOptions {
@@ -160,6 +164,8 @@ impl Default for BatchOptions {
     }
 }
 
+/// What a batch append wrote: the number of records, the first and last sequence, the file offsets
+/// it spans and the number of write calls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BatchAppendInfo {
@@ -171,6 +177,7 @@ pub struct BatchAppendInfo {
     pub write_calls: u64,
 }
 
+/// A batch append that failed part-way: the error, and what had been written before it.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct BatchAppendError {
@@ -204,6 +211,8 @@ impl From<BatchAppendError> for Error {
     }
 }
 
+/// Counts of what a stream handle keeps in memory. It retains no record or key entries; only the
+/// per-block tails of a `block_offset_chain` format are counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StreamResidentState {

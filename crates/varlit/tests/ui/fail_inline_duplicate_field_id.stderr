@@ -1,0 +1,5 @@
+error: duplicate varlit field_id
+  --> tests/ui/fail_inline_duplicate_field_id.rs:11:17
+   |
+11 |                 left: u32,
+   |                 ^^^^

@@ -43,10 +43,41 @@ pub(super) fn rewrite_buffer_bytes(spec: FormatSpec) -> usize {
     bytes / 10 * 7 + bytes % 10 * 7 / 10
 }
 
+/// Proof that room for one record's index entry was reserved before the record is appended.
+/// Consumed when the entry is installed.
 #[derive(Debug)]
 #[must_use = "reserve before appending the authoritative record"]
 pub struct ReservedIndexSlot(());
 
+/// The rows reserved for one write of several records: what
+/// [`ReservedIndexSlot`] is for one record. Each record of the write is
+/// reserved before the write and installed after it, in order.
+#[derive(Debug)]
+#[must_use = "reserve before appending the authoritative records"]
+pub(crate) struct ReservedIndexRows {
+    /// Records reserved and not yet installed.
+    records: usize,
+    /// Of those, the ones that take a row of a retained directory.
+    rows: usize,
+}
+
+impl ReservedIndexRows {
+    pub(crate) const fn none() -> Self {
+        Self {
+            records: 0,
+            rows: 0,
+        }
+    }
+
+    /// Records reserved and not yet installed.
+    pub(crate) const fn records(&self) -> usize {
+        self.records
+    }
+}
+
+/// A handle's own directory of the records in its file: one compact row per record, spilled to a
+/// private temporary file past its memory budget. A handle that keeps no directory holds only a
+/// record count here.
 #[derive(Debug)]
 pub struct ResidentIndex {
     slots: SpillRows<RESIDENT_ROW_BYTES>,
@@ -312,6 +343,12 @@ impl ResidentIndex {
         if self.retained {
             self.slots.reserve_one()?;
         }
+        self.reserve_boundary(self.snapshot.len());
+        Ok(ReservedIndexSlot(()))
+    }
+    /// Reserves the boundary proof's row for a record about to start at
+    /// `offset`, the end of the file.
+    fn reserve_boundary(&mut self, offset: u64) {
         if !self.boundary_cache_unavailable
             && self.boundary_proof.is_none()
             && self
@@ -320,21 +357,70 @@ impl ResidentIndex {
                 .iter()
                 .any(|block| !block.resident)
         {
-            self.boundary_proof = Some(BoundaryProof::new(
-                self.snapshot.len(),
-                self.boundary_allowance,
-            ));
+            self.boundary_proof = Some(BoundaryProof::new(offset, self.boundary_allowance));
         }
         if let Some(proof) = &mut self.boundary_proof {
             // This certificate is an optional cache, not a condition for
             // logging. A refused cache allocation/spill must not refuse data.
             proof.rows.truncate(proof.verified_rows);
-            if proof.rows.push(self.snapshot.len().to_le_bytes()).is_err() {
+            if proof.rows.push(offset.to_le_bytes()).is_err() {
                 self.boundary_proof = None;
                 self.boundary_cache_unavailable = true;
             }
         }
-        Ok(ReservedIndexSlot(()))
+    }
+    /// [`Self::reserve`] for one more record of a write of several: the
+    /// record will be installed after those `reserved` already counts.
+    /// `false` when the directory's buffer cannot hold one more row without
+    /// a spill; the caller writes and installs what it reserved, then
+    /// reserves again from an empty `reserved`.
+    ///
+    /// `resident` says whether the record takes a directory row. The
+    /// boundary proof's rows are not reserved here: they are an optional
+    /// cache whose refusal is never an error, so
+    /// [`Self::install_row_boundary`] takes them record by record after the
+    /// write.
+    pub(crate) fn reserve_row(
+        &mut self,
+        reserved: &mut ReservedIndexRows,
+        resident: bool,
+        charge: impl FnOnce() -> Result<u64>,
+    ) -> Result<bool> {
+        charge()?;
+        if self.retained {
+            let ahead = if resident { reserved.rows } else { 0 };
+            if !self.slots.reserve_after(ahead)? {
+                return Ok(false);
+            }
+        }
+        reserved.records += 1;
+        if resident {
+            reserved.rows += 1;
+        }
+        Ok(true)
+    }
+    /// What [`Self::reserve`] and [`Self::install_verified_boundary`] do to
+    /// the boundary proof for one record, for a record of a write of several
+    /// that has already reached the file at `offset..end`.
+    pub(crate) fn install_row_boundary(&mut self, offset: u64, end: u64) {
+        self.reserve_boundary(offset);
+        self.install_verified_boundary(offset, end);
+    }
+    /// [`Self::install`] for the oldest record `reserved` still counts.
+    /// `resident` is what it was when the record was reserved.
+    pub(crate) fn install_row(
+        &mut self,
+        reserved: &mut ReservedIndexRows,
+        resident: bool,
+        entry: &RecordIndexEntry,
+    ) {
+        assert!(reserved.records != 0, "a row is installed once reserved");
+        reserved.records -= 1;
+        if !resident {
+            return;
+        }
+        reserved.rows -= 1;
+        self.install(ReservedIndexSlot(()), entry);
     }
     pub(crate) fn install_verified_boundary(&mut self, offset: u64, end: u64) {
         if let Some(proof) = &mut self.boundary_proof {
@@ -879,402 +965,6 @@ fn invalid_boundary() -> Error {
     Error::InvalidCanonicalEncoding("offset is not a native record boundary")
 }
 
-#[derive(Debug)]
-pub(crate) struct BoundaryProof {
-    rows: SpillRows<8>,
-    next: u64,
-    first: u64,
-    last: u64,
-    buffer_rows: usize,
-    verified_rows: usize,
-    prefix_rows: usize,
-    prefix_last: u64,
-}
-impl BoundaryProof {
-    pub(super) fn new(from: u64, budget: usize) -> Self {
-        Self {
-            rows: if budget == 0 {
-                SpillRows::unbuffered()
-            } else {
-                SpillRows::new(budget / 2)
-            },
-            next: from,
-            first: from,
-            last: from,
-            buffer_rows: budget / 2 / 8,
-            verified_rows: 0,
-            prefix_rows: 0,
-            prefix_last: from,
-        }
-    }
-    fn publish_reserved(&mut self, offset: u64, end: u64) {
-        debug_assert_eq!(self.rows.len(), self.verified_rows + 1);
-        self.last = offset;
-        self.verified_rows += 1;
-        if self.next == offset {
-            self.next = end;
-            self.prefix_rows = self.verified_rows;
-            self.prefix_last = offset;
-        }
-    }
-    pub(super) fn start(&self) -> u64 {
-        self.first
-    }
-    pub(super) fn note(&mut self, offset: u64, end: u64) -> Result<()> {
-        self.rows.push(offset.to_le_bytes())?;
-        self.last = offset;
-        self.next = end;
-        self.verified_rows += 1;
-        self.prefix_rows = self.verified_rows;
-        self.prefix_last = offset;
-        Ok(())
-    }
-    pub(super) fn truncate_to(&mut self, end: u64) -> Result<()> {
-        let (mut low, mut high) = (0, self.verified_rows);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let at = u64::from_le_bytes(self.rows.get_direct(middle)?.ok_or(Error::UnexpectedEof)?);
-            if at < end {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        self.rows.truncate(low);
-        self.verified_rows = low;
-        self.next = end;
-        self.prefix_rows = low;
-        self.last = if low == 0 {
-            self.first
-        } else {
-            u64::from_le_bytes(self.rows.get_direct(low - 1)?.ok_or(Error::UnexpectedEof)?)
-        };
-        self.prefix_last = self.last;
-        Ok(())
-    }
+include!("native_directory/boundary.rs");
 
-    fn contains(&self, offset: u64) -> Result<bool> {
-        if offset < self.first || offset > self.last || self.verified_rows == 0 {
-            return Ok(false);
-        }
-        if offset == self.first || offset == self.last {
-            return Ok(true);
-        }
-        if let Some(row) = self
-            .rows
-            .cached_floor(offset, |row| u64::from_le_bytes(row.try_into().unwrap()))
-        {
-            return Ok(u64::from_le_bytes(row) == offset);
-        }
-        // A verified interpolation candidate usually lands in the right page
-        // for fixed/locally similar records. It is only a hint: irregular
-        // layouts fall back to logarithmic, single-row probes, never a walk.
-        let guess = ((offset - self.first) as u128 * (self.rows.len() - 1) as u128
-            / (self.last - self.first) as u128) as usize;
-        if let Some(row) = self.rows.get_direct(guess)?
-            && u64::from_le_bytes(row) == offset
-        {
-            return Ok(true);
-        }
-        if let Some(row) = self
-            .rows
-            .cached_floor(offset, |row| u64::from_le_bytes(row.try_into().unwrap()))
-        {
-            return Ok(u64::from_le_bytes(row) == offset);
-        }
-        self.rows.get(guess)?;
-        if let Some(row) = self
-            .rows
-            .cached_floor(offset, |row| u64::from_le_bytes(row.try_into().unwrap()))
-        {
-            return Ok(u64::from_le_bytes(row) == offset);
-        }
-        let (mut low, mut high) = (0, self.rows.len());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let at = u64::from_le_bytes(self.rows.get_direct(middle)?.ok_or(Error::UnexpectedEof)?);
-            match at.cmp(&offset) {
-                std::cmp::Ordering::Equal => return Ok(true),
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-            }
-        }
-        Ok(false)
-    }
-}
-
-// A small stack window amortizes positional reads for adjacent native frames.
-// Only this slow scan owns it, never the steady-state mutation or read path.
-struct FrameWindow<'a> {
-    snapshot: &'a SnapshotFile,
-    bytes: [u8; 4096],
-    start: u64,
-    len: usize,
-    frame_start: u64,
-}
-impl<'a> FrameWindow<'a> {
-    fn new(snapshot: &'a SnapshotFile) -> Self {
-        Self {
-            snapshot,
-            bytes: [0; 4096],
-            start: 0,
-            len: 0,
-            frame_start: 0,
-        }
-    }
-    fn read(&mut self, offset: u64, into: &mut [u8]) -> Result<()> {
-        let end = offset
-            .checked_add(into.len() as u64)
-            .ok_or(Error::LengthOverflow { value: offset })?;
-        if offset < self.start || end > self.start + self.len as u64 {
-            // Read ahead only at the footer of a small frame. Large payloads
-            // still cost header/footer bytes, not 4 KiB of payload per record.
-            let window = if offset > self.frame_start && offset - self.frame_start <= 512 {
-                self.bytes.len()
-            } else {
-                into.len()
-            };
-            self.len = crate::width::index(
-                self.snapshot
-                    .len()
-                    .saturating_sub(offset)
-                    .min(window as u64),
-            )?;
-            if self.len < into.len() {
-                return Err(Error::UnexpectedEof);
-            }
-            self.snapshot
-                .read_exact_at(offset, &mut self.bytes[..self.len])?;
-            self.start = offset;
-        }
-        let at = crate::width::index(offset - self.start)?;
-        into.copy_from_slice(&self.bytes[at..at + into.len()]);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn boundary_certificates_do_not_publish_reservations_and_truncate_exactly() -> Result<()> {
-        let mut proof = BoundaryProof::new(100, 2048);
-        for at in [100u64, 180, 260] {
-            proof.note(at, at + 80)?;
-        }
-        proof.rows.push(340u64.to_le_bytes())?;
-        for at in 0..500 {
-            assert_eq!(proof.contains(at)?, [100, 180, 260].contains(&at));
-        }
-        proof.publish_reserved(340, 420);
-        for at in 0..500 {
-            assert_eq!(proof.contains(at)?, [100, 180, 260, 340].contains(&at));
-        }
-        proof.truncate_to(260)?;
-        for at in 0..500 {
-            assert_eq!(proof.contains(at)?, [100, 180].contains(&at));
-        }
-        assert_eq!((proof.next, proof.prefix_rows), (260, 2));
-        Ok(())
-    }
-    #[test]
-    fn appended_suffix_does_not_claim_an_unscanned_gap() -> Result<()> {
-        let mut proof = BoundaryProof::new(100, 2048);
-        proof.note(100, 180)?;
-        proof.rows.push(500u64.to_le_bytes())?;
-        proof.publish_reserved(500, 580);
-        for at in 0..600 {
-            assert_eq!(proof.contains(at)?, [100, 500].contains(&at));
-        }
-        assert_eq!(
-            (proof.next, proof.prefix_rows, proof.verified_rows),
-            (180, 1, 2)
-        );
-        Ok(())
-    }
-    #[test]
-    fn resident_rows_keep_the_boundary_working_set_within_the_same_allowance() -> Result<()> {
-        // A scaled version of 131,072 data rows plus final internal rows at
-        // the ordinary 2-MiB boundary. Padding must not evict this working set.
-        let spec = FormatSpec::builder()
-            .magic(b"VROWWORK")
-            .build()?
-            .with_resource_limits(crate::ReadLimits::STANDARD.with_max_index_bytes(2048));
-        let snapshot = SnapshotFile::new(tempfile::tempfile()?)?;
-        let mut index = ResidentIndex::empty(snapshot, spec);
-        let mut entry = super::super::read_index_entry_payload(&[0; 73], 3);
-        let mut expected = Vec::new();
-        for i in 0..130u64 {
-            entry.record_offset = 100 + i * 80 + i % 3;
-            entry.block_id = if i < 128 {
-                7
-            } else {
-                super::super::SEGMENT_BLOCK_ID
-            };
-            entry.committed = i % 2 == 0;
-            expected.push(encode(&entry));
-            let slot = index.reserve(|| Ok(0))?;
-            index.install(slot, &entry);
-        }
-        for row in expected {
-            let offset = u64::from_le_bytes(row[..8].try_into().unwrap());
-            // No I/O populates the read cache first: all rows must still be
-            // present in the original bounded buffer, including their fields.
-            assert_eq!(
-                index.slots.cached_floor(offset, |row| {
-                    u64::from_le_bytes(row[..8].try_into().unwrap())
-                }),
-                Some(row)
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn compact_and_fallback_rewrite_rows_preserve_exact_membership_and_fields() -> Result<()> {
-        for budget in [256, 65536] {
-            let spec = FormatSpec::builder()
-                .magic(b"VCMPTROW")
-                .build()?
-                .with_resource_limits(crate::ReadLimits::STANDARD.with_max_index_bytes(budget));
-            let mut rows = RewriteRows::with_page_rows(rewrite_buffer_bytes(spec), 16);
-            let mut expected = Vec::new();
-            let mut offset = 100u64;
-            for i in 0..128u64 {
-                offset += 64 + i * 37 % 271;
-                let mut row = [0; 62];
-                row[..4].copy_from_slice(&(i as u32 % 3 + 1).to_le_bytes());
-                row[16..24].copy_from_slice(&offset.to_le_bytes());
-                row[56] = (i % 2) as u8;
-                expected.push(RewrittenRows::project(&row));
-                rows.push(row)?;
-            }
-            let rows = RewrittenRows::new(rows, spec);
-            assert_eq!(matches!(rows, RewrittenRows::Compact(_)), budget == 65536);
-            for (i, expected) in expected.iter().enumerate().rev() {
-                let offset = u64::from_le_bytes(expected[..8].try_into().unwrap());
-                assert_eq!(rows.get(i)?, Some(*expected));
-                assert!(rows.contains(offset)?);
-                assert!(!rows.contains(offset + 1)?);
-                assert!(!rows.contains(offset - 1)?);
-            }
-            assert_eq!(rows.get(128)?, None);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn rewritten_membership_hints_preserve_gaps_and_truncated_prefixes() -> Result<()> {
-        for budget in [256, 65536] {
-            let spec = FormatSpec::builder()
-                .magic(b"VRWHINTS")
-                .build()?
-                .with_resource_limits(crate::ReadLimits::STANDARD.with_max_index_bytes(budget));
-            let mut rows = RewriteRows::new(rewrite_buffer_bytes(spec));
-            let mut offsets = Vec::new();
-            let mut offset = 100u64;
-            for i in 0..129u64 {
-                offset += 64 + i * 37 % 271 + if i == 64 { 4096 } else { 0 };
-                let mut row = [0; 62];
-                row[..4].copy_from_slice(&7u32.to_le_bytes());
-                row[16..24].copy_from_slice(&offset.to_le_bytes());
-                rows.push(row)?;
-                offsets.push(offset);
-            }
-            let file = tempfile::tempfile()?;
-            file.set_len(offset + 64)?;
-            let snapshot = SnapshotFile::new(file)?;
-            let mut index = ResidentIndex::from_rewrite_rows(rows, None, snapshot, spec);
-            for retained in [129, 65, 17, 1, 0] {
-                index.truncate(retained);
-                for probe in 0..129 {
-                    let at = offsets[probe * 73 % 129];
-                    for wanted in [at - 1, at, at + 1] {
-                        assert_eq!(
-                            index.has_verified_boundary(wanted)?,
-                            offsets[..retained].binary_search(&wanted).is_ok(),
-                            "budget={budget}, retained={retained}, wanted={wanted}"
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn uniform_prefix_never_authorizes_unobserved_or_truncated_offsets() {
-        for break_at in 1..24 {
-            let mut run = UniformPrefix {
-                first_row: 7,
-                count: 1,
-                start: 100,
-                step: 0,
-                last: 100,
-                closed: false,
-            };
-            let mut observed = vec![100u64];
-            for n in 1..32 {
-                let step = if n < break_at { 72 } else { 64 + n as u64 % 7 };
-                let offset = observed.last().unwrap() + step;
-                observed.push(offset);
-                run.push(7 + n, offset);
-                for probe in 0..=offset + 1 {
-                    if run.contains(probe) {
-                        assert!(observed.contains(&probe));
-                    }
-                }
-            }
-            for retained in (0..=32).rev() {
-                run.truncate(7 + retained);
-                for probe in 0..2400 {
-                    if run.contains(probe) {
-                        assert!(observed[..retained].contains(&probe));
-                    }
-                }
-            }
-            run.push(7, 8192);
-            run.push(8, 9000);
-            assert!(run.contains(8192) && run.contains(9000));
-            assert!(!run.contains(8500));
-        }
-    }
-
-    #[test]
-    fn adopted_prefix_and_append_tail_rollback_independently() -> Result<()> {
-        let spec = FormatSpec::builder()
-            .magic(b"VROWTEST")
-            .build()?
-            .with_resource_limits(crate::ReadLimits::STANDARD.with_max_index_bytes(256));
-        let snapshot = SnapshotFile::new(tempfile::tempfile()?)?;
-        let mut packed = RewriteRows::new(128);
-        for i in 0..300u64 {
-            let mut row = [0; 62];
-            row[..4].copy_from_slice(&(i as u32 + 1).to_le_bytes());
-            row[16..24].copy_from_slice(&(100 + i * 80).to_le_bytes());
-            packed.push(row)?;
-        }
-        let mut index = ResidentIndex::from_rewrite_rows(packed, None, snapshot, spec);
-        let entry = super::super::read_index_entry_payload(&[0; 73], 3);
-        let result = index.extend((0..30).map(|i| {
-            if i == 29 {
-                return Err(Error::UnexpectedEof);
-            }
-            Ok(entry.clone())
-        }));
-        assert!(result.is_err());
-        assert_eq!(index.len(), 300);
-        assert_eq!(index.block_id_at(299), Some(300));
-        index.truncate(150);
-        let mut appended = entry;
-        appended.block_id = 999;
-        appended.record_offset = 98765;
-        let slot = index.reserve(|| Ok(0))?;
-        index.install(slot, &appended);
-        assert_eq!(index.len(), 151);
-        assert_eq!(index.block_id_at(149), Some(150));
-        assert_eq!(index.block_id_at(150), Some(999));
-        assert_eq!(index.block_id_at(151), None);
-        Ok(())
-    }
-}
+include!("native_directory/tests.rs");

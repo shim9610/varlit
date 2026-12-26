@@ -1,5 +1,8 @@
 //! The file handle records are read and written through, with the counters tests use to observe its I/O.
-use super::{Error, RecordOverwrite, ReservedIndexSlot, Result, opened_file_identity};
+use super::{
+    Error, RecordOverwrite, ReservedIndexRows, ReservedIndexSlot, Result, opened_file_identity,
+};
+use crate::primary_file::AnchorSource;
 use crate::primary_file::{PrimaryFile, RecordsAnchor};
 use crate::snapshot::WrittenThrough;
 use std::fs::File;
@@ -107,9 +110,10 @@ pub(super) fn take_record_file_metadata_calls() -> u64 {
 
 /// The record handle, and the one place that may move its file offset.
 ///
-/// Three writes leave this module and no others, pinned by
-/// `enforcement_gates::the_primary_record_handle_is_only_written_through_its_three_gated_operations`:
-/// [`RecordFile::append_record_at_end`], which seeks to the end itself;
+/// The writes that leave this module are pinned by
+/// `enforcement_gates::the_primary_record_handle_is_only_written_through_its_four_gated_operations`:
+/// [`RecordFile::append_record_at_end`], which seeks to the end itself, and
+/// its batch form [`RecordFile::append_records_at_end`];
 /// [`RecordFile::overwrite_indexed_record`], which consumes a
 /// `RecordOverwrite`; and [`RecordFile::overwrite_header_region`], which
 /// writes a fixed-length region of the file header and no record byte.
@@ -137,11 +141,75 @@ pub(super) fn take_record_file_metadata_calls() -> u64 {
 #[derive(Debug)]
 pub struct RecordFile {
     file: PrimaryFile,
+    /// The CRC of the bytes appended since a linked commit marker, kept as
+    /// they are written so the next marker does not read them back. `None`
+    /// until a linked writer starts a link, and again after anything other
+    /// than an append touches the link.
+    link: Option<LinkCrc>,
+}
+
+/// A running link CRC: every logical byte appended in `[start, end)`.
+#[derive(Clone, Debug)]
+struct LinkCrc {
+    start: u64,
+    end: u64,
+    hasher: crc32fast::Hasher,
 }
 
 impl RecordFile {
     pub(super) fn new(file: PrimaryFile) -> Self {
-        Self { file }
+        Self { file, link: None }
+    }
+
+    /// Starts a running link CRC at `at`, the end of a linked marker.
+    pub(super) fn begin_link(&mut self, at: u64) {
+        self.link = Some(LinkCrc {
+            start: at,
+            end: at,
+            hasher: crc32fast::Hasher::new(),
+        });
+    }
+
+    /// The CRC of `[start, end)` when every byte of it went through this
+    /// handle's appends since [`Self::begin_link`]; `None` otherwise, and the
+    /// caller reads the link back.
+    pub(super) fn link_crc(&self, start: u64, end: u64) -> Option<u32> {
+        self.link
+            .as_ref()
+            .filter(|link| link.start == start && link.end == end)
+            .map(|link| link.hasher.clone().finalize())
+    }
+
+    /// Extends the running link with bytes appended at `offset`; a write
+    /// anywhere but its end drops it.
+    fn note_link(&mut self, offset: u64, parts: &[&[u8]], zeros: u64) {
+        let Some(link) = self.link.as_mut() else {
+            return;
+        };
+        if offset != link.end {
+            self.link = None;
+            return;
+        }
+        let mut end = offset;
+        for part in parts {
+            link.hasher.update(part);
+            end += part.len() as u64;
+        }
+        let mut left = zeros;
+        static ZEROS: [u8; 4096] = [0; 4096];
+        while left > 0 {
+            let n = crate::width::bounded(left, ZEROS.len());
+            link.hasher.update(&ZEROS[..n]);
+            left -= n as u64;
+        }
+        link.end = end + zeros;
+    }
+
+    /// Drops the running link when a write other than an append lands in it.
+    fn touch_link(&mut self, offset: u64) {
+        if self.link.as_ref().is_some_and(|link| offset < link.end) {
+            self.link = None;
+        }
     }
 
     /// Takes over the `VPUB` block whose slots are at `slots_at`: later
@@ -161,15 +229,16 @@ impl RecordFile {
     /// Publishes `end` as the end readers may adopt: one write of the slot
     /// after the newest, through the header-region gate. Nothing when the
     /// handle owns no `VPUB` block or `end` is already published.
-    pub(super) fn publish_end(&mut self, end: u64) -> Result<()> {
-        if self
-            .file
-            .writer_published()
-            .is_some_and(|p| p.end != Some(end))
-        {
+    /// `durable` names the newest commit marker when a completed barrier
+    /// covers it with everything before it
+    /// ([`crate::published_end::Slot::durable_marker`]).
+    pub(super) fn publish_end(&mut self, end: u64, durable: Option<u64>) -> Result<()> {
+        if self.file.writer_published().is_some_and(|p| {
+            p.end != Some(end) || durable.is_some_and(|marker| p.durable != Some(marker))
+        }) {
             count_header_region_write();
         }
-        self.file.write_published_end(Some(end))
+        self.file.write_published_end(Some(end), durable)
     }
 
     /// Withdraws a published end: one write of an inactive slot after the
@@ -183,7 +252,7 @@ impl RecordFile {
         {
             count_header_region_write();
         }
-        self.file.write_published_end(None)
+        self.file.write_published_end(None, None)
     }
 
     #[cfg(test)]
@@ -230,8 +299,16 @@ impl RecordFile {
         self.file.seek(SeekFrom::Start(offset))
     }
 
-    pub(super) fn set_len(&mut self, len: u64) -> std::io::Result<()> {
-        self.file.set_len(len)
+    /// Drops what a failed append left past `len`, durably: see
+    /// [`PrimaryFile::cut`](crate::primary_file::PrimaryFile::cut). An append
+    /// that failed before it wrote pays no sync.
+    pub(super) fn cut(&mut self, len: u64) -> std::io::Result<()> {
+        self.touch_link(len);
+        if self.file.len()? > len {
+            self.file.cut(len)
+        } else {
+            self.file.set_len(len)
+        }
     }
 
     pub(super) fn flush(&mut self) -> std::io::Result<()> {
@@ -314,6 +391,9 @@ impl RecordFile {
         .ok_or(Error::ResourceArithmeticOverflow {
             resource: "appended record extent",
         })?;
+        // Before the first byte: a zeroed or hole payload extends the file
+        // without a write of its own.
+        self.file.admit_end(Some(end))?;
         // The record header carries its sequence at bytes 8..16, little-endian.
         let sequence = header_bytes.get(8..16).map_or(0, |bytes| {
             u64::from_le_bytes(bytes.try_into().expect("eight bytes"))
@@ -395,8 +475,55 @@ impl RecordFile {
             // file over the hole is what makes APFS fill it.
             self.file.release_hole(header_end, len);
         }
+        if self.link.is_some() {
+            match payload {
+                AppendPayload::Bytes(bytes) => {
+                    self.note_link(offset, &[header_bytes, bytes, footer_bytes], 0);
+                }
+                AppendPayload::Zeroed { prefix, len } => {
+                    self.note_link(offset, &[header_bytes, prefix], len - prefix.len() as u64);
+                    self.note_link(footer_at, &[footer_bytes], 0);
+                }
+                AppendPayload::Hole { len } => {
+                    self.note_link(offset, &[header_bytes], len);
+                    self.note_link(footer_at, &[footer_bytes], 0);
+                }
+            }
+        }
         let written = end;
         Ok(WrittenThrough::after_write(written))
+    }
+
+    /// Appends several whole records, already framed in `bytes`, at the
+    /// current end of file: [`Self::append_record_at_end`] for a batch.
+    ///
+    /// The same append and the same preconditions. `expected_offset` is the
+    /// end of file the caller budgeted and holds in its rollback snapshot,
+    /// and the [`ReservedIndexRows`] is the proof that every record in
+    /// `bytes` already has its directory row reserved, so nothing fallible
+    /// is left for the mirror after this write. `anchors` describes the
+    /// record spanning each anchor the write reaches and the state before
+    /// it, from the staged bytes themselves.
+    ///
+    /// The bytes go down in one positional write, split only where an anchor
+    /// sits inside them.
+    pub(super) fn append_records_at_end(
+        &mut self,
+        _reserved: &ReservedIndexRows,
+        expected_offset: u64,
+        bytes: &[u8],
+        anchors: &mut dyn AnchorSource,
+        after_write: impl FnOnce() -> Result<()>,
+    ) -> Result<WrittenThrough> {
+        let end = expected_offset.checked_add(bytes.len() as u64).ok_or(
+            Error::ResourceArithmeticOverflow {
+                resource: "appended record extent",
+            },
+        )?;
+        self.file.write_all_at(expected_offset, bytes, anchors)?;
+        self.note_link(expected_offset, &[bytes], 0);
+        after_write()?;
+        Ok(WrittenThrough::after_write(end))
     }
 
     /// Rewrites an already-indexed record's header and payload in place.
@@ -441,6 +568,7 @@ impl RecordFile {
     /// their payload out of the record checksum and their framing never
     /// changes, so anchors and their summaries stay valid.
     pub(super) fn overwrite_matrix_bytes(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.touch_link(offset);
         self.file.overwrite_at(offset, bytes)
     }
 
@@ -475,6 +603,7 @@ impl RecordFile {
         bytes: [u8; 4],
     ) -> Result<()> {
         // An anchor the word happens to span stays as it is.
+        self.touch_link(offset);
         self.file.overwrite_at(offset, &bytes)?;
         Ok(())
     }
@@ -491,6 +620,7 @@ impl RecordFile {
         // high-water mark, so each is raised to the new one first: a crash
         // between the two leaves a mark above every sequence in the file,
         // which only skips sequences, never one below a record that has it.
+        self.touch_link(write.record_offset());
         self.file
             .raise_summary_sequences_from(write.record_offset(), sequence)?;
         self.file

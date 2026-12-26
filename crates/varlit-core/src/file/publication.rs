@@ -13,10 +13,8 @@ pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "Windows file calls for atomic replacement")]
 pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
+    use crate::win32::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
 
     let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // The handle belongs to `file`, the output points to initialized writable
@@ -47,10 +45,8 @@ pub(super) fn opened_file_identity_array(file: &File) -> Result<[u8; 16]> {
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "Windows file calls for atomic replacement")]
 fn rewrite_temp_identity(file: &File) -> Result<[u8; 25]> {
+    use crate::win32::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
-    };
 
     const FILE_ID_INFO_SIZE: u32 = 24;
     const _: () = assert!(size_of::<FILE_ID_INFO>() == FILE_ID_INFO_SIZE as usize);
@@ -381,10 +377,8 @@ pub(super) fn publish_replacement(
             // path would require, or a working directory changed since then
             // would send the replacement elsewhere.
             let verified = {
+                use crate::win32::{GENERIC_READ, WRITE_DAC};
                 use std::os::windows::fs::OpenOptionsExt;
-                use windows_sys::Win32::{
-                    Foundation::GENERIC_READ, Storage::FileSystem::WRITE_DAC,
-                };
                 crate::primary_file::open_data_file(
                     OpenOptions::new().access_mode(GENERIC_READ | WRITE_DAC),
                     replacement,
@@ -400,6 +394,10 @@ pub(super) fn publish_replacement(
             previous.copy_access_control_to(&verified)?;
             drop(verified);
             crate::scalable_fault_point("replace.atomic");
+            #[cfg(feature = "__test-fault-injection")]
+            let renamed =
+                take_injected_rename_failure().and_then(|()| rename_through_handle(mover, target));
+            #[cfg(not(feature = "__test-fault-injection"))]
             let renamed = rename_through_handle(mover, target);
             crate::scalable_fault_point("replace.atomic");
             if !matches!(&renamed, Err(error) if !handle_rename_unsupported(error)) {
@@ -429,15 +427,42 @@ pub(super) fn publish_replacement(
     replace_path_atomically(replacement, target, flush)
 }
 
+#[cfg(feature = "__test-fault-injection")]
+std::thread_local! {
+    /// Armed rename failures.
+    pub(super) static INJECTED_RENAME_FAILURES: std::cell::Cell<u64> = const {
+        std::cell::Cell::new(0)
+    };
+}
+
+/// Consumes one armed rename failure.
+///
+/// Models a rename that fails before it reaches the file system, with both
+/// names unchanged: on Windows the rename through a handle reserves a buffer
+/// for the target name, and a refused reservation cannot be produced on
+/// demand. The error is the one that reservation returns.
+#[cfg(feature = "__test-fault-injection")]
+fn take_injected_rename_failure() -> std::io::Result<()> {
+    let armed = INJECTED_RENAME_FAILURES.with(|count| {
+        let current = count.get();
+        if current != 0 {
+            count.set(current - 1);
+        }
+        current != 0
+    });
+    if armed {
+        return Err(std::io::Error::from(std::io::ErrorKind::OutOfMemory));
+    }
+    Ok(())
+}
+
 /// Whether a failed handle rename means the volume cannot rename that way at
 /// all, rather than that this rename failed: `FileRenameInfoEx` and POSIX
 /// rename semantics are missing on older systems and on file systems other
 /// than NTFS. Nothing was renamed either way.
 #[cfg(windows)]
 fn handle_rename_unsupported(error: &std::io::Error) -> bool {
-    use windows_sys::Win32::Foundation::{
-        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
-    };
+    use crate::win32::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
     matches!(
         error
             .raw_os_error()
@@ -456,16 +481,13 @@ fn handle_rename_unsupported(error: &std::io::Error) -> bool {
     reason = "Windows file call for a rename through an open handle"
 )]
 fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
+    use crate::win32::{
+        FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS, FILE_RENAME_INFO,
+        FileRenameInfoEx, HANDLE, SetFileInformationByHandle,
+    };
     use core::mem::{offset_of, size_of};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_RENAME_INFO, FILE_RENAME_INFO_0, FileRenameInfoEx, SetFileInformationByHandle,
-    };
-    use windows_sys::Win32::System::WindowsProgramming::{
-        FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
-    };
 
     // A name with no root directory handle is resolved as a Win32 path; make
     // it absolute so it means what it meant when the writer opened it.
@@ -494,7 +516,14 @@ fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
     let total_u32 = u32::try_from(total).map_err(|_| too_long())?;
     let name_length = u32::try_from(name_bytes).map_err(|_| too_long())?;
     // Whole `u64` words: zeroed, and aligned for the structure on every target.
-    let mut buffer = vec![0u64; total.div_ceil(size_of::<u64>())];
+    // Reserved fallibly: a path can be 64 KiB, and a rename that cannot have
+    // its buffer fails like any other rename, with both names unchanged.
+    let words = total.div_ceil(size_of::<u64>());
+    let mut buffer = Vec::<u64>::new();
+    buffer
+        .try_reserve_exact(words)
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+    buffer.resize(words, 0);
     let base = buffer.as_mut_ptr().cast::<u8>();
     // SAFETY: `buffer` holds at least `total` zeroed bytes and is aligned to 8,
     // at least `FILE_RENAME_INFO`'s alignment. The header is written whole at
@@ -503,9 +532,7 @@ fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
     // the terminator. Nothing is read, and `buffer` outlives every pointer.
     unsafe {
         base.cast::<FILE_RENAME_INFO>().write(FILE_RENAME_INFO {
-            Anonymous: FILE_RENAME_INFO_0 {
-                Flags: FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
-            },
+            Flags: FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
             RootDirectory: core::ptr::null_mut(),
             FileNameLength: name_length,
             FileName: [0],
@@ -549,20 +576,11 @@ fn rename_through_handle(handle: &File, target: &Path) -> std::io::Result<()> {
     reason = "Windows security calls that copy an access control list between two open handles"
 )]
 pub(super) fn copy_access_control(from: &File, to: &File) -> std::io::Result<()> {
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, SetKernelObjectSecurity,
+    use crate::win32::{
+        DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, HANDLE, SE_DACL_AUTO_INHERIT_REQ,
+        SE_DACL_AUTO_INHERITED, SECURITY_DESCRIPTOR_CONTROL_OFFSET,
+        SECURITY_DESCRIPTOR_WITH_ACL_MAX, SetKernelObjectSecurity,
     };
-
-    // `SECURITY_DESCRIPTOR_CONTROL` bits (`winnt.h`).
-    const SE_DACL_AUTO_INHERIT_REQ: u16 = 0x0100;
-    const SE_DACL_AUTO_INHERITED: u16 = 0x0400;
-    // The size of an access control list is a `u16` (`ACL::AclSize`), so a
-    // self-relative descriptor that holds only one is smaller than this.
-    const SECURITY_DESCRIPTOR_WITH_ACL_MAX: usize = 0x1_0000 + 64;
-    // Byte offset of `Control` in a self-relative `SECURITY_DESCRIPTOR`
-    // (`Revision` and `Sbz1`, one byte each, precede it).
-    const SECURITY_DESCRIPTOR_CONTROL_OFFSET: usize = 2;
     use core::mem::{size_of, size_of_val};
     use std::os::windows::io::AsRawHandle;
 
@@ -604,7 +622,7 @@ pub(super) fn copy_access_control(from: &File, to: &File) -> std::io::Result<()>
         SetKernelObjectSecurity(
             to.as_raw_handle() as HANDLE,
             DACL_SECURITY_INFORMATION,
-            descriptor.as_mut_ptr().cast(),
+            descriptor.as_ptr().cast(),
         )
     };
     if written == 0 {
@@ -867,9 +885,8 @@ pub(crate) fn create_rewrite_temp_file(
         // on it (see `publish_replacement`).
         #[cfg(windows)]
         {
+            use crate::win32::{DELETE, GENERIC_READ, GENERIC_WRITE};
             use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
-            use windows_sys::Win32::Storage::FileSystem::DELETE;
             options.access_mode(GENERIC_READ | GENERIC_WRITE | DELETE);
         }
         match options.open(&temp_path) {
@@ -928,9 +945,8 @@ fn secure_rewrite_temp(
     temp_path: &Path,
     previous: &dyn PreviousGeneration,
 ) -> Result<Option<[u8; 25]>> {
+    use crate::win32::{GENERIC_READ, WRITE_DAC};
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Foundation::GENERIC_READ;
-    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
 
     let created = OpenOptions::new()
         .write(true)
@@ -1030,6 +1046,8 @@ pub(crate) fn replace_path_atomically(
 ) -> Result<ReplaceDurability> {
     #[cfg(feature = "__test-fault-injection")]
     take_injected_replace_indeterminate(replacement, target)?;
+    #[cfg(feature = "__test-fault-injection")]
+    take_injected_rename_failure()?;
     crate::scalable_fault_point("replace.atomic");
     let replace = std::fs::rename(replacement, target);
     crate::scalable_fault_point("replace.atomic");
@@ -1047,11 +1065,13 @@ pub(crate) fn replace_path_atomically(
     target: &Path,
     flush: crate::DeviceFlush,
 ) -> Result<ReplaceDurability> {
+    use crate::win32::ReplaceFileW;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
     #[cfg(feature = "__test-fault-injection")]
     take_injected_replace_indeterminate(replacement, target)?;
+    #[cfg(feature = "__test-fault-injection")]
+    take_injected_rename_failure()?;
 
     if !target.exists() {
         crate::scalable_fault_point("replace.atomic");
@@ -1145,47 +1165,69 @@ pub(super) fn path_resolves_to_object(path: &Path, identity: &[u8]) -> bool {
         .is_some_and(|current| current == identity)
 }
 
-#[cfg(unix)]
 pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> Result<()> {
+    sync_parent_directory_with(path, None, flush)
+}
+
+/// Syncs the directory that holds `path`, through `opened` when the caller
+/// opened that directory earlier.
+///
+/// A writer that creates a file opens its parent at create time and keeps the
+/// handle until the first durability request, so that request opens nothing by
+/// name. On Windows, opening by name converts the path to UTF-16 in a heap
+/// buffer, which would make a new writer's first `sync` allocate. With `None`
+/// the directory is opened here, and an open failure is reported the same way
+/// as a sync failure.
+pub(crate) fn sync_parent_directory_with(
+    path: &Path,
+    opened: Option<&File>,
+    flush: crate::DeviceFlush,
+) -> Result<()> {
     #[cfg(test)]
     record_parent_directory_sync();
     #[cfg(test)]
     fail_parent_sync_if_requested()?;
-    // `parent()` of a single-component relative path is an empty path, not
-    // `None`, so the fallback below is unreachable without the filter and the
-    // open lands on "" — a pathname with no directory component made every
-    // `sync` report `PublishedButParentSyncPending`.
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let owned;
+    let directory = match opened {
+        Some(directory) => directory,
+        None => {
+            owned = open_parent_directory(path)?;
+            &owned
+        }
+    };
     crate::scalable_fault_point("replace.parent_sync");
     #[cfg(feature = "__test-fault-injection")]
     take_injected_parent_sync_failure()?;
-    let sync =
-        File::open(parent).and_then(|directory| crate::durability::sync_all(&directory, flush));
+    let sync = crate::durability::sync_all(directory, flush);
     crate::scalable_fault_point("replace.parent_sync");
     sync?;
     Ok(())
 }
 
+/// The directory a pathname names its entry in.
+///
+/// `parent()` of a single-component relative path is an empty path, not
+/// `None`, so the fallback below is unreachable without the filter and the
+/// open lands on "" — a pathname with no directory component made every
+/// `sync` report `PublishedButParentSyncPending`.
+fn parent_directory_path(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+#[cfg(unix)]
+pub(crate) fn open_parent_directory(path: &Path) -> std::io::Result<File> {
+    File::open(parent_directory_path(path))
+}
+
 #[cfg(windows)]
-pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> Result<()> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
+pub(crate) fn open_parent_directory(path: &Path) -> std::io::Result<File> {
+    use crate::win32::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
+    use std::os::windows::fs::OpenOptionsExt;
 
-    #[cfg(test)]
-    record_parent_directory_sync();
-    #[cfg(test)]
-    fail_parent_sync_if_requested()?;
-    // See the unix arm: an empty parent is what a bare filename yields, and it
-    // is not `None`.
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
     // FlushFileBuffers requires GENERIC_WRITE on the handle
     // (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers),
     // so the directory must be opened with write access; a read-only directory
@@ -1193,19 +1235,12 @@ pub(crate) fn sync_parent_directory(path: &Path, flush: crate::DeviceFlush) -> R
     // code silently promoted that refusal to `Durable`. Any open or flush
     // failure now propagates so the caller reports `ParentSyncPending`
     // instead of a false durability claim.
-    let directory = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
         .write(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(parent)?;
-    crate::scalable_fault_point("replace.parent_sync");
-    #[cfg(feature = "__test-fault-injection")]
-    take_injected_parent_sync_failure()?;
-    let sync = crate::durability::sync_all(&directory, flush);
-    crate::scalable_fault_point("replace.parent_sync");
-    sync?;
-    Ok(())
+        .open(parent_directory_path(path))
 }
 
 #[cfg(feature = "__test-fault-injection")]

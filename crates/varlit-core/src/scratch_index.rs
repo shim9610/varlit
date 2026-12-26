@@ -220,16 +220,28 @@ mod tests {
         };
         index.apply(&batch(0))?;
         let after_first = index.file.metadata()?.len();
-        for round in 1..200 {
+        // Without reuse every round adds about the first round's size, so a
+        // few rounds already break the bound. The file stops growing within
+        // the first rewrites, so any growth after round 5 is a leak, however
+        // slow.
+        let mut settled = 0;
+        for round in 1..20 {
             index.apply(&batch(round))?;
+            if round == 5 {
+                settled = index.file.metadata()?.len();
+            }
         }
         let after_all = index.file.metadata()?.len();
         assert!(
             after_all <= after_first * 3,
-            "200 rewrites grew the scratch file from {after_first} to {after_all} bytes"
+            "20 rewrites grew the scratch file from {after_first} to {after_all} bytes"
+        );
+        assert!(
+            after_all <= settled,
+            "the scratch file kept growing: {settled} bytes after 5 rewrites, {after_all} after 20"
         );
         let row = index.get(&7u64.to_be_bytes())?.expect("key 7");
-        assert_eq!(u64::from_le_bytes(row[..8].try_into().unwrap()), 199);
+        assert_eq!(u64::from_le_bytes(row[..8].try_into().unwrap()), 19);
         Ok(())
     }
 }

@@ -163,9 +163,11 @@ pub struct MmapPayloadWindow {
 }
 #[cfg(feature = "mmap")]
 impl MmapPayloadWindow {
+    /// Returns the payload's offset in the file's log, as the record index entry gives it.
     pub fn offset(&self) -> u64 {
         self.offset
     }
+    /// Returns the payload bytes.
     pub fn as_bytes(&self) -> &[u8] {
         match &self.owned {
             Some(owned) => owned.as_bytes(),
@@ -176,18 +178,26 @@ impl MmapPayloadWindow {
 
 #[cfg(feature = "mmap")]
 impl MmapPayloads {
+    /// Returns the number of records in the snapshot.
     pub fn len(&self) -> usize {
         self.index.len()
     }
 
+    /// Returns `true` when the snapshot holds no records.
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
     }
 
+    /// Returns the snapshot's record index entries.
     pub fn index_entries(&self) -> &[RecordIndexEntry] {
         &self.index
     }
 
+    /// Returns the stored payload bytes of the record `entry` describes, borrowed from the
+    /// mapping.
+    ///
+    /// Fails with [`Error::MmapEntryNotInSnapshot`] when `entry` is not equal to an entry of
+    /// this snapshot, and with an error when the payload fails its first verification.
     pub fn payload_window(&self, entry: &RecordIndexEntry) -> Result<&[u8]> {
         // Entries occupy disjoint physical extents, so `record_offset` is
         // unique within the snapshot: binary search finds the only candidate
@@ -203,6 +213,11 @@ impl MmapPayloads {
         self.payload_window_at(position)
     }
 
+    /// Returns the stored payload bytes of the `block_index`-th record of block `T`, or `None`
+    /// when there are fewer records of `T`.
+    ///
+    /// Fails when `T` is not a block of the format, with [`Error::BlockVersionMismatch`] when the
+    /// record was written under another version of `T`, and as [`Self::payload_window`] does.
     pub fn block_payload_window<T: VarlitBlock>(
         &self,
         block_index: usize,
@@ -652,6 +667,12 @@ pub struct MmapMatrix {
 
 #[cfg(feature = "mmap")]
 impl MmapMatrix {
+    /// Returns the payload bytes of the cell at `key` of matrix block `T`, borrowed from the
+    /// mapping.
+    ///
+    /// Fails with [`Error::MatrixNotCommitted`] when the cell is not committed, with
+    /// [`Error::MatrixChecksumMismatch`] when its checksum does not match, and when `T` is not a
+    /// matrix block of the format.
     pub fn cell_payload_window<T: VarlitMatrixBlock>(&self, key: MatrixKey) -> Result<&[u8]> {
         crate::matrix::ensure_matrix_block::<T>(self.spec)?;
         if self.tiles.cell_status(&self.source, T::ID, key)? != MatrixCellStatus::Committed {
@@ -676,6 +697,8 @@ impl MmapMatrix {
         Ok(payload)
     }
 
+    /// Reads a number of type `N` from the start of the cell at `key`; see
+    /// [`Self::cell_numeric_at`].
     pub fn cell_numeric<T, N>(&self, key: MatrixKey) -> Result<N>
     where
         T: VarlitMatrixBlock,
@@ -684,6 +707,11 @@ impl MmapMatrix {
         self.cell_numeric_at::<T, N>(key, 0)
     }
 
+    /// Reads a number of type `N` at `byte_offset` of the payload of the cell at `key`, in the
+    /// block's byte order or, when it declares none, the format's.
+    ///
+    /// Fails with [`Error::MatrixNumericOutOfBounds`] when the number does not fit in the
+    /// payload, and as [`Self::cell_payload_window`] does.
     pub fn cell_numeric_at<T, N>(&self, key: MatrixKey, byte_offset: u64) -> Result<N>
     where
         T: VarlitMatrixBlock,

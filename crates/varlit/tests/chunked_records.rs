@@ -2,7 +2,8 @@
 //! or compressed per chunk; shorter ones keep the plain layout. Every write
 //! path (native, stream) produces them and every whole-record read path
 //! reads them back, verified.
-#![cfg(feature = "integrity")]
+
+#![allow(deprecated)] // exercises the deprecated stream handles
 
 use varlit::{Error, StreamOptions, VarlitEmpty, varlit_format};
 

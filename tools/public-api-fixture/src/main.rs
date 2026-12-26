@@ -33,10 +33,16 @@
 //!   variable, and matrix block kinds, and the matrix rule that slots are
 //!   fixed-width scalar or fixed-array types.
 //!
+//! * `docs/custom-codec-guide.md` and `docs/api-reference.md` ("References
+//!   between storage kinds"): `RecordRef`, `RecordRange`, `KeyRef` and
+//!   `MatrixRef` are field types of variable blocks, resolved by the handle.
+//!
 //! Every codec below is exercised three ways: a compile-time identity
 //! assertion, a value round-trip through `encode_to_vec`/`decode_from_slice`,
 //! and — for the block kinds a format can store — a real file round-trip
 //! through a `varlit_format!` declaration.
+
+#![allow(deprecated)] // exercises the deprecated stream handles
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -572,6 +578,7 @@ fn main() {
     let result = std::panic::catch_unwind(|| {
         check_format_roundtrip(&dir);
         check_scalable_roundtrip(&dir);
+        references_fixture::check(&dir);
         #[cfg(feature = "experimental-matrix-reuse")]
         experimental_reuse_fixture::check(&dir);
     });
@@ -582,6 +589,157 @@ fn main() {
     cleanup.expect("fixture temp dir cleanup");
 
     println!("public-api fixture OK");
+}
+
+/// The typed references as a downstream format declares and resolves them.
+mod references_fixture {
+    use varlit::{
+        KeyRef, MatrixDimensions, MatrixKey, MatrixRef, MatrixRegion, RecordRange, RecordRef,
+        VarlitEmpty, VarlitEncode, varlit_format,
+    };
+
+    varlit_format! {
+        pub format Linked {
+            magic: b"PUBREFS1";
+            version: 1;
+            endian: little;
+            schema_hash: computed;
+            keyed_storage: in_place;
+            blocks {
+                variable Topic(id = 1, key = [name]) {
+                    name: u64,
+                    first: RecordRef<Post>,
+                    posts: RecordRange<Post>,
+                    parent: Option<KeyRef<Topic>>,
+                }
+                variable Post(id = 2) { step: u64, text: String, }
+            }
+        }
+    }
+
+    varlit_format! {
+        pub format Plane {
+            magic: b"PUBREFS2";
+            version: 1;
+            dims { row: u32, col: u32, }
+            commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+            blocks {
+                matrix Cell(id = 1, dims = [row, col], category = data) { value: u64, }
+                variable View(id = 2) { cells: MatrixRef<Cell>, }
+            }
+        }
+    }
+
+    pub fn check(dir: &std::path::Path) {
+        let () = super::CodecIdentity::<RecordRef<Post>>::OK;
+        let () = super::CodecIdentity::<RecordRange<Post>>::OK;
+        let () = super::CodecIdentity::<KeyRef<Topic>>::OK;
+        let () = super::CodecIdentity::<MatrixRef<Cell>>::OK;
+        assert_ne!(
+            <RecordRef<Post> as VarlitEncode>::SCHEMA_ID,
+            <RecordRange<Post> as VarlitEncode>::SCHEMA_ID
+        );
+
+        let path = dir.join("linked.varlit");
+        let mut writer = Linked::create_writer(&path).unwrap();
+        let mut posts = Vec::new();
+        for step in 0..4 {
+            let info = writer
+                .push_post(&Post {
+                    step,
+                    text: format!("post {step}"),
+                })
+                .unwrap();
+            posts.push(RecordRef::from_append(&info));
+        }
+        writer
+            .put_topic(&Topic {
+                name: 1,
+                first: posts[0],
+                posts: RecordRange::new(posts[1], posts[3]).unwrap(),
+                parent: None,
+            })
+            .unwrap();
+        writer
+            .put_topic(&Topic {
+                name: 2,
+                first: posts[3],
+                posts: RecordRange::single(posts[3]),
+                parent: Some(KeyRef::new(1)),
+            })
+            .unwrap();
+        writer.sync().unwrap();
+        drop(writer);
+
+        let reader = Linked::open_reader(&path).unwrap();
+        let file = reader.inner();
+        let mut topic = Topic::empty();
+        file.read_key_ref(&KeyRef::new(2), &mut topic).unwrap();
+        let mut parent = Topic::empty();
+        file.read_key_ref(topic.parent.as_ref().unwrap(), &mut parent)
+            .unwrap();
+        assert_eq!(parent.name, 1);
+        let mut post = Post::empty();
+        file.read_record_ref(&parent.first, &mut Vec::new(), &mut post)
+            .unwrap();
+        assert_eq!(post.text, "post 0");
+        let mut page = vec![Post::empty(); 2];
+        let (mut seen, mut from, mut payload) = (Vec::new(), None, Vec::new());
+        loop {
+            let got = file
+                .read_record_range(&parent.posts, from, &mut payload, &mut page)
+                .unwrap();
+            seen.extend(page[..got.filled].iter().map(|post| post.step));
+            match got.next {
+                Some(next) => from = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(seen, vec![1, 2, 3]);
+        println!("  references ok: RecordRef, RecordRange, KeyRef");
+
+        let path = dir.join("plane.varlit");
+        let mut writer = Plane::spec()
+            .create_writer_with_dims(
+                &path,
+                MatrixDimensions::from_pairs([("row", 2), ("col", 2)]),
+            )
+            .unwrap();
+        for row in 0..2 {
+            for col in 0..2 {
+                let key = MatrixKey::new(row, col);
+                writer
+                    .write_matrix_cell(
+                        key,
+                        &Cell {
+                            value: row * 2 + col,
+                        },
+                    )
+                    .unwrap();
+                writer.commit_matrix_cell::<Cell>(key).unwrap();
+            }
+        }
+        writer
+            .push(&View {
+                cells: MatrixRef::new(MatrixRegion::row(1, 0..2)),
+            })
+            .unwrap();
+        writer.sync().unwrap();
+        let mut views = vec![View::empty(); 1];
+        let mut payload = Vec::new();
+        let listed = writer
+            .file()
+            .blocks::<View>(&mut payload, &mut views)
+            .unwrap();
+        assert_eq!(listed.filled, 1);
+        let mut cells = vec![Cell::empty(); 2];
+        let page = writer
+            .read_matrix_ref(&views[0].cells, None, &mut cells)
+            .unwrap();
+        assert_eq!(page.filled, 2);
+        assert_eq!((cells[0].value, cells[1].value), (2, 3));
+        println!("  references ok: MatrixRef");
+    }
 }
 
 #[cfg(feature = "experimental-matrix-reuse")]

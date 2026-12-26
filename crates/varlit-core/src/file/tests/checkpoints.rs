@@ -30,79 +30,57 @@ fn checkpoint_record_at(record_offset: u64) -> RecordIndexEntry {
     entry
 }
 
-// The records a checkpoint covers are contiguous, and the predicate used to
-// compare `record_offset < previous_offset`. That accepts a *gap*: a
-// one-entry checkpoint could name `covered_offset` far past the record it
-// listed, and every record in between is on disk, absent from the
-// checkpoint, and therefore absent from `index_entries()` and from every
-// typed read.
+// The records a checkpoint covers are contiguous. A checkpoint that leaves a
+// record out names a `covered_offset` past records that are on disk, absent
+// from the checkpoint, and therefore absent from `index_entries()` and from
+// every typed read. The hole can sit between two entries or after the last
+// one, and a different check catches each.
 #[test]
-fn a_checkpoint_that_skips_records_is_refused() {
+fn a_checkpoint_that_skips_records_or_stops_short_is_refused() {
     let header_len = 32;
     let first = checkpoint_test_entry(header_len, 8);
-    let skipped = checkpoint_test_entry(first.physical_end(), 8);
-    let record = checkpoint_record_at(skipped.physical_end());
-
-    let contiguous = IndexCheckpoint {
-        covered_offset: record.record_offset,
-        entries: vec![first.clone(), skipped.clone()],
-    };
-    assert!(
+    let second = checkpoint_test_entry(first.physical_end(), 8);
+    let third = checkpoint_test_entry(second.physical_end(), 8);
+    let record = checkpoint_record_at(third.physical_end());
+    let validate = |entries: Vec<RecordIndexEntry>| {
+        let checkpoint = IndexCheckpoint {
+            covered_offset: record.record_offset,
+            entries,
+        };
+        // The observed prefix is what the scan saw, so it agrees with the
+        // checkpoint: a hole is only visible as an offset gap.
         validate_index_checkpoint(
             header_len,
             record.physical_end(),
             &record,
-            &contiguous,
-            contiguous.entries.len(),
-            contiguous.entries.iter(),
+            &checkpoint,
+            checkpoint.entries.len(),
+            checkpoint.entries.iter(),
         )
-        .is_ok(),
+    };
+
+    assert!(
+        validate(vec![first.clone(), second.clone(), third.clone()]).is_ok(),
         "a checkpoint that tiles its coverage must still validate",
     );
 
-    // The same file, with the middle record simply left out. The observed
-    // prefix is what the scan saw, so it agrees with the checkpoint - the
-    // hole is only visible as an offset gap.
-    let with_gap = IndexCheckpoint {
-        covered_offset: record.record_offset,
-        entries: vec![first.clone()],
-    };
+    // The middle record left out: the third entry does not start where the
+    // first one ends, which the per-entry `record_offset != previous_offset`
+    // check refuses.
     assert!(matches!(
-        validate_index_checkpoint(
-            header_len,
-            record.physical_end(),
-            &record,
-            &with_gap,
-            with_gap.entries.len(),
-            with_gap.entries.iter(),
-        ),
+        validate(vec![first.clone(), third.clone()]),
         Err(Error::InvalidIndexCheckpoint),
     ));
-}
 
-// The same hole, moved to the far end: every entry is contiguous, and the
-// checkpoint simply stops before its own record. Only the terminal
-// `previous_offset == covered_offset` catches this one.
-#[test]
-fn a_checkpoint_that_stops_short_of_its_coverage_is_refused() {
-    let header_len = 32;
-    let first = checkpoint_test_entry(header_len, 8);
-    let trailing = checkpoint_test_entry(first.physical_end(), 8);
-    let record = checkpoint_record_at(trailing.physical_end());
-
-    let short = IndexCheckpoint {
-        covered_offset: record.record_offset,
-        entries: vec![first.clone()],
-    };
+    // The hole at the far end: every entry is contiguous and the checkpoint
+    // stops before its own record. Only the terminal
+    // `previous_offset == covered_offset` check catches this one.
     assert!(matches!(
-        validate_index_checkpoint(
-            header_len,
-            record.physical_end(),
-            &record,
-            &short,
-            short.entries.len(),
-            short.entries.iter(),
-        ),
+        validate(vec![first.clone(), second.clone()]),
+        Err(Error::InvalidIndexCheckpoint),
+    ));
+    assert!(matches!(
+        validate(vec![first.clone()]),
         Err(Error::InvalidIndexCheckpoint),
     ));
 }

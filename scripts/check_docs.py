@@ -105,7 +105,7 @@ def execute_quickstart():
         (crate / "Cargo.toml").write_text(
             '[package]\nname="varlit-quickstart-contract"\nversion="0.0.0"\nedition="2024"\n'
             '[workspace]\n[dependencies]\n'
-            f'varlit={{path="{dependency}",features=["integrity"]}}\n')
+            f'varlit={{path="{dependency}"}}\n')
         env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"))
         for name, _ in examples:
             run = crate / "run" / name

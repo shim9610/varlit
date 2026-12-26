@@ -1,6 +1,9 @@
 //!  regression: the authoritative single-writer lock is held on the
 //! native file object itself, so hard-link aliases cannot bypass it the way
 //! they bypass the path-derived ".lock" marker.
+
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 #[path = "support/pages.rs"]
 mod pages;
 

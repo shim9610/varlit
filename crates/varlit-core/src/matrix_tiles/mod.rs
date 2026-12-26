@@ -37,10 +37,14 @@
 
 pub(crate) mod api;
 pub(crate) mod arena;
+pub(crate) mod digest;
 pub(crate) mod fresh;
 pub(crate) mod geometry;
 pub(crate) mod host;
 pub(crate) mod index;
+pub(crate) mod log_io;
+// The format of a shared log region.
+pub(crate) mod log_region;
 mod reader_lock;
 pub(crate) mod ring_store;
 pub(crate) mod store;
@@ -52,13 +56,9 @@ pub(crate) mod writer;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub(crate) use geometry::{BlockGeom, Geometry, TileCoord};
-#[allow(unused_imports)]
-pub(crate) use store::TileStore;
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use view::TileReader;
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use writer::TileWriter;
 
 /// Kinds of internal record the engine appends.
@@ -77,6 +77,9 @@ pub(crate) enum RecordKind {
     /// Keyed storage: its metadata and a 64 KiB page.
     KeyedMeta,
     Heap,
+    /// One record of a chunk of a shared log region: a hole that log records
+    /// are written into ([`log_region`]).
+    LogRegion,
 }
 
 impl RecordKind {
@@ -90,6 +93,7 @@ impl RecordKind {
             Self::Overflow => 5,
             Self::KeyedMeta => 6,
             Self::Heap => 7,
+            Self::LogRegion => 8,
         }
     }
 }

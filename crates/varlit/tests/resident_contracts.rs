@@ -1174,10 +1174,16 @@ fn generated_keyed_writer_opens_above_the_tail_cache_budget() -> varlit::Result<
     writer.flush()?;
     drop(writer);
     let file = unlimited::GeneratedTailUnlimitedFormat::open(&path)?;
-    assert_eq!(
-        crate::pages::all_blocks!(file, unlimited::Tracked)?.len() as u64,
-        OVER_BUDGET_KEYS + 1
-    );
+    let mut values: Vec<(u64, u32)> = crate::pages::all_blocks!(file, unlimited::Tracked)?
+        .iter()
+        .map(|tracked| (tracked.id, tracked.value))
+        .collect();
+    values.sort_unstable();
+    let expected: Vec<(u64, u32)> = (0..OVER_BUDGET_KEYS)
+        .map(|id| (id, id as u32))
+        .chain([(100, 100)])
+        .collect();
+    assert_eq!(values, expected);
     Ok(())
 }
 

@@ -71,6 +71,7 @@ fn anchored_open<B: ScanBuffer>(
     // once per anchor in it.
     let mut k = last;
     let mut limit = end;
+    let mut window = ScanWindow::new()?;
     let (summary, mut progress) = loop {
         if k == 0 {
             out.reset();
@@ -86,7 +87,8 @@ fn anchored_open<B: ScanBuffer>(
         }
         let walk = |file: &mut crate::primary_file::PrimaryFile,
                     out: &mut B,
-                    to: u64|
+                    to: u64,
+                    window: &mut ScanWindow|
          -> Result<ScanProgress> {
             out.reset();
             let mut progress = ScanProgress::new(spec, anchor.record_start, 0, None)?;
@@ -100,9 +102,9 @@ fn anchored_open<B: ScanBuffer>(
                     resident_index::boundary_budget(spec),
                 ));
             }
-            resume_record_scan(spec, file, progress, intent, out, to)
+            resume_record_scan(spec, file, progress, intent, out, to, window)
         };
-        let progress = walk(file, out, limit)?;
+        let progress = walk(file, out, limit, &mut window)?;
         if spec.commit_policy.is_transaction_marker() && progress.latest_commit_end.is_none() {
             limit = anchor.record_start;
             continue;
@@ -110,7 +112,7 @@ fn anchored_open<B: ScanBuffer>(
         if limit == end {
             break (summary, progress);
         }
-        let progress = walk(file, out, end)?;
+        let progress = walk(file, out, end, &mut window)?;
         break (summary, progress);
     };
     out.finish(spec, &mut progress.scanned)?;
@@ -276,6 +278,7 @@ pub(super) fn frame_open_digest(
             partial_boundary: None,
             checksum_boundary: None,
             verify_checksums: true,
+            follows_writer: false,
         },
         &mut accounting,
     )? {
@@ -484,6 +487,7 @@ pub(super) fn corroborate_header_tails(
         partial_boundary: None,
         checksum_boundary: None,
         verify_checksums: true,
+        follows_writer: false,
     };
     let mut accounting = ScanAccounting::default();
     // A cold slot, or one whose table overflowed its capacity. Both say "I know
@@ -590,7 +594,8 @@ pub(super) fn read_lazy_block_tails(
     // fallback decides where the file really ends.
     if spec.commit_policy.single_barrier()
         && let Some(marker) = digest.block_tails.tail(COMMIT_BLOCK_ID)
-        && verify_single_barrier_commit(spec, file, append_start, file_len, marker)?.is_some()
+        && verify_single_barrier_commit(spec, file, append_start, file_len, marker)?
+            != SingleBarrierCommit::Whole
     {
         return Err(Error::InvalidIndexSegment);
     }

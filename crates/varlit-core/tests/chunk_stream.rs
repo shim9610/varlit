@@ -1,7 +1,7 @@
 //! Public range streaming, including fallback after a whole-output refusal.
 use varlit_core::{ChunkedBytes, Error};
 
-#[cfg(not(all(feature = "compression-zstd", feature = "integrity")))]
+#[cfg(not(feature = "compression-zstd"))]
 #[test]
 fn nonempty_stream_reports_the_missing_feature() {
     let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 1, 9, 0, 0, 7];
@@ -19,13 +19,10 @@ fn nonempty_stream_reports_the_missing_feature() {
             panic!("unexpected delivery")
         })
         .unwrap_err();
-    #[cfg(not(feature = "integrity"))]
-    assert!(matches!(error, Error::IntegrityFeatureDisabled));
-    #[cfg(feature = "integrity")]
     assert!(matches!(error, Error::CompressionFeatureDisabled));
 }
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 mod enabled {
     use super::*;
     use varlit_core::{CompressionLevel, Result};

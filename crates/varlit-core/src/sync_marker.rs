@@ -145,10 +145,16 @@ pub(crate) fn rewritten_in_place(block_id: u32) -> bool {
 ///
 /// With `in_place` the link holds records rewritten in place: it is framed
 /// again from `start` (headers and footers only) to find their payloads,
-/// which the checksum leaves out.
+/// which the checksum leaves out. `header_len` is the file header's length,
+/// read when the handle opened, so that framing does not read the header
+/// again.
+///
+/// Allocates nothing: a follow verifies a link per new marker, and a data
+/// path allocates nothing after open (issue #200).
 pub(crate) fn verify_link(
     spec: crate::FormatSpec,
     snapshot: &SnapshotFile,
+    header_len: u64,
     start: u64,
     marker_offset: u64,
     marker: SyncMarker,
@@ -158,8 +164,7 @@ pub(crate) fn verify_link(
         return Ok(false);
     }
     let mut hasher = crc32fast::Hasher::new();
-    // On the stack: a follow verifies a link per new marker, and a data path
-    // allocates nothing after open (issue #200).
+    // On the stack, not the heap (issue #200).
     let mut buffer = [0u8; LINK_READ];
     let mut hash = |from: u64, to: u64| -> Result<()> {
         let mut at = from;
@@ -176,8 +181,12 @@ pub(crate) fn verify_link(
         hash(start, marker_offset)?;
         return Ok(hasher.finalize() == marker.crc);
     }
-    let mut scanner =
-        crate::file::NativeStreamScanner::from_offset_framing_only(spec, snapshot.clone(), start)?;
+    let mut scanner = crate::file::NativeStreamScanner::at_offset_framing_only(
+        spec,
+        snapshot.clone(),
+        header_len,
+        start,
+    )?;
     let mut at = start;
     loop {
         let entry = match scanner.next_entry() {
@@ -219,6 +228,9 @@ const LINK_READ: usize = 64 * 1024;
 /// once and hashes each committed byte once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MarkedTail {
+    /// The file header's length, read when the handle opened: framing
+    /// starts from a known boundary without reading the header again.
+    header_len: u64,
     committed: u64,
     frontier: u64,
     /// Whether framing met a record rewritten in place since `committed`:
@@ -228,8 +240,9 @@ pub(crate) struct MarkedTail {
 }
 
 impl MarkedTail {
-    pub(crate) const fn new(confirmed_eof: u64) -> Self {
+    pub(crate) const fn new(header_len: u64, confirmed_eof: u64) -> Self {
         Self {
+            header_len,
             committed: confirmed_eof,
             frontier: confirmed_eof,
             in_place: false,
@@ -253,9 +266,10 @@ impl MarkedTail {
         if self.frontier >= snapshot.len() {
             return Ok(false);
         }
-        let mut scanner = crate::file::NativeStreamScanner::from_offset_framing_only(
+        let mut scanner = crate::file::NativeStreamScanner::at_offset_framing_only(
             spec,
             snapshot.clone(),
+            self.header_len,
             self.frontier,
         )?;
         let mut moved = false;
@@ -277,6 +291,7 @@ impl MarkedTail {
                     Some(marker) => verify_link(
                         spec,
                         snapshot,
+                        self.header_len,
                         self.committed,
                         entry.record_offset,
                         marker,

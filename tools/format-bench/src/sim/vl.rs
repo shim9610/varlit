@@ -12,6 +12,13 @@
 //! tree page; `keyed-batch`: the same records handed to `put_keyed_many`
 //! once per step (and per initial publication) instead of one `put_keyed`
 //! per cell.
+//! `log...`: each step also appends `FB_SIM_LOG_EVENTS` (64) log records of
+//! `FB_SIM_LOG_BYTES` (256) to the append log before its `sync` (every
+//! candidate but `log-region...` declares the append log);
+//! `log-region...`: the same records in a shared log region
+//! (`log_storage: region`), published by the same `sync` as the step;
+//! `log-region-own...`: in a log region of `Event`'s own instead.
+//! Followers count the `Event` records each snapshot shows.
 //! app-built: nothing
 use super::*;
 use varlit::{MatrixKey, VarlitEmpty, VarlitFile, VarlitReader, varlit_format};
@@ -29,6 +36,12 @@ pub const CANDIDATES: &[&str] = &[
     "keyed-batch-ring64m",
     "keyed-grow0",
     "keyed-grow25",
+    "log",
+    "log-batch",
+    "log-region",
+    "log-region-batch",
+    "log-region-own",
+    "log-region-own-batch",
 ];
 
 varlit_format! {
@@ -62,6 +75,10 @@ varlit_format! {
             }
             variable Obj(id = 3, key = [key]) {
                 key: u64,
+                data: Vec<u8>,
+            }
+            variable Event(id = 4) {
+                step: u64,
                 data: Vec<u8>,
             }
         }
@@ -119,13 +136,42 @@ fn rows_spec(cand: &str) -> varlit::FormatSpec {
 
 const LOAD_PUBLISH: u32 = 1 << 16;
 
+/// `SimGrid`'s blocks with `Event` in a log region of its own.
+const OWN_EVENT: &[varlit::BlockIdentity] = &[
+    <Field as varlit::VarlitBlock>::IDENTITY,
+    <Particles as varlit::VarlitBlock>::IDENTITY,
+    <Obj as varlit::VarlitBlock>::IDENTITY,
+    <Event as varlit::VarlitBlock>::IDENTITY.with_own_log_region(true),
+];
+
 fn spec(cand: &str) -> varlit::FormatSpec {
     let ring = match cand {
         "ring64m" | "batch-ring64m" => 64 << 20,
         "ring32m" => 32 << 20,
         _ => 16 << 20,
     };
-    SimGrid::spec().with_ring_bytes(ring)
+    let spec = SimGrid::spec().with_ring_bytes(ring);
+    // `log-region-own...` gives `Event` a log region of its own.
+    let spec = if cand.starts_with("log-region-own") {
+        spec.with_block_identities(OWN_EVENT)
+    } else {
+        spec
+    };
+    // Each candidate names its log: `SimGrid` declares none, which would
+    // give every file a region by default.
+    let log = if cand.starts_with("log-region") {
+        varlit::LogStorage::Region
+    } else {
+        varlit::LogStorage::Linear
+    };
+    spec.with_log_storage(log).with_computed_schema_hash()
+}
+
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 fn key(id: u32) -> MatrixKey {
     MatrixKey::new(u64::from(id), 0)
@@ -146,6 +192,10 @@ pub struct W {
     fields: Vec<Field>,
     lists: Vec<Particles>,
     used: usize,
+    /// Log records appended per step (`log...` candidates), 0 otherwise.
+    log_events: usize,
+    event: Event,
+    step: u64,
 }
 impl W {
     fn sync(&mut self) -> Result<()> {
@@ -182,15 +232,31 @@ pub fn create(p: &Path, cand: &str) -> Result<Box<dyn SimWriter>> {
         list: Particles::empty(),
         obj: Obj::empty(),
         loading: true,
-        batch: cand.starts_with("batch"),
+        batch: cand.starts_with("batch") || cand.ends_with("-batch"),
         sorted: cand == "batch-sorted",
         keys: Vec::new(),
         fields: Vec::new(),
         lists: Vec::new(),
         used: 0,
+        log_events: if cand.starts_with("log") {
+            log_events() as usize
+        } else {
+            0
+        },
+        event: Event {
+            step: 0,
+            data: vec![0; env_usize("FB_SIM_LOG_BYTES", 256)],
+        },
+        step: 0,
     }))
 }
 impl SimWriter for W {
+    fn stats(&self) -> Option<serde_json::Value> {
+        Some(vl_stats(
+            Some(self.f.keyed_storage_stats()),
+            self.f.storage_stats(),
+        ))
+    }
     fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
         if self.batch {
             if self.used == self.lists.len() {
@@ -222,7 +288,17 @@ impl SimWriter for W {
         self.sync()
     }
     fn publish(&mut self) -> Result<()> {
+        self.step += 1;
+        for at in 0..self.log_events {
+            self.event.step = self.step;
+            self.event.data[0] = at as u8;
+            self.f.push(&self.event)?;
+        }
         self.sync()
+    }
+    fn checkpoint(&mut self) -> Result<()> {
+        self.f.checkpoint()?;
+        Ok(())
     }
     fn put_object(&mut self, key: u64, data: &[u8]) -> Result<()> {
         self.obj.key = key;
@@ -237,8 +313,15 @@ impl SimWriter for W {
     }
 }
 
+/// The block id `SimGrid` declares for `Event`.
+const EVENT_BLOCK: u32 = 4;
+
 pub struct R {
     r: VarlitReader,
+    /// Whether the candidate appends log records (`log...`).
+    log: bool,
+    /// The record index, reused across snapshots.
+    entries: Vec<varlit::RecordIndexEntry>,
     field: Field,
     list: Particles,
     obj: Obj,
@@ -253,6 +336,8 @@ pub fn open(p: &Path, cand: &str) -> Result<Box<dyn SimReader>> {
     }
     Ok(Box::new(R {
         r: vl_spec(spec(cand)).open_reader(p)?,
+        log: cand.starts_with("log"),
+        entries: Vec::new(),
         field: Field::empty(),
         list: Particles::empty(),
         obj: Obj::empty(),
@@ -265,6 +350,22 @@ fn retry(e: varlit::Error) -> Box<dyn std::error::Error + Send + Sync> {
     }
 }
 impl SimReader for R {
+    fn log_records(&mut self) -> Result<Option<u64>> {
+        if !self.log {
+            return Ok(None);
+        }
+        // The directory also holds the writer's own records, so count the
+        // `Event` entries alone.
+        self.r
+            .index_entries_into(&mut self.entries)
+            .map_err(retry)?;
+        let events = self
+            .entries
+            .iter()
+            .filter(|e| e.block_id() == EVENT_BLOCK)
+            .count();
+        Ok(Some(events as u64))
+    }
     fn read_object(&mut self, key: u64, out: &mut Vec<u8>) -> Result<bool> {
         if !self.r.get_keyed(&key, &mut self.obj).map_err(retry)? {
             return Ok(false);
@@ -322,10 +423,17 @@ impl Drop for RowsW {
     fn drop(&mut self) {
         if std::env::var_os("FB_KEYED_STATS").is_some() {
             eprintln!("end {:?}", self.f.keyed_storage_stats());
+            eprintln!("end {:?}", self.f.storage_stats());
         }
     }
 }
 impl SimWriter for RowsW {
+    fn stats(&self) -> Option<serde_json::Value> {
+        Some(vl_stats(
+            Some(self.f.keyed_storage_stats()),
+            self.f.storage_stats(),
+        ))
+    }
     fn write(&mut self, id: u32, field: &[u8; FIELD], particles: &[u8]) -> Result<()> {
         let row = if self.batch {
             if self.used == self.rows.len() {
@@ -353,6 +461,7 @@ impl SimWriter for RowsW {
         self.sync()?;
         if std::env::var_os("FB_KEYED_STATS").is_some() {
             eprintln!("loaded {:?}", self.f.keyed_storage_stats()?);
+            eprintln!("loaded {:?}", self.f.storage_stats()?);
         }
         Ok(())
     }
@@ -361,9 +470,10 @@ impl SimWriter for RowsW {
         self.published += 1;
         if self.published % 250 == 0 && std::env::var_os("FB_KEYED_STATS").is_some() {
             eprintln!(
-                "step {} {:?}",
+                "step {} {:?} {:?}",
                 self.published,
-                self.f.keyed_storage_stats()?
+                self.f.keyed_storage_stats()?,
+                self.f.storage_stats()?
             );
         }
         Ok(())

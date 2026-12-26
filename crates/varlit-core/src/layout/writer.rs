@@ -18,12 +18,20 @@ impl GuardedWriter for LayoutWriter {
 }
 
 impl LayoutWriter {
+    /// Creates the custom-layout file at `path`, truncating an existing one, with no
+    /// caller-supplied header fields, and takes its writer lock.
+    ///
+    /// Fails when `spec` is not valid or does not declare a custom layout, when the header
+    /// needs a field value that was not given, when another writer holds the lock, and with the
+    /// I/O error when the file cannot be created or written.
     pub fn create<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         let spec = spec.resolve_entrypoint();
         spec.validate()?;
         Self::create_inner(spec, path, &[])
     }
 
+    /// [`Self::create`] with the format's limits tightened by `limits`; see
+    /// [`FormatSpec::tighten_read_limits`].
     pub fn create_with_limits<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -32,6 +40,8 @@ impl LayoutWriter {
         Self::create(spec.tighten_read_limits(limits), path)
     }
 
+    /// [`Self::create`] with `limits` overlaid on the format's; see
+    /// [`FormatSpec::with_resource_limits`].
     pub fn create_with_resource_limits<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -40,12 +50,18 @@ impl LayoutWriter {
         Self::create(spec.with_resource_limits(limits), path)
     }
 
+    /// [`Self::create`] that accepts limits declared [`crate::ReadLimit::TrustedUnbounded`].
     pub fn create_trusted_unbounded<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         let spec = spec.authorize_trusted_read();
         spec.validate()?;
         Self::create_inner(spec, path, &[])
     }
 
+    /// [`Self::create`] with `fields` as the caller-supplied values of the file header.
+    ///
+    /// The values are checked before the file is touched, so a refused header leaves an
+    /// existing file as it was. Fails with [`Error::LayoutFieldUnexpected`] when a field is
+    /// given that the header does not declare.
     pub fn create_with_header<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -56,6 +72,8 @@ impl LayoutWriter {
         Self::create_inner(spec, path, fields)
     }
 
+    /// [`Self::create_with_header`] with the format's limits tightened by `limits`; see
+    /// [`FormatSpec::tighten_read_limits`].
     pub fn create_with_header_and_limits<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -65,6 +83,8 @@ impl LayoutWriter {
         Self::create_with_header(spec.tighten_read_limits(limits), path, fields)
     }
 
+    /// [`Self::create_with_header`] with `limits` overlaid on the format's; see
+    /// [`FormatSpec::with_resource_limits`].
     pub fn create_with_header_and_resource_limits<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -74,6 +94,8 @@ impl LayoutWriter {
         Self::create_with_header(spec.with_resource_limits(limits), path, fields)
     }
 
+    /// [`Self::create_with_header`] that accepts limits declared
+    /// [`crate::ReadLimit::TrustedUnbounded`].
     pub fn create_with_header_trusted_unbounded<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -102,14 +124,18 @@ impl LayoutWriter {
             None if fields.is_empty() => (0, 0),
             None => return Err(Error::LayoutFieldUnexpected(fields[0].name.to_string())),
         };
-        // No file-length ceiling: `ScanBytes` below bounds the same number and
-        // is the one that bounds a read, so charging both refused a file twice
-        // for one fact. The native side dropped its twenty-one `FileLen` checks
-        // in this round; this was the last one on the layout side.
+        // A new file is at least its header.
+        spec.read_limits.check_file_len(header_len)?;
         spec.read_limits
             .check(ReadLimitKey::ScanBytes, header_len)?;
         spec.read_limits
             .check(ReadLimitKey::IndexBytes, index_bytes)?;
+        // Every value is checked before the file is touched: creating
+        // truncates, and a refused header must leave an existing file as it
+        // was.
+        if let Some(header) = spec.layout.file_header() {
+            write_static_layout_fields(&mut std::io::sink(), header.fields, fields, spec.endian)?;
+        }
         let path = path.as_ref().to_path_buf();
         let lock = crate::file::WriterLock::acquire(&path)?;
         // `_lock` here is not an `Option`, so this cannot use the wrapper that
@@ -151,12 +177,20 @@ impl LayoutWriter {
         })
     }
 
+    /// Opens the existing custom-layout file at `path` to append segments, and takes its writer
+    /// lock. The file's header and segments are scanned first.
+    ///
+    /// Fails when `spec` is not valid or does not declare a custom layout, when the file does
+    /// not match the declaration or exceeds the format's resource limits, when another writer
+    /// holds the lock, and with the I/O error when the file cannot be opened or read.
     pub fn open<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         let spec = spec.resolve_entrypoint();
         spec.validate()?;
         Self::open_inner(spec, path)
     }
 
+    /// [`Self::open`] with the format's limits tightened by `limits`; see
+    /// [`FormatSpec::tighten_read_limits`].
     pub fn open_with_limits<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -165,6 +199,8 @@ impl LayoutWriter {
         Self::open(spec.tighten_read_limits(limits), path)
     }
 
+    /// [`Self::open`] with `limits` overlaid on the format's; see
+    /// [`FormatSpec::with_resource_limits`].
     pub fn open_with_resource_limits<P: AsRef<Path>>(
         spec: FormatSpec,
         path: P,
@@ -173,6 +209,7 @@ impl LayoutWriter {
         Self::open(spec.with_resource_limits(limits), path)
     }
 
+    /// [`Self::open`] that accepts limits declared [`crate::ReadLimit::TrustedUnbounded`].
     pub fn open_trusted_unbounded<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         let spec = spec.authorize_trusted_read();
         spec.validate()?;
@@ -198,6 +235,7 @@ impl LayoutWriter {
                     file.try_clone()?,
                     None,
                 ))?;
+                spec.read_limits.check_file_len(snapshot.len())?;
                 let header = read_file_header(spec, &snapshot)?;
                 // Counting, not retaining: the writer's only use for the scan is
                 // the per-name tally the walk already maintains, so nothing here
@@ -218,14 +256,18 @@ impl LayoutWriter {
         })
     }
 
+    /// Returns the path of the file being written.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Returns the format this writer was opened with, with its resolved limits.
     pub fn spec(&self) -> FormatSpec {
         self.spec.ordinary_read()
     }
 
+    /// Appends one segment whose metadata and raw bytes are given as slices, and returns where
+    /// its parts were written. See [`Self::write_segment_streamed`].
     pub fn write_segment(&mut self, segment: SegmentWrite<'_>) -> Result<LayoutSegmentInfo> {
         self.write_segment_streamed(SegmentWriteStream {
             name: segment.name,
@@ -242,6 +284,12 @@ impl LayoutWriter {
         })
     }
 
+    /// Appends one segment at the end of the file, with the metadata and the raw bytes written
+    /// by the callbacks of `segment`, and returns where its parts were written.
+    ///
+    /// Fails when the format declares no segment of that name, when a field value is missing,
+    /// unexpected or of the wrong type, when a resource limit would be exceeded, when a
+    /// callback or the I/O fails, and when the writer is refusing after an earlier failure.
     pub fn write_segment_streamed<M, R>(
         &mut self,
         segment: SegmentWriteStream<'_, M, R>,
@@ -267,6 +315,7 @@ impl LayoutWriter {
         let lead_in_len = descriptor_lead_in_len(descriptor)?;
         let footer_len = descriptor_footer_len(descriptor)?;
         let original_eof = self.file.metadata()?.len();
+        self.spec.read_limits.check_file_len(original_eof)?;
         self.spec
             .read_limits
             .check(ReadLimitKey::ScanBytes, original_eof)?;
@@ -283,6 +332,10 @@ impl LayoutWriter {
                 .ok_or(Error::ResourceArithmeticOverflow {
                     resource: "layout file growth",
                 })?;
+        // Before the first byte of the segment: its lead-in and footer alone
+        // must fit a declared `max_file_len`. The payload is held to it when
+        // its length is known, below, and the segment is rolled back.
+        self.spec.read_limits.check_file_len(minimum_segment_end)?;
         self.spec
             .read_limits
             .check(ReadLimitKey::ScanBytes, minimum_segment_end)?;
@@ -293,6 +346,7 @@ impl LayoutWriter {
             .read_limits
             .require(ReadLimitKey::RecordPayloadLen)?;
         let max_scan_len = self.spec.read_limits.require(ReadLimitKey::ScanBytes)?;
+        let in_flight_file_len_limit = self.spec.read_limits.file_len_limit();
         let (segment_count_index, original_segment_count, next_segment_count) =
             self.segment_count_checkpoint(descriptor.name)?;
 
@@ -322,6 +376,7 @@ impl LayoutWriter {
                 metadata_offset,
                 max_payload_len,
                 max_scan_len,
+                in_flight_file_len_limit,
             );
             let metadata_result = (segment.write_metadata)(&mut metadata_writer);
             if let Some(error) = metadata_writer.take_failure() {
@@ -339,6 +394,7 @@ impl LayoutWriter {
                 raw_offset,
                 max_payload_len,
                 max_scan_len,
+                in_flight_file_len_limit,
             );
             let raw_result = (segment.write_raw)(&mut raw_writer);
             if let Some(error) = raw_writer.take_failure() {
@@ -358,6 +414,7 @@ impl LayoutWriter {
                     .ok_or(Error::ResourceArithmeticOverflow {
                         resource: "layout file growth",
                     })?;
+            in_flight.spec.read_limits.check_file_len(footer_end)?;
             in_flight
                 .spec
                 .read_limits
@@ -438,12 +495,15 @@ impl LayoutWriter {
         }
     }
 
+    /// Flushes the file handle's buffered writes. Does not sync to the storage device; see
+    /// [`Self::sync`].
     pub fn flush(&mut self) -> Result<()> {
         let _permit = self.ensure_not_poisoned()?;
         self.file.flush()?;
         Ok(())
     }
 
+    /// Syncs the file to the storage device, as the format's device flush setting says.
     pub fn sync(&mut self) -> Result<()> {
         let _permit = self.ensure_not_poisoned()?;
         crate::durability::sync_all(&self.file, self.spec.device_flush)?;

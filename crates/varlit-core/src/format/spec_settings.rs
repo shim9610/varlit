@@ -18,6 +18,9 @@ impl FormatSpec {
     /// a hash. Values computed by v1 or v2 do not match v3 for any spec.
     pub const SCHEMA_HASH_ALGORITHM_VERSION: u16 = 3;
 
+    /// Builds a spec from its required parts. Everything else starts at its default (no commit
+    /// policy, no compression, the varlit-native layout, no declared read limits) and is set with
+    /// the `with_*` methods.
     #[allow(clippy::too_many_arguments)]
     pub const fn new(
         magic: &'static [u8],
@@ -55,12 +58,61 @@ impl FormatSpec {
             ring_bytes: None,
             ring_growth_percent: Self::DEFAULT_RING_GROWTH_PERCENT,
             keyed_storage: None,
+            ring_host: false,
+            log_storage: LogStorage::Auto,
+            hash_chain: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
             read_limits: ReadLimits::MISSING,
             anchors: crate::AnchorPolicy::DEFAULT,
             device_flush: crate::DeviceFlush::Full,
+            transaction_limit: TransactionLimit::DEFAULT,
+            positional_rule: PositionalRule::Declared,
         }
+    }
+
+    /// Whether a declared block identity puts a variable block in a
+    /// positional slot (see [`PositionalRule`]).
+    pub(crate) const fn has_positional_undelimited_blocks(&self) -> bool {
+        let mut index = 0;
+        while index < self.block_identities.len() {
+            if self.block_identities[index].has_positional_undelimited() {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    /// Whether a variable block in a positional slot is written and read
+    /// without a length, as files of 0.13 and earlier do (see
+    /// [`PositionalRule`]). The rule the file a handle opened records, or for
+    /// a new file the one its format declares.
+    #[inline]
+    pub(crate) const fn legacy_positional(&self) -> bool {
+        match self.positional_rule {
+            PositionalRule::Unframed => true,
+            PositionalRule::Framed => false,
+            PositionalRule::Declared => !self.has_positional_undelimited_blocks(),
+        }
+    }
+
+    /// This spec following the positional rule a file's container marker
+    /// records.
+    pub(crate) const fn with_legacy_positional(mut self, legacy: bool) -> Self {
+        self.positional_rule = if legacy {
+            PositionalRule::Unframed
+        } else {
+            PositionalRule::Framed
+        };
+        self
+    }
+
+    /// The spec a new file is created with: the declared positional rule
+    /// resolved, so a handle does not look it up per record.
+    pub(crate) const fn resolve_positional_rule_for_create(self) -> Self {
+        let legacy = self.legacy_positional();
+        self.with_legacy_positional(legacy)
     }
 
     /// The anchors files of this spec are created with: its policy, except
@@ -94,6 +146,7 @@ impl FormatSpec {
         self
     }
 
+    /// Sets the format's declared file extension; `None` declares none.
     pub const fn with_extension(mut self, extension: Option<&'static str>) -> Self {
         self.extension = extension;
         self
@@ -137,11 +190,13 @@ impl FormatSpec {
         self
     }
 
+    /// Sets the format's [`IndexPolicy`].
     pub const fn with_index_policy(mut self, index_policy: IndexPolicy) -> Self {
         self.index_policy = index_policy;
         self
     }
 
+    /// Sets the format's [`CommitPolicy`]; the default is [`CommitPolicy::None`].
     pub const fn with_commit_policy(mut self, commit_policy: CommitPolicy) -> Self {
         self.commit_policy = commit_policy;
         self
@@ -154,26 +209,32 @@ impl FormatSpec {
         self
     }
 
+    /// Sets the format's [`IntegrityPolicy`].
     pub const fn with_integrity_policy(mut self, integrity_policy: IntegrityPolicy) -> Self {
         self.integrity_policy = integrity_policy;
         self
     }
 
+    /// Sets the format's [`RecoveryPolicy`].
     pub const fn with_recovery_policy(mut self, recovery_policy: RecoveryPolicy) -> Self {
         self.recovery_policy = recovery_policy;
         self
     }
 
+    /// Sets the format's [`ManifestPolicy`].
     pub const fn with_manifest_policy(mut self, manifest_policy: ManifestPolicy) -> Self {
         self.manifest_policy = manifest_policy;
         self
     }
 
+    /// Sets the format's [`CompressionPolicy`]; the default is [`CompressionPolicy::None`].
     pub const fn with_compression_policy(mut self, compression_policy: CompressionPolicy) -> Self {
         self.compression_policy = compression_policy;
         self
     }
 
+    /// Sets per-block compression: a block listed here uses its descriptor's settings instead of
+    /// the format's [`CompressionPolicy`].
     pub const fn with_block_compression(
         mut self,
         block_compression: &'static [BlockCompressionDescriptor],
@@ -254,6 +315,11 @@ impl FormatSpec {
     /// what the file holds.
     pub const DEFAULT_RING_GROWTH_PERCENT: u8 = 12;
 
+    /// The most blocks of one format that may have a log region of their
+    /// own ([`crate::BlockIdentity::with_own_log_region`]): a record offset
+    /// names its region in three bits.
+    pub const MAX_OWN_LOG_REGIONS: usize = 7;
+
     /// Lets the write-ahead ring grow to `percent` of what the file holds
     /// (0 to 100; 0 keeps it at its first record). A larger share puts
     /// publications in place in fewer, larger batches, at the cost of the
@@ -281,6 +347,31 @@ impl FormatSpec {
         self
     }
 
+    /// Declares where log records go (see [`LogStorage`]; the default is
+    /// [`LogStorage::Auto`]). [`LogStorage::Region`] changes the computed
+    /// schema hash; [`FormatSpec::validate`] refuses it with the
+    /// policies a region does not hold. A format without matrix blocks or
+    /// keyed storage gets a minimal write-ahead ring for the region. Set it before
+    /// [`FormatSpec::with_computed_schema_hash`].
+    pub const fn with_log_storage(mut self, storage: LogStorage) -> Self {
+        self.log_storage = storage;
+        self
+    }
+
+    /// Declares a hash chain over the format's log records (see
+    /// [`crate::HashChain`]): every log block is covered unless its
+    /// identity opts out ([`BlockIdentity::without_hash_chain`]), and so are
+    /// tombstones, ops and metadata entries. Changes the computed schema
+    /// hash; set it before [`FormatSpec::with_computed_schema_hash`].
+    /// [`FormatSpec::validate`] refuses it without a pinned schema hash,
+    /// without a commit point (a `transaction_marker` policy or
+    /// `log_storage: region`), with header tails, and with an unknown
+    /// function id.
+    pub const fn with_hash_chain(mut self, chain: crate::HashChain) -> Self {
+        self.hash_chain = Some(chain);
+        self
+    }
+
     /// Rows each chunk covers, or `None` when no dimension grows.
     pub fn growing_rows_per_chunk(self) -> Option<u64> {
         self.growing_matrix.map(|growing| growing.rows_per_chunk)
@@ -293,6 +384,7 @@ impl FormatSpec {
             .any(|descriptor| !descriptor.resident)
     }
 
+    /// Declares the format's matrix: its dimensions, its commit categories and its matrix blocks.
     pub const fn with_matrix_spec(
         mut self,
         dimensions: &'static [MatrixDimensionDescriptor],
@@ -305,11 +397,13 @@ impl FormatSpec {
         self
     }
 
+    /// Declares the matrix's auxiliary byte regions.
     pub const fn with_matrix_aux(mut self, aux: &'static [MatrixAuxDescriptor]) -> Self {
         self.matrix_aux = aux;
         self
     }
 
+    /// Sets the physical layout; the default is [`LayoutSpec::varlit_native`].
     pub const fn with_layout(mut self, layout: LayoutSpec) -> Self {
         self.layout = layout;
         self
@@ -322,6 +416,16 @@ impl FormatSpec {
         self
     }
 
+    /// Sets how many bytes one transaction may hold before the writer
+    /// commits it on its own; see [`TransactionLimit`]. Only formats with a
+    /// transaction-marker commit policy have transactions to limit. Not part
+    /// of the schema hash.
+    pub const fn with_transaction_limit(mut self, limit: TransactionLimit) -> Self {
+        self.transaction_limit = limit;
+        self
+    }
+
+    /// Replaces the format's declared read limits with `read_limits`.
     pub const fn with_read_limits(mut self, read_limits: ReadLimits) -> Self {
         self.read_limits = read_limits.without_unbounded_opt_in();
         self
@@ -339,6 +443,9 @@ impl FormatSpec {
         self
     }
 
+    /// Resolves the format's limits against [`ReadLimits::STANDARD`], then tightens them with
+    /// `read_limits`: for each limit set there, the smaller finite value is kept, and a finite
+    /// value replaces an unbounded one. Limits unset in `read_limits` are left as they are.
     pub const fn tighten_read_limits(mut self, read_limits: ReadLimits) -> Self {
         self.read_limits = self.read_limits.resolve().tighten(read_limits);
         self

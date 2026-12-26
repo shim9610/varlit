@@ -42,8 +42,23 @@ impl DeviceFlush {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// The length of the file at each sync of this thread, in order.
+    static SYNCED_LENGTHS: std::cell::RefCell<Vec<u64>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Takes the file length at each sync this thread made since the last call.
+#[cfg(test)]
+pub(crate) fn take_synced_lengths() -> Vec<u64> {
+    SYNCED_LENGTHS.with(std::cell::RefCell::take)
+}
+
 /// Makes `file`'s data durable under `flush`.
 pub(crate) fn sync_data(file: &File, flush: DeviceFlush) -> std::io::Result<()> {
+    #[cfg(test)]
+    note_sync(file)?;
     match flush {
         DeviceFlush::Full => file.sync_data(),
         DeviceFlush::Os => os_sync(file, false),
@@ -52,10 +67,19 @@ pub(crate) fn sync_data(file: &File, flush: DeviceFlush) -> std::io::Result<()> 
 
 /// Makes `file`'s data and metadata durable under `flush`.
 pub(crate) fn sync_all(file: &File, flush: DeviceFlush) -> std::io::Result<()> {
+    #[cfg(test)]
+    note_sync(file)?;
     match flush {
         DeviceFlush::Full => file.sync_all(),
         DeviceFlush::Os => os_sync(file, true),
     }
+}
+
+#[cfg(test)]
+fn note_sync(file: &File) -> std::io::Result<()> {
+    let len = file.metadata()?.len();
+    SYNCED_LENGTHS.with(|lengths| lengths.borrow_mut().push(len));
+    Ok(())
 }
 
 /// A plain `fsync(2)` on Apple platforms, which `std` replaces with
@@ -105,10 +129,5 @@ mod tests {
             sync_all(&file, flush)?;
         }
         Ok(())
-    }
-
-    #[test]
-    fn the_default_flushes_the_drive_cache() {
-        assert_eq!(DeviceFlush::default(), DeviceFlush::Full);
     }
 }

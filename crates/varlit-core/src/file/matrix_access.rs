@@ -16,33 +16,9 @@ impl VarlitFile {
         self.finish_matrix_mutation(result)
     }
 
-    /// Encodes `value` into exactly `T::SLOT_STRIDE` bytes of `encoded`,
-    /// the handle's record buffer lent for the call.
-    fn encode_matrix_slot<T: VarlitMatrixBlock>(
-        &self,
-        value: &T,
-        encoded: &mut Vec<u8>,
-    ) -> Result<()> {
-        match crate::codec::encode_into_limited(
-            value,
-            T::ENDIAN.unwrap_or(self.spec.endian),
-            T::SLOT_STRIDE.saturating_add(1),
-            "matrix slot payload",
-            encoded,
-        ) {
-            Ok(()) if encoded.len() as u64 == T::SLOT_STRIDE => Ok(()),
-            Ok(()) => Err(Error::MatrixSizeMismatch {
-                expected: T::SLOT_STRIDE,
-                actual: encoded.len() as u64,
-            }),
-            Err(Error::LimitExceeded { actual, .. }) => Err(Error::MatrixSizeMismatch {
-                expected: T::SLOT_STRIDE,
-                actual,
-            }),
-            Err(error) => Err(error),
-        }
-    }
-
+    /// Encodes `value` and stores it as `key`'s cell, clearing the cell's commit bit: the cell is
+    /// not readable until [`Self::commit_matrix_cell`] commits it. [`Self::put_matrix_cell`] does
+    /// both.
     pub fn write_matrix_cell<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,
@@ -53,7 +29,7 @@ impl VarlitFile {
         // Encoded into the handle's record buffer and staged from it: no
         // buffer is made for the call.
         let mut encoded = std::mem::take(&mut self.record_buffer);
-        let result = self.encode_matrix_slot(value, &mut encoded).and_then(|()| {
+        let result = encode_matrix_slot(self.spec, value, &mut encoded).and_then(|()| {
             self.matrix_mutation(|tiles, store| tiles.write_cell(store, T::ID, key, &encoded))
         });
         self.record_buffer = encoded;
@@ -72,7 +48,7 @@ impl VarlitFile {
         crate::matrix::ensure_matrix_block::<T>(self.spec)?;
         self.check_write()?;
         let mut encoded = std::mem::take(&mut self.record_buffer);
-        let result = self.encode_matrix_slot(value, &mut encoded).and_then(|()| {
+        let result = encode_matrix_slot(self.spec, value, &mut encoded).and_then(|()| {
             self.matrix_mutation(|tiles, store| tiles.put_cell(store, T::ID, key, &encoded))
         });
         self.record_buffer = encoded;
@@ -144,7 +120,7 @@ impl VarlitFile {
                     .map(drop)
             })?;
             for value in values {
-                self.encode_matrix_slot(value, &mut encoded)?;
+                encode_matrix_slot(self.spec, value, &mut encoded)?;
             }
             let mut done = 0usize;
             for chunk in values.chunks(batch) {
@@ -164,18 +140,25 @@ impl VarlitFile {
         result
     }
 
-    /// Writes and commits the cells `keys`, in order: the same result as
-    /// [`Self::put_matrix_cell`] on each `(keys[i], values[i])`, visible to
-    /// readers at the next publication. Keys that follow one another in
-    /// storage order are staged as one run ([`Self::put_matrix_run`]), so a
-    /// batch sorted by key costs per tile where it is dense; a key apart
-    /// from its neighbours costs what one `put_matrix_cell` does. A key may
-    /// repeat: the last value given for it is the one stored.
+    /// Writes and commits the cells `keys`: the same result as
+    /// [`Self::put_matrix_cell`] on each `(keys[i], values[i])` in turn,
+    /// visible to readers at the next publication. A key may repeat: the
+    /// last value given for it is the one stored.
     ///
     /// Every key and every value's encoding is checked before any cell is
-    /// staged. Values pass through the handle's record buffer a bounded
-    /// batch at a time; nothing is allocated for the batch. A failure while
-    /// staging (an I/O error) may leave the cells before it staged.
+    /// staged, so a bad key or value changes nothing. The cells are then
+    /// put in tile order a chunk of 4096 keys at a time (chunks in the
+    /// batch's order): each tile a chunk touches is found and its commit
+    /// bitmap read once, the slots of adjacent cells are staged as one
+    /// range, and the bitmap is staged once per tile rather than once per
+    /// cell. A batch the caller sorted by tile gains the same at any size.
+    /// The order is sorted in the buffer the matrix reserved at open and
+    /// values pass through the handle's record buffer; nothing is allocated
+    /// for the batch.
+    ///
+    /// A failure while staging (an I/O error) may leave some cells of the
+    /// batch staged and others not, in no particular order: each cell holds
+    /// its old value or its new one.
     pub fn put_matrix_cells<T: VarlitMatrixBlock>(
         &mut self,
         keys: &[MatrixKey],
@@ -189,8 +172,10 @@ impl VarlitFile {
                 actual: values.len() as u64,
             });
         }
-        let stride = crate::width::index(T::SLOT_STRIDE)?;
-        let batch = crate::matrix_tiles::api::batch_cells(stride.max(1), values.len());
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let spec = self.spec;
         let mut encoded = std::mem::take(&mut self.record_buffer);
         let result = (|| {
             self.matrix_mutation(|tiles, _| {
@@ -198,41 +183,92 @@ impl VarlitFile {
                     .try_for_each(|key| tiles.run_key(T::ID, *key, 0).map(drop))
             })?;
             for value in values {
-                self.encode_matrix_slot(value, &mut encoded)?;
+                encode_matrix_slot(spec, value, &mut encoded)?;
             }
-            let mut done = 0usize;
-            while done < keys.len() {
-                // The keys from `done` that follow one another, up to a
-                // batch.
-                let mut count = 1usize;
-                encoded.clear();
-                self.encode_matrix_slot_after(&values[done], &mut encoded)?;
-                while count < batch && done + count < keys.len() {
-                    let follows = self.matrix_mutation(|tiles, _| {
-                        Ok(tiles.run_key(T::ID, keys[done + count - 1], 1).ok()
-                            == Some(keys[done + count]))
-                    })?;
-                    if !follows {
-                        break;
-                    }
-                    self.encode_matrix_slot_after(&values[done + count], &mut encoded)?;
-                    count += 1;
-                }
-                self.matrix_mutation(|tiles, store| {
-                    if count == 1 {
-                        tiles.put_cell(store, T::ID, keys[done], &encoded)
-                    } else {
-                        tiles.write_run(store, T::ID, keys[done], &encoded)
-                    }
-                })?;
-                done += count;
-            }
-            Ok(())
+            self.matrix_mutation(|tiles, store| {
+                tiles.put_cells_ordered(store, T::ID, keys, &mut |index, slot| {
+                    encode_matrix_slot(spec, &values[index], &mut encoded)?;
+                    slot.copy_from_slice(&encoded);
+                    Ok(())
+                })
+            })
         })();
         self.record_buffer = encoded;
         result
     }
 
+    /// Writes and commits every cell of `region` from `values`, row-major
+    /// (`values[i * width + j]` goes to row `region.row_start + i`, column
+    /// `region.col_start + j`): the same result as [`Self::put_matrix_cell`]
+    /// on each cell, visible to readers at the next publication. A row is
+    /// `MatrixRegion::row`, a column `MatrixRegion::column`.
+    ///
+    /// `values.len()` must equal the region's cell count, every cell must
+    /// be inside the matrix, and every value must encode to the slot size;
+    /// all of this is checked before any cell is staged, so a bad region or
+    /// value changes nothing. An empty region with no values does nothing.
+    ///
+    /// The region is then put tile by tile: each tile it touches is found
+    /// and its commit bitmap read once, the region's cells in each tile row
+    /// are staged as one range, and the bitmap is staged once per tile
+    /// rather than once per cell. Values pass through the handle's record
+    /// buffer and slots through the buffer the matrix reserved at open; a
+    /// region of any size streams through them (and through the write-ahead
+    /// ring, checkpointing as it fills) and nothing is allocated for it.
+    ///
+    /// A failure while staging (an I/O error) may leave some cells of the
+    /// region staged and others not, in no particular order: each cell
+    /// holds its old value or its new one.
+    pub fn put_matrix_region<T: VarlitMatrixBlock>(
+        &mut self,
+        region: MatrixRegion,
+        values: &[T],
+    ) -> Result<()> {
+        crate::matrix::ensure_matrix_block::<T>(self.spec)?;
+        self.check_write()?;
+        let cells = region.cells().ok_or(Error::MatrixSizeMismatch {
+            expected: u64::MAX,
+            actual: values.len() as u64,
+        })?;
+        if cells != values.len() as u64 {
+            return Err(Error::MatrixSizeMismatch {
+                expected: cells,
+                actual: values.len() as u64,
+            });
+        }
+        if cells == 0 {
+            return Ok(());
+        }
+        let spec = self.spec;
+        let mut encoded = std::mem::take(&mut self.record_buffer);
+        let result = (|| {
+            self.matrix_mutation(|tiles, _| {
+                tiles.run_key(T::ID, region.first(), 0)?;
+                tiles
+                    .run_key(
+                        T::ID,
+                        MatrixKey::new(region.row_end - 1, region.col_end - 1),
+                        0,
+                    )
+                    .map(drop)
+            })?;
+            for value in values {
+                encode_matrix_slot(spec, value, &mut encoded)?;
+            }
+            self.matrix_mutation(|tiles, store| {
+                tiles.put_region(store, T::ID, region, &mut |index, slot| {
+                    encode_matrix_slot(spec, &values[index], &mut encoded)?;
+                    slot.copy_from_slice(&encoded);
+                    Ok(())
+                })
+            })
+        })();
+        self.record_buffer = encoded;
+        result
+    }
+
+    /// As [`Self::write_matrix_cell`], from an already encoded payload of exactly `T::SLOT_STRIDE`
+    /// bytes ([`Error::MatrixSizeMismatch`] otherwise).
     pub fn write_matrix_cell_payload<T: VarlitMatrixBlock>(
         &mut self,
         key: MatrixKey,
@@ -416,6 +452,8 @@ impl VarlitFile {
         decoded
     }
 
+    /// The byte length of the aux region `name`; [`Error::MatrixAuxMissing`] when the format
+    /// declares none by that name.
     pub fn matrix_aux_len(&self, name: &str) -> Result<u64> {
         self.tiles_read()?.0.aux_len(name)
     }
@@ -457,10 +495,14 @@ impl VarlitFile {
         ScratchLoan::new(&self.record_cache)
     }
 
+    /// Writes `payload` into the aux region `name` at `offset`. A range past the end of the region
+    /// is [`Error::MatrixAuxOutOfBounds`].
     pub fn write_matrix_aux(&mut self, name: &str, offset: u64, payload: &[u8]) -> Result<()> {
         self.matrix_mutation(|tiles, store| tiles.write_aux(store, name, offset, payload))
     }
 
+    /// Whether `key`'s cell of block `T` is committed. A cell in a tile that was never written is
+    /// `NotCommitted`.
     pub fn matrix_cell_status<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
@@ -487,16 +529,22 @@ impl VarlitFile {
         self.matrix_mutation(|tiles, store| tiles.write_run(store, T::ID, start, payloads))
     }
 
+    /// Sets `key`'s commit bit, which makes the cell readable. The cell must hold a written slot
+    /// whose checksum holds: [`Error::MatrixCellNotWritten`] or [`Error::MatrixChecksumMismatch`]
+    /// otherwise.
     pub fn commit_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         crate::matrix::ensure_matrix_block::<T>(self.spec)?;
         self.matrix_mutation(|tiles, store| tiles.commit_cell(store, T::ID, key))
     }
 
+    /// Clears `key`'s commit bit. The cell's bytes stay, so committing it again without a new write
+    /// brings back the value it held.
     pub fn clear_matrix_cell<T: VarlitMatrixBlock>(&mut self, key: MatrixKey) -> Result<()> {
         crate::matrix::ensure_matrix_block::<T>(self.spec)?;
         self.matrix_mutation(|tiles, store| tiles.clear_cell(store, T::ID, key))
     }
 
+    /// As [`Self::clear_matrix_cell`], naming the block by its cell commit category.
     pub fn clear_matrix_cell_by_category(&mut self, category: &str, key: MatrixKey) -> Result<()> {
         self.matrix_mutation(|tiles, store| tiles.clear_cell_by_category(store, category, key))
     }
@@ -507,6 +555,9 @@ impl VarlitFile {
         self.matrix_mutation(|tiles, store| tiles.clear_category(store, category))
     }
 
+    /// Carries out one action a [`MatrixRecoveryReport`] recommends. `ClearCell` and
+    /// `ClearCategory` clear commit bits; `Resume` and `Restart` change nothing; `RebuildCommitMap`
+    /// is refused, because it needs the block type: call [`Self::rebuild_matrix_commit_from_crc`].
     pub fn apply_matrix_recovery_action(&mut self, action: &MatrixRecoveryAction) -> Result<()> {
         match action {
             MatrixRecoveryAction::ClearCell { category, key } => {
@@ -530,20 +581,26 @@ impl VarlitFile {
         self.matrix_mutation(|tiles, store| tiles.rebuild_commit_from_crc(store, T::ID))
     }
 
+    /// Whether the single commit flag `name` is set; [`Error::MatrixCommitMissing`] when the format
+    /// declares no such flag.
     pub fn is_matrix_single_committed(&self, name: &str) -> Result<bool> {
         let (tiles, source) = self.tiles_read()?;
         tiles.is_single_committed(&source, name)
     }
 
+    /// Sets or clears the single commit flag `name`.
     pub fn set_matrix_single_committed(&mut self, name: &str, value: bool) -> Result<()> {
         self.matrix_mutation(|tiles, store| tiles.set_single_committed(store, name, value))
     }
 
+    /// Whether `channel`'s bit of the per-channel commit `name` is set. An undeclared name or a
+    /// channel out of range is [`Error::MatrixCommitMissing`].
     pub fn is_matrix_channel_committed(&self, name: &str, channel: u64) -> Result<bool> {
         let (tiles, source) = self.tiles_read()?;
         tiles.is_channel_committed(&source, name, channel)
     }
 
+    /// Sets or clears `channel`'s bit of the per-channel commit `name`.
     pub fn set_matrix_channel_committed(
         &mut self,
         name: &str,
@@ -567,5 +624,34 @@ impl VarlitFile {
     pub fn verify_matrix_metadata(&self) -> Result<MatrixRecoveryReport> {
         let (tiles, source) = self.tiles_read()?;
         tiles.verify(&source)
+    }
+}
+
+/// Encodes `value` into exactly `T::SLOT_STRIDE` bytes of `encoded`, the
+/// handle's record buffer lent for the call, in the block's byte order or,
+/// when it declares none, `spec`'s.
+fn encode_matrix_slot<T: VarlitMatrixBlock>(
+    spec: FormatSpec,
+    value: &T,
+    encoded: &mut Vec<u8>,
+) -> Result<()> {
+    match crate::codec::encode_into_limited(
+        value,
+        T::ENDIAN.unwrap_or(spec.endian),
+        T::SLOT_STRIDE.saturating_add(1),
+        "matrix slot payload",
+        encoded,
+        spec.legacy_positional(),
+    ) {
+        Ok(()) if encoded.len() as u64 == T::SLOT_STRIDE => Ok(()),
+        Ok(()) => Err(Error::MatrixSizeMismatch {
+            expected: T::SLOT_STRIDE,
+            actual: encoded.len() as u64,
+        }),
+        Err(Error::LimitExceeded { actual, .. }) => Err(Error::MatrixSizeMismatch {
+            expected: T::SLOT_STRIDE,
+            actual,
+        }),
+        Err(error) => Err(error),
     }
 }

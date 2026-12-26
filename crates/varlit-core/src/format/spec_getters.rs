@@ -129,8 +129,96 @@ impl FormatSpec {
     /// record heap inside the file and updated in place, so the file follows
     /// its live data (see `docs/design/bounded-keyed-storage.md`). `None`:
     /// keyed records are appended to the log, as before.
+    /// Keyed storage that only hosts the ring of a log-only format's log
+    /// region is not reported.
     pub const fn keyed_storage(&self) -> Option<KeyedStorage> {
+        if self.ring_host {
+            return None;
+        }
         self.keyed_storage
+    }
+
+    /// Where log records go: as declared, [`LogStorage::Auto`] unless the
+    /// format says otherwise. The spec of an open handle names the form its
+    /// file has: [`LogStorage::Linear`] or [`LogStorage::Region`].
+    pub const fn log_storage(&self) -> LogStorage {
+        self.log_storage
+    }
+
+    /// The declared hash chain, if any.
+    pub const fn hash_chain(&self) -> Option<crate::HashChain> {
+        self.hash_chain
+    }
+
+    /// Whether the hash chain covers records of `block_id`: a declared log
+    /// block whose identity did not opt out, a tombstone, an op or a
+    /// metadata entry. `false` when no chain is declared.
+    pub fn block_in_hash_chain(&self, block_id: u32) -> bool {
+        if self.hash_chain.is_none() {
+            return false;
+        }
+        match block_id {
+            crate::file::TOMBSTONE_BLOCK_ID
+            | crate::file::OP_BLOCK_ID
+            | crate::file::METADATA_BLOCK_ID => true,
+            id if id >= 0xFFFF_FF00 => false,
+            id => self
+                .block_identities
+                .iter()
+                .find(|identity| identity.id() == id)
+                .is_none_or(|identity| identity.in_hash_chain()),
+        }
+    }
+
+    /// The log region `block_id`'s records go into in a file whose log is a
+    /// region: 0 for the region every log block shares, `i` for the `i`-th
+    /// block (in declaration order) that has one of its own
+    /// ([`BlockIdentity::has_own_log_region`]). Tombstones, ops, metadata
+    /// entries and every undeclared block id go to the shared region.
+    pub fn log_region_of(&self, block_id: u32) -> u8 {
+        if block_id >= crate::file::RESERVED_BLOCK_ID_START {
+            return 0;
+        }
+        let mut index = 0u8;
+        for identity in self.block_identities {
+            if identity.has_own_log_region() {
+                index = index.saturating_add(1);
+                if identity.id() == block_id {
+                    return index;
+                }
+            }
+        }
+        0
+    }
+
+    /// How many blocks declare a log region of their own.
+    pub fn own_log_regions(&self) -> usize {
+        self.block_identities
+            .iter()
+            .filter(|identity| identity.has_own_log_region())
+            .count()
+    }
+
+    /// Whether keyed block `id` is stored in keyed storage: the format
+    /// declares it ([`Self::keyed_storage`]) and the block's identity does
+    /// not place the block in the append log ([`KeyedPlacement::Log`]).
+    /// `false` for every block of a format without keyed storage. Keyedness
+    /// is not checked: ask it of keyed blocks.
+    pub const fn keyed_block_in_place(&self, id: u32) -> bool {
+        // A ring host's keyed storage holds no blocks: a keyed block of a
+        // log-only format stays a log block.
+        if self.keyed_storage.is_none() || self.ring_host {
+            return false;
+        }
+        let mut index = 0;
+        while index < self.block_identities.len() {
+            let identity = &self.block_identities[index];
+            if identity.id() == id {
+                return !matches!(identity.keyed_placement(), KeyedPlacement::Log);
+            }
+            index += 1;
+        }
+        true
     }
 
     /// Per-block schema identity of the implementations backing
@@ -178,5 +266,11 @@ impl FormatSpec {
     /// See [`crate::DeviceFlush`].
     pub const fn device_flush(&self) -> crate::DeviceFlush {
         self.device_flush
+    }
+
+    /// How many bytes one transaction may hold before the writer commits it
+    /// on its own. See [`crate::TransactionLimit`].
+    pub const fn transaction_limit(&self) -> crate::TransactionLimit {
+        self.transaction_limit
     }
 }

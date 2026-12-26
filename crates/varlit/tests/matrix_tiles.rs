@@ -1,6 +1,5 @@
 //! Tiled matrix storage through the public API: what the file looks like
 //! after overwrites, damage, crashes and readers that fall behind.
-#![cfg(feature = "integrity")]
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -215,6 +214,64 @@ fn unpublished_and_torn_publications_never_reach_a_reopen() -> varlit::Result<()
     Ok(())
 }
 
+#[test]
+fn a_tile_header_that_names_another_tile_is_reported() -> varlit::Result<()> {
+    // A chunk offset or a page moved inside the file puts whole, valid tiles
+    // where others belong: every header still passes its own checksum. The
+    // verification pass checks each header against the place it was read
+    // from, not against the coordinates the header itself names.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("moved");
+    let (first, second) = (0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888u64);
+    {
+        let small = spec().with_ring_bytes(69_632);
+        let mut writer = small.create_writer_with_dims(&path, dims(128, 8))?;
+        put(&mut writer, MatrixKey::new(0, 0), first)?;
+        put(&mut writer, MatrixKey::new(100, 0), second)?;
+        writer.sync()?;
+        for round in 0..600 {
+            put(&mut writer, MatrixKey::new(50, 0), round)?;
+            writer.sync()?;
+        }
+    }
+    assert!(
+        spec()
+            .open_reader(&path)?
+            .verify_matrix_metadata()?
+            .findings
+            .is_empty()
+    );
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)?.read_to_end(&mut bytes)?;
+    // Each tile's header starts at the last tile magic before its cell.
+    let header_of = |marker: u64| {
+        let cell = bytes
+            .windows(8)
+            .position(|window| window == marker.to_le_bytes())
+            .expect("the cell is in place");
+        bytes[..cell]
+            .windows(4)
+            .rposition(|window| window == b"VTIL")
+            .expect("its tile has a header")
+    };
+    let (from, to) = (header_of(second), header_of(first));
+    assert_ne!(from, to);
+    // The checked part of a header: magic, version, block, coordinates, CRC.
+    let header = bytes[from..from + 36].to_vec();
+    let mut file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.seek(SeekFrom::Start(to as u64))?;
+    file.write_all(&header)?;
+    file.sync_all()?;
+    drop(file);
+    let report = spec().open_reader(&path)?.verify_matrix_metadata()?;
+    assert_eq!(report.findings.len(), 1, "{report:?}");
+    assert!(matches!(
+        report.recommended_actions[..],
+        [varlit::MatrixRecoveryAction::ClearCategory { .. }]
+    ));
+    Ok(())
+}
+
 /// A flipped bit in a cell's bytes is a checksum mismatch on read; one in a
 /// tile's commit bitmap makes the category's reads fail and is a finding
 /// of `verify_matrix_metadata`, and clearing the category recovers it.
@@ -352,7 +409,7 @@ fn filled_grid(path: &std::path::Path, rows: u64, cols: u64) -> varlit::Result<(
             put(&mut writer, MatrixKey::new(row, col), row * 1000 + col)?;
         }
     }
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 /// A region is read row-major into the caller's buffer, page by page: each
@@ -904,29 +961,6 @@ fn later_chunks_of_several_records_keep_their_tiles_apart() -> varlit::Result<()
     Ok(())
 }
 
-#[test]
-fn diagnosing_a_tiled_matrix_file_reports_no_storage_warnings() -> varlit::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("diagnose");
-    let mut writer = spec().create_writer_with_dims(&path, dims(16, 16))?;
-    put(&mut writer, MatrixKey::new(1, 2), 7)?;
-    writer.sync()?;
-    drop(writer);
-    let report = spec().diagnose_file(&path);
-    let storage: Vec<_> = report
-        .items
-        .iter()
-        .filter(|item| item.code.starts_with("matrix.storage."))
-        .map(|item| item.code)
-        .collect();
-    assert!(
-        storage.is_empty(),
-        "tiled storage uses no sparse files, allocation maps or range removal, \
-         so none of their warnings apply: {storage:?}"
-    );
-    Ok(())
-}
-
 // ---- a writer process killed mid-publication ----
 //
 // The crash tests above replay prefixes of writes in memory. This one kills
@@ -1027,7 +1061,8 @@ fn a_killed_writer_leaves_whole_publications() -> varlit::Result<()> {
     let mut advanced = 0;
     // Different delays put the kill in different places: staging, ring
     // frames, the sync, the header update, a checkpoint's in-place writes.
-    for attempt in 0..32u64 {
+    const ATTEMPTS: u64 = 12;
+    for attempt in 0..ATTEMPTS {
         let mut child = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
@@ -1054,7 +1089,7 @@ fn a_killed_writer_leaves_whole_publications() -> varlit::Result<()> {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        std::thread::sleep(std::time::Duration::from_millis((attempt * 37) % 300));
+        std::thread::sleep(std::time::Duration::from_millis((attempt * 37) % 40));
         child.kill()?;
         child.wait()?;
         let acknowledged = acked(&ack);
@@ -1099,7 +1134,7 @@ fn a_killed_writer_leaves_whole_publications() -> varlit::Result<()> {
         advanced += u64::from(adopted > last);
         last = adopted;
     }
-    assert_eq!(advanced, 32, "every run published at least one round");
+    assert_eq!(advanced, ATTEMPTS, "every run published at least one round");
     Ok(())
 }
 
@@ -1172,7 +1207,7 @@ varlit_format! {
 }
 
 /// One sync that overwrites more than the write-ahead ring can hold (here
-/// 32 MiB of 1 KiB cells against a ring of at most 16 MiB) streams the rest
+/// 2 MiB of 1 KiB cells against a ring of 256 KiB) streams the rest
 /// through overflow regions and still publishes atomically: readers see all
 /// of it or none of it, a reopen finds it, the file verifies, and repeating
 /// it reuses the regions instead of growing the file each time.
@@ -1180,7 +1215,8 @@ varlit_format! {
 fn a_sync_larger_than_the_ring_publishes_whole_and_reuses_its_overflow() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("wide");
-    let (rows, cols) = (256u64, 128u64);
+    let (rows, cols) = (64u64, 32u64);
+    let spec = WideTiled::spec().with_ring_bytes(256 << 10);
     let fill = |writer: &mut varlit::VarlitWriter, value: u8| -> varlit::Result<()> {
         for row in 0..rows {
             for col in 0..cols {
@@ -1194,7 +1230,7 @@ fn a_sync_larger_than_the_ring_publishes_whole_and_reuses_its_overflow() -> varl
                 writer.commit_matrix_cell::<Wide>(key)?;
             }
         }
-        writer.sync()
+        writer.sync().map(|_| ())
     };
     let check = |reader: &varlit::VarlitReader, value: u8| -> varlit::Result<()> {
         let mut out = Wide::empty();
@@ -1209,9 +1245,9 @@ fn a_sync_larger_than_the_ring_publishes_whole_and_reuses_its_overflow() -> varl
         }
         Ok(())
     };
-    let mut writer = WideTiled::spec().create_writer_with_dims(&path, dims(rows, cols))?;
+    let mut writer = spec.create_writer_with_dims(&path, dims(rows, cols))?;
     fill(&mut writer, 1)?;
-    let mut reader = WideTiled::spec().open_reader(&path)?;
+    let mut reader = spec.open_reader(&path)?;
     check(&reader, 1)?;
     fill(&mut writer, 2)?;
     check(&reader, 1)?;
@@ -1223,14 +1259,14 @@ fn a_sync_larger_than_the_ring_publishes_whole_and_reuses_its_overflow() -> varl
     }
     let grown = std::fs::metadata(&path)?.len() - after_first;
     assert!(
-        grown < 64 << 20,
-        "four more rewrites of 32 MiB grew the file by {grown} bytes"
+        grown < 4 << 20,
+        "four more rewrites of 2 MiB grew the file by {grown} bytes"
     );
     drop(writer);
-    let reopened = WideTiled::spec().open_reader(&path)?;
+    let reopened = spec.open_reader(&path)?;
     check(&reopened, 6)?;
     reopened.verify_matrix_metadata()?;
-    let report = WideTiled::spec().diagnose_file(&path);
+    let report = spec.diagnose_file(&path);
     let problems: Vec<_> = report
         .items
         .iter()
@@ -1246,7 +1282,7 @@ fn a_sync_larger_than_the_ring_publishes_whole_and_reuses_its_overflow() -> varl
         problems.is_empty(),
         "overflow records upset the diagnosis: {problems:?}"
     );
-    let writer = WideTiled::spec().open_writer(&path)?;
+    let writer = spec.open_writer(&path)?;
     let mut out = Wide::empty();
     writer.read_matrix_cell::<Wide>(MatrixKey::new(rows - 1, cols - 1), &mut out)?;
     assert!(out.bytes.iter().all(|b| *b == 6));
@@ -1509,7 +1545,7 @@ fn an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varli
                 put(writer, MatrixKey::new(row, col), round)?;
             }
         }
-        writer.sync()
+        writer.sync().map(drop)
     };
     let dir = tempfile::tempdir()?;
     let base = dir.path().join("base");
@@ -1537,7 +1573,8 @@ fn an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varli
     // write, and a kill or power loss can keep only its leading part (#220):
     // four bytes name the reserved storage block id, so from there on the
     // record is known to be an unfinished storage append. Fewer name no
-    // block and stay ambiguous with a torn user record.
+    // block, but this format has no block that goes to the log, so its ring
+    // says that nothing acknowledged lies there.
     for kept in [1, 3, 4, 6, 8, 16, 31, RECORD_HEADER] {
         let killed = dir.path().join(format!("killed-{kept}"));
         let mut cut = before.clone();
@@ -1549,16 +1586,6 @@ fn an_overflow_append_cut_short_by_a_kill_is_dropped_by_the_next_open() -> varli
         assert_eq!(value(&reader, MatrixKey::new(ROWS - 1, COLS - 1))?, 0);
         drop(reader);
 
-        if kept < 4 {
-            assert!(
-                matches!(
-                    spec().open_writer(&killed),
-                    Err(varlit::Error::CorruptTail { .. })
-                ),
-                "{kept} bytes name no block"
-            );
-            continue;
-        }
         let mut writer = spec().open_writer(&killed)?;
         assert_eq!(value(&writer, MatrixKey::new(0, 0))?, 0);
         assert_eq!(

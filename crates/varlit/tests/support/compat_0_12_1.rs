@@ -79,8 +79,7 @@ macro_rules! compat_format {
 }
 
 compat_format!(plain, b"C012PLN", {});
-// CRC formats need the `integrity` feature, in the generator and here.
-#[cfg(feature = "integrity")]
+// The generator builds varlit 0.12.1 with its `integrity` feature for these.
 compat_format!(txn, b"C012TXN", {
     endian: little;
     schema_hash: computed;
@@ -88,7 +87,6 @@ compat_format!(txn, b"C012TXN", {
     integrity: crc32;
     index: [scan_on_open, block_offset_chain, keyed_offset_chain];
 });
-#[cfg(feature = "integrity")]
 compat_format!(header, b"C012HDR", {
     endian: big;
     schema_hash: computed;

@@ -111,7 +111,7 @@ jobs:
       - name: Execute failure and memory growth contracts
         run: python3 scripts/check_storage_contracts.py --output "$VARLIT_STORAGE_RUN/contracts"
       - name: Build load example
-        run: cargo build --locked --release -p varlit --features integrity --example scalable_load
+        run: cargo build --locked --release -p varlit --example scalable_load
       - name: Execute real-byte load smoke with eight readers
         run: python3 scripts/load_scalable.py --suite large --only stream-r8-20g --total-gib 0.0625 --epoch-mib 8 --output "$VARLIT_STORAGE_RUN/load-smoke" --data-root "$VARLIT_STORAGE_RUN/load-smoke-data"
       - name: Preserve contract evidence
@@ -224,23 +224,39 @@ jobs:
     # ever spending a paid minute. Every job carries it because GitHub has no
     # workflow-level `if`.
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private
-    name: clippy (${{ matrix.features.name }}, ${{ matrix.os }})
+    name: clippy (${{ matrix.features.name }}, ${{ matrix.os }}${{ matrix.target != 'native' && format(', {0}', matrix.target) || '' }})
     runs-on: ${{ matrix.os }}
     needs: feature-config
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        # `native` builds for the runner's own target. 32-bit Windows is
+        # linted for the default and all-feature sets only: the singletons
+        # add nothing a 32-bit target sees differently.
+        target: [native]
         features: ${{ fromJSON(needs.feature-config.outputs.checks) }}
+        include:
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+            features: { name: default, flags: "--workspace" }
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+            features: { name: all-features, flags: "--workspace --all-features" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: clippy
+          targets: ${{ matrix.target != 'native' && matrix.target || '' }}
+      - name: Build for the matrix target
+        if: matrix.target != 'native'
+        shell: bash
+        run: echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.features.name }}
+          key: ${{ matrix.features.name }}-${{ matrix.target }}
       - name: Clippy
         run: cargo clippy --locked --all-targets ${{ matrix.features.flags }} -- -D warnings
 
@@ -257,24 +273,40 @@ jobs:
     # workflow-level `if`.
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
-    name: test (${{ matrix.features.name }}, ${{ matrix.os }})
+    name: test (${{ matrix.features.name }}, ${{ matrix.os }}${{ matrix.target != 'native' && format(', {0}', matrix.target) || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        # `native` builds for the runner's own target. The x64 Windows runner
+        # also runs 32-bit x86 Windows binaries (WOW64), so the include below
+        # tests a Windows target whose pointers and `usize` are 32 bits.
+        target: [native]
         features:
           - { name: default, flags: "--workspace" }
           - { name: all-features, flags: "--workspace --all-features" }
+        # The 32-bit target runs with every feature on. The build without
+        # them differs from that one in code that does not depend on the
+        # pointer width, and the 64-bit job on this runner tests it.
+        include:
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+            features: { name: all-features, flags: "--workspace --all-features" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+          targets: ${{ matrix.target != 'native' && matrix.target || '' }}
+      - name: Build for the matrix target
+        if: matrix.target != 'native'
+        shell: bash
+        run: echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: test-${{ matrix.features.name }}
+          key: test-${{ matrix.features.name }}-${{ matrix.target }}
       - name: Test
         env:
           # The trybuild UI cases compare rustc diagnostic prose against snapshots
@@ -286,33 +318,42 @@ jobs:
           VARLIT_SKIP_UI_SNAPSHOTS: 1
         run: cargo run --locked -p varlit-test-runner -- test --locked ${{ matrix.features.flags }}
 
-  # Execute on the native OS: a cross-check cannot exercise tempfile lifetime,
+  # Execute on the native OS: a cross-check cannot exercise temporary-file lifetime,
   # positional reads, file replacement, mmap or an independently opened reader.
   platform-io:
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
-    name: bounded I/O (${{ matrix.os }})
+    name: bounded I/O (${{ matrix.os }}${{ matrix.target != 'native' && format(', {0}', matrix.target) || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        target: [native]
+        include:
+          - os: windows-latest
+            target: i686-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+          targets: ${{ matrix.target != 'native' && matrix.target || '' }}
+      - name: Build for the matrix target
+        if: matrix.target != 'native'
+        shell: bash
+        run: echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: platform-io
+          key: platform-io-${{ matrix.target }}
       - name: Small-budget I/O, independent readers and generation replacement
         run: python scripts/check_platform_io.py --output target/platform-io
       - name: Preserve native logs and platform identity
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: platform-io-${{ matrix.os }}
+          name: platform-io-${{ matrix.os }}-${{ matrix.target }}
           path: target/platform-io/
           if-no-files-found: error
           retention-days: 14
@@ -331,7 +372,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-15]
-    timeout-minutes: 60
+    # The Intel runner took 54 to 74 minutes for two test passes and the I/O
+    # check. It now runs the all-feature pass only: the pass without features
+    # differs in code that does not depend on the processor, and the Apple
+    # silicon runner runs it on the same system.
+    timeout-minutes: 90
     env:
       VARLIT_SKIP_UI_SNAPSHOTS: 1
     steps:
@@ -343,6 +388,7 @@ jobs:
         with:
           key: macos-native-${{ matrix.os }}
       - name: Default native tests
+        if: matrix.os != 'macos-15-intel'
         run: cargo run --locked -p varlit-test-runner -- test --locked --workspace
       - name: All-feature native tests
         if: ${{ !cancelled() }}
@@ -396,7 +442,9 @@ jobs:
           VARLIT_SKIP_UI_SNAPSHOTS: 1
         run: cargo run --locked -p varlit-test-runner -- test --locked ${{ matrix.features.flags }}
 
-  # Every pair of independently selectable features; all others start off.
+  # Every pair of independently selectable features; all others start off. A
+  # feature that turns the other on is not paired with it: its own job is
+  # that build.
   feature-interactions:
     # CI runs on the public repository only. `varlit-dev` is private, so runner
     # minutes there are metered against the account; this guard means the
@@ -420,6 +468,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: test-${{ matrix.features.name }}
+      # Every target of the workspace is type-checked with exactly the two
+      # features. The tests run are those `scripts/feature_matrix.py` selects:
+      # the facade's unit tests and the test targets that name either feature.
+      # The rest of the suite runs with each feature alone in the singleton
+      # jobs above and with all of them in the all-features jobs.
+      - name: Check every target
+        run: cargo check --locked ${{ matrix.features.flags }} --all-targets
       - name: Test
         env:
           # The trybuild UI cases compare rustc diagnostic prose against snapshots
@@ -429,7 +484,7 @@ jobs:
           # on a newer compiler, not a reworded diagnostic, so it skips them; the
           # pinned `msrv` job below runs the same suite with them enabled.
           VARLIT_SKIP_UI_SNAPSHOTS: 1
-        run: cargo run --locked -p varlit-test-runner -- test --locked ${{ matrix.features.flags }}
+        run: cargo run --locked -p varlit-test-runner -- test --locked ${{ matrix.features.run }}
 
   # CI-02: the packages declare `rust-version = 1.95`. Every other job installs
   # moving stable, so once stable advances past the floor nothing proves the
@@ -474,13 +529,15 @@ jobs:
       - name: cargo test
         run: cargo run --locked -p varlit-test-runner -- test --locked --workspace --all-features
 
-  # API2-05 regression guard: a downstream crate that renames the varlit
-  # dependency (`vv = { package = "varlit", … }`) must compile and run with no
-  # `extern crate` workaround. trybuild cannot express a renamed dependency
-  # (it reuses the host crate's dependency graph), so this is a standalone
-  # fixture crate outside the workspace; unit tests on the token-rewrite
-  # helper demonstrably missed the `IDENT: ::varlit::…` expansion shape that
-  # only a real downstream build exercises.
+  # API2-05 / issue #80 regression guard: a downstream crate that renames the
+  # varlit dependency (`vv = { package = "varlit", … }`) and names it to the
+  # macros with `#[varlit(crate = vv)]` and `crate: vv;` must compile and run
+  # with no `extern crate` workaround, matrix blocks declared inside a format
+  # included. trybuild cannot express a renamed dependency (it reuses the host
+  # crate's dependency graph), so this is a standalone fixture crate outside
+  # the workspace; unit tests on the token-rewrite helper demonstrably missed
+  # the `IDENT: ::varlit::…` expansion shape that only a real downstream build
+  # exercises.
   renamed-dependency:
     # CI runs on the public repository only. `varlit-dev` is private, so runner
     # minutes there are metered against the account; this guard means the
@@ -589,13 +646,15 @@ jobs:
         run: cargo doc --locked --workspace --no-default-features --no-deps
       - name: Current documentation links and executable quickstart
         run: python3 scripts/check_docs.py --quickstart
+      - name: The self-check example the guide tells applications to copy
+        run: cargo run --locked -p varlit --example check_format
       # A documentation-only change skips the test jobs, so the tests that read
       # the documents run here instead.
       - name: Tests that read the documentation (documentation-only change)
         if: needs.changes.outputs.docs_only == 'true'
         run: |
-          cargo test --locked -p varlit --features integrity --test doc_claims --test doc_dsl_examples
-          cargo test --locked -p varlit --features integrity --test matrix \
+          cargo test --locked -p varlit --test doc_claims --test doc_dsl_examples
+          cargo test --locked -p varlit --test matrix \
             the_allocator_failure_narrowing_is_published_with_the_outcome_family
 
   # Release gate: audit/deny failures block the merge.
@@ -887,29 +946,39 @@ jobs:
     # the runner's disk. Emulation magnifies the runner's speed: the same
     # commit's tests took 41 to 46 minutes on some runners and about twice as
     # long, test binary by test binary, on others, so the limit leaves room
-    # for the slower ones. The suite has since outgrown one job: with Rust
-    # 1.101 it was stopped at the limit with every `varlit` test passed (88
-    # minutes) and the `varlit-core` unit tests half an hour in. It is run in
-    # three parts that together are the workspace: `varlit-core`, and the
-    # other crates' test targets in sorted order going to two parts in turn,
-    # with the unit tests of their libraries and binaries in the first. A
-    # part that selects nothing fails. The `varlit-core` part has taken 64
-    # and 117 minutes on the same tests, so its limit is 180.
+    # for the slower ones. The suite has since outgrown one job, and with Rust
+    # 1.101 two: the same sources took 65 to 77 minutes per half with Rust
+    # 1.100 and 109 to 146 minutes with 1.101. It is run in six parts that
+    # together are the workspace. `varlit-core` is one unit-test binary, so it
+    # is split by test name: one test (a crash enumeration) is 44% of its time
+    # and runs alone, and the others alternate between two parts in sorted
+    # order, with the crate's integration tests in the first. The other crates
+    # are split by test target: targets in sorted order go to three parts in
+    # turn, and the unit tests of their libraries and binaries to the first.
+    # A part that selects nothing fails.
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
-    name: test (all-features, s390x big-endian, QEMU, ${{ matrix.part }}${{ matrix.part != 'varlit-core' && format(' {0}/2', matrix.shard) || '' }})
+    name: test (all-features, s390x big-endian, QEMU, ${{ matrix.part }} ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # The test that runs alone is about two thirds of the core unit tests'
+    # time natively, which was 145 minutes here for all of them.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: varlit-core
             shard: 1
+          - part: varlit-core
+            shard: 2
+          - part: varlit-core
+            shard: 3
           - part: other crates
             shard: 1
           - part: other crates
             shard: 2
+          - part: other crates
+            shard: 3
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       RUST_TEST_THREADS: 1
@@ -944,11 +1013,25 @@ jobs:
           VARLIT_SKIP_UI_SNAPSHOTS: 1
           PART: ${{ matrix.part }}
           SHARD: ${{ matrix.shard }}
+          HEAVY: keyed_heap::tests::a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
         run: |
           set -euo pipefail
           T="--locked --target s390x-unknown-linux-gnu --all-features"
           if [ "$PART" = varlit-core ]; then
-            cargo test $T --package varlit-core --lib --tests --no-fail-fast
+            cargo test $T --package varlit-core --lib -- --list --format terse \
+              | sed -n 's/: test$//p' | LC_ALL=C sort > all.txt
+            grep -qxF "$HEAVY" all.txt
+            if [ "$SHARD" = 1 ]; then
+              printf '%s\n' "$HEAVY" > mine.txt
+            else
+              grep -vxF "$HEAVY" all.txt | awk -v i="$SHARD" 'NR % 2 == i % 2' > mine.txt
+            fi
+            test -s mine.txt
+            echo "this part: $(wc -l < mine.txt) of $(wc -l < all.txt) unit tests"
+            xargs -a mine.txt cargo test $T --package varlit-core --lib --no-fail-fast -- --exact
+            if [ "$SHARD" = 2 ]; then
+              cargo test $T --package varlit-core --test '*' --no-fail-fast
+            fi
           else
             cargo metadata --no-deps --format-version 1 | python3 -c '
           import json, sys
@@ -956,7 +1039,7 @@ jobs:
                           if p["name"] != "varlit-core"
                           for t in p["targets"] if "test" in t["kind"]})
           shard = int(sys.argv[1])
-          mine = [n for i, n in enumerate(names) if i % 2 == shard % 2]
+          mine = [n for i, n in enumerate(names) if i % 3 == shard % 3]
           print(f"this part: {len(mine)} of {len(names)} test targets", file=sys.stderr)
           print("\n".join(mine))' "$SHARD" > mine.txt
             test -s mine.txt
@@ -975,13 +1058,22 @@ jobs:
     # CMake); the Rust engines and SQLite are built and run.
     needs: changes
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
-    name: bench harness (${{ matrix.os }})
+    name: bench harness (${{ matrix.os }}${{ matrix.target != 'native' && format(', {0}', matrix.target) || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    # The 32-bit Windows entry is new and its engines (SQLite, Parquet) have
+    # not been built for that target before; it reports without failing the
+    # gate until it has passed.
+    continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        target: [native]
+        include:
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+            experimental: true
     defaults:
       run:
         shell: bash
@@ -992,9 +1084,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+          targets: ${{ matrix.target != 'native' && matrix.target || '' }}
+      - name: Build for the matrix target
+        if: matrix.target != 'native'
+        shell: bash
+        run: echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: bench-harness
+          key: bench-harness-${{ matrix.target }}
           workspaces: tools/format-bench
       - name: Build the harness
         run: cargo build --release --locked --no-default-features --manifest-path tools/format-bench/Cargo.toml
@@ -1010,10 +1107,20 @@ jobs:
           assert rows and not failed, failed
           print(rows[0]["platform"])
           PYEOF
+      - name: Run a tiny scaling study
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" -m py_compile tools/format-bench/run.py tools/format-bench/report.py \
+            tools/format-bench/scale.py tools/format-bench/scale_report.py
+          "$PY" tools/format-bench/scale.py --sizes 0.01,0.02 --repeats 1 --only oltp-sparse,cells \
+            --formats varlit --out "$RUNNER_TEMP/bench-scale"
+          "$PY" tools/format-bench/scale_report.py "$RUNNER_TEMP/bench-scale"
+          "$PY" -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 4 and not any(x.get("failed") or x.get("skipped") for x in r), r; assert all("bytes_per_logical" in x for x in r), r' "$RUNNER_TEMP/bench-scale/results.jsonl"
       - name: Check that cold reads are cold
         run: |
           PY="$(command -v python3 || command -v python)"
-          out="$(tools/format-bench/target/release/varlit-format-bench evict-check "$RUNNER_TEMP/evict-check")"
+          bin=tools/format-bench/target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/varlit-format-bench
+          out="$("$bin" evict-check "$RUNNER_TEMP/evict-check")"
           echo "$out"
           "$PY" -c 'import json,sys; r=json.loads(sys.argv[1]); a=r["resident_after"]; assert a is None or a < 0.1, r' "$out"
       - name: Run the memory-capped scenario (small shape)

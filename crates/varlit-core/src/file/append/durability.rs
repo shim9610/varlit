@@ -36,9 +36,9 @@ impl VarlitFile {
 
         #[cfg(test)]
         let truncate_result =
-            fail_rollback_if_requested().and_then(|()| self.file.set_len(snapshot.eof));
+            fail_rollback_if_requested().and_then(|()| self.file.cut(snapshot.eof));
         #[cfg(not(test))]
-        let truncate_result = self.file.set_len(snapshot.eof);
+        let truncate_result = self.file.cut(snapshot.eof);
         // Back to the end of file this append started from — the offset the
         // truncate above just restored, and the one the next append's
         // `SEEK_END` would land on anyway. See `AppendSnapshot::eof`.
@@ -85,9 +85,7 @@ impl VarlitFile {
         let mut walk = RecordMap::new_page(
             self,
             &mut unused,
-            Some(PageCursor {
-                offset: covered_start,
-            }),
+            Some(PageCursor::at(covered_start)),
             crate::file::ReadAhead::new()?,
         )?;
         let payload = encode_segment_payload(
@@ -256,9 +254,10 @@ impl VarlitFile {
             return self.file.withdraw_published_end();
         }
         let end = self.snapshot.len();
+        let marker = self.block_tails.tail(COMMIT_BLOCK_ID);
         if self.file.published_end() != Some(end) {
             self.file.sync_data()?;
-            self.file.publish_end(end)?;
+            self.file.publish_end(end, marker)?;
         }
         Ok(())
     }
@@ -271,10 +270,23 @@ impl VarlitFile {
     /// a failure must not read as one that did not. A slot that was not
     /// written leaves readers at the previous end until the next publication
     /// or writer open moves it; they never see more than was published.
-    pub(super) fn publish_visible_end(&mut self) {
-        if self.mode == OpenMode::ReadWrite && self.spec.commit_policy.is_transaction_marker() {
+    ///
+    /// `after_barrier` says that a barrier completed since the last append.
+    /// The slot then names the newest commit marker durable, which is what
+    /// keeps the next open from taking damage before it for a torn tail.
+    pub(super) fn publish_visible_end(&mut self, after_barrier: bool) {
+        // A linked commit publishes only after a barrier, in
+        // `publish_linked_end`: a published end it did not make durable is one
+        // a writer open could not bound its check by.
+        if self.mode == OpenMode::ReadWrite
+            && self.spec.commit_policy.is_transaction_marker()
+            && !self.spec.commit_policy.linked()
+        {
             let end = self.snapshot.len();
-            let _ = self.file.publish_end(end);
+            let durable = after_barrier
+                .then(|| self.block_tails.tail(COMMIT_BLOCK_ID))
+                .flatten();
+            let _ = self.file.publish_end(end, durable);
         }
     }
 
@@ -288,16 +300,54 @@ impl VarlitFile {
     /// object: a reader that finds the bit set cannot tell an abandoned file
     /// from one a healthy writer is appending to right now.
     fn mark_writer_open(&mut self) -> Result<()> {
+        self.read_crash_verdict()?;
         // A writer's matrix is opened now: its open puts every publication
         // the ring holds in place before anything else is written.
         self.ensure_tiles_writer()?;
+        self.write_liveness_flags(LIVENESS_FLAG_DIRTY)
+    }
+
+    /// Reads whether the previous writer released the file, before this one
+    /// writes its own mark over the answer.
+    fn read_crash_verdict(&mut self) -> Result<()> {
         if self.spec.liveness_policy != LivenessPolicy::FooterFlags {
             return Ok(());
         }
         let header_len = append_log_start_for_file(self)?;
         self.opened_after_crash = decode_liveness_flags(header_len, &self.header_extensions)?
             .is_some_and(|flags| flags & LIVENESS_FLAG_DIRTY != 0);
-        self.write_liveness_flags(LIVENESS_FLAG_DIRTY)
+        Ok(())
+    }
+
+    /// Runs the last steps of a writer open. When one of them refuses the
+    /// file, the handle is dropped as one that never was the writer: it
+    /// publishes nothing, and the mark of a crashed predecessor stays for the
+    /// next open to find.
+    fn finish_writer_open<R>(
+        mut self,
+        steps: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<(Self, R)> {
+        let finish = || {
+            self.read_crash_verdict()?;
+            steps(&mut self)
+        };
+        match finish() {
+            Ok(done) => Ok((self, done)),
+            Err(error) => {
+                let marked = append_log_start_for_file(&self)
+                    .and_then(|header_len| {
+                        decode_liveness_flags(header_len, &self.header_extensions)
+                    })
+                    .is_ok_and(|flags| {
+                        flags.is_some_and(|flags| flags & LIVENESS_FLAG_DIRTY != 0)
+                    });
+                if marked && !self.opened_after_crash {
+                    let _ = self.mark_writer_closed();
+                }
+                self.mode = OpenMode::ReadOnly;
+                Err(error)
+            }
+        }
     }
 
     /// Marks a crashed writer's uncommitted tail dead, then commits it.
@@ -370,7 +420,7 @@ impl VarlitFile {
         // into — worse than the truncation this policy exists to avoid, because
         // it would take the framed records with it.
         if framed_end < end {
-            self.file.set_len(framed_end)?;
+            self.file.cut(framed_end)?;
             self.snapshot = self.snapshot.with_len(framed_end)?;
             let snapshot = self.snapshot.clone();
             self.index.rebind(snapshot);
@@ -391,6 +441,16 @@ impl VarlitFile {
                 self.write_framed_record_flags(&entry, RECORD_MUTABLE_FLAG_DEAD)?;
                 marked += 1;
             }
+            // Kept, so this handle holds it as an open of the file would:
+            // counted, and the newest record of its block.
+            if record_is_resident(self.spec, entry.block_id) {
+                self.segment_cursor
+                    .note_appended(self.index.len(), entry.block_id, next);
+                self.last_resident_block_id = Some(entry.block_id);
+                self.index.install_row_boundary(offset, next);
+                self.index.extend(std::iter::once(Ok(entry.clone())))?;
+            }
+            self.block_tails.note_appended(entry.block_id, offset);
             offset = next;
         }
         // `write_commit_marker` directly, not `commit()`. `commit()` reuses the

@@ -1,3 +1,5 @@
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use crate::{Result, model::*};
 use std::path::Path;
 use varlit::*;

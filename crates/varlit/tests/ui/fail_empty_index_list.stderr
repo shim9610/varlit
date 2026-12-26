@@ -1,0 +1,5 @@
+error: unexpected end of input, index list must not be empty
+ --> tests/ui/fail_empty_index_list.rs:8:17
+  |
+8 |         index: [];
+  |                 ^
