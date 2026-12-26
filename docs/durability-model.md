@@ -219,6 +219,15 @@ zero-length `.lock` file may persist as a stable filesystem identity for future
 guard acquisition; `inspect_writer_lock()` reports it as neither active nor
 stale.
 
+A rewrite, merge or compaction builds the new generation beside the file as
+`.<file>.rewrite.<process id>.<n>.tmp`, up to the size of the whole result.
+A process that dies before the rename leaves that temp behind, and a merge or
+compaction its `.tmp.lock` marker too, also when it dies just after the
+rename. No later open or rewrite reads or removes these files, so repeated
+crashes add up. They can be deleted once the process that made them is gone;
+the file itself is the old generation or the new one, whole
+(`crates/varlit/tests/replacement_crash.rs`, `crates/varlit/tests/merge_crash.rs`).
+
 ## Typed Post-Publication Replace Outcome
 
 Atomic replacement renames the validated generation into place (on Windows
