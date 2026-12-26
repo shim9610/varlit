@@ -445,32 +445,40 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
         // first record that does not verify (`unproven_records_end`). A
         // newest marker that is itself torn leaves the one before it to say
         // what is proven.
+        //
+        // `mark_tail` keeps the records after the last commit that frame.
+        // What starts at a record that does not verify is not such a tail:
+        // it is cut here, where every other policy cuts it with the
+        // uncommitted tail, so that the marking walk and the next open meet
+        // the same file. The cut waits for the walk to end, so an open that
+        // refuses the file has not shortened it.
+        let cut = spec.recovery_policy == RecoveryPolicy::MarkTail;
+        let whole = end;
         let (mut scanned, mut end) = (scanned, end);
+        let mut refused = true;
         for _ in 0..LOST_MARKERS {
             let Some(marker) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) else {
-                return Ok(scanned);
+                refused = false;
+                break;
             };
             let Some(torn) = unproven_records_end(spec, file, header_len, end, marker)? else {
-                return Ok(scanned);
+                refused = false;
+                break;
             };
             end = torn;
-            if spec.recovery_policy == RecoveryPolicy::MarkTail {
-                // `mark_tail` keeps the records after the last commit that
-                // frame. What starts at a record that does not verify is not
-                // such a tail: it is cut here, where every other policy cuts
-                // it with the uncommitted tail, so that the marking walk and
-                // the next open meet the same file.
-                file.cut(torn)?;
-            }
             scanned = load_generation_index_to(spec, file, header_len, intent, out, end)?;
             if torn != marker {
-                return Ok(scanned);
+                refused = false;
+                break;
             }
         }
-        return match scanned.block_tails()?.tail(COMMIT_BLOCK_ID) {
-            Some(offset) => Err(Error::ChecksumMismatch { offset }),
-            None => Ok(scanned),
-        };
+        if refused && let Some(offset) = scanned.block_tails()?.tail(COMMIT_BLOCK_ID) {
+            return Err(Error::ChecksumMismatch { offset });
+        }
+        if cut && end != whole {
+            file.cut(end)?;
+        }
+        return Ok(scanned);
     }
     // A single-barrier commit is only a commit point once its transaction
     // verifies. If it does not, the file ends where the last transaction known
