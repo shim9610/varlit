@@ -52,6 +52,18 @@ This release has breaking API changes; see the
   anchors, segments, header regions, compression, matrices, keyed storage and
   growing rows) are read and continued by this build, and five of them are
   recovered from every cut of their last commit.
+- Fixed: a writer open cut matrix or keyed storage that was in use when one
+  damaged byte of its record header made the record run past the end of the
+  file. The write-ahead ring now decides in every format with storage: what
+  it names published is never cut, and the open is refused. In a file whose
+  ring an earlier release wrote, which does not say, a header that does not
+  verify with data after it refuses the open. Releases up to 0.13.8 have this
+  defect.
+- Fixed: when a power loss kept only part of the header of a storage record
+  a writer was appending, a format whose log also holds records refused the
+  file, and a writer open could leave the record behind, after which
+  `verify_all` failed for good. Nothing published names that storage; every
+  open now ends the file before it. Releases up to 0.13.8 have this defect.
 - Tests: every storage barrier and truncation of a commit, a writer open, a
   recovery and a `defragment` fails once in turn (Linux), and what was
   acknowledged stays.

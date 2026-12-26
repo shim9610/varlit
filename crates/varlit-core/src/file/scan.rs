@@ -212,8 +212,28 @@ pub(super) fn read_record_entry_at(
     let header_is_last = remaining == RECORD_HEADER_LEN;
     let mut entry = match read_record_header(file, spec, offset) {
         Ok(entry) => entry,
-        Err(error) => return undecoded_header(spec, offset, header_is_last, error),
+        Err(error) => {
+            return undecoded_header(
+                spec,
+                file,
+                file_len,
+                offset,
+                header_is_last,
+                error,
+                accounting,
+            );
+        }
     };
+    if entry.block_id == MATRIX_TILE_BLOCK_ID
+        && !storage_header_is_whole(spec, file, &entry)?
+        && storage_append_lost(file, file_len, offset, accounting, spec)?
+    {
+        return Ok(RecordRead::RecoverableTail(RecoverableTail {
+            offset,
+            truncate_to: offset,
+            unfinished_storage_append: true,
+        }));
+    }
     if entry.block_version == 0 {
         // No writer produces this header: every block version is at least 1.
         // Checked once here, on the one field every torn header below has,

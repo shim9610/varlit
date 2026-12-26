@@ -652,6 +652,18 @@ commit policy
 header is one positional write, which a kill or power loss can keep only part
 of; once at least its first four bytes reached the file, they carry the
 reserved storage block id and the append is recognised and cut the same way.
+So is a header of which only a part arrived when the file already has its new
+length: one that names storage and does not verify, with nothing but zeros
+from there to the end of the file
+(`a_growth_cut_off_anywhere_leaves_the_published_generation`).
+Storage a publication names is never cut. The ring says how long the file was
+when it published, in every format with storage, so a record before that length
+that runs past the end has a damaged length, or the file was cut short, and
+the open is refused with `CorruptTail`. The ring of an earlier release does not
+say; there a header that does not verify, with data after it, refuses the open
+with `ChecksumMismatch`
+(`damage_to_the_header_of_published_storage_cuts_nothing`,
+`damage_to_a_storage_header_of_a_released_file_cuts_nothing`).
 Fewer than four bytes name no block. A user record that runs past the end, and
 such a short header, are not known to be such an append and are still refused
 with `CorruptTail` where the commit policy cannot tell them from a damaged one.

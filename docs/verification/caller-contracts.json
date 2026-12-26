@@ -294,7 +294,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:17a98a38d75733da]",
+            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:14a578c3f40792f0]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -541,7 +541,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:17a98a38d75733da]",
+            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:14a578c3f40792f0]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -3211,7 +3211,9 @@
         "published_end::proofs::a_torn_slot_write_falls_back_to_the_previous_end",
         "published_end::proofs::the_newest_valid_slot_decides",
         "published_end::proofs::a_torn_first_write_reads_as_the_blank_block",
-        "published_end::proofs::a_known_length_is_what_measuring_would_give"
+        "published_end::proofs::a_known_length_is_what_measuring_would_give",
+        "published_end::proofs::a_slot_names_the_durable_marker_it_was_given_or_none",
+        "published_end::proofs::a_named_durable_marker_is_never_past_the_end"
       ]
     }
   },

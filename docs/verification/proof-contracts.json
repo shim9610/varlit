@@ -507,7 +507,9 @@
         "published_end::proofs::a_torn_slot_write_falls_back_to_the_previous_end",
         "published_end::proofs::the_newest_valid_slot_decides",
         "published_end::proofs::a_torn_first_write_reads_as_the_blank_block",
-        "published_end::proofs::a_known_length_is_what_measuring_would_give"
+        "published_end::proofs::a_known_length_is_what_measuring_would_give",
+        "published_end::proofs::a_slot_names_the_durable_marker_it_was_given_or_none",
+        "published_end::proofs::a_named_durable_marker_is_never_past_the_end"
       ],
       "sources": [
         "crates/varlit-core/src/published_end/proofs.rs",
@@ -517,7 +519,7 @@
       "limits": "A torn slot is assumed to fail its checksum; that the writer publishes only after a durable publication's barrier is held by an integration test, not here",
       "specification": {
         "requires": "The writer writes slot seq % 2 with increasing sequences and non-decreasing ends.",
-        "ensures": "A reader is told no more than the file and the newest valid published end; a torn write falls back to an earlier, no larger end, and a first write torn beside a blank slot reads as the blank block, which bounds nothing. Skipping the length measurement when the bound lies within the last measured length gives the same answer while the file has not shrunk.",
+        "ensures": "A reader is told no more than the file and the newest valid published end; a torn write falls back to an earlier, no larger end, and a first write torn beside a blank slot reads as the blank block, which bounds nothing. Skipping the length measurement when the bound lies within the last measured length gives the same answer while the file has not shrunk. A slot names the durable marker it was given or none, and no slot, whatever its bytes, names one past its end.",
         "on_error": "Unreadable slots keep the reader's last bound.",
         "frame": "The append log start is never hidden.",
         "progress": "Pure, loop-bounded functions."

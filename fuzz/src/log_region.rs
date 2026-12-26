@@ -110,6 +110,16 @@ fn reseal(bytes: &mut [u8], area: usize) {
     }
 }
 
+/// Puts right the checksum of every log region area in `bytes`.
+pub(crate) fn reseal_areas(bytes: &mut [u8]) {
+    let areas: Vec<usize> = (0..bytes.len().saturating_sub(3))
+        .filter(|at| &bytes[*at..at + 4] == b"VLGR")
+        .collect();
+    for area in areas {
+        reseal(bytes, area);
+    }
+}
+
 /// The valid file every input damages a copy of, built once per process:
 /// with `Event` in the shared region, or in one of its own.
 fn undamaged(own: bool) -> &'static Vec<u8> {

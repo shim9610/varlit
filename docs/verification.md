@@ -139,7 +139,7 @@ cargo +1.95.0 llvm-cov report --ignore-filename-regex '/(vendor|tests|examples|t
 ## Kani
 
 The [contract manifest](verification/proof-contracts.json) currently registers
-132 harnesses in 19 contract groups. Both default and all-feature builds must
+139 harnesses in 19 contract groups. Both default and all-feature builds must
 complete their registered set. Equal counts do not make these configurations
 interchangeable: feature selection changes compiled implementations.
 `scripts/check_proof_contracts.py` rejects missing, duplicate, unexpected or
@@ -156,7 +156,7 @@ A zero-harness run fails.
 | Chunk parser | 6 | Header/entry/table extent and complete-validator positive witness |
 | Materialization | 1 | Budget transition: consume, failed charge and reset |
 | Index visits | 4 | Decreasing traversal fuel and child height |
-| Decoder memory | 14 | Charge/transfer, bounded byte-vector decode, arbitrary callback effects and active-frame induction |
+| Decoder memory | 18 | Charge/transfer, bounded byte-vector decode, arbitrary callback effects and active-frame induction |
 | Decoder transitions | 4 | Three full-width numeric contracts and a two-object scope identity model |
 | Fallible ownership | 16 | Refusal, partial cleanup and bounded clone/owner models |
 | Scalar owner memory | 2 | Selected scalar Box validity and refusal-before-initialization |
@@ -166,7 +166,7 @@ A zero-harness run fails.
 | Matrix write-ahead ring | 11 | Which stored ring headers are believed; that offsets of a believed header and every frame a scan steps over stay inside the ring record; that a placed frame never covers a kept frame and never makes a full ring look empty; that a parsed frame entry lies inside its frame body; that room a checkpoint promises is room placement finds; that a read through the frame buffer copies exactly the overlap; how a direct write grows a run a check names; where the walk that retires a rejected publication's frames looks and writes; the leaves a walk of a publication index may load and what a believed leaf entry satisfies. Checksums, checkpoint contents and crash atomicity are native tests |
 | Matrix tile geometry | 15 | Slot indexes for tiles with sides up to 63; slot byte ranges for every admitted cell count at four fixed strides; tile offsets in a region never overlap; page-aligned metadata region ends. Other strides, the largest shapes and key-to-tile reduction are native tests. For a shared log region: every `u64` stream position lies in one of 64 chunks; its place splits the chunk into region records; a place maps to a file offset within `i64::MAX` or is refused; a record offset names one region (of a block's own) and one position. Decoding and validation of the log region area are native tests |
 | Keyed heap | 28 | Keyed storage's B-tree pages: entry search, separators, varints, overflow cells, the page check and repack/insert at every position of a small page; the leaves a scan may enter and the pages an overflow chain has; the page identity check of tree and overflow pages, and that the stamps the writer gives pass it. Tree balance, publication and crash atomicity are native and model tests |
-| Published end | 5 | The `VPUB` slot round-trip, a torn slot and the visible length a reader derives from it |
+| Published end | 8 | The `VPUB` slot round-trip, a torn slot, the durable marker a slot names and the visible length a reader derives from it |
 
 Full-width arithmetic proofs and bounded container/I/O models have different
 scopes. Bounds, allocator/callback assumptions and exclusions are recorded per
@@ -446,7 +446,7 @@ the byte-order-sensitive safe code (native layout, format, anchors, row packers,
 snapshots, sync markers and keyed storage's layouts and tree pages, selected
 with `--prefix`), the fallible-ownership and codec-array Miri tests, ASan with
 leak detection, and a 90-second smoke run for every declared fuzz target
-(currently 16).
+(currently 18).
 The bounded smoke run is not a sustained fuzz campaign. It starts from the
 corpus the scheduled `fuzz-corpus.yml` workflow saves: every five days that
 workflow fuzzes each target for ten minutes on the default branch, minimizes

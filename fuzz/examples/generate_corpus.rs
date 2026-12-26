@@ -18,6 +18,7 @@ fn main() -> varlit::Result<()> {
     generate_matrix(&corpus, &scratch)?;
     generate_streams(&corpus)?;
     generate_damage(&corpus)?;
+    generate_features(&corpus)?;
     fs::remove_dir_all(&scratch)?;
     Ok(())
 }
@@ -190,6 +191,20 @@ fn generate_streams(corpus: &Path) -> varlit::Result<()> {
 
 /// Seeds for the targets that build a valid file themselves and damage it:
 /// one per damage mode, and the undamaged case.
+fn generate_features(corpus: &Path) -> varlit::Result<()> {
+    for (target, seeds) in [
+        ("feature_damage", varlit_fuzz::feature_damage::seeds()),
+        ("lock_marker", varlit_fuzz::lock_marker::seeds()),
+    ] {
+        let output = corpus.join(target);
+        fs::create_dir_all(&output)?;
+        for (name, input) in seeds {
+            fs::write(output.join(name), input)?;
+        }
+    }
+    Ok(())
+}
+
 fn generate_damage(corpus: &Path) -> varlit::Result<()> {
     let keyed = corpus.join("keyed_storage_corrupt");
     fs::create_dir_all(&keyed)?;

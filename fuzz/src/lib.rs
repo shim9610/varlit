@@ -5,11 +5,14 @@ use std::path::{Path, PathBuf};
 use varlit::varlit_format;
 
 pub mod digest;
+pub mod feature_damage;
 pub mod header_tails;
 pub mod hostile;
 pub mod keyed;
+pub mod lock_marker;
 pub mod log_region;
 pub mod matrix_damage;
+pub mod native_bytes;
 pub mod published;
 pub mod published_end;
 pub mod stream;

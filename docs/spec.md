@@ -180,7 +180,7 @@ fixed.
   marker it adds to a file whose newest marker has that form. See
   [What a marker proves](durability-model.md#what-a-marker-proves).
   Under `single_barrier` it is the 28-byte `VCM2` payload instead,
-  in the format's endianness: `"VCM2" | anchor u64 | count u64 | chain u64`.
+  little-endian in every format: `"VCM2" | anchor u64 | count u64 | chain u64`.
   `anchor` is the offset of the newest marker known durable when this one was
   written (`u64::MAX` for none); `count` and `chain` cover every record from
   that marker's commit point to this marker. The chain starts at 0 and folds

@@ -458,3 +458,46 @@ fn a_published_storage_record_cut_short_is_refused() -> varlit::Result<()> {
     }
     Ok(())
 }
+
+/// The ring of a 0.13 release does not say how long the file was when it was
+/// acknowledged. Damage to the header of storage in use is told from a torn
+/// append by what follows it, and no open cuts there.
+#[test]
+fn damage_to_a_storage_header_of_a_released_file_cuts_nothing() -> varlit::Result<()> {
+    use v0_13_7::matrix;
+    use v0_13_8::mixed;
+    let holes = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.13.1-structures")
+        .join(format!("{}.holes", mixed::NAME));
+    let files = [
+        (matrix::Compat::spec(), released("v0.13.7", matrix::NAME)),
+        (mixed::spec(), v0_13_8::with_holes(&std::fs::read(holes)?)),
+    ];
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("damaged");
+    for (spec, bytes) in files {
+        let storage: Vec<usize> = (0..bytes.len() - 32)
+            .filter(|&at| {
+                bytes[at..].starts_with(&[0xF3, 0xFF, 0xFF, 0xFF])
+                    && bytes[at + 5..at + 8] == [0, 0, 0xC0]
+            })
+            .collect();
+        assert!(storage.len() > 1, "{storage:?}");
+        for start in storage {
+            for at in start + 8..start + 28 {
+                let mut damaged = bytes.clone();
+                damaged[at] ^= 0x40;
+                for (route, open) in [OPEN, RECOVER] {
+                    std::fs::write(&path, &damaged)?;
+                    let opened = open(spec, &path).map(drop);
+                    assert!(
+                        std::fs::metadata(&path)?.len() >= bytes.len() as u64,
+                        "{route} cut the file at byte {} of the header at {start}: {opened:?}",
+                        at - start
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

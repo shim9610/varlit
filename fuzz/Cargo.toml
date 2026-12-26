@@ -133,3 +133,17 @@ path = "fuzz_targets/log_region_damage.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "feature_damage"
+path = "fuzz_targets/feature_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lock_marker"
+path = "fuzz_targets/lock_marker.rs"
+test = false
+doc = false
+bench = false

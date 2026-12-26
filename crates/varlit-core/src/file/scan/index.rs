@@ -547,9 +547,10 @@ impl crate::matrix_tiles::store::TileSource for WalkedFile<'_> {
     }
 }
 
-/// How long the file was when what its ring publishes was made durable, for
-/// a file whose ring speaks for the whole log. `None` for any other file, and
-/// when the ring does not say or does not read back.
+/// How long the file was when what its ring publishes was made durable.
+/// `None` when the file has no ring, and when the ring does not say or does
+/// not read back. It speaks for the storage of every file, and for the
+/// records beside it where [`FormatSpec::ring_bounds_the_log`].
 #[cold]
 #[inline(never)]
 fn acknowledged_storage_len(
@@ -559,7 +560,7 @@ fn acknowledged_storage_len(
     end: u64,
 ) -> Result<Option<u64>> {
     let region = appends_only_storage(spec);
-    if !(region || spec.ring_bounds_the_log()) {
+    if spec.keyed_storage.is_none() && !spec.has_matrix_blocks() {
         return Ok(None);
     }
     let snapshot = SnapshotFile::from_file_with_len(file.try_clone()?, end)?;
@@ -597,7 +598,11 @@ fn acknowledged_storage_len(
 
 /// Refuses a file whose last record runs past its end and starts before the
 /// length the ring says was durable: that record is published storage a copy
-/// or a truncation cut short, not the unfinished append of a crash.
+/// or a truncation cut short, or whose length is damaged, not the unfinished
+/// append of a crash.
+///
+/// The ring of an earlier release does not say. There a header that does not
+/// verify with anything but zeros after it is damage to storage in use.
 #[cold]
 #[inline(never)]
 pub(super) fn refuse_cut_short_storage(
@@ -610,10 +615,15 @@ pub(super) fn refuse_cut_short_storage(
     let Some(start) = file.log_start() else {
         return Ok(());
     };
+    let mut says = false;
     // A writer may be publishing while a reader looks, so a reader asks again
     // before it believes that the ring names more than the file holds.
     for _ in 0..if intent.reads_only() { 3 } else { 1 } {
         let needed = acknowledged_storage_len(spec, file, start, end)?;
+        says = needed.is_some();
+        if !says {
+            break;
+        }
         let lost = needed.is_some_and(|needed| needed > offset);
         // A writer may also have grown the file since the reader measured it:
         // only one that is still shorter lost anything.
@@ -621,7 +631,23 @@ pub(super) fn refuse_cut_short_storage(
             return Ok(());
         }
     }
-    Err(Error::CorruptTail { offset })
+    if says {
+        return Err(Error::CorruptTail { offset });
+    }
+    let mut source = file.try_clone()?;
+    if end.saturating_sub(offset) < RECORD_HEADER_LEN {
+        return Ok(());
+    }
+    source.seek(SeekFrom::Start(offset))?;
+    let mut accounting = ScanAccounting::default();
+    if let Ok(entry) = read_record_header(&mut source, spec, offset)
+        && entry.is_storage_record()
+        && !storage_header_is_whole(spec, &mut source, &entry)?
+        && !storage_append_lost(&mut source, end, offset, &mut accounting, spec)?
+    {
+        return Err(Error::ChecksumMismatch { offset });
+    }
+    Ok(())
 }
 
 /// Where the appends of a file that nothing acknowledged depends on start,
@@ -647,6 +673,9 @@ fn unpublished_storage_start(
         return Ok(None);
     }
     let region = appends_only_storage(spec);
+    if !(region || spec.ring_bounds_the_log()) {
+        return Ok(None);
+    }
     let Some(needed) = acknowledged_storage_len(spec, file, header_len, end)? else {
         return Ok(None);
     };

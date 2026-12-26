@@ -4,16 +4,25 @@
 
 /// A record header that did not decode. The last bytes of a region file, a
 /// header and nothing after it: a storage header the crash kept only part
-/// of. Anything else stays the error.
+/// of; in any file, a storage header the crash kept only part of with
+/// nothing after it ([`storage_append_lost`]). Anything else stays the error.
 #[cold]
 #[inline(never)]
 fn undecoded_header(
     spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    file_len: u64,
     offset: u64,
     header_is_last: bool,
     error: Error,
+    accounting: &mut ScanAccounting,
 ) -> Result<RecordRead> {
-    if header_is_last && appends_only_storage(spec) && !matches!(error, Error::Io(_)) {
+    if matches!(error, Error::Io(_)) {
+        return Err(error);
+    }
+    if header_is_last && appends_only_storage(spec)
+        || storage_append_lost(file, file_len, offset, accounting, spec)?
+    {
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,
@@ -21,6 +30,70 @@ fn undecoded_header(
         }));
     }
     Err(error)
+}
+
+/// Whether the header of a storage record is the one its writer wrote.
+///
+/// Storage names an extent, so its length is not zero, and its checksum
+/// covers the header alone, so checking it reads nothing more. A format
+/// without a header checksum has the length only.
+#[inline]
+fn storage_header_is_whole(
+    spec: FormatSpec,
+    file: &mut (impl Read + Seek),
+    entry: &RecordIndexEntry,
+) -> Result<bool> {
+    if entry.block_version == 0 || !entry.is_storage_record() || entry.payload_len == 0 {
+        return Ok(false);
+    }
+    // A footer's bytes are part of the checksum, and a footer that did not
+    // arrive is met below.
+    Ok(spec.integrity_policy != IntegrityPolicy::Crc32WithHeader
+        || spec.spec_needs_record_footer()
+        || checksum_record_file(spec, file, entry, &[])? == entry.checksum)
+}
+
+/// Whether the header at `offset`, which names storage and is not whole, is
+/// all that reached the disk of the storage a writer was appending: every
+/// byte after it, to the end of the file, is zero.
+///
+/// Storage that was published holds what was written into it, so damage to
+/// its header does not look like this and is not cut.
+#[cold]
+#[inline(never)]
+fn storage_append_lost(
+    file: &mut (impl Read + Seek),
+    file_len: u64,
+    offset: u64,
+    accounting: &mut ScanAccounting,
+    spec: FormatSpec,
+) -> Result<bool> {
+    const WINDOW: usize = 4096;
+    let mut buffer = [0u8; WINDOW];
+    let mut at = offset;
+    while at < file_len {
+        let len = crate::width::small((file_len - at).min(WINDOW as u64));
+        accounting.advance(spec, len as u64)?;
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut buffer[..len])?;
+        let mut rest = &buffer[..len];
+        if at == offset {
+            let Some((header, after)) =
+                rest.split_first_chunk::<{ crate::width::small(RECORD_HEADER_LEN) }>()
+            else {
+                return Ok(false);
+            };
+            if header[..4] != MATRIX_TILE_BLOCK_ID.to_le_bytes() {
+                return Ok(false);
+            }
+            rest = after;
+        }
+        if rest.iter().any(|&byte| byte != 0) {
+            return Ok(false);
+        }
+        at += len as u64;
+    }
+    Ok(true)
 }
 
 /// A header with block version 0, which no writer produces.
