@@ -26,7 +26,6 @@ varlit_format! {
 }
 
 #[test]
-#[ignore = "BUG: a refused writer open cuts a published chunk of the log region off the file"]
 fn a_refused_writer_open_leaves_a_shortened_region_file_as_it_was() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("region.varlit");
@@ -40,9 +39,8 @@ fn a_refused_writer_open_leaves_a_shortened_region_file_as_it_was() -> TestResul
     let short = &whole[..whole.len() - 1];
     std::fs::write(&path, short)?;
 
-    let error = VarlitFile::open(Regioned::spec(), &path)
-        .err()
-        .expect("a chunk of the region is not whole");
+    let error =
+        VarlitFile::open(Regioned::spec(), &path).expect_err("a chunk of the region is not whole");
     let left = std::fs::read(&path)?;
     assert_eq!(left.len(), short.len(), "the open refused with: {error}");
     assert!(left == short);

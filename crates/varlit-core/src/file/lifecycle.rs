@@ -520,26 +520,26 @@ impl VarlitFile {
             log: None,
         };
         let (opened, ()) = opened.finish_writer_open(|writer| {
-        writer.check_keyed_storage_created()?;
-        writer.mark_writer_open()?;
-        if let Some(from) = pending_mark {
-            writer.recover_marked_tail(from)?;
-        }
-        // Keyed storage on the matrix's ring reads through the matrix
-        // writer's ring: both open now.
-        // So does a log region: its end is what the matrix's ring published,
-        // or keyed storage's own ring in a file without a matrix.
-        // Keyed storage with a ring of its own opens its writer now too, so
-        // that the writer's reads show what its ring published.
-        if writer.spec.keyed_storage.is_some()
-            || (matches!(writer.spec.log_storage(), crate::LogStorage::Region)
-                && writer.spec.has_matrix_blocks())
-            || writer.log_region_in_keyed_meta()
-        {
-            writer.open_tiles_now()?;
-        }
-        writer.open_published_end()?;
-        writer.clear_ring_free_space()?;
+            writer.check_keyed_storage_created()?;
+            writer.mark_writer_open()?;
+            if let Some(from) = pending_mark {
+                writer.recover_marked_tail(from)?;
+            }
+            // Keyed storage on the matrix's ring reads through the matrix
+            // writer's ring: both open now.
+            // So does a log region: its end is what the matrix's ring published,
+            // or keyed storage's own ring in a file without a matrix.
+            // Keyed storage with a ring of its own opens its writer now too, so
+            // that the writer's reads show what its ring published.
+            if writer.spec.keyed_storage.is_some()
+                || (matches!(writer.spec.log_storage(), crate::LogStorage::Region)
+                    && writer.spec.has_matrix_blocks())
+                || writer.log_region_in_keyed_meta()
+            {
+                writer.open_tiles_now()?;
+            }
+            writer.open_published_end()?;
+            writer.clear_ring_free_space()?;
             Ok(())
         })?;
         Ok(opened)

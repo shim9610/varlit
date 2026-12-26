@@ -24,7 +24,6 @@ varlit_format! {
 /// The part after the zeros is the end of a marker: at most the rest of one
 /// line and the whole lines after it. Lines before those are not.
 #[test]
-#[ignore = "BUG: a marker of zeros, empty lines and any text counts as one cut short"]
 fn zeros_and_then_other_lines_are_not_a_marker_cut_short() {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("locked.varlit");

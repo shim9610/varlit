@@ -229,6 +229,10 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
     let has_nonresident = spec.block_residency.iter().any(|block| !block.resident);
     let mut window = WindowedReader::new(file, window);
     let file = &mut window;
+    // Where a recovery ends the file when it drops what follows the newest
+    // marker: past the segment and digest written behind that marker, which
+    // `committed_prefix_len` keeps too.
+    let mut kept_end = latest_commit_end;
     while offset < file_len {
         let partial_boundary = match spec.commit_policy {
             CommitPolicy::None
@@ -292,7 +296,11 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 match intent {
                     ScanIntent::ReadOnly | ScanIntent::Follow => break,
                     ScanIntent::Recover if spec.recovery_policy == RecoveryPolicy::TruncateTail => {
-                        file.inner().cut_torn_tail(tail.truncate_to)?;
+                        let cut = match kept_end {
+                            Some(kept) if latest_commit_end == Some(tail.truncate_to) => kept,
+                            _ => tail.truncate_to,
+                        };
+                        file.inner().cut_torn_tail(cut)?;
                         break;
                     }
                     ScanIntent::Writer if spec.commit_policy.is_transaction_marker() => break,
@@ -376,6 +384,13 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
         }
         if entry.block_id == COMMIT_BLOCK_ID {
             latest_commit_end = Some(offset);
+            kept_end = latest_commit_end;
+        } else if match entry.block_id {
+            SEGMENT_BLOCK_ID => latest_commit_end == Some(entry.record_offset),
+            OPEN_DIGEST_BLOCK_ID => kept_end == Some(entry.record_offset),
+            _ => false,
+        } {
+            kept_end = Some(offset);
         }
         if resident {
             entries.push_entry(entry)?;

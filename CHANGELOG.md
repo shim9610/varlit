@@ -35,6 +35,13 @@ This release has breaking API changes; see the
 - Fixed: a writer open that was refused after it had marked the file as held
   marked it as cleanly closed when it was dropped, so the next open no longer
   reported the crash before it. Releases up to 0.13.8 have this defect.
+- Fixed: `open_recover` with `truncate_tail` cut the index segment and open
+  digest behind the last commit together with the torn tail and still counted
+  them, so `record_count` was too high, `defragment` failed, and anchors
+  stored the count. It keeps them, as a writer open does.
+- Fixed: a lock marker of zero bytes, an empty line and any other text was
+  taken for a marker cut short by a crash and removed. It is reported as
+  `WriterLockMalformed`.
 - Fixed: a `header_slots` region with `integrity: rolling` that a crash left
   half written refused every later write. When the declaration names one
   block, writing or removing it now replaces the region. With several blocks
@@ -45,6 +52,9 @@ This release has breaking API changes; see the
   anchors, segments, header regions, compression, matrices, keyed storage and
   growing rows) are read and continued by this build, and five of them are
   recovered from every cut of their last commit.
+- Tests: every storage barrier and truncation of a commit, a writer open, a
+  recovery and a `defragment` fails once in turn (Linux), and what was
+  acknowledged stays.
 - Fixed: a format declared with `preset: custom` was accepted by
   `varlit_format!` and `FormatSpec::validate` and then refused by every layout
   reader and writer entry point ("layout reader/writer requires preset:

@@ -202,6 +202,8 @@ pub(super) struct ZeroPrefixedMarkerTail {
     head_len: usize,
     head_overflow: bool,
     in_head: bool,
+    /// The newline after the head was read, also when the head was empty.
+    head_done: bool,
     /// The whole line being read: which one it is, and how far it got.
     line: Option<usize>,
     line_len: usize,
@@ -221,6 +223,7 @@ impl Default for ZeroPrefixedMarkerTail {
             head_len: 0,
             head_overflow: false,
             in_head: false,
+            head_done: false,
             line: None,
             line_len: 0,
             line_digits: 0,
@@ -237,7 +240,7 @@ impl ZeroPrefixedMarkerTail {
     const LINES: [&'static [u8]; 4] = [b"varve-lock-v1", b"pid=", b"created_unix_ms=", b"target="];
 
     pub(super) fn step(&mut self, byte: u8) -> bool {
-        if !self.in_head && self.first_line.is_none() && self.line.is_none() && self.head_len == 0 {
+        if !self.in_head && !self.head_done {
             if byte == 0 {
                 self.zeros += 1;
                 return true;
@@ -254,6 +257,7 @@ impl ZeroPrefixedMarkerTail {
         if self.in_head {
             if byte == b'\n' {
                 self.in_head = false;
+                self.head_done = true;
                 return true;
             }
             if self.head_len < Self::HEAD_MAX {

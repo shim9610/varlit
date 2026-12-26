@@ -60,7 +60,6 @@ fn recovered(
 }
 
 #[test]
-#[ignore = "BUG: open_recover counts a segment that it cut"]
 fn a_recovered_file_counts_the_records_it_holds() -> TestResult {
     let dir = tempfile::tempdir()?;
     let (_, _, file) = recovered(AnchorPolicy::NONE, &dir)?;
@@ -69,7 +68,6 @@ fn a_recovered_file_counts_the_records_it_holds() -> TestResult {
 }
 
 #[test]
-#[ignore = "BUG: anchors written after open_recover store a count that is too high"]
 fn a_recovered_file_with_anchors_can_be_defragmented_later() -> TestResult {
     let dir = tempfile::tempdir()?;
     let (spec, path, mut file) = recovered(AnchorPolicy::every(11, true), &dir)?;
@@ -85,5 +83,38 @@ fn a_recovered_file_with_anchors_can_be_defragmented_later() -> TestResult {
         counted == records && defragmented.is_ok(),
         "{records} records, counted as {counted}; defragment: {defragmented:?}"
     );
+    Ok(())
+}
+
+/// The same with a digest behind the marker, and with both.
+#[test]
+fn a_recovery_keeps_what_a_commit_wrote_behind_its_marker() -> TestResult {
+    let base = Segmented::spec();
+    for (segment, digest) in [(true, false), (false, true), (true, true)] {
+        let spec = base
+            .with_index_policy(
+                base.index_policy()
+                    .with_segment_on_flush(segment)
+                    .with_open_digest_on_flush(digest),
+            )
+            .with_computed_schema_hash();
+        let dir = tempfile::tempdir()?;
+        let (live, path) = (dir.path().join("live"), dir.path().join("crashed"));
+        let mut file = VarlitFile::create(spec, &live)?;
+        for value in 0..100 {
+            file.push(&Reading { value })?;
+        }
+        file.commit_durable()?;
+        let committed = std::fs::metadata(&live)?.len();
+        file.push(&Reading { value: 100 })?;
+        let bytes = std::fs::read(&live)?;
+        for cut in [1, 5, 20, 39] {
+            std::fs::write(&path, &bytes[..bytes.len() - cut])?;
+            let mut file = VarlitFile::open_recover(spec, &path)?;
+            assert_eq!(std::fs::metadata(&path)?.len(), committed, "cut {cut}");
+            assert_eq!(file.record_count()?, walked(&file)?, "cut {cut}");
+            assert!(file.defragment().is_ok(), "cut {cut}");
+        }
+    }
     Ok(())
 }

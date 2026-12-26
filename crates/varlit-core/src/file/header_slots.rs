@@ -313,7 +313,12 @@ impl VarlitFile {
             // other would have to drop the blocks beside it unsaid, or give
             // bytes nothing verified a checksum that says they are whole.
             if self.spec.header_slots.integrity != HeaderSlotIntegrity::Rolling
-                || self.spec.header_slots.blocks.iter().any(|id| *id != block_id)
+                || self
+                    .spec
+                    .header_slots
+                    .blocks
+                    .iter()
+                    .any(|id| *id != block_id)
             {
                 return Err(Error::ChecksumMismatch {
                     offset: extent.payload_offset,
