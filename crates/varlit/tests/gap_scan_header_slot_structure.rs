@@ -128,7 +128,7 @@ fn recompute_checksum(bytes: &mut [u8]) {
     let capacity = u32_at(bytes, payload + CAPACITY) as usize;
     let entries = payload + ENTRIES;
     // Bounded by the file, since a case may have changed the capacity field.
-    let end = (entries + capacity).min(bytes.len());
+    let end = entries.saturating_add(capacity).min(bytes.len());
     let checksum = bytes[payload..payload + CHECKSUM]
         .iter()
         .chain(&bytes[entries..end])

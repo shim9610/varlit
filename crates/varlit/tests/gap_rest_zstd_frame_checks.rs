@@ -14,9 +14,9 @@ use varlit::{
 const CHUNK: usize = 257;
 
 /// Compressible, not constant: each chunk is one compressed block.
-fn data(len: usize, salt: u8) -> Vec<u8> {
+fn data(len: usize, shift: u8) -> Vec<u8> {
     (0..len)
-        .map(|index| b"abcdefg"[index % 7].wrapping_add(salt))
+        .map(|index| b"abcdefg"[index % 7].wrapping_add(shift))
         .collect()
 }
 
