@@ -358,8 +358,8 @@
     }
   },
   "functions": {
-    "catalogue": "21bc4f2b1c6dc313",
-    "count": 4376
+    "catalogue": "ee70312623c59c02",
+    "count": 4377
   },
   "schema": 1,
   "sources": {
@@ -388,7 +388,7 @@
     "crates/varlit-core/src/diagnostics/cleanup.rs": "5ce6807691d0959d",
     "crates/varlit-core/src/diagnostics/diagnose.rs": "7401cb11707b91d0",
     "crates/varlit-core/src/diagnostics/tests.rs": "dbe42836012788ed",
-    "crates/varlit-core/src/durability.rs": "da79cd6983df1ded",
+    "crates/varlit-core/src/durability.rs": "70f1ee594e3e7b15",
     "crates/varlit-core/src/error.rs": "962a122ae5642566",
     "crates/varlit-core/src/experimental_matrix.rs": "c964d2ab8af4c6d2",
     "crates/varlit-core/src/experimental_matrix/reader.rs": "f5caf46d4236dd16",

@@ -244,7 +244,19 @@ impl Unsynced {
         self.state.store(state, Relaxed);
     }
 
+    /// Writes the noted ranges again and puts the handle's cursor back: the
+    /// layout writer appends at it, `is_hole` moves it, and on Windows so do
+    /// reads and writes at an offset.
     fn write_again(&self, file: &File) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let mut cursor = file;
+        let before = cursor.stream_position()?;
+        let written = self.write_ranges(file);
+        cursor.seek(SeekFrom::Start(before))?;
+        written
+    }
+
+    fn write_ranges(&self, file: &File) -> std::io::Result<()> {
         let len = file.metadata()?.len();
         let mut buffer = [0u8; REWRITE_CHUNK];
         for written in [&self.head, &self.rest] {
@@ -266,21 +278,17 @@ impl Unsynced {
 }
 
 /// Whether the file system holds no data for `len` bytes at `at`. `false`
-/// where it cannot say. The handle's cursor is put back.
+/// where it cannot say. Moves the handle's cursor.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn is_hole(file: &File, at: u64, len: usize) -> std::io::Result<bool> {
-    use std::io::{Seek, SeekFrom};
     use std::os::fd::AsRawFd;
     let Ok(offset) = libc::off_t::try_from(at) else {
         return Ok(false);
     };
-    let mut cursor = file;
-    let before = cursor.stream_position()?;
     // SAFETY: `lseek` takes a file descriptor and touches no memory; the
     // descriptor is valid for as long as `file` is borrowed.
     let data = unsafe { libc::lseek(file.as_raw_fd(), offset, libc::SEEK_DATA) };
     let past = std::io::Error::last_os_error();
-    cursor.seek(SeekFrom::Start(before))?;
     Ok(match u64::try_from(data) {
         Ok(data) => data >= at + len as u64,
         // No data from here to the end of the file.
