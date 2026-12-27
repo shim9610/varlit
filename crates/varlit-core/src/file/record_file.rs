@@ -323,6 +323,18 @@ impl RecordFile {
         self.file.sync_data()
     }
 
+    /// Whether the last barrier failed; see
+    /// [`PrimaryFile::barrier_has_failed`].
+    pub(super) fn barrier_has_failed(&self) -> bool {
+        self.file.barrier_has_failed()
+    }
+
+    /// Tells the handle that a caller's barrier over [`Self::barrier_file`]
+    /// failed.
+    pub(super) fn caller_barrier_failed(&self) {
+        self.file.raw_barrier_failed();
+    }
+
     /// OS-object identity bytes of the open handle.
     ///
     /// Returned as bytes rather than as a `&File` on purpose: `&File`

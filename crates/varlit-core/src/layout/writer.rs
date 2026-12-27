@@ -172,6 +172,7 @@ impl LayoutWriter {
             file,
             segment_counts,
             index_bytes,
+            unsynced: crate::durability::Unsynced::everything(),
             poison: PoisonFlag::healthy(),
             _lock: lock,
         })
@@ -251,6 +252,7 @@ impl LayoutWriter {
             file,
             segment_counts,
             index_bytes,
+            unsynced: crate::durability::Unsynced::everything(),
             poison: PoisonFlag::healthy(),
             _lock: lock,
         })
@@ -453,6 +455,7 @@ impl LayoutWriter {
                 write_layout_value(&mut in_flight.file, patch.field, &value, endian)?;
             }
             in_flight.file.seek(SeekFrom::Start(segment_end))?;
+            in_flight.unsynced.note(segment_start, segment_end);
 
             Ok(LayoutSegmentInfo {
                 name: descriptor.name,
@@ -504,9 +507,15 @@ impl LayoutWriter {
     }
 
     /// Syncs the file to the storage device, as the format's device flush setting says.
+    ///
+    /// After a failure, calling it again writes what it could not store once
+    /// more. The format's segments carry no checksum of their own: on a file
+    /// system that drops pages it could not write, check what the file reads.
     pub fn sync(&mut self) -> Result<()> {
         let _permit = self.ensure_not_poisoned()?;
-        crate::durability::sync_all(&self.file, self.spec.device_flush)?;
+        self.unsynced.sync(&self.file, |file| {
+            crate::durability::sync_all(file, self.spec.device_flush)
+        })?;
         Ok(())
     }
 

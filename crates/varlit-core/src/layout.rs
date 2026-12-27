@@ -337,6 +337,8 @@ pub struct LayoutWriter {
     file: File,
     segment_counts: Vec<SegmentCount>,
     index_bytes: u64,
+    /// What was written since the last barrier.
+    unsynced: crate::durability::Unsynced,
     poison: PoisonFlag,
     _lock: crate::file::WriterLock,
 }

@@ -515,6 +515,14 @@ block a call indefinitely; nothing in the library ends that wait. `Interrupted`
 is retried without limit, so a signal storm that interrupts every call keeps
 the operation retrying.
 
+After an `fsync` that failed, a repeated one stores the data or fails
+([after a failed sync](durability-model.md#after-a-failed-sync)), with two
+exceptions. A file system that drops the pages it could not write leaves a
+loss only checksums can show, so a format with `integrity: none` and a layout
+file do not notice it. And the entry of a new or replaced file in its
+directory cannot be written again: its repeated sync says what the operating
+system says.
+
 Cancellation is cooperative. `ScanCancellationToken` is checked between
 records and at progress callbacks during verification scans; it is
 not observed inside a system call, and other operations have no cancellation

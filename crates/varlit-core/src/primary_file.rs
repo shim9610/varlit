@@ -85,6 +85,11 @@ pub(crate) struct PrimaryFile {
     /// `max_file_len`. `None` for a reader, which writes nothing, and for a
     /// format that declares no limit.
     len_limit: Option<u64>,
+    /// What this handle wrote since its last barrier.
+    unsynced: crate::durability::Unsynced,
+    /// A rewrite's temp file: its owner deletes it when a barrier fails, so
+    /// nothing in it is worth writing again.
+    disposable: bool,
 }
 
 /// A writer's published end.
@@ -195,6 +200,8 @@ impl PrimaryFile {
             log_start: None,
             flush: crate::DeviceFlush::Full,
             len_limit: None,
+            unsynced: crate::durability::Unsynced::everything(),
+            disposable: false,
         }
     }
 
@@ -320,7 +327,7 @@ impl PrimaryFile {
         let index = crate::publication_protocol::slot_after(published.seq);
         let at = published.slots_at + (index * SLOT_LEN) as u64;
         // The header precedes every anchor: a physical write.
-        write_all_at(&self.file, at, &bytes)?;
+        self.write_physical(at, &bytes)?;
         published.seq = seq;
         published.end = end;
         // What the caller knows, also when the slot had no room to say it:
@@ -456,6 +463,8 @@ impl PrimaryFile {
             log_start: None,
             flush: self.flush,
             len_limit: self.len_limit,
+            unsynced: crate::durability::Unsynced::everything(),
+            disposable: false,
         })
     }
 
@@ -500,6 +509,12 @@ impl PrimaryFile {
         self
     }
 
+    /// Marks a file its owner deletes when a barrier over it fails.
+    pub(crate) const fn disposable(mut self) -> Self {
+        self.disposable = true;
+        self
+    }
+
     /// Holds every later write to `limit`, a writer's `max_file_len`.
     pub(crate) const fn with_len_limit(mut self, limit: Option<u64>) -> Self {
         self.len_limit = limit;
@@ -526,12 +541,44 @@ impl PrimaryFile {
         Ok(())
     }
 
+    /// A barrier over everything written. One that fails can be asked for
+    /// again: see [`crate::durability::Unsynced`].
     pub(crate) fn sync_all(&self) -> std::io::Result<()> {
-        crate::durability::sync_all(&self.file, self.flush)
+        if self.disposable {
+            return crate::durability::sync_all(&self.file, self.flush);
+        }
+        self.unsynced.sync(&self.file, |file| {
+            crate::durability::sync_all(file, self.flush)
+        })
     }
 
+    /// [`Self::sync_all`] without the metadata reading the data back does not
+    /// need.
     pub(crate) fn sync_data(&self) -> std::io::Result<()> {
-        crate::durability::sync_data(&self.file, self.flush)
+        if self.disposable {
+            return crate::durability::sync_data(&self.file, self.flush);
+        }
+        self.unsynced.sync(&self.file, |file| {
+            crate::durability::sync_data(file, self.flush)
+        })
+    }
+
+    /// Whether the last barrier failed: the file may read as storage has it,
+    /// without what was written since the barrier before.
+    pub(crate) fn barrier_has_failed(&self) -> bool {
+        self.unsynced.failed()
+    }
+
+    /// Tells the handle that a barrier made through [`Self::raw_mut`] failed.
+    pub(crate) fn raw_barrier_failed(&self) {
+        self.unsynced.barrier_failed(&self.file);
+    }
+
+    /// Writes at a physical offset: every write of this handle.
+    fn write_physical(&self, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+        self.unsynced
+            .note(offset, offset.saturating_add(bytes.len() as u64));
+        write_all_at(&self.file, offset, bytes)
     }
 
     /// Truncates or extends the log to logical length `len`. Anchors before
@@ -769,7 +816,7 @@ impl PrimaryFile {
     ) -> Result<()> {
         self.admit_end(offset.checked_add(bytes.len() as u64))?;
         let Some(layout) = self.layout else {
-            write_all_at(&self.file, offset, bytes)?;
+            self.write_physical(offset, bytes)?;
             return Ok(());
         };
         // An anchor is at most 4 KiB (`AnchorPolicy`), encoded on the stack:
@@ -784,7 +831,7 @@ impl PrimaryFile {
                 } => {
                     let from = usize::try_from(logical - offset).expect("within the write");
                     let to = from + usize::try_from(len).expect("within the write");
-                    write_all_at(&self.file, physical, &bytes[from..to])?;
+                    self.write_physical(physical, &bytes[from..to])?;
                 }
                 Segment::Anchor {
                     k,
@@ -802,7 +849,7 @@ impl PrimaryFile {
                     {
                         crate::anchor::reseal(&mut scratch[..hole]);
                     }
-                    write_all_at(&self.file, physical, &scratch[..hole])?;
+                    self.write_physical(physical, &scratch[..hole])?;
                 }
             }
             Ok(())
@@ -850,7 +897,7 @@ impl PrimaryFile {
         {
             crate::anchor::reseal(&mut scratch[..hole]);
         }
-        write_all_at(&self.file, physical, &scratch[..hole])?;
+        self.write_physical(physical, &scratch[..hole])?;
         Ok(())
     }
 
@@ -859,7 +906,7 @@ impl PrimaryFile {
     /// anchors were written when they were appended.
     pub(crate) fn overwrite_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
         let Some(layout) = self.layout else {
-            write_all_at(&self.file, offset, bytes)?;
+            self.write_physical(offset, bytes)?;
             return Ok(());
         };
         layout.split(offset, bytes.len() as u64, |segment| {
@@ -871,7 +918,7 @@ impl PrimaryFile {
             {
                 let from = usize::try_from(logical - offset).expect("within the write");
                 let to = from + usize::try_from(len).expect("within the write");
-                write_all_at(&self.file, physical, &bytes[from..to])?;
+                self.write_physical(physical, &bytes[from..to])?;
             }
             Ok(())
         })
@@ -923,7 +970,7 @@ impl PrimaryFile {
             {
                 let hole = usize::try_from(layout.hole()).expect("anchor fits memory");
                 if crate::anchor::raise_summary_sequence(&mut bytes[..hole], sequence) {
-                    write_all_at(&self.file, physical, &bytes[..hole])?;
+                    self.write_physical(physical, &bytes[..hole])?;
                 }
             }
             k += 1;
@@ -1015,7 +1062,7 @@ pub(crate) fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> std:
     Ok(())
 }
 
-fn write_all_at(file: &File, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_all_at(file: &File, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileExt;

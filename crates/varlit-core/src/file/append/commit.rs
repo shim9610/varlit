@@ -141,8 +141,25 @@ impl VarlitFile {
         Ok(info)
     }
 
+    /// Checks what the file holds when the last barrier failed, before the
+    /// next one acknowledges it.
+    ///
+    /// What the failed barrier was to cover has been written again
+    /// ([`crate::durability::Unsynced`]), from the file as it reads. A file
+    /// system that drops the pages it could not write leaves the file reading
+    /// as storage has it: records are then missing from it, and making that
+    /// durable is not what the caller asks for. Costs a read of the whole
+    /// file, once per failed barrier.
+    fn check_after_failed_barrier(&mut self) -> Result<()> {
+        if !self.file.barrier_has_failed() {
+            return Ok(());
+        }
+        self.verify_all().map(drop)
+    }
+
     fn commit_durable_marker(&mut self) -> Result<AppendInfo> {
         let _permit = self.ensure_write()?;
+        self.check_after_failed_barrier()?;
         if !self.spec.commit_policy.is_transaction_marker() {
             return Err(Error::InvalidFormatSpec(
                 "commit markers require transaction_marker commit policy",
@@ -348,6 +365,7 @@ impl VarlitFile {
     /// and the response is to retry `sync`, not to re-run the transaction.
     pub fn sync(&mut self) -> Result<crate::CommitOutcome> {
         let _permit = self.ensure_not_poisoned()?;
+        self.check_after_failed_barrier()?;
         // A committed chunked cell lives in memory until its chunk is written,
         // so syncing the file without writing the chunk made `sync()` return `Ok` having
         // made nothing durable — while the same call on a region row did.

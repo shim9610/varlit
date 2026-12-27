@@ -360,9 +360,15 @@ impl VarlitFile {
         // Pre-publication: nothing is visible yet, so a failure here is a
         // plain refusal.
         let sync_data = barrier.sync_matrix_data(self.file.barrier_file());
+        if sync_data.is_err() {
+            self.file.caller_barrier_failed();
+        }
         self.poison_after_started_matrix_error(sync_data)?;
         self.commit_matrix_cell::<T>(key)?;
         let sync_commit = barrier.sync_matrix_commit(self.file.barrier_file());
+        if sync_commit.is_err() {
+            self.file.caller_barrier_failed();
+        }
         self.poison_after_started_matrix_error(sync_commit)?;
         let previous_generation = self.matrix_generation();
         if let Err(source) = self.sync() {

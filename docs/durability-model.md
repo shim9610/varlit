@@ -65,6 +65,34 @@ one `Err`:
   `Error::PublishedButParentSyncPending`, described in the next section, and
   leaves the request pending so a later `sync` retries it.
 
+### After a failed sync
+
+A sync that failed can be asked for again, on the same handle when it still
+accepts calls, or on a new one after reopening. The repeated call stores the
+data or fails; it does not succeed because the system forgot the error.
+
+That takes work of its own. When Linux cannot write a page during `fsync`, it
+reports the error once and counts the page as clean, and the next `fsync`
+succeeds without writing it. So when a barrier fails, the handle at once
+writes everything that barrier was to cover again, with the bytes the file
+reads. A handle that has not completed a barrier yet covers the whole file,
+because an earlier writer may have left bytes it never synced: a first sync
+that fails on a large file reads and writes all of it. Holes stay holes on
+Linux and Apple systems. A sync that succeeds costs nothing more than before.
+
+Some file systems also drop the page they could not write, and the file then
+reads as storage has it. The repeated `sync` or `commit_durable` therefore
+verifies the file first (a stream writer, the records since its last completed
+sync) and returns the damage it finds, usually `ChecksumMismatch` or
+`CorruptTail`, instead of acknowledging it. Only checksums can tell: a format
+with `integrity: none`, and a layout file, whose segments have none, cannot
+notice such a loss.
+
+What this does not cover is the directory entry of a new or replaced file. A
+directory cannot be written again from here, so a parent sync that succeeds
+after one that failed (`PublishedButParentSyncPending`) says only what the
+operating system says.
+
 ### What readers see before the barrier returns
 
 Under a transaction-marker commit policy a reader, opened or following,

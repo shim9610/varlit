@@ -909,7 +909,10 @@ pub(crate) fn create_rewrite_temp_file(
                     }
                 }
                 // Anchors, if any, are installed once the header is written.
-                return Ok((temp_path, crate::primary_file::PrimaryFile::new(file, None)));
+                return Ok((
+                    temp_path,
+                    crate::primary_file::PrimaryFile::new(file, None).disposable(),
+                ));
             }
             Err(error)
                 if secured.is_none() && error.kind() == std::io::ErrorKind::AlreadyExists =>

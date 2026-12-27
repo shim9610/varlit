@@ -20,6 +20,17 @@ This release has breaking API changes; see the
   flag bits that 0.13 releases ignore. Releases up to 0.13.8 cut
   `single_barrier` files this way, and other `transaction_marker` files when
   the damage is in the last marker.
+- Fixed: a `sync`, `commit_durable` or `close` repeated after one that failed
+  could return success without the data being stored. Linux reports a failed
+  `fsync` once and counts the pages it could not write as clean, so the next
+  one succeeds without writing them; after a power loss the file could miss
+  acknowledged records or no longer open. The same held for a new handle
+  opened after the failure. A failed barrier now writes what it was to cover
+  again, so the next one stores it or fails, and a repeated call checks what
+  the file holds first. This covers every writer: append log, matrix, keyed
+  storage, log region, streams, layout files and page reuse. Releases up to
+  0.13.8 have this defect. See
+  [after a failed sync](docs/durability-model.md#after-a-failed-sync).
 - Fixed: a file of matrix or keyed storage cut short below the length its
   ring had made durable (a truncated copy) opened as an empty or older
   matrix, and a writer open then cut it further. It is refused with

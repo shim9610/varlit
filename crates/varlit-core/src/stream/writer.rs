@@ -40,6 +40,8 @@ pub struct VarlitStreamWriter {
     /// writer is created or opened.
     /// See [`crate::sync_marker`].
     sync_chain: Option<crate::sync_marker::SyncChain>,
+    /// The end the last completed barrier covered: always a chain boundary.
+    confirmed: u64,
     /// `None` only once [`Self::close`] has given it back.
     _lock: Option<WriterLock>,
 }
@@ -156,6 +158,7 @@ impl VarlitStreamWriter {
             staged_records: staging_records()?,
             immediate_state: Default::default(),
             sync_chain: None,
+            confirmed: 0,
             _lock: Some(lock),
         };
         // stamp the per-create nonce as the very first record of the
@@ -304,6 +307,7 @@ impl VarlitStreamWriter {
             staged_records: staging_records()?,
             immediate_state: Default::default(),
             sync_chain: None,
+            confirmed: 0,
             _lock: Some(lock),
         };
         writer.begin_sync_chain();
@@ -480,6 +484,7 @@ impl VarlitStreamWriter {
                 CommitStep::Prepare => {
                     self.check_mutation(STREAM_WRITER_POISON_CONTEXT)?;
                     self.append_sync_marker()?;
+                    self.check_after_failed_barrier()?;
                 }
                 CommitStep::PrimarySync => {
                     crate::scalable_fault_point("sync.native_sync");
@@ -497,10 +502,32 @@ impl VarlitStreamWriter {
                     let _ = self.file.write_published_end(Some(self.snapshot.len()), None);
                 }
                 CommitStep::Poison => self.poison.poison(),
-                CommitStep::Finish => self.immediate_state.reset(),
+                CommitStep::Finish => {
+                    self.confirmed = self.snapshot.len();
+                    self.immediate_state.reset();
+                }
             }
             Ok(())
         })
+    }
+
+    /// Checks every record since the last completed barrier when the one after
+    /// it failed: a file system may drop pages it could not write, and the
+    /// file then reads as storage has it. The markers were computed from the
+    /// records as they were appended, so they tell.
+    fn check_after_failed_barrier(&mut self) -> Result<()> {
+        if !self.file.barrier_has_failed() {
+            return Ok(());
+        }
+        let header_len = self.file.log_start().unwrap_or(self.confirmed);
+        let mut tail = crate::sync_marker::MarkedTail::new(header_len, self.confirmed);
+        tail.advance(self.spec, &self.snapshot)?;
+        if tail.committed() != self.snapshot.len() {
+            return Err(Error::ChecksumMismatch {
+                offset: tail.committed(),
+            });
+        }
+        Ok(())
     }
 
     /// Syncs, then releases the writer, reporting the failures a drop has
@@ -740,6 +767,7 @@ impl VarlitStreamWriter {
     /// Opens the sync-marker chain at the current EOF, a confirmed end.
     pub(crate) fn begin_sync_chain(&mut self) {
         self.sync_chain = Some(crate::sync_marker::SyncChain::new(self.snapshot.len()));
+        self.confirmed = self.snapshot.len();
     }
 
     /// Closes the open chain link with a sync marker, if the link is not

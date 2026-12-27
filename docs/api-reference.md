@@ -1199,9 +1199,10 @@ or nothing; declare `inf` or a larger limit where it must be.
 
 Dropping a writer also releases it, but promises no durability and cannot
 report an error; `close` is the way to learn that the last writes reached
-storage. After a failed sync the handle is left to its drop, which keeps the
-file marked for recovery when the failure poisoned the writer. A generated
-writer is closed through `into_inner().close()`.
+storage. A `sync` that failed can be [asked for
+again](durability-model.md#after-a-failed-sync). After a failed `close` the
+handle is left to its drop, which keeps the file marked for recovery when the
+failure poisoned the writer. A generated writer is closed through `into_inner().close()`.
 
 `replace` takes no strategy argument, because which route is legal follows from
 the declaration rather than from the caller:

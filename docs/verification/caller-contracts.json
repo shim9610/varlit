@@ -655,7 +655,7 @@
       "callers": {
         "default": [
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>, _3: Option<u64>) -> std::result::Result<(), error::Error> [body:865ddcd1beb559b7]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>, _3: Option<u64>) -> std::result::Result<(), error::Error> [body:6f4169f468a09d00]",
             "target": "slot_after",
             "result": "model/caller-specific"
           },
@@ -665,7 +665,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:9b481f83621177b5]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:eba460f08f1d2f62]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -677,7 +677,7 @@
         ],
         "all": [
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>, _3: Option<u64>) -> std::result::Result<(), error::Error> [body:865ddcd1beb559b7]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>, _3: Option<u64>) -> std::result::Result<(), error::Error> [body:6f4169f468a09d00]",
             "target": "slot_after",
             "result": "model/caller-specific"
           },
@@ -687,7 +687,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:9b481f83621177b5]",
+            "caller": "stream::<impl at crates/varlit-core/src/stream/writer.rs>::open_recovered(_1: format::FormatSpec, _2: &std::path::Path, _3: StreamOptions) -> std::result::Result<VarlitStreamWriter, error::Error> [body:eba460f08f1d2f62]",
             "target": "restore",
             "result": "model/caller-specific"
           },
@@ -2004,12 +2004,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:fcee690a6db789de]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:1e650f9c2ee09602]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:fcee690a6db789de]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:1e650f9c2ee09602]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -2151,12 +2151,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:fcee690a6db789de]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:1e650f9c2ee09602]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:fcee690a6db789de]",
+            "caller": "file::<impl at crates/varlit-core/src/file/matrix_access.rs>::write_matrix_cell_durable_with_barrier(_1: &mut file::VarlitFile, _2: matrix::MatrixKey, _3: &T, _4: &mut B, _5: F) -> std::result::Result<(), error::Error> [body:1e650f9c2ee09602]",
             "target": "try_box",
             "result": "model/caller-specific"
           },
@@ -3132,7 +3132,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>, _3: Option<u64>) -> std::result::Result<(), error::Error> [body:865ddcd1beb559b7]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>, _3: Option<u64>) -> std::result::Result<(), error::Error> [body:6f4169f468a09d00]",
             "target": "encode_slot",
             "result": "model/caller-specific"
           },
@@ -3179,7 +3179,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>, _3: Option<u64>) -> std::result::Result<(), error::Error> [body:865ddcd1beb559b7]",
+            "caller": "primary_file::<impl at crates/varlit-core/src/primary_file.rs>::write_published_end(_1: &mut PrimaryFile, _2: Option<u64>, _3: Option<u64>) -> std::result::Result<(), error::Error> [body:6f4169f468a09d00]",
             "target": "encode_slot",
             "result": "model/caller-specific"
           },
