@@ -1294,7 +1294,11 @@ fn every_writer_open_route_marks_the_file_held() -> varlit::Result<()> {
         Lazy,
         Recover,
     }
+    // An explicit policy: under `on_flush` the sync commits the tail.
     let spec = On::spec()
+        .with_commit_policy(varlit::CommitPolicy::TransactionMarker(
+            varlit::TransactionMarkerMode::Explicit,
+        ))
         .with_index_policy(varlit::IndexPolicy::BlockOffsetChain.with_open_digest_on_flush(true))
         .with_recovery_policy(varlit::RecoveryPolicy::MarkTail)
         .with_computed_schema_hash();
@@ -1303,7 +1307,7 @@ fn every_writer_open_route_marks_the_file_held() -> varlit::Result<()> {
         let path = directory.path().join(format!("{route:?}.varlit"));
         let mut writer = varlit::VarlitFile::create(spec, &path)?;
         writer.push(&Reading { value: 0 })?;
-        writer.flush()?;
+        writer.commit()?;
         drop(writer);
 
         let mut writer = match route {
@@ -1368,7 +1372,7 @@ fn every_writer_open_route_marks_the_file_held() -> varlit::Result<()> {
     let path = directory.path().join("lazy-verdict.varlit");
     let mut writer = varlit::VarlitFile::create(spec, &path)?;
     writer.push(&Reading { value: 0 })?;
-    writer.flush()?;
+    writer.commit()?;
     let crashed = std::fs::read(&path)?;
     drop(writer);
     std::fs::write(&path, &crashed)?;

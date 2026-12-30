@@ -402,36 +402,36 @@ impl VarlitFile {
     /// unconfirmed - and leaves the request pending, so a later `sync` retries
     /// it.
     ///
-    /// Durable is not committed: under a `transaction_marker` policy that is
-    /// not `linked` this writes no commit marker and returns
+    /// Under `transaction_marker(on_flush)`, `linked` and `single_barrier`
+    /// included, a sync commits what was appended since the last commit, as
+    /// [`Self::flush`] does, and makes it durable: it writes the commit marker
+    /// before its barrier. A failure after that marker is reported as
+    /// [`Error::CommittedButDurabilityUnproven`], as [`Self::commit_durable`]
+    /// reports it: the transaction is committed, and the response is to retry
+    /// `sync`, not to re-run the transaction.
+    ///
+    /// Under `transaction_marker(explicit)` durable is not committed: a sync
+    /// writes no commit marker and returns
     /// [`CommitOutcome::NotCommitted`](crate::CommitOutcome::NotCommitted).
     /// Records appended since the last marker stay uncommitted, readers do
     /// not see them, and the next writer open cuts them; call
-    /// [`Self::commit_durable`], or [`Self::flush`] or [`Self::commit`]
-    /// first.
-    ///
-    /// Under `transaction_marker(on_flush, linked)` a sync with uncommitted
-    /// records writes a commit marker before its barrier. A failure after
-    /// that marker is reported as [`Error::CommittedButDurabilityUnproven`],
-    /// as [`Self::commit_durable`] reports it: the transaction is committed,
-    /// and the response is to retry `sync`, not to re-run the transaction.
+    /// [`Self::commit_durable`] or [`Self::commit`] first.
     pub fn sync(&mut self) -> Result<crate::CommitOutcome> {
         let _permit = self.ensure_not_poisoned()?;
         self.check_after_failed_barrier()?;
         // A committed chunked cell lives in memory until its chunk is written,
         // so syncing the file without writing the chunk made `sync()` return `Ok` having
         // made nothing durable — while the same call on a region row did.
-        // A linked on-flush format commits what it holds: a sync is a durable
-        // commit, as a stream sync was.
+        // An on-flush format commits what it holds: a sync is a flush that is
+        // durable when it returns.
         let durable_before = self.file.published_end();
-        let mut linked_commit = None;
+        let mut committed = None;
         if self.mode == OpenMode::ReadWrite
-            && self.spec.commit_policy.linked()
             && self.spec.commit_policy.marker_on_flush()
             && self.has_uncommitted_since_last_commit()
         {
             self.write_embedded_manifest_if_needed()?;
-            linked_commit = Some(self.write_commit_marker_for(true)?);
+            committed = Some(self.write_commit_marker_for(true)?);
         }
         if self.mode == OpenMode::ReadWrite {
             // The write is an ordinary record append, so it lands *past* any
@@ -458,22 +458,22 @@ impl VarlitFile {
         // joins the generation the publication below commits, with the hash
         // chain's head over them when the format declares one.
         //
-        // From here a linked marker written above is the authoritative
+        // From here a marker written above is the authoritative
         // commit, so every failure up to the barrier is reported through
-        // `after_linked_marker`, as `commit_durable` reports its own.
+        // `after_commit_marker`, as `commit_durable` reports its own.
         if self.mode == OpenMode::ReadWrite
             && let Err(error) = self
                 .fold_chain_into_region_tail()
                 .and_then(|()| self.stage_log_region_tail())
         {
             self.poison.poison();
-            return Err(after_linked_marker(linked_commit, error));
+            return Err(after_commit_marker(committed, error));
         }
         if self.mode == OpenMode::ReadWrite
             && let Err(error) = self.cover_log_records()
         {
             self.poison.poison();
-            return Err(after_linked_marker(linked_commit, error));
+            return Err(after_commit_marker(committed, error));
         }
         // A matrix publication ends in a full barrier of this same file, which
         // makes every record appended before it durable too: one barrier, not
@@ -481,15 +481,15 @@ impl VarlitFile {
         if self.mode == OpenMode::ReadWrite && self.in_place_is_dirty() {
             if let Err(error) = self.publish_matrix_generation() {
                 self.poison.poison();
-                return Err(after_linked_marker(linked_commit, error));
+                return Err(after_commit_marker(committed, error));
             }
         } else {
-            let injected = match linked_commit {
+            let injected = match committed {
                 Some(_) => take_injected_commit_durability_failure(),
                 None => Ok(()),
             };
             if let Err(error) = injected.and_then(|()| self.file.sync_all().map_err(Error::Io)) {
-                return Err(after_linked_marker(linked_commit, error));
+                return Err(after_commit_marker(committed, error));
             }
         }
         // The barrier above covers every record appended before it. With
@@ -506,7 +506,7 @@ impl VarlitFile {
         }
         self.proven_after_barrier();
         if self.mode == OpenMode::ReadWrite && self.spec.commit_policy.linked() {
-            match linked_commit {
+            match committed {
                 Some(info) => self.publish_linked_end(durable_before, info.sequence)?,
                 None => self.publish_linked_end_uncounted(durable_before)?,
             }
@@ -514,7 +514,7 @@ impl VarlitFile {
         self.publish_visible_end(true);
         self.sync_created_pathname_once()?;
         self.immediate_state.reset();
-        Ok(self.commit_outcome(linked_commit))
+        Ok(self.commit_outcome(committed))
     }
 
     /// Syncs, then puts everything published in place and empties the
@@ -571,10 +571,9 @@ impl VarlitFile {
     /// cannot report an error. `close` makes everything appended durable
     /// with [`Self::sync`], marks the file cleanly closed and gives back the
     /// writer lock, each step reporting its own failure. On a read-only
-    /// handle it does nothing. It commits what `sync` commits: under a
-    /// `transaction_marker` policy that is not `linked`, records after the
-    /// last marker are not committed by a close, and the next writer open
-    /// cuts them.
+    /// handle it does nothing. It commits what `sync` commits: under
+    /// `transaction_marker(explicit)`, records after the last marker are not
+    /// committed by a close, and the next writer open cuts them.
     ///
     /// A failed sync leaves the handle to its drop, which keeps the file
     /// marked for recovery when the failure poisoned it.

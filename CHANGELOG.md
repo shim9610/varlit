@@ -31,6 +31,15 @@ This release has breaking API changes; see the
   storage, log region, streams, layout files and page reuse. Releases up to
   0.13.8 have this defect. See
   [after a failed sync](docs/durability-model.md#after-a-failed-sync).
+- Changed: under `transaction_marker(on_flush)`, `sync()` and `close()` commit
+  what was appended since the last commit, as `flush()` does, before their
+  barrier; `linked` already did. They used to store the records and leave them
+  uncommitted, so records a `sync` or `close` had returned success for were
+  invisible to readers and cut by the next writer open. A program that calls
+  `flush()` first sees no difference. A barrier that fails after the marker
+  is reported as `CommittedButDurabilityUnproven`: retry the `sync`, not the
+  transaction. `immediate()` and `checkpoint()` sync, so they commit too.
+  `transaction_marker(explicit)` is as before.
 - Fixed: a read error (`EIO`) while a writer opened a file was taken for the
   end of what the file holds. In matrix and keyed storage the open then
   forgot published, synced data and wrote over it; under `recovery:

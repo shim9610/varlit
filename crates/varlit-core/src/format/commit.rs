@@ -82,7 +82,7 @@ impl CommitOutcome {
     }
 }
 
-/// When a `TransactionMarker` commit policy writes its marker: on every flush (`OnFlush`) or only
+/// When a `TransactionMarker` commit policy writes its marker: on every flush and sync (`OnFlush`) or only
 /// on an explicit commit (`Explicit`). Each has a single-barrier and a linked variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -103,7 +103,7 @@ pub enum TransactionMarkerMode {
 
 /// How a format marks records as committed: not at all (`None`), by a footer after
 /// each record (`RecordFooter`), or by an internal marker record that commits the
-/// records before it (`TransactionMarker`), written on `flush` or on `commit`
+/// records before it (`TransactionMarker`), written on `flush` and `sync` or on `commit`
 /// according to its [`TransactionMarkerMode`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -120,7 +120,7 @@ impl CommitPolicy {
         !matches!(self, Self::None) && !self.linked()
     }
 
-    /// Returns `true` when a flush writes the transaction marker, that is, for the `OnFlush*`
+    /// Returns `true` when a flush or a sync writes the transaction marker, that is, for the `OnFlush*`
     /// marker modes.
     pub const fn marker_on_flush(self) -> bool {
         matches!(

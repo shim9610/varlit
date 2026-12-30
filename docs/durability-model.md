@@ -986,6 +986,16 @@ the marker, so its marker names its own offset; a marker written by `flush()`
 or `commit()` names the end of the file at the handle's last `sync()`,
 `commit_durable` or checkpoint, and `0` in a file no barrier has covered.
 
+Under `transaction_marker(on_flush)`, `sync()` and `close()` commit what was
+appended since the last commit: they write the marker as `flush()` does and
+then complete the barrier, so what they return success for is committed and
+stored (`crates/varlit/tests/sync_commits.rs`). A crash inside the call can
+tear the transaction, as after a `flush()`; `commit_durable()` completes a
+barrier between the records and the marker too. Under
+`transaction_marker(explicit)` they commit nothing: the records are stored,
+no reader sees them, and the next writer open cuts them unless a
+`commit()` or `commit_durable()` follows.
+
 A record that does not verify is then one of two things
 (`crates/varlit/tests/marker_proven_end.rs`):
 

@@ -275,16 +275,10 @@ impl Model {
         matches!(self.format.visible, Visible::Marker { .. })
     }
 
-    /// Whether `sync` commits what was pushed. Under every other marker
-    /// policy it stores the records and leaves them uncommitted.
+    /// Whether `sync` commits what was pushed. Under an explicit marker policy
+    /// it stores the records and leaves them uncommitted.
     fn sync_commits(&self) -> bool {
-        matches!(
-            self.format.visible,
-            Visible::Marker {
-                on_flush: true,
-                linked: true
-            }
-        )
+        matches!(self.format.visible, Visible::Marker { on_flush: true, .. })
     }
 
     /// The records were committed, or a call that was to commit them failed.

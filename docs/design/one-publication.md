@@ -116,7 +116,8 @@ commit policy (`format/commit.rs:104`):
 the end, and only then publishes the ring generation with the ring's own
 barriers (`append.rs:609`, `append.rs:610`).
 
-`sync` (`file/append.rs:672`) writes no marker. When the ring has staged
+`sync` (`file/append.rs:672`) writes no marker (since 0.14.0 it does under
+`on_flush`, so row 2 below holds for `explicit` only). When the ring has staged
 changes it publishes the generation, whose barrier also covers the appended
 records, and then publishes the end (`append.rs:701` to `append.rs:710`).
 

@@ -714,7 +714,7 @@ impl VarlitFile {
     }
 }
 
-/// A failure of a `sync` step that follows the linked marker it wrote.
+/// A failure of a `sync` step that follows the commit marker it wrote.
 ///
 /// With a marker the transaction is committed, so the failure is
 /// [`Error::CommittedButDurabilityUnproven`], as from
@@ -722,8 +722,8 @@ impl VarlitFile {
 /// work already recorded, since the retried `sync` finds nothing to commit.
 /// Without one it is the failure as it is.
 #[cold]
-fn after_linked_marker(linked_commit: Option<AppendInfo>, source: Error) -> Error {
-    match linked_commit {
+fn after_commit_marker(committed: Option<AppendInfo>, source: Error) -> Error {
+    match committed {
         Some(info) => crate::fallible::boxed_error(
             source,
             Error::ErrorContextAllocationFailed {

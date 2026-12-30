@@ -321,8 +321,7 @@ struct Claim {
 
 const SYNCED: u64 = 6;
 
-/// Commits what was pushed and makes it durable: under a transaction marker
-/// `sync` alone writes none.
+/// Commits what was pushed and makes it durable.
 fn commit(file: &mut VarlitFile) -> varlit::Result<()> {
     if file.spec().commit_policy().is_transaction_marker() {
         file.commit_durable().map(drop)

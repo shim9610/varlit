@@ -106,12 +106,11 @@ user appends and deletions; matrix cells, in-place replacement, metadata and
 merge-op APIs retain their existing contracts. Matrix block declarations reject
 these attributes: use the matrix ordered-barrier API.
 
-On a native format with transaction markers, `immediate()` syncs bytes but does
-not implicitly create a logical commit marker. Use `commit_durable()` when the
-transaction itself must become committed and durable. The exception is
-`transaction_marker(on_flush, linked)`, where `sync()`, and so `immediate()`,
-is a durable commit
-([linked commit](durability-model.md#linked-commit)).
+On a native format with `transaction_marker(explicit)`, `immediate()` syncs
+bytes but does not implicitly create a logical commit marker. Use
+`commit_durable()` when the transaction itself must become committed and
+durable. Under `transaction_marker(on_flush)`, `sync()`, and so `immediate()`,
+commits what was appended and makes it durable.
 
 ## Stream commit and recovery order
 

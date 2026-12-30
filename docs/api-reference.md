@@ -1171,7 +1171,7 @@ Common `VarlitWriter` APIs:
 | `commit()` | write explicit transaction marker without an implied fsync; returns a `CommitOutcome` |
 | `commit_durable()` | write an explicit transaction marker with ordered flush/sync barriers; returns a `CommitOutcome` |
 | `flush()` | write buffered records/checkpoints/manifests/marker (an `OnFlush` marker); returns a `CommitOutcome`. In a file whose log is a region, and for matrix and keyed changes, it publishes nothing |
-| `sync()` | request durable persistence and publish; returns a `CommitOutcome` |
+| `sync()` | request durable persistence and publish; under `transaction_marker(on_flush)` first commit what was appended since the last commit, as `flush()` does; returns a `CommitOutcome` |
 | `close()` | consume the writer: `sync`, mark the file cleanly closed, release the writer lock, and return the first of those steps that fails (also on `VarlitFile`, where a read-only handle does nothing) |
 
 <a id="transaction-limit-and-commitoutcome"></a>
@@ -3032,7 +3032,7 @@ minor-version policy as the rest of the library.
 | `MatrixCommittedButHookFailed { event: Box<MatrixCommitEvent>, source }` | `write_matrix_cell_durable` committed the cell and published its generation, then the caller's post-commit hook failed. Not a rollback: retry the notification with the carried `MatrixCommitEvent`, not the whole call |
 | `MatrixPublicationUncertain { event: Box<MatrixCommitEvent>, source }` | `write_matrix_cell_durable` failed while publishing, before the handle's generation advanced. The writer is poisoned and the hook did not run; reopen and read the cell before retrying |
 | `MatrixCommittedButDurabilityUnproven { event: Box<MatrixCommitEvent>, source }` | `write_matrix_cell_durable` published the cell's generation and a later step of `sync()` failed. Not a rollback, and the hook did **not** run. The writer is poisoned; reopen and `sync`, then issue the notification with the carried event |
-| `CommittedButDurabilityUnproven { sequence, source }` | `commit_durable` appended the transaction's commit marker and the `flush`/`sync_all` after it failed. Not a rollback: the transaction is committed and `sequence` names the marker. Retry `sync`, not the transaction — re-running it appends a second marker |
+| `CommittedButDurabilityUnproven { sequence, source }` | `commit_durable`, or a `sync` or `close` under `transaction_marker(on_flush)`, appended the transaction's commit marker and the `flush`/`sync_all` after it failed. Not a rollback: the transaction is committed and `sequence` names the marker. Retry `sync`, not the transaction — re-running it appends a second marker |
 | `WriterLockMarkerNotDedicated { path, reason }` | the `<target>.lock` marker path is a symlink/reparse point, a multi-link object, or not a regular file, so Varlit refused to truncate and rewrite it. Remove or un-alias the marker path |
 | `PublishedButRebindFailed { sequence, source, parent_sync }` | replacement published but the writer could not rebind and was poisoned. `parent_sync: Some(_)` additionally means the parent-directory sync for the published pathname failed in the same publication, so the rename is not yet proved durable against power loss |
 | `ReplacePublicationIndeterminate` | Windows `ReplaceFileW` 1176/1177 with unresolvable pathname state; temp preserved, writer poisoned, do not blindly retry |
