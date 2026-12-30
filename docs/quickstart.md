@@ -92,6 +92,9 @@ physical blocks and from the number of publications.
 
 ## Choose the next guide
 
+- Need the log, the latest state and a matrix in one file, published together:
+  start from the
+  [combined example](../README.md#publish-a-log-the-latest-state-and-a-matrix-together).
 - Need block-key lookup: declare `keyed_storage: in_place` and use the
   generated `put_*`, `get_*`, `remove_*` and `range_*` on the native
   reader/writer ([keyed storage](api-reference.md#keyed-storage)). Each key has

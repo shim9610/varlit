@@ -191,6 +191,108 @@ fn main() -> varlit::Result<()> {
 }
 ```
 
+### Publish a log, the latest state and a matrix together
+
+One file can hold all three, and one `sync()` publishes them as one generation:
+a reader, or an open after a crash, finds every change of a `sync` or none of
+it. A block can point at records, keys and matrix regions elsewhere in the
+file, and the pointers are typed and checked when they are followed (new in
+0.14).
+
+```rust
+use varlit::{
+    MatrixDimensions, MatrixRef, MatrixRegion, RecordRange, RecordRef, VarlitEmpty, varlit_format,
+};
+
+varlit_format! {
+    pub format Lab {
+        magic: b"LABDEMO1";
+        version: 1;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        keyed_storage: in_place;
+        dims { run: u32, bin: u32, }
+        commit: cell_bitmap { keyspace = [run, bin]; categories = [data]; };
+        blocks {
+            // The log: every reading, in the order it was taken.
+            variable Reading(id = 1) { at_ms: u64, volts: Vec<f32>, }
+            // The latest state, one record per run, pointing at the other two.
+            variable Run(id = 2, key = [number]) {
+                number: u64,
+                readings: RecordRange<Reading>,
+                spectrum: MatrixRef<Bin>,
+            }
+            // The result: one row per run.
+            matrix Bin(id = 3, dims = [run, bin], category = data) { power: f32, }
+        }
+    }
+}
+
+fn main() -> varlit::Result<()> {
+    let path = "lab.varlit";
+    let dims = MatrixDimensions::from_pairs([("run", 100), ("bin", 8)]);
+    let mut writer = Lab::spec().create_writer_with_dims(path, dims)?;
+    writer.sync()?;
+    let mut reader = Lab::spec().open_reader(path)?;
+
+    // Run 7: three readings, a row of the matrix, and the record naming both.
+    let mut taken = Vec::new();
+    for i in 0..3u64 {
+        let reading = Reading { at_ms: i * 10, volts: vec![i as f32; 4] };
+        taken.push(RecordRef::from_append(&writer.push_info(&reading)?));
+    }
+    let row = MatrixRegion::row(7, 0..8);
+    let bins: Vec<Bin> = (0..8u8).map(|bin| Bin { power: f32::from(bin) }).collect();
+    writer.put_matrix_region(row, &bins)?;
+    writer.put_keyed(&Run {
+        number: 7,
+        readings: RecordRange::new(taken[0], taken[2])?,
+        spectrum: MatrixRef::new(row),
+    })?;
+
+    // Nothing of it is visible before the sync; all of it is after.
+    let mut run = Run::empty();
+    reader.follow()?;
+    assert!(!reader.get_keyed(&7u64, &mut run)?);
+    writer.sync()?;
+    reader.follow()?;
+    assert!(reader.get_keyed(&7u64, &mut run)?);
+
+    // Follow the pointers, into buffers of the caller.
+    let mut payload = Vec::new();
+    let mut readings: Vec<Reading> = (0..16).map(|_| Reading::empty()).collect();
+    let page = reader.read_record_range(&run.readings, None, &mut payload, &mut readings)?;
+    assert_eq!(page.filled, 3);
+    assert_eq!(readings[2].at_ms, 20);
+    let mut spectrum: Vec<Bin> = (0..8).map(|_| Bin::empty()).collect();
+    let page = reader.read_matrix_ref(&run.spectrum, None, &mut spectrum)?;
+    assert_eq!(page.filled, 8);
+    assert_eq!(spectrum[5].power, 5.0);
+    Ok(())
+}
+```
+
+## New in 0.14
+
+- **One publication for everything in the file.** A new file keeps its log in
+  a region the write-ahead ring covers where its format allows it, so log
+  records, keyed values and matrix cells of one `sync()` appear together, as
+  in the [example above](#publish-a-log-the-latest-state-and-a-matrix-together).
+- **[Typed references](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#references-between-storage-kinds)** from a block to
+  records, keys and matrix regions of the same file.
+- **Linked commits**, `transaction_marker(on_flush, linked)`: append and
+  follow in a native file, which replaces the stream handles.
+  [`convert_from_stream`](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#converting-a-stream-file-into-a-native-file)
+  copies existing stream files over.
+- **Batches**: [`push_batch`](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#appending-many-records-with-one-write) for
+  the log, `put_keyed_batch` and `replace_keyed_range` for
+  [keyed storage](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#keyed-storage), `put_matrix_region` for a
+  [matrix](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#matrix-api).
+- **`checkpoint()`** chooses when the write-ahead ring is emptied, and
+  `storage_stats()` counts what the storage did.
+- **A [hash chain](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#a-hash-chain-over-the-log-records)** over the log
+  shows whether its history was changed (experimental).
+
 ## Choose the storage path
 
 | Workload | Start with | Layout choice |
@@ -198,6 +300,7 @@ fn main() -> varlit::Result<()> {
 | Append/follow logging | Native reader/writer with `commit: transaction_marker(on_flush, linked)` | Pack related samples into a block; buffer several blocks per publication |
 | Keyed block lookup | Native reader/writer with `keyed_storage: in_place` | One record per key, updated in place, so the file follows the live data rather than the number of updates; `put_*` / `get_*` / `remove_*` / `range_*`. Without it, keyed blocks are appended and lookup is resident |
 | Direct grid/cell access | Matrix blocks | Choose dimensions, cell size and tile shape; cells are overwritten in place through a write-ahead ring |
+| Several of these in one file | One format with log, keyed and matrix blocks | One `sync()` publishes all of them together; keep `schema_hash: computed` and leave `log_storage` undeclared, or declare `region` |
 | Small files, direct native record access | Native reader/writer | Open may scan all records and spill directory rows |
 
 Block packing, buffered append batches and publication are separate decisions.
