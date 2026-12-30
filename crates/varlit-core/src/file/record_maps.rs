@@ -242,7 +242,7 @@ impl<'a> RecordMap<'a> {
         // The header bytes the walk skips are charged the way the open scan
         // charges them, so a `ScanBytes` ceiling means the same number of bytes
         // whichever route reached the record.
-        accounting.advance(file.spec, start)?;
+        accounting.advance(&file.spec, start)?;
         Ok(Self {
             entries,
             spec: file.spec,
@@ -280,7 +280,7 @@ impl<'a> RecordMap<'a> {
         }
         // The bytes before `offset` are not framed by this walk, but they are
         // charged, so a `ScanBytes` ceiling keeps meaning bytes of file covered.
-        map.accounting.advance(map.spec, offset - map.start)?;
+        map.accounting.advance(&map.spec, offset - map.start)?;
         map.next = offset;
         Ok(map)
     }
@@ -418,7 +418,7 @@ impl<'a> RecordMap<'a> {
                 spec,
                 &mut self.window,
                 resident_only,
-                &mut |bytes| accounting.advance(spec, bytes),
+                &mut |bytes| accounting.advance(&spec, bytes),
             )?;
             self.next = merge.shared_next();
             return Ok(entry);
@@ -447,7 +447,7 @@ impl<'a> RecordMap<'a> {
                 return Err(Error::CorruptTail { offset: self.next });
             }
             self.accounting
-                .advance(self.spec, record_end.saturating_sub(self.next))?;
+                .advance(&self.spec, record_end.saturating_sub(self.next))?;
             self.next = record_end;
             // Framed and skipped, exactly as the open scan skips it: a
             // non-resident block's records are on disk and not in the index.

@@ -82,8 +82,7 @@ impl FileMutationPermit<'_> {
     /// One barrier per handle: what an earlier handle left unsynced is made
     /// durable before the newest marker becomes this handle's anchor.
     fn initialize_commit_scope(&mut self) -> Result<()> {
-        self.file.flush()?;
-        self.file.sync_all()?;
+        self.prove_what_is_written()?;
         let anchor = self.block_tails.tail(COMMIT_BLOCK_ID);
         self.commit_scope.anchor_at(anchor);
         Ok(())
@@ -158,8 +157,11 @@ impl FileMutationPermit<'_> {
     ) -> Result<AppendInfo> {
         self.check()?;
         // No log record goes into a chained file before its commit point can
-        // link it.
-        if block_id != MATRIX_TILE_BLOCK_ID && block_id != CHAIN_LINK_BLOCK_ID {
+        // link it, except those an open closes a marked tail with.
+        if block_id != MATRIX_TILE_BLOCK_ID
+            && block_id != CHAIN_LINK_BLOCK_ID
+            && !self.commits_marked_tail_unlinked()
+        {
             self.require_chain_hash()?;
         }
         let payload_len = payload.len()?;

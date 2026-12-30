@@ -88,6 +88,16 @@ sync) and returns the damage it finds, usually `ChecksumMismatch` or
 with `integrity: none`, and a layout file, whose segments have none, cannot
 notice such a loss.
 
+A `commit` or `flush` publishes its end on a best-effort basis: when the marker
+is written and the slot that announces it is not, the call succeeds, and a
+following reader learns of the commit with the next one that is announced.
+
+A read that fails is not damage either. A writer open that gets an I/O error
+from storage while it looks for the end of the log, of a transaction or of the
+write-ahead ring returns that error and changes nothing; it does not take the
+place it could not read for the end of the file
+(`crates/varlit/tests/io_failed_sync_and_cut.rs`).
+
 What this does not cover is the directory entry of a new or replaced file. A
 directory cannot be written again from here, so a parent sync that succeeds
 after one that failed (`PublishedButParentSyncPending`) says only what the
@@ -985,7 +995,21 @@ A record that does not verify is then one of two things
 - **Past the proven end of every marker: a torn transaction.** A writer open
   and `open_recover` with `truncate_tail` end the file before it, with every
   transaction after it: none of those was under a barrier either. What the
-  last barrier covered is kept.
+  last barrier covered is kept. The first transaction of a file is no
+  exception: until something is synced, damage in it cannot be told from a
+  crash, and a writer open cuts it.
+
+The index segment and the open digest a commit point writes behind its marker
+are kept with it, and a crash can tear them alone. A writer open reads them
+back too and cuts a torn one, with what follows it: they hold nothing the
+records before them do not say
+(`a_torn_segment_behind_the_newest_marker_is_cut`).
+
+A rewritten generation (`replace_block`, `replace_rewrite`, `defragment`) is
+synced whole before it is published, and its markers are built again for the
+records they follow there: each names its own offset, or for `single_barrier`
+its own anchor, count and chain
+(`crates/varlit/tests/commit_markers_after_rewrite.rs`).
 
 A marker is written before the `sync()` that covers it, so it cannot say so
 itself. The [published end](spec.md#published-end) does: after a barrier its
@@ -1140,6 +1164,10 @@ the file's size nor any transaction's. The design note is
   window. When a durable marker's link fails and a later marker follows, the
   failed bytes were behind a completed barrier: the open returns
   `ChecksumMismatch` instead of cutting them.
+- **After a barrier that failed**, no commit of any kind writes a marker
+  before a barrier completes, because a later marker is that proof. A
+  `commit` or `flush` then takes one, and returns its error with nothing
+  committed if it fails too.
 
 The mode requires anchors and refuses the options that would walk history
 or rewrite bytes a marker has hashed: `segment_on_flush`,

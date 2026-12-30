@@ -376,21 +376,14 @@ impl VarlitFile {
         let end = self.snapshot.len();
         let mut offset = from;
         let mut marked = 0usize;
-        let mut framed_end = from;
         let mut highest: Option<u64> = None;
         while offset < end {
-            let Ok(entry) = fault_record_entry(&self.snapshot, self.spec, offset, false) else {
-                // A half-written record is the expected find in a crashed
-                // writer's tail, not a surprise. Everything before it framed and
-                // is kept; this and anything after it never became a record and
-                // is cut below.
-                break;
-            };
-            let Ok(next) = entry.checked_physical_end() else {
-                break;
-            };
+            // The open cut the tail before its first record that is not
+            // whole, so one that does not frame here is an error.
+            let entry = fault_record_entry(&self.snapshot, self.spec, offset, false)?;
+            let next = entry.checked_physical_end()?;
             if next > end || next <= offset {
-                break;
+                return Err(Error::CorruptTail { offset });
             }
             // The kept tail's sequences are *higher* than anything the handle
             // knows about: its high-water mark came from the committed prefix,
@@ -399,7 +392,6 @@ impl VarlitFile {
             // the next open refuses the file with "duplicate native record
             // sequence" — measured, before this line existed.
             highest = highest.max(Some(entry.sequence));
-            framed_end = next;
             offset = next;
         }
         if let Some(highest) = highest {
@@ -415,25 +407,15 @@ impl VarlitFile {
                 self.sequence_state = next;
             }
         }
-        // Cut whatever did not frame. Leaving it would put unframeable bytes
-        // *before* the marker appended below, which every later scan would walk
-        // into — worse than the truncation this policy exists to avoid, because
-        // it would take the framed records with it.
-        if framed_end < end {
-            self.file.cut(framed_end)?;
-            self.snapshot = self.snapshot.with_len(framed_end)?;
-            let snapshot = self.snapshot.clone();
-            self.index.rebind(snapshot);
-        }
         // The first walk established this exact contiguous extent. Reuse its
         // boundary witness in a second streaming pass, without an input-sized
         // target vector or one prefix scan per marked record.
         offset = from;
-        while offset < framed_end {
+        while offset < end {
             let entry =
                 fault_record_entry_prefixed::<128>(&self.snapshot, self.spec, offset, false)?;
             let next = entry.checked_physical_end()?;
-            if next <= offset || next > framed_end {
+            if next <= offset || next > end {
                 return Err(Error::CorruptTail { offset });
             }
             validate_record_entry(&self.spec, &entry)?;
@@ -461,10 +443,13 @@ impl VarlitFile {
         // because this handle appended nothing, and leaving it that way is the
         // retroactive-commit hazard the marker exists to close.
         //
-        // Unconditional, including when zero records were marked: an empty tail
-        // that framed nothing still moved the end past the marker.
+        // Unconditional, including when zero records were marked: the open cut a
+        // tail that held no whole record, and the file ends at a commit point
+        // again either way.
+        self.set_committing_marked_tail(true);
         self.write_commit_marker()?;
         self.close_commit_point();
+        self.set_committing_marked_tail(false);
         Ok(marked)
     }
 

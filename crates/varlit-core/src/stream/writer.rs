@@ -527,6 +527,7 @@ impl VarlitStreamWriter {
                 offset: tail.committed(),
             });
         }
+        self.file.checked_after_barrier();
         Ok(())
     }
 

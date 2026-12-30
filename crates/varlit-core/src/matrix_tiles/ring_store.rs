@@ -755,6 +755,20 @@ impl RingStore {
         Ok(())
     }
 
+    /// Ends the creation of a file that laid out storage after the first
+    /// publication: a header that names the length with it, and one barrier
+    /// over all of it. An open cuts what a power loss tore past the length
+    /// the header names, so under the first header, which was written before
+    /// that storage, it would cut the storage the file cannot do without.
+    pub(crate) fn finish_creation(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        self.space.requires = self.space.requires.max(store.len()?);
+        // True once the barrier below completes, and a creation that stops
+        // before it hands out no file.
+        self.durable = self.space.requires;
+        self.write_header(store, self.header)?;
+        self.barrier(store)
+    }
+
     /// Whether anything is staged and not yet published.
     pub(crate) fn is_dirty(&self) -> bool {
         self.spilled

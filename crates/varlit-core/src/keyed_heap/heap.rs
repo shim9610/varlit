@@ -202,7 +202,7 @@ impl KeyedHeap {
                 tuning.log_chained,
                 tuning.log_own,
             )?;
-            store.sync()?;
+            ring.finish_creation(store)?;
         }
         Ok((heap, ring))
     }

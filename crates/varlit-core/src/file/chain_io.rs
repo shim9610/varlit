@@ -63,6 +63,10 @@ impl Default for Progress {
 pub(super) struct ChainIo {
     hasher: Option<Hasher>,
     progress: Progress,
+    /// Set while an open commits a crashed writer's marked tail, before the
+    /// caller can lend a hasher: the records that close that commit point go
+    /// in, and what they commit is left for the next link to cover.
+    committing_marked_tail: bool,
 }
 
 impl core::fmt::Debug for ChainIo {
@@ -90,6 +94,7 @@ impl ChainIo {
             return Ok(Self {
                 hasher: Some(Hasher::Sha256(crate::chain::Sha256Chain::new())),
                 progress: Progress::default(),
+                committing_marked_tail: false,
             });
         }
         Ok(Self::default())
@@ -350,6 +355,19 @@ impl VarlitFile {
         Ok(())
     }
 
+    /// Whether this open is committing a crashed writer's marked tail in a
+    /// format whose hasher only the caller has. The next link starts after
+    /// the newest one and so covers those records.
+    pub(super) fn commits_marked_tail_unlinked(&self) -> bool {
+        let io = self.chain.borrow();
+        io.committing_marked_tail && io.hasher.is_none()
+    }
+
+    /// [`ChainIo::committing_marked_tail`].
+    pub(super) fn set_committing_marked_tail(&mut self, now: bool) {
+        self.chain.get_mut().committing_marked_tail = now;
+    }
+
     /// Refuses an append to a chained format before its hasher is lent, so
     /// that no record is written that its commit point could not link.
     pub(super) fn require_chain_hash(&self) -> Result<()> {
@@ -565,6 +583,7 @@ impl VarlitFile {
         if self.spec.hash_chain().is_none()
             || self.mode != OpenMode::ReadWrite
             || self.has_log_region()
+            || self.commits_marked_tail_unlinked()
         {
             return Ok(());
         }

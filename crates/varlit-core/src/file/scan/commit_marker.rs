@@ -123,6 +123,85 @@ pub(super) fn read_plain_marker(
     PlainMarker::decode(payload).ok_or(invalid)
 }
 
+/// The record at `offset` when it frames and its checksum verifies, and
+/// `None` when it does not. A read that failed, or one the limits refuse,
+/// says nothing about the record and is an error.
+fn whole_record(
+    spec: FormatSpec,
+    file: &mut WindowedReader<'_>,
+    file_len: u64,
+    offset: u64,
+    accounting: &mut ScanAccounting,
+) -> Result<Option<RecordIndexEntry>> {
+    let checks = ScanChecks {
+        partial_boundary: None,
+        checksum_boundary: None,
+        verify_checksums: true,
+        follows_writer: false,
+    };
+    match read_record_entry_at(&spec, file, file_len, offset, checks, accounting) {
+        Ok(RecordRead::Entry(entry)) => Ok(Some(entry)),
+        Ok(_) => Ok(None),
+        Err(
+            error @ (Error::Io(_)
+            | Error::LimitExceeded { .. }
+            | Error::AllocationFailed { .. }
+            | Error::ResourceArithmeticOverflow { .. }),
+        ) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Where the whole records that start at `from` end: the tail of a crashed
+/// writer up to the first record that is cut short or does not verify.
+fn whole_tail_end(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    from: u64,
+) -> Result<u64> {
+    let file_len = file.len()?;
+    let mut window = ScanWindow::new()?;
+    let file = &mut WindowedReader::new(file, &mut window);
+    let mut accounting = ScanAccounting::default();
+    let mut end = from;
+    while end < file_len
+        && let Some(entry) = whole_record(spec, file, file_len, end, &mut accounting)?
+    {
+        end = entry.checked_physical_end()?;
+    }
+    Ok(end)
+}
+
+/// The first record behind the newest commit marker that an index keeps with
+/// it, a segment or a digest, and that does not verify.
+pub(super) fn torn_suffix_start(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    file_len: u64,
+    scanned: &ScannedIndex,
+) -> Result<Option<u64>> {
+    if !spec.index_policy.segment_on_flush && !spec.index_policy.open_digest_on_flush {
+        return Ok(None);
+    }
+    let (Some(marker), Some(kept_end)) = (
+        scanned.block_tails()?.tail(COMMIT_BLOCK_ID),
+        scanned.physical_end,
+    ) else {
+        return Ok(None);
+    };
+    let mut offset = marker;
+    let mut window = ScanWindow::new()?;
+    let file = &mut WindowedReader::new(file, &mut window);
+    let mut accounting = ScanAccounting::default();
+    while offset < kept_end {
+        let Some(entry) = whole_record(spec, file, file_len, offset, &mut accounting)? else {
+            return Ok(Some(offset));
+        };
+        offset = entry.checked_physical_end()?;
+    }
+    Ok(None)
+}
+
 /// Where the records a plain marker does not prove stop verifying.
 ///
 /// A writer continues a file only past records that are whole: a barrier it
@@ -141,25 +220,9 @@ pub(super) fn unproven_records_end(
     file_len: u64,
     marker_offset: u64,
 ) -> Result<Option<u64>> {
-    let checks = ScanChecks {
-        partial_boundary: None,
-        checksum_boundary: None,
-        verify_checksums: true,
-        follows_writer: false,
-    };
     let mut accounting = ScanAccounting::default();
-    let mut whole = |file: &mut WindowedReader<'_>, offset: u64| -> Result<Option<RecordIndexEntry>> {
-        match read_record_entry_at(spec, file, file_len, offset, checks, &mut accounting) {
-            Ok(RecordRead::Entry(entry)) => Ok(Some(entry)),
-            Ok(_) => Ok(None),
-            Err(
-                error @ (Error::Io(_)
-                | Error::LimitExceeded { .. }
-                | Error::AllocationFailed { .. }
-                | Error::ResourceArithmeticOverflow { .. }),
-            ) => Err(error),
-            Err(_) => Ok(None),
-        }
+    let mut whole = |file: &mut WindowedReader<'_>, offset: u64| {
+        whole_record(spec, file, file_len, offset, &mut accounting)
     };
     // The records are read in file order, most of them small: through one
     // window instead of a read per header and payload.
@@ -209,7 +272,7 @@ pub(super) fn first_damaged_record(
     let file = &mut WindowedReader::new(file, &mut window);
     let mut cursor = append_start;
     while cursor <= last {
-        match read_record_entry_at(spec, file, file_len, cursor, checks, &mut accounting) {
+        match read_record_entry_at(&spec, file, file_len, cursor, checks, &mut accounting) {
             Ok(RecordRead::Entry(entry)) => cursor = entry.checked_physical_end()?,
             Err(error @ (Error::Io(_) | Error::LimitExceeded { .. })) => return Err(error),
             Err(error) => return Ok(Some((cursor, error))),
@@ -327,14 +390,13 @@ fn judge_single_barrier_commit(
         follows_writer: false,
     };
     let mut accounting = ScanAccounting::default();
-    let mut read_whole = |file: &mut crate::primary_file::PrimaryFile,
-                          offset: u64|
-     -> Result<RecordIndexEntry> {
-        match read_record_entry_at(spec, file, file_len, offset, checks, &mut accounting)? {
-            RecordRead::Entry(entry) => Ok(entry),
-            _ => Err(Error::CorruptTail { offset }),
-        }
-    };
+    let mut read_whole =
+        |file: &mut crate::primary_file::PrimaryFile, offset: u64| -> Result<RecordIndexEntry> {
+            match read_record_entry_at(&spec, file, file_len, offset, checks, &mut accounting)? {
+                RecordRead::Entry(entry) => Ok(entry),
+                _ => Err(Error::CorruptTail { offset }),
+            }
+        };
     // I/O and resource refusals are reported; every other failure is bytes
     // that do not frame or verify, which is the torn transaction this exists
     // to find.
@@ -354,8 +416,11 @@ fn judge_single_barrier_commit(
     };
     let summary = read_commit_marker_v2(file, &marker)?;
     // Where the anchor's commit point ends: its marker, then the segment and
-    // digest a commit point writes behind it.
+    // digest a commit point writes behind it. Writers up to 0.13.8 counted
+    // that suffix with the records when they wrote it on its own, after a
+    // crash had taken it, so what they count is kept as well.
     let mut start = append_start;
+    let (mut old_count, mut old_chain) = (0u64, 0u64);
     if let Some(anchor) = summary.anchor {
         let invalid = Error::InvalidCommitMarker {
             offset: marker_offset,
@@ -369,13 +434,22 @@ fn judge_single_barrier_commit(
         }
         start = entry.checked_physical_end()?;
         while start < marker_offset {
-            let Ok(entry) = read_whole(file, start) else {
-                break;
+            let entry = match read_whole(file, start) {
+                Ok(entry) => entry,
+                Err(error) if reported(&error) => return Err(error),
+                Err(_) => break,
             };
             if !matches!(entry.block_id, SEGMENT_BLOCK_ID | OPEN_DIGEST_BLOCK_ID) {
                 break;
             }
             start = entry.checked_physical_end()?;
+            old_count += 1;
+            old_chain = fold_commit_chain(
+                old_chain,
+                entry.record_offset,
+                entry.sequence,
+                entry.checksum,
+            );
         }
     }
     // The end of the newest commit point that verifies, and whether the
@@ -389,11 +463,20 @@ fn judge_single_barrier_commit(
             Err(_) => return Ok(SingleBarrierCommit::Until(verified_end)),
         };
         let end = entry.checked_physical_end()?;
-        if entry.block_id == COMMIT_BLOCK_ID
-            && read_commit_marker_v2(file, &entry).is_ok_and(|earlier| {
-                earlier.anchor == summary.anchor && earlier.count == count && earlier.chain == chain
-            })
-        {
+        let earlier = if entry.block_id == COMMIT_BLOCK_ID {
+            match read_commit_marker_v2(file, &entry) {
+                Ok(earlier) => Some(earlier),
+                Err(error) if reported(&error) => return Err(error),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        if earlier.is_some_and(|earlier| {
+            earlier.anchor == summary.anchor
+                && [(count, chain), (old_count, old_chain)]
+                    .contains(&(earlier.count, earlier.chain))
+        }) {
             (verified_end, in_suffix) = (end, true);
         } else if in_suffix && matches!(entry.block_id, SEGMENT_BLOCK_ID | OPEN_DIGEST_BLOCK_ID) {
             verified_end = end;
@@ -402,9 +485,17 @@ fn judge_single_barrier_commit(
         }
         chain = fold_commit_chain(chain, entry.record_offset, entry.sequence, entry.checksum);
         count += 1;
+        old_chain = fold_commit_chain(
+            old_chain,
+            entry.record_offset,
+            entry.sequence,
+            entry.checksum,
+        );
+        old_count += 1;
         cursor = end;
     }
-    if cursor != marker_offset || count != summary.count || chain != summary.chain {
+    let named = (summary.count, summary.chain);
+    if cursor != marker_offset || ![(count, chain), (old_count, old_chain)].contains(&named) {
         return Ok(SingleBarrierCommit::Until(verified_end));
     }
     Ok(SingleBarrierCommit::Whole)
@@ -442,7 +533,7 @@ pub(super) fn walk_segment_chain(
     file_len: u64,
 ) -> Result<ScannedIndex> {
     let mut accounting = ScanAccounting::default();
-    accounting.advance(spec, append_start)?;
+    accounting.advance(&spec, append_start)?;
 
     // **Pass one carries the links, not the segments they describe.** This used
     // to collect `(RecordIndexEntry, DecodedSegment)` per link, and a
@@ -474,7 +565,7 @@ pub(super) fn walk_segment_chain(
     let mut expected_end = chain_end;
     while let Some(record_offset) = next {
         let entry = match read_record_entry_at(
-            spec,
+            &spec,
             file,
             file_len,
             record_offset,
@@ -808,10 +899,11 @@ pub(super) fn committed_prefix_len(entries: &[RecordIndexEntry]) -> Option<usize
 /// chose not to commit) is that writer's business and truncating it is the
 /// contract it was written under.
 ///
-/// Returns `Some(committed_end)` when it left a tail in place for the caller to
-/// mark. The caller must then mark and re-commit it: a file that ends past its
-/// last marker is one the *next* marker would retroactively commit, and that is
-/// the whole reason this cannot simply skip the truncate and stop.
+/// Returns `Some(committed_end)` when it left a tail of whole records in place
+/// for the caller to mark. The caller must then mark and re-commit it: a file
+/// that ends past its last marker is one the *next* marker would retroactively
+/// commit, and that is the whole reason this cannot simply skip the truncate
+/// and stop.
 pub(super) fn truncate_uncommitted_tail_if_needed<B: ScanBuffer>(
     spec: FormatSpec,
     file: &mut crate::primary_file::PrimaryFile,
@@ -831,6 +923,15 @@ pub(super) fn truncate_uncommitted_tail_if_needed<B: ScanBuffer>(
         return Ok(None);
     }
     if spec.recovery_policy == RecoveryPolicy::MarkTail && previous_writer_crashed {
+        // A record the crash cut short is the expected find in this tail, and
+        // after a power loss so is one whose bytes did not all arrive. What
+        // is before it is kept. It and what follows never became records of
+        // the file: marking commits the tail, and the next barrier would
+        // prove a record no read verifies.
+        let whole = whole_tail_end(spec, file, committed_end)?;
+        if whole < file.len()? {
+            file.cut_torn_tail(whole)?;
+        }
         return Ok(Some(committed_end));
     }
     file.cut_torn_tail(committed_end)?;

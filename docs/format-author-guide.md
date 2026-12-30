@@ -1145,7 +1145,13 @@ defragmenting rewrite may drop them.
 
 **What is still cut.** A half-written record is the expected find in a crashed
 tail. Everything that framed before it is kept; it and anything after it never
-became a record and is truncated.
+became a record and is truncated. So is everything from the first record whose
+checksum does not match: a record whose payload was lost cannot be read, dead
+or not. An I/O error while the tail is read fails the open and cuts nothing.
+On a format with a hash chain that takes a custom hasher, the open marks the
+tail before the application can lend its hasher; the records it writes to do so
+are covered by the next link, at the first commit point after
+`set_chain_hash`.
 
 **What it costs.** The file keeps bytes `truncate_tail` would have reclaimed,
 until something defragments it. Refused without `liveness: footer_flags` (no

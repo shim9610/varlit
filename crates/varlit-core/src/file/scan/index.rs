@@ -421,6 +421,28 @@ pub(super) fn load_generation_index_until<B: ScanBuffer>(
         Some(end) => end,
         None => file.len()?,
     };
+    let scanned = load_committed_index(spec, file, header_len, intent, out, end)?;
+    if intent.reads_only() || !spec.commit_policy.is_transaction_marker() {
+        return Ok(scanned);
+    }
+    // The segment and the digest behind the newest marker are kept with it,
+    // and nothing proves them stored. A writer that continued past a torn one
+    // would have the next commit prove a record that does not verify.
+    match torn_suffix_start(spec, file, end, &scanned)? {
+        Some(torn) => load_committed_index(spec, file, header_len, intent, out, torn),
+        None => Ok(scanned),
+    }
+}
+
+/// [`load_generation_index_until`] up to the newest commit point.
+fn load_committed_index<B: ScanBuffer>(
+    spec: FormatSpec,
+    file: &mut crate::primary_file::PrimaryFile,
+    header_len: u64,
+    intent: ScanIntent,
+    out: &mut B,
+    end: u64,
+) -> Result<ScannedIndex> {
     let scanned = match load_generation_index_to(spec, file, header_len, intent, out, end) {
         Ok(scanned) => scanned,
         Err(error) => {
@@ -550,7 +572,8 @@ impl crate::matrix_tiles::store::TileSource for WalkedFile<'_> {
 /// How long the file was when what its ring publishes was made durable.
 /// `None` when the file has no ring, and when the ring does not say or does
 /// not read back. It speaks for the storage of every file, and for the
-/// records beside it where [`FormatSpec::ring_bounds_the_log`].
+/// records beside it where [`FormatSpec::ring_bounds_the_log`]. An answer of
+/// `enough` or more may be less than the ring could say.
 #[cold]
 #[inline(never)]
 fn acknowledged_storage_len(
@@ -558,6 +581,7 @@ fn acknowledged_storage_len(
     file: &crate::primary_file::PrimaryFile,
     header_len: u64,
     end: u64,
+    enough: u64,
 ) -> Result<Option<u64>> {
     let region = appends_only_storage(spec);
     if spec.keyed_storage.is_none() && !spec.has_matrix_blocks() {
@@ -570,7 +594,10 @@ fn acknowledged_storage_len(
     };
     let keyed = !spec.has_matrix_blocks() && spec.keyed_storage.is_some();
     let mut bytes = [0u8; 80];
-    if meta.checked_add(bytes.len() as u64).is_none_or(|at| at > end) {
+    if meta
+        .checked_add(bytes.len() as u64)
+        .is_none_or(|at| at > end)
+    {
         return Ok(None);
     }
     snapshot.read_exact_at(meta, &mut bytes)?;
@@ -589,11 +616,28 @@ fn acknowledged_storage_len(
         file: &snapshot,
         ring_end,
     };
-    match crate::matrix_tiles::wal::acknowledged_len(&walked, ring, region) {
+    match crate::matrix_tiles::wal::acknowledged_len(&walked, ring, region, enough) {
         Err(Error::Io(error)) => Err(Error::Io(error)),
         Ok(needed) => Ok(needed),
         Err(_) => Ok(None),
     }
+}
+
+/// The length a writer's open may take for whole without reading it: what the
+/// ring of a file whose storage it bounds has published, or part of it that
+/// reaches `enough`. `end` for every other file, and for a ring that does not
+/// say.
+fn published_storage_end(
+    spec: FormatSpec,
+    file: &crate::primary_file::PrimaryFile,
+    header_len: u64,
+    end: u64,
+    enough: u64,
+) -> Result<u64> {
+    if !(appends_only_storage(spec) || spec.ring_bounds_the_log()) {
+        return Ok(end);
+    }
+    Ok(acknowledged_storage_len(spec, file, header_len, end, enough)?.unwrap_or(end))
 }
 
 /// Refuses a file whose last record runs past its end and starts before the
@@ -619,7 +663,7 @@ pub(super) fn refuse_cut_short_storage(
     // A writer may be publishing while a reader looks, so a reader asks again
     // before it believes that the ring names more than the file holds.
     for _ in 0..if intent.reads_only() { 3 } else { 1 } {
-        let needed = acknowledged_storage_len(spec, file, start, end)?;
+        let needed = acknowledged_storage_len(spec, file, start, end, u64::MAX)?;
         says = needed.is_some();
         if !says {
             break;
@@ -640,7 +684,7 @@ pub(super) fn refuse_cut_short_storage(
     }
     source.seek(SeekFrom::Start(offset))?;
     let mut accounting = ScanAccounting::default();
-    if let Ok(entry) = read_record_header(&mut source, spec, offset)
+    if let Ok(entry) = read_record_header(&mut source, offset)
         && entry.is_storage_record()
         && !storage_header_is_whole(spec, &mut source, &entry)?
         && !storage_append_lost(&mut source, end, offset, &mut accounting, spec)?
@@ -656,10 +700,11 @@ pub(super) fn refuse_cut_short_storage(
 /// A file whose log is a region appends storage only, and so does one whose
 /// ring bounds its log ([`FormatSpec::ring_bounds_the_log`]) but for the odd
 /// record of an application. Several appends may be pending when the power is
-/// lost: any of them can be torn, or lost with a later one kept. The ring says how much of the file its publications need
-/// (`acknowledged_len`). When every record before that length is whole, what
-/// follows is unpublished and is cut like the torn last append. Damage before
-/// it, or a ring that does not tell, leaves `error` standing.
+/// lost: any of them can be torn, or lost with a later one kept. The ring
+/// says how much of the file its publications need (`acknowledged_len`). When
+/// every record before that length is whole, what follows is unpublished and
+/// is cut like the torn last append. Damage before it, or a ring that does
+/// not tell, leaves `error` standing.
 #[cold]
 #[inline(never)]
 fn unpublished_storage_start(
@@ -676,7 +721,7 @@ fn unpublished_storage_start(
     if !(region || spec.ring_bounds_the_log()) {
         return Ok(None);
     }
-    let Some(needed) = acknowledged_storage_len(spec, file, header_len, end)? else {
+    let Some(needed) = acknowledged_storage_len(spec, file, header_len, end, u64::MAX)? else {
         return Ok(None);
     };
     let mut accounting = ScanAccounting::default();
@@ -693,7 +738,7 @@ fn unpublished_storage_start(
     // log of any other file may hold whole records an application appended
     // and did not sync: the cut is at the first that is not whole.
     while offset < if region { needed } else { end } {
-        match read_record_entry_at(spec, file, end, offset, checks, &mut accounting) {
+        match read_record_entry_at(&spec, file, end, offset, checks, &mut accounting) {
             Ok(RecordRead::Entry(entry)) => offset = entry.checked_physical_end()?,
             Err(Error::Io(error)) => return Err(Error::Io(error)),
             Ok(RecordRead::RecoverableTail(_)) | Err(_) if offset < needed => return Ok(None),

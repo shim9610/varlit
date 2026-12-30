@@ -99,17 +99,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "committed_end(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:f7f0166bf5a5b195]",
+            "caller": "committed_end(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:073d81843f301603]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:ab58e1b75581d7e9]",
+            "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:f4e6f79b91a2f2fb]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:ab58e1b75581d7e9]",
+            "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:f4e6f79b91a2f2fb]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -124,12 +124,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/append/durability.rs>::recover_marked_tail(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<usize, error::Error> [body:53b48d183c9b53e9]",
+            "caller": "file::<impl at crates/varlit-core/src/file/append/durability.rs>::recover_marked_tail(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<usize, error::Error> [body:09ef306789445581]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/append/durability.rs>::recover_marked_tail(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<usize, error::Error> [body:53b48d183c9b53e9]",
+            "caller": "file::<impl at crates/varlit-core/src/file/append/durability.rs>::recover_marked_tail(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<usize, error::Error> [body:09ef306789445581]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -149,12 +149,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:6a98d2913c060871]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:0bf635403c8529ea]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block::{closure#2}(_1: &mut {closure@crates/varlit-core/src/file/mutation.rs}) -> std::result::Result<(), error::Error> [body:ebeaab1ce903967d]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block::{closure#2}(_1: &mut {closure@crates/varlit-core/src/file/mutation.rs}) -> std::result::Result<(), error::Error> [body:3b49200d10bee801]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -164,12 +164,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation/defragment.rs>::defragment::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/mutation/defragment.rs}) -> std::result::Result<(), error::Error> [body:582119359e1e689b]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation/defragment.rs>::defragment::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/mutation/defragment.rs}) -> std::result::Result<(), error::Error> [body:49d450fb8136ede7]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation/defragment.rs>::defragment::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/mutation/defragment.rs}) -> std::result::Result<(), error::Error> [body:582119359e1e689b]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation/defragment.rs>::defragment::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/mutation/defragment.rs}) -> std::result::Result<(), error::Error> [body:49d450fb8136ede7]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -179,7 +179,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/record_maps.rs>::frame_where(_1: &mut file::RecordMap<'_>, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:0f1758e059910381]",
+            "caller": "file::<impl at crates/varlit-core/src/file/record_maps.rs>::frame_where(_1: &mut file::RecordMap<'_>, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:9dbe9620880fed46]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -204,12 +204,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "first_damaged_record(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<(u64, error::Error)>, error::Error> [body:5e7fbae6874aef7b]",
+            "caller": "first_damaged_record(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<(u64, error::Error)>, error::Error> [body:eee1be600ebe1015]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "frame_open_digest(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64) -> std::result::Result<file::RecordIndexEntry, error::Error> [body:0faf8aeae267371f]",
+            "caller": "frame_open_digest(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64) -> std::result::Result<file::RecordIndexEntry, error::Error> [body:b65ad95f7f3b7a56]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -219,17 +219,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:f73d32026b4c07d2]",
+            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:52e9a96cb6e03cf1]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:f73d32026b4c07d2]",
+            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:52e9a96cb6e03cf1]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:f73d32026b4c07d2]",
+            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:52e9a96cb6e03cf1]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -259,17 +259,17 @@
             "result": "registered-function-item"
           },
           {
-            "caller": "scan::<impl at crates/varlit-core/src/file/scan/stream.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:d66442db4775cbe2]",
+            "caller": "scan::<impl at crates/varlit-core/src/file/scan/stream.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:8cb7a4ba61799543]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:94a66f412fe5560c]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:1e5f93506c1e7486]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:94a66f412fe5560c]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:1e5f93506c1e7486]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -279,7 +279,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::walk_segment_chain(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &mut Vec<file::RecordIndexEntry>, _5: u64) -> std::result::Result<scan::ScannedIndex, error::Error> [body:148db64d449be686]",
+            "caller": "scan::walk_segment_chain(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &mut Vec<file::RecordIndexEntry>, _5: u64) -> std::result::Result<scan::ScannedIndex, error::Error> [body:8c81d423068f8cfd]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -289,12 +289,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "unproven_records_end(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<u64>, error::Error> [body:39bd4655032d54fb]",
+            "caller": "torn_suffix_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &scan::ScannedIndex) -> std::result::Result<Option<u64>, error::Error> [body:6ff0b3b92981925b]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:14a578c3f40792f0]",
+            "caller": "unproven_records_end(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<u64>, error::Error> [body:d19d5736017f3fd9]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:4d1dc51d6b6976ad]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -304,7 +309,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "validate_generation_file_inner(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &dyn file::RecordDirectory, _5: bool) -> std::result::Result<(), error::Error> [body:f5f51c2b768ffb13]",
+            "caller": "validate_generation_file_inner(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &dyn file::RecordDirectory, _5: bool) -> std::result::Result<(), error::Error> [body:a3bdbd477776a7ef]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "whole_tail_end(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64) -> std::result::Result<u64, error::Error> [body:dfe9f11beb55f1a8]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           }
@@ -331,17 +341,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "committed_end(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:f7f0166bf5a5b195]",
+            "caller": "committed_end(_1: format::FormatSpec, _2: &snapshot::SnapshotFile, _3: u64, _4: u64) -> std::result::Result<u64, error::Error> [body:073d81843f301603]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:bca8a8171164f4e6]",
+            "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:eeda0f621cbbd757]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:bca8a8171164f4e6]",
+            "caller": "corroborate_header_tails(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &HeaderTailsSlot) -> std::result::Result<Option<file::OpenDigest>, error::Error> [body:eeda0f621cbbd757]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -356,12 +366,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/append/durability.rs>::recover_marked_tail(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<usize, error::Error> [body:5a51febf812d9cbe]",
+            "caller": "file::<impl at crates/varlit-core/src/file/append/durability.rs>::recover_marked_tail(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<usize, error::Error> [body:fc673604751619e3]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/append/durability.rs>::recover_marked_tail(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<usize, error::Error> [body:5a51febf812d9cbe]",
+            "caller": "file::<impl at crates/varlit-core/src/file/append/durability.rs>::recover_marked_tail(_1: &mut file::VarlitFile, _2: u64) -> std::result::Result<usize, error::Error> [body:fc673604751619e3]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -391,12 +401,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:6a98d2913c060871]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:0bf635403c8529ea]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block::{closure#2}(_1: &mut {closure@crates/varlit-core/src/file/mutation.rs}) -> std::result::Result<(), error::Error> [body:ebeaab1ce903967d]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block::{closure#2}(_1: &mut {closure@crates/varlit-core/src/file/mutation.rs}) -> std::result::Result<(), error::Error> [body:3b49200d10bee801]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -406,12 +416,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation/defragment.rs>::defragment::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/mutation/defragment.rs}) -> std::result::Result<(), error::Error> [body:582119359e1e689b]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation/defragment.rs>::defragment::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/mutation/defragment.rs}) -> std::result::Result<(), error::Error> [body:49d450fb8136ede7]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation/defragment.rs>::defragment::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/mutation/defragment.rs}) -> std::result::Result<(), error::Error> [body:582119359e1e689b]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation/defragment.rs>::defragment::{closure#0}(_1: &mut {closure@crates/varlit-core/src/file/mutation/defragment.rs}) -> std::result::Result<(), error::Error> [body:49d450fb8136ede7]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -421,7 +431,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/record_maps.rs>::frame_where(_1: &mut file::RecordMap<'_>, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:0f1758e059910381]",
+            "caller": "file::<impl at crates/varlit-core/src/file/record_maps.rs>::frame_where(_1: &mut file::RecordMap<'_>, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:9dbe9620880fed46]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -446,12 +456,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "first_damaged_record(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<(u64, error::Error)>, error::Error> [body:5e7fbae6874aef7b]",
+            "caller": "first_damaged_record(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<(u64, error::Error)>, error::Error> [body:eee1be600ebe1015]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "frame_open_digest(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64) -> std::result::Result<file::RecordIndexEntry, error::Error> [body:0faf8aeae267371f]",
+            "caller": "frame_open_digest(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64) -> std::result::Result<file::RecordIndexEntry, error::Error> [body:b65ad95f7f3b7a56]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -461,17 +471,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:f73d32026b4c07d2]",
+            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:52e9a96cb6e03cf1]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:f73d32026b4c07d2]",
+            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:52e9a96cb6e03cf1]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:f73d32026b4c07d2]",
+            "caller": "judge_single_barrier_commit(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<SingleBarrierCommit, error::Error> [body:52e9a96cb6e03cf1]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -506,17 +516,17 @@
             "result": "registered-function-item"
           },
           {
-            "caller": "scan::<impl at crates/varlit-core/src/file/scan/stream.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:d66442db4775cbe2]",
+            "caller": "scan::<impl at crates/varlit-core/src/file/scan/stream.rs>::next_entry_admitting(_1: &mut NativeStreamScanner, _2: bool) -> std::result::Result<Option<file::RecordIndexEntry>, error::Error> [body:8cb7a4ba61799543]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:94a66f412fe5560c]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:1e5f93506c1e7486]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:94a66f412fe5560c]",
+            "caller": "scan::resume_record_scan(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: scan::ScanProgress, _4: scan::ScanIntent, _5: &mut B, _6: u64, _7: &mut scan::ScanWindow) -> std::result::Result<scan::ScanProgress, error::Error> [body:1e5f93506c1e7486]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -526,7 +536,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "scan::walk_segment_chain(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &mut Vec<file::RecordIndexEntry>, _5: u64) -> std::result::Result<scan::ScannedIndex, error::Error> [body:148db64d449be686]",
+            "caller": "scan::walk_segment_chain(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &mut Vec<file::RecordIndexEntry>, _5: u64) -> std::result::Result<scan::ScannedIndex, error::Error> [body:8c81d423068f8cfd]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -536,12 +546,17 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "unproven_records_end(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<u64>, error::Error> [body:fff0134df28a9cbb]",
+            "caller": "torn_suffix_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &scan::ScannedIndex) -> std::result::Result<Option<u64>, error::Error> [body:6ff0b3b92981925b]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
           {
-            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:14a578c3f40792f0]",
+            "caller": "unproven_records_end(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: u64) -> std::result::Result<Option<u64>, error::Error> [body:22b10dcfa77c3056]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "unpublished_storage_start(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: u64, _5: &error::Error) -> std::result::Result<Option<u64>, error::Error> [body:4d1dc51d6b6976ad]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           },
@@ -551,7 +566,12 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "validate_generation_file_inner(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &dyn file::RecordDirectory, _5: bool) -> std::result::Result<(), error::Error> [body:f5f51c2b768ffb13]",
+            "caller": "validate_generation_file_inner(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64, _4: &dyn file::RecordDirectory, _5: bool) -> std::result::Result<(), error::Error> [body:a3bdbd477776a7ef]",
+            "target": "file::RecordIndexEntry::checked_physical_end",
+            "result": "model/caller-specific"
+          },
+          {
+            "caller": "whole_tail_end(_1: format::FormatSpec, _2: &mut PrimaryFile, _3: u64) -> std::result::Result<u64, error::Error> [body:dfe9f11beb55f1a8]",
             "target": "file::RecordIndexEntry::checked_physical_end",
             "result": "model/caller-specific"
           }
@@ -1138,7 +1158,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:6a98d2913c060871]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:0bf635403c8529ea]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
@@ -1340,7 +1360,7 @@
             "result": "model/caller-specific"
           },
           {
-            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:6a98d2913c060871]",
+            "caller": "file::<impl at crates/varlit-core/src/file/mutation.rs>::replace_block(_1: &mut file::VarlitFile, _2: usize, _3: &T) -> std::result::Result<ReplacementInfo, error::Error> [body:0bf635403c8529ea]",
             "target": "collections::MaterializationBudget::consume",
             "result": "model/caller-specific"
           },
@@ -2513,32 +2533,32 @@
       "callers": {
         "default": [
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:34ce730953422cee]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool, _4: u64) -> std::result::Result<Option<u64>, error::Error> [body:5e98f867b4dd64d7]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:34ce730953422cee]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool, _4: u64) -> std::result::Result<Option<u64>, error::Error> [body:5e98f867b4dd64d7]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e2a6fb0de5e81487]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:eb0239f5fdbd0fac]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e2a6fb0de5e81487]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:eb0239f5fdbd0fac]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:e46b41256af7d689]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:5235e95ee4be049d]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:e46b41256af7d689]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:5235e95ee4be049d]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
@@ -2655,32 +2675,32 @@
         ],
         "all": [
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:bf686da2c3ebdbe7]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool, _4: u64) -> std::result::Result<Option<u64>, error::Error> [body:bc8dc36ab8bbf01a]",
             "target": "Ring::within",
             "result": "model/caller-specific"
           },
           {
-            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool) -> std::result::Result<Option<u64>, error::Error> [body:bf686da2c3ebdbe7]",
+            "caller": "acknowledged_len(_1: &dyn store::TileSource, _2: (u64, u64), _3: bool, _4: u64) -> std::result::Result<Option<u64>, error::Error> [body:bc8dc36ab8bbf01a]",
             "target": "RingHeader::fits",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e2a6fb0de5e81487]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:eb0239f5fdbd0fac]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:e2a6fb0de5e81487]",
+            "caller": "check_frame(_1: &mut S, _2: Frames, _3: u64, _4: Expected, _5: u64, _6: &mut [u8], _7: Option<&mut dyn for<'a> FnMut(&'a mut S, ScanEvent) -> std::result::Result<(), error::Error>>) -> std::result::Result<Option<Checked>, error::Error> [body:eb0239f5fdbd0fac]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:e46b41256af7d689]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:5235e95ee4be049d]",
             "target": "Ring::after_frame",
             "result": "model/caller-specific"
           },
           {
-            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:e46b41256af7d689]",
+            "caller": "copy_committed(_1: &mut S, _2: Ring, _3: u64, _4: u64, _5: &mut [u8], _6: &mut dyn FnMut(u64, u64, u32) -> bool, _7: &mut dyn for<'a, 'b> FnMut(&'a mut S, u64, &'b [u8]) -> std::result::Result<(), error::Error>) -> std::result::Result<(), error::Error> [body:5235e95ee4be049d]",
             "target": "stream_entry",
             "result": "model/caller-specific"
           },

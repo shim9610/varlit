@@ -1,11 +1,11 @@
-//! Keyed storage against a model: puts, removes, syncs, writer reopens and a
-//! reader that follows, driven by fuzz input, checked after every step
-//! against a `BTreeMap` of what each handle must see.
+//! Keyed storage against a model: puts, removes, batches, range replacements,
+//! syncs, writer reopens and a reader that follows, driven by fuzz input,
+//! checked after every step against a `BTreeMap` of what each handle must see.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use varlit::{VarlitEmpty, varlit_format};
+use varlit::{Error, KeyedBatch, VarlitEmpty, varlit_format};
 
 varlit_format! {
     pub format FuzzKeyedFormat {
@@ -53,6 +53,119 @@ fn check(file: &varlit::VarlitFile, model: &Model, keys: u16) {
             None => assert!(!found, "key {key} resurrected"),
         }
     }
+}
+
+/// The operations a batch step makes, from its seed: a put with its value, or
+/// a remove. Keys repeat, so the last operation on one has to count.
+fn batch_ops(seed: u8, keys: u16) -> Vec<(u16, Option<Vec<u8>>)> {
+    let mut state = u32::from(seed) + 1;
+    let mut next = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        state >> 16
+    };
+    (0..next() % 24)
+        .map(|_| {
+            let key = (next() % u32::from(keys)) as u16;
+            let pick = next();
+            let len = [0, 37, 400, 4_000, 9_000][pick as usize % 5];
+            let value = (0..len).map(|i| (i as u8) ^ (pick as u8)).collect();
+            (key, (pick % 7 != 0).then_some(value))
+        })
+        .collect()
+}
+
+fn batch_of(spec: varlit::FormatSpec, ops: &[(u16, Option<Vec<u8>>)]) -> KeyedBatch<FuzzEntry> {
+    let bytes = ops
+        .iter()
+        .map(|(_, value)| 64 + value.as_ref().map_or(0, Vec::len))
+        .sum();
+    let mut batch = KeyedBatch::new(
+        spec,
+        Vec::with_capacity(bytes),
+        Vec::with_capacity(ops.len()),
+    )
+    .expect("a batch");
+    for (key, value) in ops {
+        match value {
+            Some(value) => batch.push(&FuzzEntry {
+                key: *key,
+                value: value.clone(),
+            }),
+            None => batch.remove(key),
+        }
+        .expect("a batch with room");
+    }
+    batch
+}
+
+fn apply(model: &mut Model, ops: Vec<(u16, Option<Vec<u8>>)>) {
+    for (key, value) in ops {
+        match value {
+            Some(value) => model.insert(key, value),
+            None => model.remove(&key),
+        };
+    }
+}
+
+/// Replaces a range by the batch of `seed` and checks what it reports, what it
+/// refuses, and that a publication it caused shows all of it or none.
+fn replace_range(
+    writer: &mut varlit::VarlitFile,
+    path: &std::path::Path,
+    staged: &mut Model,
+    synced: &Model,
+    seed: u8,
+    keys: u16,
+) {
+    let spec = FuzzKeyedFormat::spec();
+    let low = u16::from(seed) % keys;
+    let high = low + u16::from(seed >> 4);
+    let range = low..=high;
+    let mut ops = batch_ops(seed, keys);
+    let inside = ops.iter().all(|(key, _)| range.contains(key));
+    let refused = writer.replace_keyed_range(range.clone(), &mut batch_of(spec, &ops));
+    if !inside {
+        assert!(matches!(refused, Err(Error::KeyedBatchOutsideRange { .. })));
+        check(writer, staged, keys);
+        ops.retain(|(key, _)| range.contains(key));
+    }
+    let mut before = staged.clone();
+    if inside {
+        // The call above did it.
+        before = std::mem::take(staged);
+    }
+    let mut puts = Model::new();
+    apply(&mut puts, ops.clone());
+    let held = before.keys().filter(|key| range.contains(key)).count();
+    let replaced = puts.keys().filter(|key| before.contains_key(key)).count();
+    let report = if inside {
+        refused.expect("a replacement")
+    } else {
+        writer
+            .replace_keyed_range(range.clone(), &mut batch_of(spec, &ops))
+            .expect("a replacement")
+    };
+    assert_eq!(
+        (report.stored, report.replaced, report.removed),
+        (puts.len() as u64, replaced as u64, (held - replaced) as u64)
+    );
+    let mut after = before.clone();
+    after.retain(|key, _| !range.contains(key));
+    after.extend(puts);
+    let reader = varlit::VarlitFile::open_readonly(spec, path).expect("a reader");
+    let mut out = FuzzEntry::empty();
+    let mut seen = Model::new();
+    reader
+        .range_keyed::<FuzzEntry, _>(.., &mut out, &mut |entry| {
+            seen.insert(entry.key, entry.value.clone());
+            Ok(true)
+        })
+        .expect("a range");
+    assert!(
+        seen == *synced || seen == before || seen == after,
+        "a reader sees part of a replacement"
+    );
+    *staged = after;
 }
 
 /// Runs one operation history. Every two bytes are an operation: the first
@@ -121,7 +234,38 @@ pub fn run(data: &[u8]) {
                     check(open, &synced, keys);
                 }
             },
-            _ => check(&writer, &staged, keys),
+            _ => {
+                let ops = batch_ops(op[1], keys);
+                match (op[0] >> 3) % 4 {
+                    0 => check(&writer, &staged, keys),
+                    1 => {
+                        // Puts only: a slice of blocks removes nothing.
+                        let puts: Vec<_> = ops.into_iter().filter(|op| op.1.is_some()).collect();
+                        let blocks: Vec<FuzzEntry> = puts
+                            .iter()
+                            .map(|(key, value)| FuzzEntry {
+                                key: *key,
+                                value: value.clone().expect("a put"),
+                            })
+                            .collect();
+                        writer.put_keyed_many(&blocks).expect("a batch");
+                        apply(&mut staged, puts);
+                    }
+                    2 => {
+                        writer
+                            .put_keyed_batch(&mut batch_of(spec, &ops))
+                            .expect("a batch");
+                        apply(&mut staged, ops);
+                    }
+                    _ => replace_range(&mut writer, &path, &mut staged, &synced, op[1], keys),
+                }
+                check(&writer, &staged, keys);
+                // A round that ended inside a batch published part of it, in
+                // an order the model does not know.
+                if writer.keyed_storage_stats().expect("stats").generation != generation {
+                    writer.sync().expect("sync");
+                }
+            }
         }
         let now = writer.keyed_storage_stats().expect("stats").generation;
         if now != generation {
@@ -369,6 +513,15 @@ mod tests {
             Vec::new(),
             vec![0, 1, 0, 1, 4, 0, 7, 0],
             vec![0, 0xff, 4, 0, 3, 0x1f, 6, 0, 5, 0, 6, 0, 7, 0],
+            // Every batch operation with every seed, a reader and a reopen
+            // among them.
+            (0..=255)
+                .flat_map(|seed| {
+                    [
+                        15, seed, 23, seed, 31, seed, 6, 0, 4, 0, 6, 0, 31, seed, 5, 0,
+                    ]
+                })
+                .collect(),
         ];
         let mut state = 0x5eed_u64;
         for len in [64usize, 400, 1200] {

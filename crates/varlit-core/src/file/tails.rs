@@ -678,6 +678,14 @@ impl CommitScope {
     };
 
     fn note(&mut self, entry: &RecordIndexEntry) {
+        // Behind the anchor itself it is the anchor's suffix, which a commit
+        // with nothing to commit writes again when a crash took it.
+        if self.anchor.is_some()
+            && self.count == 0
+            && matches!(entry.block_id, SEGMENT_BLOCK_ID | OPEN_DIGEST_BLOCK_ID)
+        {
+            return;
+        }
         self.count += 1;
         self.chain = scan::fold_commit_chain(
             self.chain,

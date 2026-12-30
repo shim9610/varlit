@@ -91,7 +91,7 @@ pub(super) struct ScanAccounting {
 }
 
 impl ScanAccounting {
-    pub(super) fn advance(&mut self, spec: FormatSpec, bytes: u64) -> Result<()> {
+    pub(super) fn advance(&mut self, spec: &FormatSpec, bytes: u64) -> Result<()> {
         let advanced =
             self.advanced
                 .checked_add(bytes)
@@ -176,7 +176,7 @@ fn is_unwritten_record_header(entry: &RecordIndexEntry) -> bool {
 }
 
 pub(super) fn read_record_entry_at(
-    spec: FormatSpec,
+    spec: &FormatSpec,
     file: &mut (impl Read + Seek),
     file_len: u64,
     offset: u64,
@@ -204,17 +204,17 @@ pub(super) fn read_record_entry_at(
         return Ok(RecordRead::RecoverableTail(RecoverableTail {
             offset,
             truncate_to: offset,
-            unfinished_storage_append: appends_only_storage(spec)
+            unfinished_storage_append: appends_only_storage(*spec)
                 || is_storage_record_header_lead(lead),
         }));
     }
     file.seek(SeekFrom::Start(offset))?;
     let header_is_last = remaining == RECORD_HEADER_LEN;
-    let mut entry = match read_record_header(file, spec, offset) {
+    let mut entry = match read_record_header(file, offset) {
         Ok(entry) => entry,
         Err(error) => {
             return undecoded_header(
-                spec,
+                *spec,
                 file,
                 file_len,
                 offset,
@@ -224,24 +224,29 @@ pub(super) fn read_record_entry_at(
             );
         }
     };
-    if entry.block_id == MATRIX_TILE_BLOCK_ID
-        && !storage_header_is_whole(spec, file, &entry)?
-        && storage_append_lost(file, file_len, offset, accounting, spec)?
-    {
-        return Ok(RecordRead::RecoverableTail(RecoverableTail {
-            offset,
-            truncate_to: offset,
-            unfinished_storage_append: true,
-        }));
+    if entry.block_id == MATRIX_TILE_BLOCK_ID && !storage_header_is_whole(*spec, file, &entry)? {
+        if storage_append_lost(file, file_len, offset, accounting, *spec)? {
+            return Ok(RecordRead::RecoverableTail(RecoverableTail {
+                offset,
+                truncate_to: offset,
+                unfinished_storage_append: true,
+            }));
+        }
+        // The rest of the append arrived, or other appends did. Where the
+        // ring says what was published, the caller tells a torn append from
+        // damage by it (`unpublished_storage_start`).
+        if appends_only_storage(*spec) || spec.ring_bounds_the_log() {
+            return Err(Error::ChecksumMismatch { offset });
+        }
     }
     if entry.block_version == 0 {
         // No writer produces this header: every block version is at least 1.
         // Checked once here, on the one field every torn header below has,
         // so that a whole record pays a single comparison for all of them.
-        return unwritten_header(spec, file, file_len, &entry, checks, accounting);
+        return unwritten_header(*spec, file, file_len, &entry, checks, accounting);
     }
     if header_is_last
-        && appends_only_storage(spec)
+        && appends_only_storage(*spec)
         && (!entry.is_storage_record() || entry.payload_len == 0)
     {
         // Decoded, but not as the storage header that is all a region file
@@ -254,9 +259,9 @@ pub(super) fn read_record_entry_at(
             unfinished_storage_append: true,
         }));
     }
-    if let Err(error) = validate_record_entry(&spec, &entry) {
+    if let Err(error) = validate_record_entry(spec, &entry) {
         return checksum_mismatch_or(
-            spec,
+            *spec,
             file,
             file_len,
             &entry,
@@ -277,7 +282,7 @@ pub(super) fn read_record_entry_at(
             resource: "record extent",
         },
     )?;
-    let record_end = payload_end.checked_add(record_footer_len(spec)).ok_or(
+    let record_end = payload_end.checked_add(record_footer_len(*spec)).ok_or(
         Error::ResourceArithmeticOverflow {
             resource: "record extent",
         },
@@ -289,7 +294,7 @@ pub(super) fn read_record_entry_at(
         })?;
     accounting.advance(spec, record_len)?;
     if record_end > file_len {
-        let unfinished_storage_append = entry.is_storage_record() || appends_only_storage(spec);
+        let unfinished_storage_append = entry.is_storage_record() || appends_only_storage(*spec);
         let Some(truncate_to) = partial_boundary.or(unfinished_storage_append.then_some(offset))
         else {
             return Err(Error::CorruptTail { offset });
@@ -301,7 +306,7 @@ pub(super) fn read_record_entry_at(
         // and the next call reads the record whole.
         if !unfinished_storage_append
             && !follows_writer
-            && damage_follows(spec, file, file_len, offset, checksum_boundary, accounting)?
+            && damage_follows(*spec, file, file_len, offset, checksum_boundary, accounting)?
         {
             return Err(Error::ChecksumMismatch { offset });
         }
@@ -316,7 +321,7 @@ pub(super) fn read_record_entry_at(
         Ok(logical_len) => logical_len,
         Err(error) => {
             return checksum_mismatch_or(
-                spec,
+                *spec,
                 file,
                 file_len,
                 &entry,
@@ -361,10 +366,10 @@ pub(super) fn read_record_entry_at(
                         return Err(error);
                     };
                     let follows = if checksum_boundary.is_some() {
-                        commit_marker_follows(spec, file, file_len, offset, accounting)?
+                        commit_marker_follows(*spec, file, file_len, offset, accounting)?
                     } else {
                         intact_record_follows(
-                            spec,
+                            *spec,
                             file,
                             file_len,
                             offset,
@@ -406,14 +411,14 @@ pub(super) fn read_record_entry_at(
         )
     {
         let expected = checksum_record_file(
-            spec,
+            *spec,
             file,
             &entry,
             footer.as_ref().map(|bytes| &bytes[..]).unwrap_or(&[]),
         )?;
         if expected != entry.checksum {
             if let Some(truncate_to) = checksum_boundary
-                && !commit_marker_follows(spec, file, file_len, offset, accounting)?
+                && !commit_marker_follows(*spec, file, file_len, offset, accounting)?
             {
                 return Ok(RecordRead::RecoverableTail(RecoverableTail {
                     offset,
@@ -426,10 +431,10 @@ pub(super) fn read_record_entry_at(
     }
 
     if entry.block_id == COMMIT_BLOCK_ID
-        && let Err(error) = check_commit_marker_payload(spec, file, &entry)
+        && let Err(error) = check_commit_marker_payload(*spec, file, &entry)
     {
         return checksum_mismatch_or(
-            spec,
+            *spec,
             file,
             file_len,
             &entry,
@@ -613,13 +618,13 @@ impl RecordIndexEntry {
 
     pub(super) fn logical_payload_len_before_allocation(
         &self,
-        spec: FormatSpec,
+        spec: &FormatSpec,
         file: &mut (impl Read + Seek),
     ) -> Result<u64> {
         if !self.is_compressed() {
             return Ok(self.payload_len);
         }
-        validate_record_entry(&spec, self)?;
+        validate_record_entry(spec, self)?;
         if self.is_chunked() {
             let mut prefix = [0; crate::width::small(record_chunks::CHUNK_HEADER_LEN)];
             if self.payload_len < prefix.len() as u64 {
@@ -627,9 +632,9 @@ impl RecordIndexEntry {
             }
             file.seek(SeekFrom::Start(self.payload_offset))?;
             file.read_exact(&mut prefix)?;
-            return self.chunked_logical_len(spec, &prefix);
+            return self.chunked_logical_len(*spec, &prefix);
         }
-        let compression = variable_compression_for_block(spec, self.block_id)
+        let compression = variable_compression_for_block(*spec, self.block_id)
             .ok_or(Error::InvalidCompressionHeader)?;
         let expected_len = match compression.header_mode {
             CompressionHeaderMode::RecordExplicit => {
@@ -753,7 +758,7 @@ impl RecordIndexEntry {
 
             if let Some(footer_offset) = self.footer_offset {
                 let decoded =
-                    decode_record_footer(spec, footer, footer_offset, self.record_offset)?;
+                    decode_record_footer(&spec, footer, footer_offset, self.record_offset)?;
                 if decoded.prev_same_block_offset != self.prev_same_block_offset
                     || decoded.prev_same_key_offset != self.prev_same_key_offset
                 {

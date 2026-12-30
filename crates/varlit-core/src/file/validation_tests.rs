@@ -21,7 +21,7 @@ fn spec() -> FormatSpec {
 
 fn scan(spec: FormatSpec, bytes: &[u8], offset: u64) -> Result<RecordRead> {
     read_record_entry_at(
-        spec,
+        &spec,
         &mut Cursor::new(bytes),
         bytes.len() as u64,
         offset,

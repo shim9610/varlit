@@ -446,13 +446,15 @@ the byte-order-sensitive safe code (native layout, format, anchors, row packers,
 snapshots, sync markers and keyed storage's layouts and tree pages, selected
 with `--prefix`), the fallible-ownership and codec-array Miri tests, ASan with
 leak detection, and a 90-second smoke run for every declared fuzz target
-(currently 18).
+(currently 22).
 The bounded smoke run is not a sustained fuzz campaign. It starts from the
 corpus the scheduled `fuzz-corpus.yml` workflow saves: every five days that
 workflow fuzzes each target for ten minutes on the default branch, minimizes
 the corpus and stores it in the Actions cache, so a pull request's 90 seconds
 continue from inputs earlier runs reached rather than from the generated
-seeds. The saved corpus exists only once that workflow has run on the default
+seeds. The scheduled workflow builds the targets without AddressSanitizer,
+which makes them several times faster; the smoke run takes the inputs it kept
+through the sanitized build. The saved corpus exists only once that workflow has run on the default
 branch; before that, and whenever the cache has expired, the smoke run starts
 from the seeds. Both the smoke run and the scheduled workflow also unpack the
 committed seed corpus (`fuzz/seed-corpus/*.tar.zst`, inputs kept from longer

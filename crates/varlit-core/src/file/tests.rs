@@ -436,7 +436,7 @@ fn every_index_entry_can_be_rebuilt_from_its_own_record() -> Result<()> {
     let mut committed_differed = 0usize;
     for entry in resident.iter() {
         let rebuilt = match read_record_entry_at(
-            spec,
+            &spec,
             &mut file,
             file_len,
             entry.record_offset,

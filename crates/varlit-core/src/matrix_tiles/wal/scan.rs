@@ -57,6 +57,21 @@ struct Stream<'b> {
     digest: Option<Digest64>,
 }
 
+/// Whether a read of the ring brought bytes. One that ended past the end of
+/// the file, or that the source refuses, names no frame. Any other failure of
+/// the read says nothing about what the ring holds and is returned: taken for
+/// the end of the ring, it made a writer's open forget the publications after
+/// it and clear them away.
+fn held(read: Result<()>) -> Result<bool> {
+    match read {
+        Ok(()) => Ok(true),
+        Err(Error::Io(error)) if error.kind() != std::io::ErrorKind::UnexpectedEof => {
+            Err(Error::Io(error))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
 impl<'b> Stream<'b> {
     fn new(start: u64, end: u64, buf: &'b mut [u8]) -> Self {
         Self {
@@ -70,14 +85,14 @@ impl<'b> Stream<'b> {
         }
     }
 
-    fn fill<S: TileSource + ?Sized>(&mut self, source: &S) -> bool {
+    fn fill<S: TileSource + ?Sized>(&mut self, source: &S) -> Result<bool> {
         let n = crate::width::bounded(self.end - self.pos, self.buf.len());
-        if n == 0 || source.read_at(self.pos, &mut self.buf[..n]).is_err() {
-            return false;
+        if n == 0 || !held(source.read_at(self.pos, &mut self.buf[..n]))? {
+            return Ok(false);
         }
         self.lo = 0;
         self.hi = n;
-        true
+        Ok(true)
     }
 
     /// Passes `n` bytes, copying them into `out` when given.
@@ -86,14 +101,14 @@ impl<'b> Stream<'b> {
         source: &S,
         mut n: u64,
         mut out: Option<&mut [u8]>,
-    ) -> bool {
+    ) -> Result<bool> {
         if self.end - self.pos < n {
-            return false;
+            return Ok(false);
         }
         let mut written = 0usize;
         while n > 0 {
-            if self.lo == self.hi && !self.fill(source) {
-                return false;
+            if self.lo == self.hi && !self.fill(source)? {
+                return Ok(false);
             }
             let take = crate::width::bounded(n, self.hi - self.lo);
             let bytes = &self.buf[self.lo..self.lo + take];
@@ -109,10 +124,10 @@ impl<'b> Stream<'b> {
             self.pos += take as u64;
             n -= take as u64;
         }
-        true
+        Ok(true)
     }
 
-    fn take<S: TileSource + ?Sized>(&mut self, source: &S, out: &mut [u8]) -> bool {
+    fn take<S: TileSource + ?Sized>(&mut self, source: &S, out: &mut [u8]) -> Result<bool> {
         self.advance(source, out.len() as u64, Some(out))
     }
 }
@@ -187,7 +202,7 @@ fn check_frame<S: TileSource + ?Sized>(
     } = frames;
     let mut header = [0u8; crate::width::small(FRAME_HEADER)];
     if at >= ring.area()
-        || source.read_at(ring.at(at), &mut header).is_err()
+        || !held(source.read_at(ring.at(at), &mut header))?
         || &header[0..4] != FRAME_MAGIC
     {
         return Ok(None);
@@ -231,7 +246,7 @@ fn check_frame<S: TileSource + ?Sized>(
         }
     } else if flags & FRAME_INDEX != 0 {
         let mut descriptor = [0u8; crate::width::small(INDEX_DESCRIPTOR)];
-        if len != INDEX_FRAME_LEN || count != 0 || !stream.take(&*source, &mut descriptor) {
+        if len != INDEX_FRAME_LEN || count != 0 || !stream.take(&*source, &mut descriptor)? {
             return Ok(None);
         }
         let Some(root) = IndexRoot::decode(&descriptor) else {
@@ -244,7 +259,7 @@ fn check_frame<S: TileSource + ?Sized>(
         }
         for _ in 0..count {
             let mut entry = [0u8; crate::width::small(CHECK_ENTRY)];
-            if !stream.take(&*source, &mut entry) {
+            if !stream.take(&*source, &mut entry)? {
                 return Ok(None);
             }
             let target = u64::from_le_bytes(entry[..8].try_into().expect("eight"));
@@ -263,7 +278,7 @@ fn check_frame<S: TileSource + ?Sized>(
     } else {
         for _ in 0..count {
             let mut entry = [0u8; crate::width::small(ENTRY_HEADER)];
-            if !stream.take(&*source, &mut entry) {
+            if !stream.take(&*source, &mut entry)? {
                 return Ok(None);
             }
             let Some((target, n)) = stream_entry(&entry, stream.end - stream.pos) else {
@@ -280,7 +295,7 @@ fn check_frame<S: TileSource + ?Sized>(
                 return Ok(None);
             }
             let bytes_at = stream.pos;
-            if !stream.advance(&*source, u64::from(n), None) {
+            if !stream.advance(&*source, u64::from(n), None)? {
                 return Ok(None);
             }
             if let Some(report) = report.as_deref_mut() {
@@ -300,11 +315,11 @@ fn check_frame<S: TileSource + ?Sized>(
     }
     // Padding up to the checksum.
     let rest = stream.end - stream.pos;
-    if !stream.advance(&*source, rest, None) {
+    if !stream.advance(&*source, rest, None)? {
         return Ok(None);
     }
     let mut stored = [0u8; 4];
-    if source.read_at(body_end, &mut stored).is_err() {
+    if !held(source.read_at(body_end, &mut stored))? {
         return Ok(None);
     }
     let crc = u32::from_le_bytes(stored);
@@ -512,16 +527,23 @@ fn scan_frames<S: TileSource + ?Sized>(
 /// it names count too: an older header keeps every frame published since.
 /// The header a ring is created with names no length, and until the next one
 /// is durable the frames alone tell.
+///
+/// A header that records `enough` answers by itself, and the frames are not
+/// read.
 pub(crate) fn acknowledged_len(
     source: &dyn TileSource,
     ring: (u64, u64),
     region: bool,
+    enough: u64,
 ) -> Result<Option<u64>> {
     let ring = Ring::within(ring.0, ring.1, source)?;
     let (header, recorded) = ring.read_header_with_len(source)?;
     let said = region || header.rule == FrameRule::Digested;
     if !said || !header.fits(ring.area()) {
         return Ok(None);
+    }
+    if recorded >= enough {
+        return Ok(Some(recorded));
     }
     let mut source = source;
     let mut scratch = [0u8; 4096];

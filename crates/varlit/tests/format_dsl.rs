@@ -637,7 +637,7 @@ fn transaction_marker_crc_corruption_before_marker_is_fatal() -> varlit::Result<
 
     let mut writer = CrcTxnFormat::create_writer(&path)?;
     let committed = writer.push_crc_txn_point(&CrcTxnPoint { value: 1 })?;
-    writer.flush()?;
+    writer.commit_durable()?;
     drop(writer);
 
     tamper_byte(&path, committed.payload_offset)?;

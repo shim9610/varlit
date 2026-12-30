@@ -150,11 +150,55 @@ impl VarlitFile {
     /// as storage has it: records are then missing from it, and making that
     /// durable is not what the caller asks for. Costs a read of the whole
     /// file, once per failed barrier.
-    fn check_after_failed_barrier(&mut self) -> Result<()> {
+    pub(super) fn check_after_failed_barrier(&mut self) -> Result<()> {
         if !self.file.barrier_has_failed() {
             return Ok(());
         }
-        self.verify_all().map(drop)
+        let header_len = append_log_start_for_file(self)?;
+        self.file.check_header(self.spec, header_len)?;
+        self.verify_all()?;
+        if self.mode == OpenMode::ReadWrite {
+            self.write_header_state_again()?;
+        }
+        self.file.checked_after_barrier();
+        Ok(())
+    }
+
+    /// A barrier that what is written next takes for proof of every byte
+    /// before it. One repeated after a failure proves that only once the file
+    /// was checked: storage may have dropped what an earlier handle left
+    /// unsynced, and this one would never write it again.
+    pub(super) fn prove_what_is_written(&mut self) -> Result<()> {
+        self.check_after_failed_barrier()?;
+        self.file.flush()?;
+        self.file.sync_all()?;
+        Ok(())
+    }
+
+    /// Writes again what this writer keeps in the header and the ring's
+    /// header, after a barrier that failed.
+    ///
+    /// They are overwritten in place, so a page the file system dropped reads
+    /// as an earlier publication and passes every check, while this handle
+    /// remembers the newer one as written and would not write it again:
+    /// readers would stay at the earlier end after a barrier that succeeded.
+    #[cold]
+    #[inline(never)]
+    fn write_header_state_again(&mut self) -> Result<()> {
+        // Outside a transaction-marker policy the block is withdrawn. Under
+        // one, the publication after the barrier compares with the file.
+        self.file.adopt_published_end_again()?;
+        if !self.spec.commit_policy.is_transaction_marker() {
+            self.file.withdraw_published_end()?;
+        }
+        self.write_liveness_flags(LIVENESS_FLAG_DIRTY)?;
+        if self.tiles.get().is_some_and(|tiles| tiles.is_writer()) {
+            self.with_tiles(|tiles, store| tiles.ring_mut()?.write_header_again(store))?;
+        }
+        if self.keyed_ring_is_open() {
+            self.with_keyed_writer(|_, ring, store| ring.write_header_again(store))?;
+        }
+        Ok(())
     }
 
     fn commit_durable_marker(&mut self) -> Result<AppendInfo> {
@@ -358,6 +402,14 @@ impl VarlitFile {
     /// unconfirmed - and leaves the request pending, so a later `sync` retries
     /// it.
     ///
+    /// Durable is not committed: under a `transaction_marker` policy that is
+    /// not `linked` this writes no commit marker and returns
+    /// [`CommitOutcome::NotCommitted`](crate::CommitOutcome::NotCommitted).
+    /// Records appended since the last marker stay uncommitted, readers do
+    /// not see them, and the next writer open cuts them; call
+    /// [`Self::commit_durable`], or [`Self::flush`] or [`Self::commit`]
+    /// first.
+    ///
     /// Under `transaction_marker(on_flush, linked)` a sync with uncommitted
     /// records writes a commit marker before its barrier. A failure after
     /// that marker is reported as [`Error::CommittedButDurabilityUnproven`],
@@ -519,7 +571,10 @@ impl VarlitFile {
     /// cannot report an error. `close` makes everything appended durable
     /// with [`Self::sync`], marks the file cleanly closed and gives back the
     /// writer lock, each step reporting its own failure. On a read-only
-    /// handle it does nothing.
+    /// handle it does nothing. It commits what `sync` commits: under a
+    /// `transaction_marker` policy that is not `linked`, records after the
+    /// last marker are not committed by a close, and the next writer open
+    /// cuts them.
     ///
     /// A failed sync leaves the handle to its drop, which keeps the file
     /// marked for recovery when the failure poisoned it.

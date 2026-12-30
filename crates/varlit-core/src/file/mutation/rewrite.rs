@@ -404,6 +404,7 @@ impl VarlitFile {
         &mut self,
         info: ReplacementInfo,
         new_index: RewriteDirectory,
+        scope: CommitScope,
         published: &mut PublishedObject,
     ) -> Result<ReplacementInfo> {
         let rebind = (|| -> Result<(PrimaryFile, SnapshotFile)> {
@@ -441,7 +442,9 @@ impl VarlitFile {
                         .with_len_limit(self.spec.read_limits.file_len_limit()),
                 );
                 self.snapshot = snapshot;
-                self.forget_proven_end();
+                // The rewrite kept count of what the newest marker of the new
+                // generation does not commit yet, and synced it all.
+                self.commit_scope = scope;
                 let last_resident_block_id = new_index.last().map(|entry| entry.block_id);
                 // Rebinding succeeded and the complete new directory is ready.
                 // Release the old private rows before optional compaction; an

@@ -1165,7 +1165,7 @@ Common `VarlitWriter` APIs:
 | `write_metadata(key, bytes)` | append internal metadata record |
 | `replace(index, &block)` | **the door**: picks one of the three safe routes below from the format spec, and returns the published sequence |
 | `replace_block(index, &block)` | sequence-preserving copy-on-write replacement; encoded size may grow or shrink |
-| `replace_fixed(index, &block)` | same-size copy-on-write replacement; already-open readers keep their snapshot; refused on `segment_on_flush` and on `open_digest_on_flush` |
+| `replace_fixed(index, &block)` | same-size copy-on-write replacement; already-open readers keep their snapshot; refused on `segment_on_flush`, on `open_digest_on_flush` and with `single_barrier` commits |
 | `unsafe replace_fixed_in_place_exclusive(index, &block)` | expert-only in-place replacement; same two refusals; caller must exclude readers and writers **and must not change a keyed record's key** |
 | `replace_rewrite(index, &block)` | rewrite whole file through temp file |
 | `commit()` | write explicit transaction marker without an implied fsync; returns a `CommitOutcome` |

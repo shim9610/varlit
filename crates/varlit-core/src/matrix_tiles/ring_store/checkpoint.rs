@@ -715,9 +715,24 @@ impl RingStore {
         self.write_header(store, self.header)
     }
 
+    /// Writes the newest header again in its own slot, for a writer whose
+    /// barrier failed after it: the file may read as before that write.
+    pub(crate) fn write_header_again(&mut self, store: &mut dyn TileStore) -> Result<()> {
+        store.write_at(
+            self.ring.slot_for(self.header.seq),
+            &self.header.encode_with_len(self.durable),
+        )?;
+        self.recorded = self.durable;
+        Ok(())
+    }
+
     /// Writes `header` as the next one. The first header written after a
     /// settling checkpoint's pages are durable also records that checkpoint.
-    fn write_header(&mut self, store: &mut dyn TileStore, mut header: RingHeader) -> Result<()> {
+    pub(super) fn write_header(
+        &mut self,
+        store: &mut dyn TileStore,
+        mut header: RingHeader,
+    ) -> Result<()> {
         if let Some(settling) = &mut self.settling
             && settling.stage == Settle::Durable
         {

@@ -585,6 +585,13 @@ impl VarlitFile {
         // link is committed with the records it covers.
         self.link_chain_before_commit()?;
         if self.spec.commit_policy.linked() {
+            // An open takes a marker after a durable one for the proof that
+            // the durable one's barrier completed. After one that failed, a
+            // barrier has to complete first. Nothing is committed yet, so a
+            // failure here is an ordinary one.
+            if self.file.barrier_is_outstanding() {
+                self.prove_what_is_written()?;
+            }
             return self.write_linked_marker(durable);
         }
         if self.spec.commit_policy.single_barrier() {
@@ -609,8 +616,7 @@ impl VarlitFile {
                 || self.commit_scope.unproven_at_open > PROVEN_REOPEN_BOUND)
         {
             // Nothing is committed yet, so a failure here is an ordinary one.
-            self.file.flush()?;
-            self.file.sync_data()?;
+            self.prove_what_is_written()?;
             self.proven_after_barrier();
         }
         let proven = match self.plain_marker()? {

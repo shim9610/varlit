@@ -180,6 +180,11 @@ stop opening. Both such formats declare `block_offset_chain`, so `replace`
 routes them to `replace_block` and the capability is not lost; only a direct
 call meets the refusal.
 
+Both are also refused on a `transaction_marker(.., single_barrier)` format:
+each marker there checks the records it commits, so one of them written again
+in place would take its transaction back. `replace` uses `replace_block` for
+such a format.
+
 A format declaring `index: header_tails` is not refused — that region has a cold
 state a digest record has not — but an in-place replacement resets it: until the following commit warms it
 again, a strict lazy open returns `LazyOpenMetadataUnavailable`, while an

@@ -4,17 +4,30 @@ use std::path::{Path, PathBuf};
 
 use varlit::varlit_format;
 
+// The modules a target's binary includes by path name this crate.
+#[cfg(test)]
+extern crate self as varlit_fuzz;
+
+#[cfg(test)]
+mod append_log;
+#[cfg(test)]
+mod faulty_storage;
+
+pub mod append_log_seeds;
 pub mod digest;
 pub mod feature_damage;
 pub mod header_tails;
 pub mod hostile;
 pub mod keyed;
+pub mod layout_write;
 pub mod lock_marker;
 pub mod log_region;
 pub mod matrix_damage;
+pub mod merge;
 pub mod native_bytes;
 pub mod published;
 pub mod published_end;
+pub mod replacement;
 pub mod stream;
 
 varlit_format! {

@@ -12,6 +12,9 @@
 //! without writing them. So a barrier here stores only what was written since
 //! the last one, whether that one succeeded or not, and what an operation
 //! acknowledged must be in the stored bytes.
+//!
+//! Reads fail too: every read a writer's open makes fails once, and an open
+//! after it still finds everything.
 #![cfg(all(
     target_os = "linux",
     target_env = "gnu",
@@ -40,6 +43,7 @@ unsafe extern "C" {
 #[cfg(target_arch = "x86_64")]
 mod number {
     pub const WRITE: i64 = 1;
+    pub const PREAD: i64 = 17;
     pub const PWRITE: i64 = 18;
     pub const FSYNC: i64 = 74;
     pub const FDATASYNC: i64 = 75;
@@ -48,6 +52,7 @@ mod number {
 #[cfg(target_arch = "aarch64")]
 mod number {
     pub const WRITE: i64 = 64;
+    pub const PREAD: i64 = 67;
     pub const PWRITE: i64 = 68;
     pub const FSYNC: i64 = 82;
     pub const FDATASYNC: i64 = 83;
@@ -64,6 +69,9 @@ thread_local! {
     static WATCHED: Cell<bool> = const { Cell::new(false) };
     /// How many barriers in a row fail from `FAIL` on.
     static RUN: Cell<usize> = const { Cell::new(1) };
+    /// How many positional reads this thread made since [`failing_read`]
+    /// began, and which of them fails; `None` outside it.
+    static READS: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// What storage holds of each file written while watched, by inode.
     static STORAGE: RefCell<Option<Storage>> = const { RefCell::new(None) };
 }
@@ -144,6 +152,28 @@ extern "C" fn pwrite64(fd: c_int, bytes: *const c_void, len: usize, offset: i64)
         wrote(fd, offset as u64, done as u64);
     }
     done
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pread64(fd: c_int, bytes: *mut c_void, len: usize, offset: i64) -> isize {
+    if let Some((made, fail)) = READS.get() {
+        READS.set(Some((made + 1, fail)));
+        if made + 1 == fail {
+            // SAFETY: the C library's per-thread errno, valid for writes.
+            unsafe { *__errno_location() = EIO };
+            return -1;
+        }
+    }
+    // SAFETY: the system call this symbol stands for, with its arguments.
+    unsafe { syscall(number::PREAD, fd, bytes, len, offset) as isize }
+}
+
+/// Runs `op` with its `fail`th positional read failing (0 for none), and
+/// returns how many it made.
+fn failing_read<T>(fail: usize, op: impl FnOnce() -> T) -> (T, usize) {
+    READS.set(Some((0, fail)));
+    let out = op();
+    (out, READS.take().expect("the count").0)
 }
 
 /// Sequential writes, which the layout writer makes.
@@ -452,10 +482,12 @@ fn every_failing_barrier_and_truncation_leaves_what_was_acknowledged() {
                     } else {
                         failed += 1;
                     }
-                    nth += 1;
+                    // A failure may end the run early: the last one is the run that
+                    // did not come to it.
                     if nth > calls {
                         break;
                     }
+                    nth += 1;
                 }
             }
         }
@@ -558,15 +590,397 @@ fn what_is_acknowledged_after_a_failed_barrier_is_stored() {
                 if nth > 0 {
                     failed += 1;
                 }
-                nth += 1;
+                // A failure may end the run early: the last one is the run that
+                // did not come to it.
                 if nth > calls {
                     break;
                 }
+                nth += 1;
             }
         }
     }
     println!("{failed} failed calls");
     assert!(failed > 100, "only {failed} calls failed");
+}
+
+fn every_spec() -> Vec<(&'static str, FormatSpec)> {
+    let mut specs = specs().to_vec();
+    let marked = Plain::spec().with_recovery_policy(varlit::RecoveryPolicy::MarkTail);
+    specs.push(("marked", marked.with_computed_schema_hash()));
+    let anchored = Plain::spec().with_anchors(varlit::AnchorPolicy::every(12, true));
+    specs.push(("anchored", anchored.with_computed_schema_hash()));
+    let bare = Footer::spec().with_commit_policy(varlit::CommitPolicy::None);
+    specs.push(("no policy", bare.with_computed_schema_hash()));
+    specs
+}
+
+/// The ids a handle shows, in order. A record that is not one of the rows
+/// that were written fails the walk or the test.
+fn listed(file: &VarlitFile, context: &str) -> varlit::Result<Vec<u64>> {
+    let mut buffer = Vec::new();
+    let mut map = file.record_map(&mut buffer)?;
+    map.fill()?;
+    let (mut scratch, mut read, mut ids) = (Vec::new(), Row::empty(), Vec::new());
+    for entry in map.entries() {
+        assert_ne!(
+            entry.block_version(),
+            0,
+            "{context}: zeros read as a record"
+        );
+        if entry.block_id() == Row::ID {
+            file.decode_block_into(entry, &mut scratch, &mut read)?;
+            assert_eq!(read, row(read.id), "{context}: a value nothing wrote");
+            ids.push(read.id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Every history of four calls on a new file, with each barrier of it failing
+/// and the file system dropping what the barrier was to store. A call that
+/// says it stored or closed the file has looked: the rows are in storage, and
+/// a reader beside the writer sees them.
+#[test]
+fn a_barrier_after_a_failed_one_does_not_acknowledge_what_is_gone() {
+    const CALLS_MADE: u32 = 4;
+    std::thread::scope(|scope| {
+        for (name, spec) in every_spec() {
+            scope.spawn(move || {
+                let mut failed = 0;
+                for history in 0..3u32.pow(CALLS_MADE) {
+                    for close in [false, true] {
+                        let mut nth = 1;
+                        while acknowledged(name, spec, history, CALLS_MADE, close, nth) {
+                            nth += 1;
+                            failed += 1;
+                        }
+                    }
+                }
+                assert!(failed > 100, "{name}: only {failed} calls failed");
+            });
+        }
+    });
+}
+
+/// One of those histories. Whether it made as many as `nth` calls that can
+/// fail.
+fn acknowledged(
+    name: &str,
+    spec: FormatSpec,
+    history: u32,
+    calls: u32,
+    close: bool,
+    nth: usize,
+) -> bool {
+    let context = format!("{name}, history {history}, closed {close}, call {nth} failing");
+    let work = tempfile::tempdir().expect("a directory");
+    let path = work.path().join("file");
+    let mut inode = 0;
+    STORAGE.set(Some(Storage {
+        drops_cache: true,
+        ..Storage::default()
+    }));
+    let ((), made) = watched(nth, || {
+        let Ok(mut file) = VarlitFile::create(spec, &path) else {
+            return;
+        };
+        inode = std::fs::metadata(&path).expect("metadata").ino();
+        // A row a push did not acknowledge may be there or not.
+        let (mut certain, mut next, mut left) = (Vec::new(), 0, history);
+        for _ in 0..calls {
+            match left % 3 {
+                0 => {
+                    if file.push(&row(next)).is_ok() {
+                        certain.push(next);
+                    }
+                    next += 1;
+                }
+                1 => {
+                    if commit(&mut file).is_ok() {
+                        let reader = VarlitFile::open_readonly(spec, &path)
+                            .unwrap_or_else(|error| panic!("{context}: a reader: {error}"));
+                        let seen = listed(&reader, &context).expect("a reader reads");
+                        assert!(
+                            certain.iter().all(|id| seen.contains(id)),
+                            "{context}: a reader sees {seen:?} of {certain:?}"
+                        );
+                    }
+                }
+                _ => drop(file.flush()),
+            }
+            left /= 3;
+            // A handle that met the failure may refuse to read, and reads
+            // nothing that was not written.
+            let _ = listed(&file, &context);
+        }
+        let done = commit(&mut file).is_ok();
+        if (if close { file.close().is_ok() } else { done }) && done {
+            WATCHED.set(false);
+            // The power goes: only what a barrier stored is left.
+            let bytes = STORAGE.with_borrow(|storage| {
+                let storage = storage.as_ref().expect("the model");
+                storage.files[&inode].bytes.clone()
+            });
+            let stored = work.path().join("stored");
+            std::fs::write(&stored, bytes).expect("write");
+            for path in [&path, &stored] {
+                let copy = work.path().join("copy");
+                std::fs::copy(path, &copy).expect("copy");
+                let file = VarlitFile::open(spec, &copy)
+                    .unwrap_or_else(|error| panic!("{context}: not a file: {error}"));
+                let kept = listed(&file, &context).expect("a writer reads");
+                assert!(
+                    certain.iter().all(|id| kept.contains(id)),
+                    "{context}: {kept:?} of {certain:?} are stored"
+                );
+                file.close().expect("close");
+                std::fs::remove_file(&copy).expect("remove");
+            }
+        }
+    });
+    STORAGE.set(None);
+    made >= nth
+}
+
+/// A linked `flush` commits without publishing: readers see it after the next
+/// barrier. A new file's only published end can go with the pages a failed
+/// barrier drops, and a file without one bounds no reader.
+#[test]
+fn a_linked_flush_after_a_failed_barrier_stays_unpublished() {
+    let spec = Linked::spec();
+    let work = tempfile::tempdir().expect("a directory");
+    let path = work.path().join("file");
+    STORAGE.set(Some(Storage {
+        drops_cache: true,
+        ..Storage::default()
+    }));
+    let ((), _) = watched(0, || {
+        let mut file = VarlitFile::create(spec, &path).expect("create");
+        CALLS.set(0);
+        FAIL.set(1);
+        file.sync().expect_err("the barrier that fails");
+        FAIL.set(0);
+        let seen = || {
+            let reader = VarlitFile::open_readonly(spec, &path).expect("a reader");
+            listed(&reader, "a reader").expect("a reader reads")
+        };
+        file.push(&row(0)).expect("push");
+        file.flush().expect("flush");
+        assert_eq!(seen(), [0; 0], "a commit no barrier covered");
+        file.sync().expect("a barrier");
+        assert_eq!(seen(), [0]);
+    });
+    STORAGE.set(None);
+}
+
+/// The published end has two slots, and the next one goes over the older.
+/// When a failed barrier dropped the newest, the other is the only one left:
+/// written over and torn, it would leave readers without what was synced.
+#[test]
+fn a_publication_after_a_failed_barrier_spares_the_only_end_left() {
+    let spec = Plain::spec();
+    let work = tempfile::tempdir().expect("a directory");
+    let path = work.path().join("file");
+    let slots = |bytes: &[u8]| {
+        let at = bytes
+            .windows(4)
+            .position(|window| window == b"VPUB")
+            .expect("the block");
+        [at + 16, at + 40]
+    };
+    STORAGE.set(Some(Storage {
+        drops_cache: true,
+        ..Storage::default()
+    }));
+    let ((), _) = watched(0, || {
+        let mut file = VarlitFile::create(spec, &path).expect("create");
+        for id in 0..2 {
+            file.push(&row(id)).expect("push");
+            file.commit_durable().expect("a commit");
+        }
+        CALLS.set(0);
+        FAIL.set(1);
+        file.sync().expect_err("the barrier that fails");
+        FAIL.set(0);
+        let before = std::fs::read(&path).expect("read");
+        file.push(&row(2)).expect("push");
+        file.flush().expect("flush");
+        let after = std::fs::read(&path).expect("read");
+        // Any one slot that changed is torn.
+        for at in slots(&before) {
+            if before[at..at + 24] == after[at..at + 24] {
+                continue;
+            }
+            let mut torn = after.clone();
+            torn[at + 12..at + 24].copy_from_slice(&before[at + 12..at + 24]);
+            let copy = work.path().join("torn");
+            std::fs::write(&copy, &torn).expect("write");
+            let reader = VarlitFile::open_readonly(spec, &copy).expect("a reader");
+            let seen = listed(&reader, "torn").expect("a reader reads");
+            assert!(seen.starts_with(&[0]), "a reader sees {seen:?}");
+        }
+    });
+    STORAGE.set(None);
+}
+
+/// An open takes a linked marker behind a durable one for the proof that the
+/// durable one was stored. So no commit of any kind follows a durable one
+/// whose barrier failed before a barrier completed: a power loss may have
+/// torn the first and kept the second, and the file would be refused.
+#[test]
+fn a_linked_commit_after_a_failed_one_waits_for_a_barrier() {
+    let spec = Linked::spec();
+    type Commit = fn(&mut VarlitFile) -> varlit::Result<()>;
+    let commits: [(&str, Commit); 3] = [
+        ("commit", |file| file.commit().map(drop)),
+        ("flush", |file| file.flush().map(drop)),
+        ("commit_durable", |file| file.commit_durable().map(drop)),
+    ];
+    for (name, commit) in commits {
+        let work = tempfile::tempdir().expect("a directory");
+        let path = work.path().join("file");
+        STORAGE.set(Some(Storage::default()));
+        let (bytes, _) = watched(0, || {
+            let mut file = VarlitFile::create(spec, &path).expect("create");
+            file.push(&row(0)).expect("push");
+            file.commit_durable().expect("a commit");
+            file.push(&row(1)).expect("push");
+            CALLS.set(0);
+            FAIL.set(1);
+            file.commit_durable().expect_err("the barrier that fails");
+            FAIL.set(0);
+            let inode = std::fs::metadata(&path).expect("metadata").ino();
+            let stored = STORAGE.with_borrow(|storage| {
+                let storage = storage.as_ref().expect("the model");
+                storage.files[&inode].bytes.clone()
+            });
+            file.push(&row(2)).expect("push");
+            commit(&mut file).expect("the next commit");
+            // Storage has every byte but the failed commit's, unless a
+            // barrier completed since.
+            let mut bytes = std::fs::read(&path).expect("read");
+            let now = STORAGE.with_borrow(|storage| {
+                let storage = storage.as_ref().expect("the model");
+                storage.files[&inode].bytes.clone()
+            });
+            if now.len() == stored.len() {
+                bytes[stored.len() + 50..stored.len() + 70].fill(0);
+            }
+            bytes
+        });
+        STORAGE.set(None);
+        let left = work.path().join("left");
+        std::fs::write(&left, bytes).expect("write");
+        let file = VarlitFile::open(spec, &left)
+            .unwrap_or_else(|error| panic!("{name}: the open refused the file: {error}"));
+        let ids = listed(&file, name).expect("a writer reads");
+        assert!(ids.starts_with(&[0]), "{name}: {ids:?}");
+    }
+}
+
+/// The first commit of a handle takes a barrier for the proof of what is
+/// before its marker. When it fails and drops pages, no later commit may name
+/// them stored: every open would refuse the file.
+#[test]
+fn a_commit_after_a_failed_first_barrier_does_not_prove_what_is_gone() {
+    // Closing the plain file syncs it, for its liveness flags.
+    for (name, spec, stored) in [
+        ("single", Single::spec(), 0),
+        ("plain", Plain::spec(), 1500),
+    ] {
+        let work = tempfile::tempdir().expect("a directory");
+        let path = work.path().join("file");
+        STORAGE.set(Some(Storage {
+            drops_cache: true,
+            ..Storage::default()
+        }));
+        let ((), _) = watched(0, || {
+            let mut file = VarlitFile::create(spec, &path).expect("create");
+            file.push(&row(0)).expect("push");
+            file.commit_durable().expect("a commit");
+            // More than a handle of the plain policy leaves unproven.
+            for id in 1..=1500 {
+                file.push(&row(id)).expect("push");
+            }
+            file.commit().expect("a commit");
+            drop(file);
+
+            let mut file = VarlitFile::open(spec, &path).expect("open");
+            let mut commit = || {
+                file.push(&row(1501))?;
+                file.commit()
+            };
+            CALLS.set(0);
+            FAIL.set(1);
+            commit().expect_err("the barrier that fails");
+            FAIL.set(0);
+            commit().expect_err("a row before it is gone");
+        });
+        STORAGE.set(None);
+        let file = VarlitFile::open(spec, &path)
+            .unwrap_or_else(|error| panic!("{name}: the open refused the file: {error}"));
+        let ids = listed(&file, name).expect("a writer reads");
+        assert!(ids.iter().copied().eq(0..=stored), "{name}: {ids:?}");
+    }
+}
+
+/// A read that fails says nothing about what the file holds. Taken for the
+/// end of a log it made an open cut good records.
+#[test]
+fn a_read_that_fails_while_a_writer_opens_costs_no_record() {
+    let mut failed = 0;
+    for (name, spec) in every_spec() {
+        // A writer that died: rows it committed, and rows it did not.
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("base");
+        let mut file = VarlitFile::create(spec, &path).expect("create");
+        for id in 0..SYNCED {
+            file.push(&row(id)).expect("push");
+            if id == 2 || id == SYNCED - 1 {
+                commit(&mut file).expect("commit");
+            }
+        }
+        for id in SYNCED..SYNCED + 3 {
+            file.push(&row(id)).expect("push");
+        }
+        let base = std::fs::read(&path).expect("read");
+        drop(file);
+        for recover in [false, true] {
+            let open = |path: &Path| {
+                if recover {
+                    VarlitFile::open_recover(spec, path)
+                } else {
+                    VarlitFile::open(spec, path)
+                }
+            };
+            let mut nth = 0;
+            let mut whole = Vec::new();
+            loop {
+                let context = format!("{name}, recover {recover}, read {nth} failing");
+                let work = tempfile::tempdir().expect("a directory");
+                let path = work.path().join("file");
+                std::fs::write(&path, &base).expect("write");
+                let (opened, reads) = failing_read(nth, || open(&path));
+                drop(opened);
+                let ids = shown(spec, &path, &context);
+                if nth == 0 {
+                    assert!(ids.len() as u64 >= SYNCED, "{context}: {ids:?}");
+                    whole = ids;
+                } else {
+                    assert_eq!(ids, whole, "{context}");
+                    failed += 1;
+                }
+                // A failure may end the run early: the last one is the run that
+                // did not come to it.
+                if nth > reads {
+                    break;
+                }
+                nth += 1;
+            }
+        }
+    }
+    println!("{failed} failed reads");
+    assert!(failed > 100, "only {failed} reads failed");
 }
 
 /// The other writers over the same model.
@@ -637,6 +1051,54 @@ mod others {
         }
     }
 
+    varlit_format! {
+        format MarkedCells {
+            magic: b"FSFAIL09"; version: 1; endian: little; integrity: crc32_with_header;
+            dims { row: u32, col: u32, }
+            commit: transaction_marker(explicit);
+            commit: cell_bitmap { keyspace = [row, col]; categories = [data]; };
+            blocks { matrix MarkedCell(id = 1, dims = [row, col], category = data) { value: u64, } }
+        }
+    }
+
+    /// The same cells in a format with commit markers.
+    struct MarkedMatrix(VarlitWriter);
+    impl Writes for MarkedMatrix {
+        fn create(path: &Path) -> Option<Self> {
+            let dims = MatrixDimensions::from_pairs([("row", SLOTS as u64), ("col", 1)]);
+            MarkedCells::spec()
+                .create_writer_with_dims(path, dims)
+                .ok()
+                .map(Self)
+        }
+        fn open(path: &Path) -> Option<Self> {
+            MarkedCells::spec().open_writer(path).ok().map(Self)
+        }
+        fn put(&mut self, n: u64) -> bool {
+            let key = MatrixKey::new(n % SLOTS as u64, 0);
+            self.0
+                .write_matrix_cell(key, &MarkedCell { value: n })
+                .is_ok()
+                && self.0.commit_matrix_cell::<MarkedCell>(key).is_ok()
+        }
+        fn sync(&mut self) -> bool {
+            self.0.commit_durable().is_ok()
+        }
+        fn read(path: &Path) -> Slots {
+            let reader = MarkedCells::spec()
+                .open_reader(path)
+                .expect("the file opens");
+            reader.verify_all().expect("the file verifies");
+            std::array::from_fn(|slot| {
+                let mut cell = MarkedCell::empty();
+                let key = MatrixKey::new(slot as u64, 0);
+                reader
+                    .read_matrix_cell::<MarkedCell>(key, &mut cell)
+                    .map_or(0, |()| cell.value)
+            })
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, VarlitBlock)]
     #[varlit(id = 1, version = 1, kind = "variable", key = "id")]
     struct Entry {
@@ -668,6 +1130,45 @@ mod others {
         }
         fn sync(&mut self) -> bool {
             self.0.sync().is_ok()
+        }
+        fn read(path: &Path) -> Slots {
+            let file = VarlitFile::open_readonly(Self::spec(), path).expect("the file opens");
+            file.verify_all().expect("the file verifies");
+            std::array::from_fn(|slot| {
+                let mut entry = Entry { id: 0, value: 0 };
+                let found = file.get_keyed::<Entry>(&(slot as u64), &mut entry);
+                if found.expect("a lookup") {
+                    entry.value
+                } else {
+                    0
+                }
+            })
+        }
+    }
+
+    /// The same storage in a format with commit markers: the marker and the
+    /// ring's publication are two steps of one durable commit.
+    struct MarkedInPlace(VarlitFile);
+    impl MarkedInPlace {
+        fn spec() -> FormatSpec {
+            InPlace::spec().with_commit_policy(varlit::CommitPolicy::TransactionMarker(
+                varlit::TransactionMarkerMode::Explicit,
+            ))
+        }
+    }
+    impl Writes for MarkedInPlace {
+        fn create(path: &Path) -> Option<Self> {
+            VarlitFile::create(Self::spec(), path).ok().map(Self)
+        }
+        fn open(path: &Path) -> Option<Self> {
+            VarlitFile::open(Self::spec(), path).ok().map(Self)
+        }
+        fn put(&mut self, n: u64) -> bool {
+            let id = n % SLOTS as u64;
+            self.0.put_keyed(&Entry { id, value: n }).is_ok()
+        }
+        fn sync(&mut self) -> bool {
+            self.0.commit_durable().is_ok()
         }
         fn read(path: &Path) -> Slots {
             let file = VarlitFile::open_readonly(Self::spec(), path).expect("the file opens");
@@ -929,14 +1430,91 @@ mod others {
                 } else {
                     failed += 1;
                 }
-                nth += 1;
+                // A failure may end the run early: the last one is the run that
+                // did not come to it.
                 if nth > calls {
                     break;
                 }
+                nth += 1;
             }
         }
         println!("{name}: {failed} failed calls");
         assert!(failed >= 24, "{name}: only {failed} calls failed");
+    }
+
+    /// Every read of an open fails once, over files a writer left without
+    /// closing. The values its barriers stored are there for the next open.
+    fn every_failing_read<W: Writes>(name: &str) {
+        let mut failed = 0;
+        let mut nth = 0;
+        loop {
+            let work = tempfile::tempdir().expect("a directory");
+            let path = work.path().join("file");
+            let mut writer = W::create(&path).expect("create");
+            for n in 1..=9 {
+                assert!(writer.put(n) && writer.sync());
+            }
+            // The process dies: what its drop writes is taken back.
+            let mut files = Vec::new();
+            for entry in std::fs::read_dir(work.path()).expect("a listing") {
+                let entry = entry.expect("an entry").path();
+                files.push((std::fs::read(&entry).expect("read"), entry));
+            }
+            drop(writer);
+            // Its lock ended with it.
+            files.retain(|(_, entry)| !entry.to_string_lossy().contains("lock"));
+            for (bytes, entry) in files {
+                std::fs::write(entry, bytes).expect("write");
+            }
+            let (opened, reads) = failing_read(nth, || W::open(&path));
+            // What it does as it ends, and what it does once more.
+            drop(opened);
+            let left = catch_unwind(|| {
+                drop(W::open(&path).expect("the file opens"));
+                W::read(&path)
+            })
+            .unwrap_or_else(|_| panic!("{name}, read {nth} failing: not readable"));
+            assert_eq!(left, [8, 9, 6, 7], "{name}, read {nth} failing");
+            failed += usize::from(nth > 0);
+            // A failure may end the run early: the last one is the run that
+            // did not come to it.
+            if nth > reads {
+                break;
+            }
+            nth += 1;
+        }
+        println!("{name}: {failed} failed reads");
+        assert!(failed >= 3, "{name}: only {failed} reads failed");
+    }
+
+    #[test]
+    fn a_failing_read_costs_no_matrix_cell() {
+        every_failing_read::<Matrix>("matrix");
+    }
+    #[test]
+    fn a_failing_read_costs_no_marked_matrix_cell() {
+        every_failing_read::<MarkedMatrix>("marked matrix");
+    }
+    #[test]
+    fn a_failing_read_costs_no_keyed_value() {
+        every_failing_read::<InPlace>("keyed");
+    }
+    #[test]
+    fn a_failing_read_costs_no_marked_keyed_value() {
+        every_failing_read::<MarkedInPlace>("marked keyed");
+    }
+    #[test]
+    fn a_failing_read_costs_no_stream_record() {
+        every_failing_read::<Stream>("stream");
+    }
+    #[test]
+    fn a_failing_read_costs_no_layout_segment() {
+        every_failing_read::<Layout>("layout");
+    }
+    #[cfg(feature = "experimental-matrix-reuse")]
+    #[test]
+    fn a_failing_read_costs_no_reused_page() {
+        every_failing_read::<reuse::Reuse>("reuse");
     }
 
     #[test]
@@ -944,8 +1522,16 @@ mod others {
         every_failure::<Matrix>("matrix");
     }
     #[test]
+    fn marked_matrix_cells() {
+        every_failure::<MarkedMatrix>("marked matrix");
+    }
+    #[test]
     fn keyed_storage() {
         every_failure::<InPlace>("keyed");
+    }
+    #[test]
+    fn marked_keyed_storage() {
+        every_failure::<MarkedInPlace>("marked keyed");
     }
     #[test]
     fn a_stream() {

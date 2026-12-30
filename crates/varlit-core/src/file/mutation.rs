@@ -85,6 +85,7 @@ impl VarlitFile {
         self.ensure_generation_rewrite_allowed()?;
         self.validate_source_generation()?;
         let mut new_index = RewriteDirectory::new(self.spec);
+        let mut markers = RewrittenMarkers::new();
 
         let rewrite_append_start = append_log_start_for_file(self)?;
         // Segment coverage in the new generation, tracked exactly as the
@@ -160,6 +161,11 @@ impl VarlitFile {
                         record_offset,
                     )?;
                     RewritePayload::Bytes(&checkpoint_payload)
+                } else if source_entry.block_id == COMMIT_BLOCK_ID
+                    && let Some(payload) =
+                        markers.payload(self.spec, &source_entry, temp_file.stream_position()?)
+                {
+                    payload
                 } else {
                     RewritePayload::Snapshot {
                         offset: source_entry.payload_offset,
@@ -193,6 +199,7 @@ impl VarlitFile {
                         .is_none_or(|last| last.record_offset < updated.record_offset)
                 );
                 rewrite_summary.note(&updated)?;
+                markers.note(&updated);
                 new_index.push(updated)?;
             }
             temp_file.flush()?;
@@ -222,7 +229,7 @@ impl VarlitFile {
             self.spec.device_flush,
         ) {
             Ok(ReplaceDurability::Durable) => {
-                self.rebind_replacement_generation(info, new_index, &mut published)
+                self.rebind_replacement_generation(info, new_index, markers.scope, &mut published)
             }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
                 // Publication already happened: the pathname resolves to the
@@ -232,7 +239,12 @@ impl VarlitFile {
                 // too, and `PublishedButRebindFailed` alone cannot say that
                 // the published pathname is not yet durable. Both facts are
                 // preserved instead.
-                match self.rebind_replacement_generation(info, new_index, &mut published) {
+                match self.rebind_replacement_generation(
+                    info,
+                    new_index,
+                    markers.scope,
+                    &mut published,
+                ) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,
@@ -340,6 +352,16 @@ impl VarlitFile {
         if self.spec.index_policy.open_digest_on_flush {
             return Err(Error::InvalidFormatSpec(
                 "in-place replacement is not supported for open_digest_on_flush formats",
+            ));
+        }
+        // A single-barrier marker names the checksum of every record it
+        // commits, and a patched record has another: the transaction would
+        // read as torn, refused by a reader and cut by the next writer.
+        // `replace` routes these formats to `replace_block`, which builds the
+        // markers again.
+        if self.spec.commit_policy.single_barrier() {
+            return Err(Error::InvalidFormatSpec(
+                "in-place replacement is not supported with single-barrier commits",
             ));
         }
         Ok(())

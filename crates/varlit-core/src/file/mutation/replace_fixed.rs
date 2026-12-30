@@ -136,7 +136,7 @@ impl VarlitFile {
                     let len = temp_file.len()?;
                     let mut accounting = ScanAccounting::default();
                     match read_record_entry_at(
-                        self.spec,
+                        &self.spec,
                         &mut temp_file,
                         len,
                         record_offset,

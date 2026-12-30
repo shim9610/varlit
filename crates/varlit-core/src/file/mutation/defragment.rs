@@ -69,6 +69,7 @@ impl VarlitFile {
 
         let bytes_before = self.file.physical_len()?;
         let mut new_index = RewriteDirectory::new(self.spec);
+        let mut markers = RewrittenMarkers::new();
         // One entry per record, per chain: a survivor maps its old offset to
         // its new one, and a dropped record inherits whatever its own
         // predecessor in that chain resolved to. Absent means "nothing in this
@@ -162,6 +163,11 @@ impl VarlitFile {
                         record_offset,
                     )?;
                     RewritePayload::Bytes(&checkpoint_payload)
+                } else if source_entry.block_id == COMMIT_BLOCK_ID
+                    && let Some(payload) =
+                        markers.payload(self.spec, &source_entry, temp_file.stream_position()?)
+                {
+                    payload
                 } else {
                     RewritePayload::Snapshot {
                         offset: source_entry.payload_offset,
@@ -194,6 +200,7 @@ impl VarlitFile {
                         .is_none_or(|last| last.record_offset < updated.record_offset)
                 );
                 rewrite_summary.note(&updated)?;
+                markers.note(&updated);
                 new_index.push(updated)?;
             }
             if source_end != self.snapshot.len() {
@@ -244,10 +251,15 @@ impl VarlitFile {
             self.spec.device_flush,
         ) {
             Ok(ReplaceDurability::Durable) => {
-                self.rebind_replacement_generation(info, new_index, &mut published)?;
+                self.rebind_replacement_generation(info, new_index, markers.scope, &mut published)?;
             }
             Ok(ReplaceDurability::ParentSyncPending(sync_error)) => {
-                return match self.rebind_replacement_generation(info, new_index, &mut published) {
+                return match self.rebind_replacement_generation(
+                    info,
+                    new_index,
+                    markers.scope,
+                    &mut published,
+                ) {
                     Ok(_) => Err(crate::fallible::boxed_path_error(
                         sync_error,
                         &self.path,

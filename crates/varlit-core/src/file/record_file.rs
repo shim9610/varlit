@@ -2,6 +2,7 @@
 use super::{
     Error, RecordOverwrite, ReservedIndexRows, ReservedIndexSlot, Result, opened_file_identity,
 };
+use crate::FormatSpec;
 use crate::primary_file::AnchorSource;
 use crate::primary_file::{PrimaryFile, RecordsAnchor};
 use crate::snapshot::WrittenThrough;
@@ -218,6 +219,21 @@ impl RecordFile {
         self.file.adopt_writer_published(slots_at)
     }
 
+    /// Reads the taken over `VPUB` block again: what it holds is what the
+    /// next [`Self::publish_end`] compares with. A block that lost its only
+    /// slot bounds no reader, so the end this handle published is written
+    /// again. Nothing without a block.
+    pub(super) fn adopt_published_end_again(&mut self) -> Result<()> {
+        let Some(before) = self.file.writer_published() else {
+            return Ok(());
+        };
+        self.file.adopt_writer_published(before.slots_at)?;
+        if self.published_end().is_none() {
+            self.file.write_published_end(before.end, before.durable)?;
+        }
+        Ok(())
+    }
+
     /// The end the newest slot publishes, when the handle owns a `VPUB`
     /// block whose newest slot is active.
     pub(super) fn published_end(&self) -> Option<u64> {
@@ -233,6 +249,11 @@ impl RecordFile {
     /// covers it with everything before it
     /// ([`crate::published_end::Slot::durable_marker`]).
     pub(super) fn publish_end(&mut self, end: u64, durable: Option<u64>) -> Result<()> {
+        if self.barrier_has_failed() {
+            // The newest slot may be gone. The next one goes over the older
+            // of what the file holds, not over the only one left.
+            self.adopt_published_end_again()?;
+        }
         if self.file.writer_published().is_some_and(|p| {
             p.end != Some(end) || durable.is_some_and(|marker| p.durable != Some(marker))
         }) {
@@ -323,10 +344,34 @@ impl RecordFile {
         self.file.sync_data()
     }
 
+    /// See [`PrimaryFile::barrier_is_outstanding`].
+    pub(super) fn barrier_is_outstanding(&self) -> bool {
+        self.file.barrier_is_outstanding()
+    }
+
     /// Whether the last barrier failed; see
     /// [`PrimaryFile::barrier_has_failed`].
     pub(super) fn barrier_has_failed(&self) -> bool {
         self.file.barrier_has_failed()
+    }
+
+    /// Reads the file header again, which must be the one a handle of `spec`
+    /// opened: `header_len` bytes long.
+    pub(super) fn check_header(&mut self, spec: FormatSpec, header_len: u64) -> Result<()> {
+        let at = self.file.stream_position()?;
+        let read = super::read_file_header(spec, &mut self.file);
+        self.file.seek(SeekFrom::Start(at))?;
+        if read? != header_len {
+            return Err(Error::InvalidCanonicalEncoding(
+                "the file header is not the one this handle opened",
+            ));
+        }
+        Ok(())
+    }
+
+    /// [`PrimaryFile::checked_after_barrier`].
+    pub(super) fn checked_after_barrier(&self) {
+        self.file.checked_after_barrier();
     }
 
     /// Tells the handle that a caller's barrier over [`Self::barrier_file`]

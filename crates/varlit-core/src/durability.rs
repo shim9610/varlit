@@ -12,7 +12,7 @@
 #![allow(unsafe_code)]
 
 use std::fs::File;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 
 /// Whether a durable sync also flushes the drive's write cache.
 ///
@@ -177,6 +177,10 @@ pub(crate) struct Unsynced {
     rest: Written,
     /// [`HEALTHY`], [`FAILED`] or [`REWRITE_PENDING`].
     state: AtomicU8,
+    /// A barrier failed, and the owner has not looked at what the file holds
+    /// since ([`Self::checked`]). A barrier that completes does not clear it:
+    /// it may be one of a rollback, which acknowledges nothing.
+    unchecked: AtomicBool,
 }
 
 const HEALTHY: u8 = 0;
@@ -191,6 +195,7 @@ impl Unsynced {
             head: Written::new(0, HEAD),
             rest: Written::new(HEAD, u64::MAX),
             state: AtomicU8::new(HEALTHY),
+            unchecked: AtomicBool::new(false),
         }
     }
 
@@ -206,9 +211,19 @@ impl Unsynced {
         }
     }
 
-    /// Whether the last barrier failed.
+    /// Whether a barrier failed since the owner last checked the file.
     pub(crate) fn failed(&self) -> bool {
-        self.state.load(Relaxed) != HEALTHY
+        self.unchecked.load(Relaxed)
+    }
+
+    /// Whether no barrier completed since one failed.
+    pub(crate) fn outstanding(&self) -> bool {
+        self.failed() || self.state.load(Relaxed) != HEALTHY
+    }
+
+    /// The owner checked that the file holds what it wrote.
+    pub(crate) fn checked(&self) {
+        self.unchecked.store(false, Relaxed);
     }
 
     /// Runs `barrier` over `file`, and makes a failed one repeatable.
@@ -237,6 +252,7 @@ impl Unsynced {
     /// so is reported by the next barrier, which tries first.
     #[cold]
     pub(crate) fn barrier_failed(&self, file: &File) {
+        self.unchecked.store(true, Relaxed);
         let state = match self.write_again(file) {
             Ok(()) => FAILED,
             Err(_) => REWRITE_PENDING,
@@ -343,6 +359,11 @@ mod tests {
         assert_eq!(&read, b"tail");
 
         unsynced.sync(&file, |_| Ok(()))?;
+        assert!(
+            unsynced.failed(),
+            "a barrier that completed is not a look at the file"
+        );
+        unsynced.checked();
         assert!(!unsynced.failed());
         unsynced.note(HEAD - 2, HEAD + 3);
         assert_eq!(ranges(&unsynced), [(HEAD - 2, HEAD), (HEAD, HEAD + 3)]);

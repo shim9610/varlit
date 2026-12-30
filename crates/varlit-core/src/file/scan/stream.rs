@@ -42,7 +42,7 @@ impl NativeStreamScanner {
         let mut file = snapshot.reader();
         let header_len = read_file_header_ruled(&mut spec, &mut file)?;
         let mut accounting = ScanAccounting::default();
-        accounting.advance(spec, header_len)?;
+        accounting.advance(&spec, header_len)?;
         #[cfg(test)]
         STREAM_SCANNER_CONSTRUCTIONS.set(STREAM_SCANNER_CONSTRUCTIONS.get() + 1);
         Ok(Self {
@@ -101,7 +101,7 @@ impl NativeStreamScanner {
             ));
         }
         let mut accounting = ScanAccounting::default();
-        accounting.advance(spec, header_len)?;
+        accounting.advance(&spec, header_len)?;
         #[cfg(test)]
         STREAM_SCANNER_CONSTRUCTIONS.set(STREAM_SCANNER_CONSTRUCTIONS.get() + 1);
         Ok(Self {
@@ -142,7 +142,7 @@ impl NativeStreamScanner {
         STREAM_SCANNER_ENTRIES.set(STREAM_SCANNER_ENTRIES.get() + 1);
         let partial_boundary = self.spec.spec_needs_record_footer().then_some(self.offset);
         let entry = match read_record_entry_at(
-            self.spec,
+            &self.spec,
             &mut self.file,
             self.snapshot.len(),
             self.offset,
@@ -243,7 +243,7 @@ pub(crate) fn read_stream_entry_at_file(
     let mut accounting = ScanAccounting::default();
     let partial_boundary = spec.spec_needs_record_footer().then_some(offset);
     match read_record_entry_at(
-        spec,
+        &spec,
         file,
         snapshot.len(),
         offset,

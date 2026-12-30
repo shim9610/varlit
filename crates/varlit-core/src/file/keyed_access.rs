@@ -215,7 +215,7 @@ impl VarlitFile {
                 tuning,
             )?;
             store.write_at(tiles.meta + field, &heap.meta.to_le_bytes())?;
-            store.sync()?;
+            tiles.ring_mut()?.finish_creation(&mut store)?;
             Ok(heap)
         })();
         let _ = self.tiles.set(tiles);
@@ -419,8 +419,10 @@ impl VarlitFile {
         let mut fixed = [0u8; crate::width::small(crate::keyed_heap::META_FIXED_LEN)];
         let read = at
             .checked_add(fixed.len() as u64)
-            .is_some_and(|end| end <= len)
-            && self.file.read_logical_exact(at, &mut fixed).is_ok();
+            .is_some_and(|end| end <= len);
+        if read {
+            self.file.read_logical_exact(at, &mut fixed)?;
+        }
         let decoded = read.then(|| crate::keyed_heap::Fixed::decode(&fixed));
         // An intact record of another layout is not an unfinished create:
         // one of a version this build does not read, or one with a log
@@ -457,13 +459,15 @@ impl VarlitFile {
             return Ok(());
         }
         let at = append_log_start_for_file(self)?;
+        let len = self.file.len()?;
         let mut bytes = [0u8; crate::width::small(RECORD_HEADER_LEN)];
         let fits = at
             .checked_add(RECORD_HEADER_LEN)
-            .is_some_and(|end| end <= self.file.len().unwrap_or(0));
-        if !fits || self.file.read_logical_exact(at, &mut bytes).is_err() {
+            .is_some_and(|end| end <= len);
+        if !fits {
             return Ok(());
         }
+        self.file.read_logical_exact(at, &mut bytes)?;
         let header = crate::native_layout::read_native_record_header(&mut bytes.as_slice(), at)?;
         if header.fields.block_id == MATRIX_TILE_BLOCK_ID {
             return Err(Error::InvalidFormatSpec(
@@ -493,6 +497,11 @@ impl VarlitFile {
             ));
         }
         Ok(())
+    }
+
+    /// Whether the keyed storage writer is open on a ring of its own.
+    pub(super) fn keyed_ring_is_open(&self) -> bool {
+        matches!(self.keyed.get(), Some(KeyedEngine::Writer(writer)) if writer.ring.is_some())
     }
 
     /// Runs `op` on the keyed storage writer and its ring, opening it

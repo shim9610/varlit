@@ -23,6 +23,13 @@ members = ["."]
 
 
 [[bin]]
+name = "append_log_faults"
+path = "fuzz_targets/append_log_faults.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "native_arbitrary"
 path = "fuzz_targets/native_arbitrary.rs"
 test = false
@@ -144,6 +151,27 @@ bench = false
 [[bin]]
 name = "lock_marker"
 path = "fuzz_targets/lock_marker.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record_replacement"
+path = "fuzz_targets/record_replacement.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_write"
+path = "fuzz_targets/layout_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyed_merge"
+path = "fuzz_targets/keyed_merge.rs"
 test = false
 doc = false
 bench = false

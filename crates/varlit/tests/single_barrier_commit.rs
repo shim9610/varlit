@@ -572,3 +572,130 @@ fn damage_before_a_synced_marker_is_not_a_torn_transaction() -> varlit::Result<(
     }
     Ok(())
 }
+
+varlit_format! {
+    struct SingleSegments {
+        magic: b"SBARR004";
+        version: 1;
+        endian: little;
+        schema_hash: computed;
+        integrity: crc32_with_header;
+        recovery: truncate_tail;
+        index: [scan_on_open, block_offset_chain];
+        commit: transaction_marker(explicit, single_barrier);
+        blocks: [Sample];
+    }
+}
+
+fn segments() -> FormatSpec {
+    let spec = SingleSegments::spec();
+    spec.with_index_policy(spec.index_policy().with_segment_on_flush(true))
+        .with_computed_schema_hash()
+}
+
+/// A crash can keep a commit marker and lose the index segment behind it. The
+/// next writer writes that segment again on a commit with nothing to commit,
+/// and it belongs to the marker before it, as if it had never been lost: the
+/// next transaction does not count it, on either side.
+#[test]
+fn a_segment_written_again_behind_its_marker_is_not_part_of_the_next_transaction()
+-> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("file");
+    let short = |tag| Sample {
+        tag,
+        body: Vec::new(),
+    };
+    let mut file = VarlitFile::create(segments(), &path)?;
+    file.push(&short(1))?;
+    let varlit::CommitOutcome::Committed(marker) = file.commit()? else {
+        panic!("one commit");
+    };
+    let bytes = std::fs::read(&path)?;
+    drop(file);
+    // The segment starts with its reserved block id.
+    let segment = bytes[marker.record_offset as usize..]
+        .windows(6)
+        .position(|at| at == [0xF7, 0xFF, 0xFF, 0xFF, 1, 0])
+        .expect("a segment follows the marker");
+    let end = marker.record_offset as usize + segment;
+    std::fs::write(&path, &bytes[..end])?;
+
+    let mut file = VarlitFile::open(segments(), &path)?;
+    file.commit()?;
+    file.push(&short(2))?;
+    file.commit()?;
+    let bytes = std::fs::read(&path)?;
+    drop(file);
+    std::fs::write(&path, bytes)?;
+    every_route_reads(segments(), &path, &[1, 2])
+}
+
+/// The same history as 0.13.8 wrote it, which counted the segment with the
+/// next transaction: the transaction was committed and is read.
+#[test]
+fn a_transaction_an_earlier_release_counted_the_segment_into_is_kept() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("file");
+    let bytes = include_bytes!("fixtures/v0.13.8-lost-segment/single-barrier.varlit");
+    std::fs::write(&path, bytes)?;
+    every_route_reads(segments(), &path, &[1, 2])
+}
+
+/// A power loss can also store the segment's header and not its bytes. A
+/// writer open does not keep it: the next transaction would follow a record
+/// that does not verify, and be judged torn with it after it was synced.
+#[test]
+fn a_torn_segment_behind_the_newest_marker_is_cut() -> varlit::Result<()> {
+    let plain = segments()
+        .with_commit_policy(varlit::CommitPolicy::TransactionMarker(
+            varlit::TransactionMarkerMode::Explicit,
+        ))
+        .with_computed_schema_hash();
+    let with_digest = |spec: FormatSpec| {
+        spec.with_index_policy(spec.index_policy().with_open_digest_on_flush(true))
+            .with_computed_schema_hash()
+    };
+    for (name, spec) in [
+        ("single barrier", segments()),
+        ("plain", plain),
+        ("single barrier, digest", with_digest(segments())),
+        ("plain, digest", with_digest(plain)),
+    ] {
+        for followed in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("file");
+            let mut file = VarlitFile::create(spec, &path)?;
+            file.push(&sample(1))?;
+            file.commit()?;
+            let end = std::fs::metadata(&path)?.len() as usize;
+            if followed {
+                file.push(&sample(9))?;
+            }
+            drop(file);
+            let mut torn = std::fs::read(&path)?;
+            let segment = torn
+                .windows(4)
+                .rposition(|at| at == b"VSEG")
+                .expect("a segment follows the marker");
+            // The rest of what the commit wrote never arrived.
+            torn[segment + 40..segment + 60].fill(0);
+            assert!(segment + 60 < end);
+            std::fs::write(&path, &torn)?;
+
+            let context = format!("{name}, followed {followed}");
+            let mut file = VarlitFile::open(spec, &path)?;
+            assert_eq!(tags(&file)?, [1], "{context}");
+            file.push(&sample(2))?;
+            file.commit_durable()?;
+            drop(file);
+            let file = VarlitFile::open_readonly(spec, &path)?;
+            assert_eq!(tags(&file)?, [1, 2], "{context}");
+            let verified = file.verify_all();
+            assert!(verified.is_ok(), "{context}: {verified:?}");
+            drop(file);
+            every_route_reads(spec, &path, &[1, 2])?;
+        }
+    }
+    Ok(())
+}

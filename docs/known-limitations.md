@@ -241,9 +241,9 @@ is reported. Releases up to 0.13.7 behave the same way.
   format pinned to the chained file's hash without declaring the chain opens
   it and writes records no link covers, which `verify_chain` then reports as
   `Unlinked`.
-- **Not yet covered by proofs, fuzzing or crash tests**: the Kani harnesses,
-  the damage fuzz target and the crash tests the design lists are still to
-  come.
+- **Not yet covered by proofs**: the Kani harnesses the design lists are still
+  to come. Damaged chained files and a chained log under disk errors and power
+  loss are fuzzed (`feature_damage`, `append_log_faults`).
 
 ## Keyed storage
 

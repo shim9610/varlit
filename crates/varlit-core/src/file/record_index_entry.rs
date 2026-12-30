@@ -133,7 +133,7 @@ impl RecordIndexEntry {
     /// is self-consistent: header before payload, footer (if any) right after
     /// it. `None` sends a caller to the part-by-part path, which reports the
     /// inconsistency itself.
-    fn whole_record_len(&self) -> Option<usize> {
+    pub(crate) fn whole_record_len(&self) -> Option<usize> {
         let header_len = self.payload_offset.checked_sub(self.record_offset)?;
         let payload_end = self.payload_offset.checked_add(self.payload_len)?;
         let end = match self.footer_offset {

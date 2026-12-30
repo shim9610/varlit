@@ -563,10 +563,22 @@ impl PrimaryFile {
         })
     }
 
-    /// Whether the last barrier failed: the file may read as storage has it,
-    /// without what was written since the barrier before.
+    /// Whether a barrier failed since [`Self::checked_after_barrier`]: the
+    /// file may read as storage has it, without what was written since the
+    /// barrier before.
     pub(crate) fn barrier_has_failed(&self) -> bool {
         self.unsynced.failed()
+    }
+
+    /// Whether a barrier failed and none completed since, or the file was not
+    /// checked since.
+    pub(crate) fn barrier_is_outstanding(&self) -> bool {
+        self.unsynced.outstanding()
+    }
+
+    /// Tells the handle that the file holds everything its owner wrote.
+    pub(crate) fn checked_after_barrier(&self) {
+        self.unsynced.checked();
     }
 
     /// Tells the handle that a barrier made through [`Self::raw_mut`] failed.

@@ -219,7 +219,7 @@ impl ChainHash for Fnv {
 }
 
 /// Lends the handle the format's hash, when it has a chain.
-fn lend(file: &mut VarlitFile) {
+pub fn lend(file: &mut VarlitFile) {
     if file.spec().hash_chain().is_some() {
         file.set_chain_hash(Box::<Fnv>::default())
             .expect("the declared hash is accepted");

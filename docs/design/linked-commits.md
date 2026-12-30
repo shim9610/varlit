@@ -132,6 +132,11 @@ Writer state:
 
 This is the stream protocol: one barrier per commit.
 
+A barrier that fails leaves its marker in the file. The next commit, durable
+or not, completes a barrier before it writes its own marker, since a writer
+open reads a marker after a durable one as proof that the durable one was
+stored.
+
 **Durable commit, long** (`commit_durable` when `marker_end - D > B`):
 
 1. Write the marker with `DURABLE` only.

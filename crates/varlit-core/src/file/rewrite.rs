@@ -64,7 +64,7 @@ fn validate_generation_file_inner(
         ));
     }
     let mut accounting = ScanAccounting::default();
-    accounting.advance(spec, append_start)?;
+    accounting.advance(&spec, append_start)?;
     let mut offset = append_start;
     // Increasing runs with disjoint ranges prove uniqueness without scratch.
     // Overlapping ranges take the bounded external-sort fallback.
@@ -84,7 +84,7 @@ fn validate_generation_file_inner(
             ));
         }
         let actual = match read_record_entry_at(
-            spec,
+            &spec,
             &mut window,
             file_len,
             offset,
@@ -169,6 +169,59 @@ enum RewritePayload<'a> {
     Bytes(&'a [u8]),
     Snapshot { offset: u64, len: u64 },
     Index(IndexPayload<'a>),
+}
+
+/// The commit markers of a generation being rewritten.
+///
+/// A marker names what it commits by offset, count and checksum, and a
+/// rewrite changes all three, so each is built again for the records it
+/// follows in the new generation. The generation is synced whole before it is
+/// published: every marker in it is durable, and proves what precedes it.
+struct RewrittenMarkers {
+    /// The records after the newest marker written, as the writer's own scope
+    /// holds them; the writer goes on with it on the new generation.
+    scope: CommitScope,
+    payload: [u8; COMMIT_MARKER_V2_LEN],
+}
+
+impl RewrittenMarkers {
+    fn new() -> Self {
+        let mut scope = CommitScope::FRESH;
+        scope.anchor_at(None);
+        Self {
+            scope,
+            payload: [0; COMMIT_MARKER_V2_LEN],
+        }
+    }
+
+    /// The payload of the marker `source`, written at `offset`; `None` when
+    /// its own holds as it is: the bare marker of 0.13 names nothing.
+    fn payload(
+        &mut self,
+        spec: FormatSpec,
+        source: &RecordIndexEntry,
+        offset: u64,
+    ) -> Option<RewritePayload<'_>> {
+        if spec.commit_policy.single_barrier() {
+            self.payload = self.scope.marker().encode(crate::Endian::Little);
+            return Some(RewritePayload::Bytes(&self.payload));
+        }
+        if source.payload_len != COMMIT_PAYLOAD_PROVEN_LEN as u64 {
+            return None;
+        }
+        let payload = &mut self.payload[..COMMIT_PAYLOAD_PROVEN_LEN];
+        payload.copy_from_slice(&scan::PlainMarker::encode(offset));
+        Some(RewritePayload::Bytes(payload))
+    }
+
+    /// Counts a record of the new generation.
+    fn note(&mut self, written: &RecordIndexEntry) {
+        if written.block_id == COMMIT_BLOCK_ID {
+            self.scope.anchor_at(Some(written.record_offset));
+        } else {
+            self.scope.note(written);
+        }
+    }
 }
 
 fn rewrite_record_streaming(

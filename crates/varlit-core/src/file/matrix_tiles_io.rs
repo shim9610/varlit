@@ -319,7 +319,6 @@ impl VarlitFile {
             .read_logical_exact(meta - RECORD_HEADER_LEN, &mut header)?;
         let entry = read_record_header(
             &mut std::io::Cursor::new(&header[..]),
-            self.spec,
             meta - RECORD_HEADER_LEN,
         )?;
         validate_record_entry(&self.spec, &entry)?;

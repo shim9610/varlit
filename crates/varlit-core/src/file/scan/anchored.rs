@@ -71,6 +71,7 @@ fn anchored_open<B: ScanBuffer>(
     // once per anchor in it.
     let mut k = last;
     let mut limit = end;
+    let mut published = None;
     let mut window = ScanWindow::new()?;
     let (summary, mut progress) = loop {
         if k == 0 {
@@ -85,6 +86,25 @@ fn anchored_open<B: ScanBuffer>(
         if anchor.record_start < append_start || anchor.record_start >= limit {
             continue;
         }
+        // Storage nothing published is lost in any order when the power is: an
+        // anchor inside it may have survived a record before it. A writer
+        // that started there would append after the lost record, and the next
+        // open to start before it would find it.
+        if !intent.reads_only() {
+            let len = match published {
+                Some(len) => len,
+                None => *published.insert(published_storage_end(
+                    spec,
+                    file,
+                    append_start,
+                    end,
+                    anchor.record_start,
+                )?),
+            };
+            if anchor.record_start > len {
+                continue;
+            }
+        }
         let walk = |file: &mut crate::primary_file::PrimaryFile,
                     out: &mut B,
                     to: u64,
@@ -93,6 +113,9 @@ fn anchored_open<B: ScanBuffer>(
             out.reset();
             let mut progress = ScanProgress::new(spec, anchor.record_start, 0, None)?;
             progress.scanned.seed_from_anchor(&summary)?;
+            // Where the records the summary counts end, when the walk finds
+            // none after them: the record over the anchor may be torn.
+            progress.scanned.physical_end = Some(anchor.record_start);
             if !intent.reads_only() && spec.block_residency.iter().any(|block| !block.resident) {
                 // As the full scan does for a writer: the boundaries this
                 // walk frames are proved as it goes. One before the anchor
@@ -267,7 +290,7 @@ pub(super) fn frame_open_digest(
     }
     let mut accounting = ScanAccounting::default();
     let entry = match read_record_entry_at(
-        spec,
+        &spec,
         file,
         file_len,
         record_offset,
@@ -500,7 +523,7 @@ pub(super) fn corroborate_header_tails(
     }
     // (a)
     let RecordRead::Entry(marker) = read_record_entry_at(
-        spec,
+        &spec,
         file,
         file_len,
         slot.commit_offset,
@@ -521,7 +544,7 @@ pub(super) fn corroborate_header_tails(
             break;
         }
         let RecordRead::Entry(entry) =
-            read_record_entry_at(spec, file, file_len, cursor, checks, &mut accounting)?
+            read_record_entry_at(&spec, file, file_len, cursor, checks, &mut accounting)?
         else {
             return Ok(None);
         };
@@ -541,7 +564,7 @@ pub(super) fn corroborate_header_tails(
             return Ok(None);
         }
         let RecordRead::Entry(entry) =
-            read_record_entry_at(spec, file, file_len, *offset, checks, &mut accounting)?
+            read_record_entry_at(&spec, file, file_len, *offset, checks, &mut accounting)?
         else {
             return Ok(None);
         };

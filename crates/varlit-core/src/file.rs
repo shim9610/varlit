@@ -1029,7 +1029,7 @@ pub(crate) fn read_record_entry_positional(
     if spec.spec_needs_record_footer() {
         let mut footer = [0u8; crate::width::small(RECORD_FOOTER_LEN)];
         snapshot.read_exact_at(payload_end, &mut footer)?;
-        let decoded = decode_record_footer(spec, &footer, payload_end, record_offset)?;
+        let decoded = decode_record_footer(&spec, &footer, payload_end, record_offset)?;
         entry.footer_offset = Some(payload_end);
         entry.prev_same_block_offset = decoded.prev_same_block_offset;
         entry.prev_same_key_offset = decoded.prev_same_key_offset;

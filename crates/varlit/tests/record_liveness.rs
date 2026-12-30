@@ -361,7 +361,8 @@ fn write(spec: varlit::FormatSpec, path: &std::path::Path) -> varlit::Result<()>
     for value in 0..6 {
         writer.push(&Reading { value })?;
     }
-    writer.flush()?;
+    // Durable: damage in it is damage, not what a crash left.
+    writer.commit_durable()?;
     Ok(())
 }
 
@@ -377,7 +378,7 @@ fn the_option_is_inert_when_it_is_off() -> varlit::Result<()> {
         let record = writer.push_info(&Reading { value })?;
         footers.push(record.footer_offset.expect("a record footer") as usize);
     }
-    writer.flush()?;
+    writer.commit_durable()?;
     drop(writer);
 
     // The word is the last four bytes of the 32-byte footer, and the decoder
@@ -956,7 +957,7 @@ fn lazy_open_honors_explicit_at_open_verification() -> varlit::Result<()> {
         .with_computed_schema_hash();
     let mut writer = spec.create(&path)?;
     let record = writer.push_info(&Reading { value: 1 })?;
-    writer.flush()?;
+    writer.commit_durable()?;
     drop(writer);
     let strict = spec.with_read_limits(
         spec.read_limits()

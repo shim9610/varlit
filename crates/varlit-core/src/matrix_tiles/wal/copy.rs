@@ -56,19 +56,19 @@ pub(crate) fn copy_committed<S: TileSource + ?Sized>(
         let mut stream = Stream::new(start + FRAME_HEADER, start + len - 4, scratch);
         for _ in 0..count {
             let mut entry = [0u8; crate::width::small(ENTRY_HEADER)];
-            if !stream.take(&*source, &mut entry) {
+            if !stream.take(&*source, &mut entry)? {
                 return Err(bad());
             }
             let (target, n) = stream_entry(&entry, stream.end - stream.pos).ok_or_else(bad)?;
             if skip(generation, target, n) {
-                if !stream.advance(&*source, u64::from(n), None) {
+                if !stream.advance(&*source, u64::from(n), None)? {
                     return Err(bad());
                 }
                 continue;
             }
             let mut done = 0u64;
             while done < u64::from(n) {
-                if stream.lo == stream.hi && !stream.fill(&*source) {
+                if stream.lo == stream.hi && !stream.fill(&*source)? {
                     return Err(bad());
                 }
                 let take = crate::width::bounded(u64::from(n) - done, stream.hi - stream.lo);

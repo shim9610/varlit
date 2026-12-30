@@ -519,11 +519,7 @@ fn infallible_entries(
     entries.iter().cloned().map(Ok)
 }
 
-fn read_record_header(
-    file: &mut (impl Read + Seek),
-    _spec: FormatSpec,
-    offset: u64,
-) -> Result<RecordIndexEntry> {
+fn read_record_header(file: &mut (impl Read + Seek), offset: u64) -> Result<RecordIndexEntry> {
     let decoded = read_native_record_header(file, offset)?;
     debug_assert_eq!(decoded.lead_in_len, RECORD_HEADER_LEN);
     let header = decoded.fields;
@@ -741,11 +737,24 @@ fn fault_record_entry_with<const PREFIX: usize>(
                 &footer_bytes[..]
             }
         };
-        let footer = decode_record_footer(spec, bytes, footer_offset, record_offset)?;
+        let footer = decode_record_footer(&spec, bytes, footer_offset, record_offset)?;
         entry.footer_offset = Some(footer_offset);
         entry.prev_same_block_offset = footer.prev_same_block_offset;
         entry.prev_same_key_offset = footer.prev_same_key_offset;
         entry.mutable_flags = footer.mutable_flags;
+    }
+    if entry.block_version == 0 {
+        // As in `read_record_entry_at`: no writer produces this header. Read
+        // as an empty record, whose CRC of nothing is the zero it stores, a
+        // run of zeros would pass for records.
+        return Err(match spec.integrity_policy {
+            IntegrityPolicy::None => {
+                Error::InvalidCanonicalEncoding("record block version is zero")
+            }
+            _ => Error::ChecksumMismatch {
+                offset: record_offset,
+            },
+        });
     }
     Ok(entry)
 }
@@ -770,7 +779,7 @@ fn read_record_footer_bytes(
 /// the policy existed, which matters because these four bytes are the ones the
 /// checksum does not cover under the other policy.
 fn decode_record_footer(
-    spec: FormatSpec,
+    spec: &FormatSpec,
     bytes: &[u8],
     footer_offset: u64,
     record_offset: u64,

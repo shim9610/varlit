@@ -453,3 +453,40 @@ fn replacement_is_refused() -> varlit::Result<()> {
     ));
     Ok(())
 }
+
+/// The marker's payload checks itself and its link, not the record footer
+/// behind it. A marker whose footer was torn commits nothing: the writer that
+/// kept it would leave a record that does not verify in the file.
+#[test]
+fn a_linked_marker_with_a_torn_footer_commits_nothing() -> varlit::Result<()> {
+    let spec = Linked::spec();
+    let spec = spec
+        .with_index_policy(spec.index_policy().with_block_offset_chain(true))
+        .with_computed_schema_hash();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("file");
+    let mut file = VarlitFile::create(spec, &path)?;
+    file.push(&sample(1))?;
+    file.commit_durable()?;
+    file.push(&sample(2))?;
+    file.commit()?;
+    drop(file);
+    let mut bytes = std::fs::read(&path)?;
+    let footer = bytes
+        .windows(4)
+        .rposition(|at| at == b"VRF1")
+        .expect("the marker's footer");
+    // It reads as the footer of a block's first record, and still frames.
+    bytes[footer + 6..].fill(0);
+    std::fs::write(&path, &bytes)?;
+
+    let mut file = VarlitFile::open(spec, &path)?;
+    assert_eq!(tags(&file)?, [1]);
+    file.verify_all()?;
+    file.push(&sample(3))?;
+    file.commit_durable()?;
+    file.verify_all()?;
+    drop(file);
+    assert_eq!(tags(&VarlitFile::open(spec, &path)?)?, [1, 3]);
+    Ok(())
+}

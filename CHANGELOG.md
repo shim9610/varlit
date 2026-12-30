@@ -31,6 +31,82 @@ This release has breaking API changes; see the
   storage, log region, streams, layout files and page reuse. Releases up to
   0.13.8 have this defect. See
   [after a failed sync](docs/durability-model.md#after-a-failed-sync).
+- Fixed: a read error (`EIO`) while a writer opened a file was taken for the
+  end of what the file holds. In matrix and keyed storage the open then
+  forgot published, synced data and wrote over it; under `recovery:
+  mark_tail` and in three other searches for the end of a log it cut
+  records. The open now returns the error and changes nothing. Releases up
+  to 0.13.8 cut a `mark_tail` tail this way.
+- Fixed: replacing or defragmenting a file with `single_barrier` commits
+  copied its commit markers as they were, though each names the offset,
+  count and checksums of the records it commits. After a `replace_block`,
+  readers of 0.13 releases showed an empty log, and the next writer open cut
+  it. A rewrite now builds every marker again. `replace_fixed` and
+  `replace_fixed_in_place_exclusive` are refused with such commits
+  (`InvalidFormatSpec`); `replace` uses `replace_block`. Releases up to
+  0.13.8 have this defect.
+- Fixed: `single_barrier` with `segment_on_flush`: a segment a crash took
+  from behind a commit marker was written again and then counted into the
+  next transaction by the open but not by the writer, so an acknowledged
+  transaction was judged torn and cut. Releases up to 0.13.8 have this
+  defect.
+- Fixed: a power loss that tore the index segment or the open digest behind
+  the newest commit marker. A writer open kept the torn record and appended
+  after it, after which `verify_all` failed for good, and with
+  `single_barrier` commits the next transaction was judged torn with it
+  though it was synced. The open now cuts the torn record, which holds
+  nothing the records before it do not say. Releases up to 0.13.8 have this
+  defect.
+- Fixed: `recovery: mark_tail` after a crash. `open_recover` refused a
+  half-written last record instead of cutting it; a record whose header was
+  stored and whose payload was not was kept, after which every walk failed
+  with `ChecksumMismatch`; and with a hash chain under a lent hasher the
+  open failed with `ChainHashRequired`. Releases up to 0.13.8 have the first
+  two.
+- Fixed: a crash that left a hole in the first transaction of a
+  `transaction_marker` file, before anything was synced, made every open
+  refuse it. The rule for later transactions now holds for the first one
+  too: damage nothing proves was durable is a torn transaction, and a writer
+  open cuts it. Releases up to 0.13.8 have this defect.
+- Fixed: a read-only open that started at an anchor inside a torn record
+  counted the records before it and did not list them. Releases up to 0.13.8
+  have this defect.
+- Fixed: after a failed barrier on a file system that drops the pages it
+  could not write, a repeated `sync` that succeeded could leave readers at
+  the earlier end, a poisoned writer could read zeros as empty records, a
+  `sync` could succeed on a new file that had lost its header, and readers
+  of a `linked` file could see a `flush` no barrier covered. The next
+  published end could also go over the only one the file still held; torn by
+  a crash, it left readers with an empty log until a writer opened the file.
+  Releases up to 0.13.8 have the last one.
+- Fixed: `linked` commits. A commit made after a `commit_durable` or `sync`
+  whose barrier failed did not wait for a barrier, though an open takes it
+  for the proof that the one before it was stored: a power loss could leave
+  a file every writer open refused. And a marker whose record footer was
+  torn was taken for whole, so the torn record stayed in the file.
+- Fixed: in a format with a log region, power lost before the first `sync`
+  of a new file could make it refuse to open, and power lost after several
+  unsynced appends could make a writer open keep a lost append, after which
+  readers refused the file. The same happened when a power loss kept half of
+  the header of an append of storage and a part of its extent: the writer
+  took it for whole and went on after it.
+- Fixed: when the barrier before a commit marker failed, the next commit
+  repeated it without checking that the file still held what came before. On
+  a file system that drops the pages it could not write, the marker then
+  named lost records stored, and every open refused the file. A
+  `single_barrier` format takes that barrier with the first record of a
+  handle. Releases up to 0.13.8 have this defect.
+- Fixed: an open refused a file with commit markers whose last record had
+  lost its end and a part of its header (`UnregisteredBlock`,
+  `InvalidCompressionHeader`). It is a torn append like any other, and is
+  cut. Releases up to 0.13.8 have this defect.
+- Tests: four fuzz targets are new. `append_log_faults` runs an append log
+  of every commit policy through failing and short writes, failing syncs and
+  reads, process kills and power losses, `record_replacement` runs the
+  replacements and `defragment`, `keyed_merge` the merge and compaction of
+  keyed files, and `layout_write` the layout writer, each against a model.
+  `keyed_storage_model` also makes batches and range replacements. The
+  scheduled corpus run builds without AddressSanitizer.
 - Fixed: a file of matrix or keyed storage cut short below the length its
   ring had made durable (a truncated copy) opened as an empty or older
   matrix, and a writer open then cut it further. It is refused with

@@ -73,7 +73,7 @@ fn storage_append_lost(
     let mut at = offset;
     while at < file_len {
         let len = crate::width::small((file_len - at).min(WINDOW as u64));
-        accounting.advance(spec, len as u64)?;
+        accounting.advance(&spec, len as u64)?;
         file.seek(SeekFrom::Start(at))?;
         file.read_exact(&mut buffer[..len])?;
         let mut rest = &buffer[..len];
@@ -385,14 +385,14 @@ fn intact_record_follows(
     let mut at = damaged.saturating_add(1);
     while at <= last_start {
         let len = crate::width::small((file_len - at).min(WINDOW as u64));
-        accounting.advance(spec, len as u64)?;
+        accounting.advance(&spec, len as u64)?;
         file.seek(SeekFrom::Start(at))?;
         file.read_exact(&mut buffer[..len])?;
         let mut index = 0;
         while index + header_len <= len {
             let candidate = at + index as u64;
             let mut header = std::io::Cursor::new(&buffer[index..index + header_len]);
-            if let Ok(entry) = read_record_header(&mut header, spec, candidate)
+            if let Ok(entry) = read_record_header(&mut header, candidate)
                 && entry.block_version != 0
                 && validate_record_entry(&spec, &entry).is_ok()
                 && wanted.may_be(&entry)
@@ -459,9 +459,9 @@ fn records_continue_after(
         if file_len.saturating_sub(at) < RECORD_HEADER_LEN {
             return Ok(at <= file_len);
         }
-        accounting.advance(spec, RECORD_HEADER_LEN)?;
+        accounting.advance(&spec, RECORD_HEADER_LEN)?;
         file.seek(SeekFrom::Start(at))?;
-        let next = match read_record_header(file, spec, at) {
+        let next = match read_record_header(file, at) {
             Ok(next) => next,
             Err(Error::Io(error)) => return Err(Error::Io(error)),
             Err(_) => return Ok(false),
@@ -521,7 +521,7 @@ fn intact_record_at(
         verify_checksums: true,
         follows_writer: false,
     };
-    match read_record_entry_at(spec, file, file_len, offset, checks, accounting) {
+    match read_record_entry_at(&spec, file, file_len, offset, checks, accounting) {
         Ok(RecordRead::Entry(entry)) => Ok(Some(entry)),
         Ok(RecordRead::RecoverableTail(_)) => Ok(None),
         Err(Error::Io(error)) => Err(Error::Io(error)),
@@ -541,7 +541,8 @@ fn intact_record_at(
 /// the fields of bytes that did not reach the disk intact are not evidence of
 /// anything, and a torn payload must not surface as whichever of its fields
 /// happened to be read first. Without a checksum to consult, or when it
-/// matches, `error` stands.
+/// matches, `error` stands. So does it for a record that runs past the end of
+/// the file, unless that is what a crash left of the last append.
 ///
 /// The checksum is read on the terms of the record's own read: a payload the
 /// read limits refuse is not read to classify an error the record already
@@ -560,22 +561,35 @@ fn checksum_mismatch_or(
     charged: bool,
     error: Error,
 ) -> Result<RecordRead> {
-    if matches!(error, Error::Io(_))
-        || !matches!(
-            spec.integrity_policy,
-            IntegrityPolicy::Crc32 | IntegrityPolicy::Crc32WithHeader
-        )
-    {
+    if matches!(error, Error::Io(_)) {
         return Err(error);
     }
-    let Some(payload_end) = entry.payload_offset.checked_add(entry.payload_len) else {
+    let (Some(payload_end), Some(extent)) = (
+        entry.payload_offset.checked_add(entry.payload_len),
+        whole_record_extent(spec, entry, file_len),
+    ) else {
+        // It runs past the end of the file: the last append, cut short, of
+        // whose header a part did not arrive either.
+        let offset = entry.record_offset;
+        if let Some(truncate_to) = checksum_boundary
+            && !damage_follows(spec, file, file_len, offset, checksum_boundary, accounting)?
+        {
+            return Ok(RecordRead::RecoverableTail(RecoverableTail {
+                offset,
+                truncate_to,
+                unfinished_storage_append: false,
+            }));
+        }
         return Err(error);
     };
-    let Some(extent) = whole_record_extent(spec, entry, file_len) else {
+    if !matches!(
+        spec.integrity_policy,
+        IntegrityPolicy::Crc32 | IntegrityPolicy::Crc32WithHeader
+    ) {
         return Err(error);
-    };
+    }
     if !charged {
-        accounting.advance(spec, extent)?;
+        accounting.advance(&spec, extent)?;
     }
     let footer = if spec.spec_needs_record_footer() {
         Some(read_record_footer_bytes(file, payload_end)?)

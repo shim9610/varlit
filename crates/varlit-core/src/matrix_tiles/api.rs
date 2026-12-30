@@ -491,7 +491,7 @@ impl TiledMatrix {
                 spec.hash_chain().is_some(),
                 own_regions(spec)?,
             )?;
-            store.sync()?;
+            writer.engine.finish_creation(store)?;
         }
         let scratch = MatrixScratch::for_geometry(&geom)?;
         let payloads = MatrixScratch::payload_batch(&geom)?;

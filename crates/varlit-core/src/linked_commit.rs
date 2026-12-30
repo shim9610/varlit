@@ -120,6 +120,29 @@ fn read_marker(
     Ok(LinkedMarker::decode(&payload))
 }
 
+/// Whether the record `entry` holds a marker in verifies whole. The payload
+/// checks itself, and not the header and footer around it, which a power loss
+/// can tear on their own.
+fn marker_record_verifies(
+    spec: crate::FormatSpec,
+    snapshot: &SnapshotFile,
+    entry: &crate::file::RecordIndexEntry,
+) -> Result<bool> {
+    let mut whole = [0u8; 4 * PAYLOAD_LEN];
+    let Some(whole) = entry
+        .whole_record_len()
+        .and_then(|len| whole.get_mut(..len))
+    else {
+        return Ok(false);
+    };
+    snapshot.read_exact_at(entry.record_offset, whole)?;
+    match entry.payload_from_whole(spec, snapshot, whole) {
+        Ok(_) => Ok(true),
+        Err(Error::Io(error)) => Err(Error::Io(error)),
+        Err(_) => Ok(false),
+    }
+}
+
 /// Where the committed prefix of a linked-commit file ends, for a writer
 /// that opens it.
 ///
@@ -127,7 +150,7 @@ fn read_marker(
 /// nothing was published), a boundary every byte before which was behind a
 /// barrier. Frames forward from it through at most
 /// [`crate::LINKED_COMMIT_BOUND`] bytes and returns the end of the last
-/// marker whose link verifies. Framing stops at the first record that does
+/// marker that verifies with its link. Framing stops at the first record that does
 /// not frame, the first marker that does not verify or carries no CRC, and
 /// the window's end; what lies past that was never acknowledged as durable.
 ///
@@ -183,7 +206,8 @@ pub(crate) fn committed_end(
                     && marker.start == committed
                     && entry.record_offset.checked_sub(committed) == Some(marker.len) =>
             {
-                link_crc(snapshot, committed, entry.record_offset)? == marker.crc
+                marker_record_verifies(spec, snapshot, &entry)?
+                    && link_crc(snapshot, committed, entry.record_offset)? == marker.crc
             }
             _ => false,
         };

@@ -52,7 +52,7 @@ impl ScanProgress {
             base_segment: None,
         };
         let mut accounting = ScanAccounting::default();
-        accounting.advance(spec, prefix_charge)?;
+        accounting.advance(&spec, prefix_charge)?;
         Ok(Self {
             from,
             next: from,
@@ -246,11 +246,13 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
             CommitPolicy::RecordFooter => Some(offset),
             CommitPolicy::TransactionMarker(_) => Some(latest_commit_end.unwrap_or(header_len)),
         };
-        let checksum_boundary = if spec.commit_policy.is_transaction_marker() {
-            latest_commit_end
-        } else {
-            None
-        };
+        // Before the first marker too: the first transaction of a file is torn
+        // by a crash like any later one, and a marker after the damage that
+        // proves it was durable is looked for in either case.
+        let checksum_boundary = spec
+            .commit_policy
+            .is_transaction_marker()
+            .then(|| latest_commit_end.unwrap_or(header_len));
         // A recovery scan verifies whatever the policy says, because a checksum
         // mismatch is the evidence `RecoveryPolicy::TruncateTail` truncates on:
         // `checksum_boundary` above is only reachable through this check.
@@ -265,7 +267,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                     == IntegrityVerification::AtOpen);
         let before_attempt = accounting;
         let read = match read_record_entry_at(
-            spec,
+            &spec,
             file,
             file_len,
             offset,
@@ -304,6 +306,11 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                         break;
                     }
                     ScanIntent::Writer if spec.commit_policy.is_transaction_marker() => break,
+                    // As for a writer: the step that marks the kept tail cuts
+                    // what never became a record.
+                    ScanIntent::Recover if spec.recovery_policy == RecoveryPolicy::MarkTail => {
+                        break;
+                    }
                     // An append of storage the writer had not finished: no
                     // publication names it, so the next writer cuts it off
                     // and appends from where it began.
@@ -330,7 +337,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 let mut replay_accounting = ScanAccounting::default();
                 while replay < entry.record_offset {
                     let old = match read_record_entry_at(
-                        spec,
+                        &spec,
                         file,
                         file_len,
                         replay,
