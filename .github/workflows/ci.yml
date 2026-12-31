@@ -275,7 +275,8 @@ jobs:
     if: github.repository == 'shim9610/varlit' && !github.event.repository.private && needs.changes.outputs.docs_only != 'true'
     name: test (${{ matrix.features.name }}, ${{ matrix.os }}${{ matrix.target != 'native' && format(', {0}', matrix.target) || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # About 35 minutes on Windows; some of its runners take twice as long.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

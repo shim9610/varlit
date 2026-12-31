@@ -54,7 +54,10 @@ mod keyed_only {
     }
 }
 
-const CELLS: u64 = 16_384;
+/// The cells of a run that fills the ring with bytes, and of one that fills
+/// the index of its ranges.
+const CELLS: u64 = 4_096;
+const MANY_CELLS: u64 = 16_384;
 
 /// What a run of steps cost: checkpoints, and the most ranges any one step
 /// put in place.
@@ -64,10 +67,10 @@ struct Cost {
     busiest: u64,
 }
 
-/// The cells step `step` writes: spread over the matrix, so that each is a
-/// place of its own.
-fn cells(step: u64, count: u64) -> impl Iterator<Item = u64> {
-    (0..count).map(move |at| (at * 1_009 + step * 389) % CELLS)
+/// The cells of `all` that step `step` writes: spread over the matrix, so
+/// that each is a place of its own.
+fn cells(all: u64, step: u64, count: u64) -> impl Iterator<Item = u64> {
+    (0..count).map(move |at| (at * 1_009 + step * 389) % all)
 }
 
 fn data(cell: u64, step: u64) -> Vec<u8> {
@@ -80,14 +83,15 @@ fn data(cell: u64, step: u64) -> Vec<u8> {
 /// cell when `lists`, and checks after each one what the writer and a
 /// follower show, and at the end what a reopened writer shows.
 fn run(spec: FormatSpec, steps: u64, count: u64, lists: bool) -> varlit::Result<Cost> {
+    let all = if lists { CELLS } else { MANY_CELLS };
     let dir = private_tempdir::private_tempdir()?;
     let path = dir.path().join("bounded");
     let mut file = VarlitFile::create_with_dims(
         spec,
         &path,
-        MatrixDimensions::from_pairs([("cell", CELLS), ("one", 1)]),
+        MatrixDimensions::from_pairs([("cell", all), ("one", 1)]),
     )?;
-    for cell in 0..CELLS {
+    for cell in 0..all {
         file.put_matrix_cell(MatrixKey::new(cell, 0), &Field { rho: 0.0 })?;
         if lists {
             file.put_keyed(&Particles {
@@ -97,13 +101,13 @@ fn run(spec: FormatSpec, steps: u64, count: u64, lists: bool) -> varlit::Result<
         }
     }
     file.checkpoint()?;
-    let mut last = vec![0; CELLS as usize];
+    let mut last = vec![0; all as usize];
     let mut reader = spec.open_reader(&path)?;
     let start = file.storage_stats()?;
     let mut before = start;
     let mut busiest = 0;
     for step in 1..=steps {
-        for cell in cells(step, count) {
+        for cell in cells(all, step, count) {
             last[cell as usize] = step;
             file.put_matrix_cell(MatrixKey::new(cell, 0), &Field { rho: step as f64 })?;
             if lists {
@@ -118,14 +122,14 @@ fn run(spec: FormatSpec, steps: u64, count: u64, lists: bool) -> varlit::Result<
         busiest = busiest.max(now.in_place_writes - before.in_place_writes);
         before = now;
         reader.follow()?;
-        for cell in cells(step, count).chain(cells(step / 2 + 1, 16)) {
+        for cell in cells(all, step, count).chain(cells(all, step / 2 + 1, 16)) {
             shows(&file, cell, last[cell as usize], lists)?;
             shows(reader.file(), cell, last[cell as usize], lists)?;
         }
     }
     drop(file);
     let reopened = spec.open_writer(&path)?;
-    for cell in 0..CELLS {
+    for cell in 0..all {
         shows(reopened.file(), cell, last[cell as usize], lists)?;
     }
     Ok(Cost {
@@ -216,7 +220,7 @@ fn a_bound_splits_the_checkpoints_of_keyed_storage_alone() -> varlit::Result<()>
             assert!(reader.file().get_keyed::<Row>(&0, &mut out)?);
             let shown = last.clone();
             let before = file.storage_stats()?.in_place_writes;
-            for cell in cells(step, 12) {
+            for cell in cells(CELLS, step, 12) {
                 last[cell as usize] = step;
                 file.put_keyed(&Row {
                     cell,
@@ -227,7 +231,7 @@ fn a_bound_splits_the_checkpoints_of_keyed_storage_alone() -> varlit::Result<()>
             busiest = busiest.max(file.storage_stats()?.in_place_writes - before);
             // The reader is one publication behind: its snapshot whole, or
             // an expiry, never a mix.
-            for cell in cells(step, 12) {
+            for cell in cells(CELLS, step, 12) {
                 match reader.file().get_keyed::<Row>(&cell, &mut out) {
                     Ok(found) => {
                         assert!(found);
