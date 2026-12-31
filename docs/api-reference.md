@@ -248,6 +248,7 @@ does:
 | `with_transaction_limit(TransactionLimit)`, `transaction_limit()` | how many bytes one transaction of a `transaction_marker` format may hold before the writer commits it on its own (`max_transaction_bytes: N;` or `inf;`): `TransactionLimit::DEFAULT` (`Bytes(4 MiB)`, `LINKED_COMMIT_BOUND`) unless set, `TransactionLimit::Unbounded` to keep every transaction whole, and at least `TransactionLimit::MIN_BYTES` (4096). `bytes()` reads it back (`None` when unbounded). See [the commit outcome](#transaction-limit-and-commitoutcome). Not part of the schema hash |
 | `with_hash_chain(HashChain)`, `hash_chain()`, `block_in_hash_chain(id)` | a [hash chain](#a-hash-chain-over-the-log-records) over the log records (`hash_chain: sha256 \| hmac_sha256 \| custom(N);`), and whether it covers a block's records. Changes the computed schema hash |
 | `with_ring_growth_percent(percent)`, `ring_growth_percent()` | the share of the file (0 to 100, default 12) the ring may grow to (`ring_growth: P;`); `validate()` refuses a value above 100 |
+| `with_checkpoint_bytes(bytes)`, `checkpoint_bytes()` | about how many ring bytes one automatic checkpoint puts in place (`checkpoint_bytes: N;`), whole publications at a time; unset (`None`), at least half the ring. `validate()` refuses 0. The writer's own setting: not in the file nor the schema hash. See [checkpoints](#checkpoint-pauses) |
 | `with_growing_matrix_dimension(..)` | the matrix dimension that grows past its declared extent |
 | `with_layout(layout)` | custom physical layout ([physical layout API](#physical-layout-api)) |
 | `with_resource_defaults(defaults)` | operational defaults (not wire-format ceilings) |
@@ -281,10 +282,11 @@ through a getter named after it, and set through the `with_*` methods above
 | `header_slots()`, `keyed_storage()`, `log_storage()`, `hash_chain()`, `transaction_limit()`, `layout()`, `read_limits()`, `device_flush()` | the remaining settings |
 | `keyed_block_in_place(id)` | whether keyed block `id` lives in keyed storage: the format declares it and the block's identity does not place the block in the log |
 
-Three settings keep the method they already had instead of a getter of the
+Four settings keep the method they already had instead of a getter of the
 field's name: `ring_bytes()` (the declared ring, `None` for the default),
 `ring_growth_percent()` (the *effective* share: the declared value, or
-`DEFAULT_RING_GROWTH_PERCENT`) and `effective_anchors()`.
+`DEFAULT_RING_GROWTH_PERCENT`), `checkpoint_bytes()` (`None` when unset) and
+`effective_anchors()`.
 
 `IndexPolicy` is `#[non_exhaustive]` with private fields: build it from its
 constants (`ScanOnOpen`, `CheckpointOnFlush`, `BlockOffsetChain`,
@@ -1672,7 +1674,7 @@ varlit_format! {
         integrity: crc32;
         keyed_storage: in_place(free_space = 3%); // 1% to 5%; `in_place` alone is 5%
         // optional: in_place(free_space = 3%, change_budget = 16_777_216)
-        // optional: ring_bytes: 4_194_304; ring_growth: 25;
+        // optional: ring_bytes: 4_194_304; ring_growth: 25; checkpoint_bytes: 4_194_304;
         blocks {
             variable Profile(id = 1, key = [user]) { user: String, bio: String, }
             fixed Visit(id = 2) { at: u64, }
@@ -2193,6 +2195,21 @@ the primary file; there is no companion file, and `path()` names the file that
 holds the matrix. `FormatSpec::with_ring_bytes(bytes)` sets the ring
 size of new files; keyed storage in the same format shares it. `compact_matrix()` was removed in 0.13.0: overwrites
 do not grow the file, so there is nothing to reclaim. See [durability](durability-model.md#matrix-storage-and-publication).
+
+<a id="checkpoint-pauses"></a>
+**Smaller automatic checkpoints.** By default an automatic checkpoint frees at
+least half of the ring, or all of it when many small changes fill the writer's
+index of what the ring holds. The ring grows with the file, and the pause with
+it. `checkpoint_bytes: N;` (`FormatSpec::with_checkpoint_bytes`) stops each one
+after about `N` ring bytes, so the same work comes in more, shorter pauses.
+Every checkpoint pays two barriers, so a writer that never idles does fewer
+publications a second, and more of its publications run a checkpoint: the
+slowest step gets faster and the median one slower. `N`
+should hold several publications: with less than one, a checkpoint still puts a
+whole publication in place, and nearly every publication runs one. 4 MiB is a
+place to start ([measurements](benchmarks.md#sim)). Two checkpoints stay whole:
+the one `checkpoint()` runs, and the one before a publication too large for the
+ring.
 
 **Checkpoints the caller times.** A publication goes into the write-ahead ring;
 a checkpoint later copies what the ring holds to its places and empties it.

@@ -159,6 +159,10 @@ pub struct FormatSpec {
     /// it; [`FormatSpec::DEFAULT_RING_GROWTH_PERCENT`] unless declared.
     /// Not stored in the file: a writer applies its own.
     pub(crate) ring_growth_percent: u8,
+    /// About how many ring bytes one automatic checkpoint puts in place;
+    /// `None` for as many as the default rules take. Not stored in the file:
+    /// a writer applies its own.
+    pub(crate) checkpoint_bytes: Option<u64>,
     pub(crate) keyed_storage: Option<KeyedStorage>,
     /// Whether `keyed_storage` is there only to host the write-ahead ring of
     /// a log region in a format with neither matrix blocks nor declared keyed
@@ -218,6 +222,7 @@ pub struct FormatSpecBuilder {
     growing_matrix: Option<GrowingMatrixDimension>,
     ring_bytes: Option<u64>,
     ring_growth_percent: u8,
+    checkpoint_bytes: Option<u64>,
     keyed_storage: Option<KeyedStorage>,
     block_identities: &'static [BlockIdentity],
     layout: LayoutSpec,

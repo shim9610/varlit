@@ -21,6 +21,9 @@ pub(super) struct FormatInput {
     pub(super) ring_bytes: Option<LitInt>,
     /// `ring_growth: P`: the percent of the file the ring may grow to.
     pub(super) ring_growth: Option<LitInt>,
+    /// `checkpoint_bytes: N`: about how much one automatic checkpoint puts in
+    /// place.
+    pub(super) checkpoint_bytes: Option<LitInt>,
     /// `max_transaction_bytes: N | inf`: when a writer commits on its own.
     pub(super) transaction_limit: Option<TransactionLimitDecl>,
     /// `log_storage: region`: the log goes into a shared region published

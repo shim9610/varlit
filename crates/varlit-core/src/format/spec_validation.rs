@@ -258,6 +258,11 @@ impl FormatSpec {
                 "ring growth must be 0 to 100 percent of the file",
             ));
         }
+        if self.checkpoint_bytes == Some(0) {
+            return Err(Error::InvalidFormatSpec(
+                "checkpoint bytes must be at least 1",
+            ));
+        }
         if let Some(keyed) = self.keyed_storage
             && !self.ring_host
         {

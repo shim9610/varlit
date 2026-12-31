@@ -5,7 +5,8 @@
 
 impl RingStore {
     /// The fewest, oldest published generations whose checkpoint leaves
-    /// room for a frame of `need` bytes and half the ring: the newest of
+    /// room for a frame of `need` bytes and half the ring, or that took the
+    /// bytes a bounded checkpoint puts in place: the newest of
     /// them and where its frames end.
     fn checkpoint_choice(&mut self, store: &mut dyn TileStore, need: u64) -> Result<(u64, u64)> {
         let header = self.header;
@@ -14,6 +15,7 @@ impl RingStore {
         let area = self.ring.area();
         let ring = self.ring;
         let cursor = self.cursor;
+        let bound = self.checkpoint_bytes.unwrap_or(u64::MAX);
         let mut chosen: Option<(u64, u64)> = None;
         let mut last: Option<(u64, u64)> = None;
         wal::scan_commits(
@@ -32,10 +34,13 @@ impl RingStore {
                         // `end` are gone, by the rule `place` then applies.
                         // Free half the ring at least, not just this frame's
                         // room: a ring kept just full would checkpoint (two
-                        // more syncs) on every publish.
+                        // more syncs) on every publish. A declared bound
+                        // asks for just that, in its own steps.
                         let (at_cursor, at_start) = ring.room(end, cursor);
                         let free_total = area - ring.used(end, cursor);
-                        if (at_cursor.max(at_start) >= need && free_total >= area / 2)
+                        let enough =
+                            free_total >= area / 2 || ring.used(header.tail, end) >= bound;
+                        if (at_cursor.max(at_start) >= need && enough)
                             || end == cursor
                         {
                             chosen = Some((generation, end));
@@ -55,7 +60,8 @@ impl RingStore {
     }
 
     /// Puts the oldest published generations in place until at least `need`
-    /// contiguous ring bytes and half the ring are free, or all of them when
+    /// contiguous ring bytes are free, and half the ring or what
+    /// [`Self::set_checkpoint_bytes`] set; or all of them when
     /// `need` is `u64::MAX`. Ranges stream from the ring and from indexes
     /// through the copy buffer; a range a newer generation of the same
     /// checkpoint rewrites whole is skipped.

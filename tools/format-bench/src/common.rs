@@ -133,6 +133,14 @@ pub fn got<T: varlit::VarlitEmpty>(
 
 /// The storage configuration an engine adapter was asked to use (one of the
 /// names its scenario module lists as candidates). Empty = the first.
+/// `spec` with `FB_CHECKPOINT_BYTES` as its bound on automatic checkpoints
+/// (Varlit's matrix and keyed storage).
+pub fn bounded(spec: varlit::FormatSpec) -> varlit::FormatSpec {
+    match std::env::var("FB_CHECKPOINT_BYTES") {
+        Ok(bytes) => spec.with_checkpoint_bytes(bytes.parse().expect("FB_CHECKPOINT_BYTES")),
+        Err(_) => spec,
+    }
+}
 pub fn cand() -> String {
     std::env::var("FB_CAND").unwrap_or_default()
 }

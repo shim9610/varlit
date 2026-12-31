@@ -36,6 +36,7 @@ impl Parse for FormatInput {
         let mut ring_bytes: Option<LitInt> = None;
         let mut transaction_limit: Option<TransactionLimitDecl> = None;
         let mut ring_growth: Option<LitInt> = None;
+        let mut checkpoint_bytes: Option<LitInt> = None;
         let mut log_region: Option<Ident> = None;
         let mut log_linear: Option<Ident> = None;
         let mut hash_chain: Option<(HashChainDecl, Ident)> = None;
@@ -198,6 +199,15 @@ impl Parse for FormatInput {
                     ));
                 }
                 ring_growth = Some(value);
+            } else if key == "checkpoint_bytes" {
+                let value: LitInt = content.parse()?;
+                if value.base10_parse::<u64>()? == 0 {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "checkpoint_bytes must be at least 1",
+                    ));
+                }
+                checkpoint_bytes = Some(value);
             } else if key == "log_storage" {
                 let value: Ident = content.parse()?;
                 if value == "region" {
@@ -421,6 +431,15 @@ impl Parse for FormatInput {
             ));
         }
 
+        if let Some(value) = &checkpoint_bytes
+            && !ring
+        {
+            return Err(syn::Error::new_spanned(
+                value,
+                "checkpoint_bytes bounds the checkpoints of matrix blocks, keyed_storage or a log region; this format has none",
+            ));
+        }
+
         if let Some(value) = &log_region
             && !matches!(schema_hash, SchemaHashChoice::Computed)
         {
@@ -455,6 +474,7 @@ impl Parse for FormatInput {
             keyed_storage,
             ring_bytes,
             ring_growth,
+            checkpoint_bytes,
             transaction_limit,
             log_region,
             log_linear,

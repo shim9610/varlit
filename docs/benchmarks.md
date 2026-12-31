@@ -139,6 +139,7 @@ there; how they change with size still holds.
   under [sim](#sim) below. Calling `checkpoint()` every step still bounds
   it at 4 GB: step p99 drops from 245 to 94 ms and 1,000 steps take the same
   time (47.3 s against 48.7 s). At 1 GB the same call gave 47 to 52 ms.
+  `checkpoint_bytes` bounds the automatic one ([sim](#sim)).
 
 ## Latest results
 
@@ -376,6 +377,24 @@ Where a `sim` step's time goes, measured on Linux at 1 GB on 2026-12-08
   35 ms (about 15 ms), no torn or corrupt reads. The checkpoints took 22 to
   23 s of the 35 to 36 s. A call every 2 steps gave a step p99 of 81 to
   84 ms, every 4 steps 128 to 159 ms.
+- `checkpoint_bytes` bounds what one automatic checkpoint puts in place.
+  Measured on Linux at 4 GB (60 steps a run) and in `cells` at 1 GB (6,000
+  batches of 64 cells) on 2026-12-31, three runs each. The VM's disk slows
+  about tenfold after sustained load; the ranges below are the runs it did
+  not slow, and the number of runs is given:
+
+  | Setting | `sim` slowest step | `sim` median step | `sim` steps/s | `sim` file growth | `cells` batches/s | `cells` staging p99 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | unset | 270 to 276 ms (2 runs) | 19 to 20 ms | 20.5 | 90 MB | 576 to 578 (2 runs) | 1.1 ms |
+  | `8_388_608` | 121 to 124 ms (2 runs) | 47 to 49 ms | 17.3 | 126 MB | not run | not run |
+  | `4_194_304` | 83 to 90 ms (2 runs) | 69 to 70 ms | 15.6 to 15.9 | 125 MB | 416 to 443 (3 runs) | 94 to 98 ms |
+
+  `sim` wrote about the same number of ranges in place either way (121,036
+  to 124,462), in 8, 30 and 54 checkpoints. In `cells` the pauses are too few
+  for the p99 when unset: 8 in 6,000 batches, each about 570 ms, against
+  many of about 95 ms. With the setting most `sim` steps run a small
+  checkpoint, so the median step is slower while the slowest is faster. The writer never idles in either benchmark, so the
+  lower rates are the most the setting costs these workloads.
 - The lazy checkpoint, early ring growth and write-back hint tried for #73
   were reverted: they raised publish p99 from 5.3 to 217.5 ms and file
   growth from 308 to 413 MB

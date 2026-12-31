@@ -113,6 +113,9 @@ varlit_format! {
 }
 
 fn rows_spec(cand: &str) -> varlit::FormatSpec {
+    bounded(declared_rows(cand))
+}
+fn declared_rows(cand: &str) -> varlit::FormatSpec {
     // `...-ring<N>m` picks an N MiB ring; 16 MiB otherwise.
     let ring = cand
         .split('-')
@@ -145,6 +148,9 @@ const OWN_EVENT: &[varlit::BlockIdentity] = &[
 ];
 
 fn spec(cand: &str) -> varlit::FormatSpec {
+    bounded(declared(cand))
+}
+fn declared(cand: &str) -> varlit::FormatSpec {
     let ring = match cand {
         "ring64m" | "batch-ring64m" => 64 << 20,
         "ring32m" => 32 << 20,

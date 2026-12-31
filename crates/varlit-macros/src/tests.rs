@@ -295,6 +295,7 @@ mod tests {
                 keyed_storage: in_place(change_budget = 8_388_608, free_space = 2%);
                 ring_bytes: 4_194_304;
                 ring_growth: 25;
+                checkpoint_bytes: 1_048_576;
                 dims { cell: u32, one: u32, }
                 commit: cell_bitmap { keyspace = [cell, one]; categories = [field]; };
                 blocks {
@@ -305,6 +306,7 @@ mod tests {
         });
         assert_eq!(rendered.matches(". with_ring_bytes (4_194_304)").count(), 1);
         assert!(rendered.contains(". with_ring_growth_percent (25)"));
+        assert!(rendered.contains(". with_checkpoint_bytes (1_048_576)"));
         assert!(rendered.contains(". with_change_budget (8_388_608)"));
         assert!(rendered.contains(". with_free_space_percent (2u16)"));
         assert!(!rendered.contains("matrix_ring_bytes"));
@@ -416,6 +418,29 @@ mod tests {
             },
             "ring_growth is a percent of the file, 0 to 100",
         );
+        refused(
+            quote! {
+                pub format NoRing {
+                    magic: b"NORI";
+                    version: 1;
+                    checkpoint_bytes: 4_194_304;
+                    blocks { fixed Item(id = 1) { id: u64 } }
+                }
+            },
+            "checkpoint_bytes bounds the checkpoints of matrix blocks, keyed_storage or a log region",
+        );
+        refused(
+            quote! {
+                pub format Zero {
+                    magic: b"ZERO";
+                    version: 1;
+                    keyed_storage: in_place;
+                    checkpoint_bytes: 0;
+                    blocks { variable Item(id = 1, key = [id]) { id: u64 } }
+                }
+            },
+            "checkpoint_bytes must be at least 1",
+        );
         for budget in [quote!(1_048_575), quote!(1_099_511_627_777)] {
             refused(
                 quote! {
@@ -484,7 +509,7 @@ mod tests {
     /// A log region without a computed schema hash, of an unknown kind or
     /// declared twice is refused when the format is parsed. A log-only
     /// format declares one: its region brings a ring of its own, and so do
-    /// `ring_bytes` and `ring_growth` then bound something.
+    /// `ring_bytes`, `ring_growth` and `checkpoint_bytes` then bound something.
     #[test]
     fn a_log_region_declaration_is_refused_where_it_cannot_hold() {
         let refused = |tokens: TokenStream2, message: &str| {
@@ -502,6 +527,7 @@ mod tests {
                 log_storage: region;
                 ring_bytes: 1_048_576;
                 ring_growth: 20;
+                checkpoint_bytes: 65_536;
                 blocks { fixed Item(id = 1) { id: u64 } }
             }
         })

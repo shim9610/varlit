@@ -593,10 +593,12 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
     // barrier, and ends the history there, returning what the crash left.
     // The history that does not fail checks the same crash in every
     // generation, on a copy of the store taken at that barrier.
-    let history = |fail: Option<u64>, segments: usize| -> Vec<MemStore> {
+    // `bound` lets a checkpoint stop after one publication.
+    let history = |fail: Option<u64>, segments: usize, bound: Option<u64>| -> Vec<MemStore> {
         let mut store = MemStore::new();
         let mut heap = create(&mut store, BUDGET, SMALL_PAGES);
         heap.ring.set_max_segments(segments);
+        heap.ring.set_checkpoint_bytes(bound);
         let meta = heap.meta;
         let (mut model, mut last, mut seed) = (Model::new(), Model::new(), 7u64);
         let (mut second, mut third) = (Model::new(), Model::new());
@@ -661,11 +663,11 @@ fn a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication
             && a.syncs == b.syncs
             && shape(&a) == shape(&b)
     };
-    for segments in [1, 4] {
-        let inside = history(None, segments);
+    for (segments, bound) in [(1, None), (4, None), (1, Some(1))] {
+        let inside = history(None, segments, bound);
         // The copy is what a publication that fails at that barrier leaves.
         for generation in [0, GENERATIONS / 2, GENERATIONS - 1] {
-            let failed = history(Some(generation), segments);
+            let failed = history(Some(generation), segments, bound);
             assert!(
                 same(&failed[0], &inside[generation as usize]),
                 "generation {generation}: a failed publication leaves another store"

@@ -160,7 +160,7 @@ Format settings (`magic`, `version`, `limits`, `endian`, `schema_hash`,
 `extension`, `index`, `commit`, `integrity`, `liveness`, `recovery`,
 `manifest`, `compression`, `keyed_storage`, `log_storage`, `hash_chain`,
 `max_transaction_bytes`, `ring_bytes`,
-`ring_growth`, `device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
+`ring_growth`, `checkpoint_bytes`, `device_flush`, `header_slots`, `preset`, `layout`, `dims`, `aux`, `blocks`)
 belong to the format and have no block or derive counterpart (a block's
 `keyed_storage = ..` chooses a placement; the storage and its options are the
 format's). They are the
@@ -265,6 +265,7 @@ keyed_storage: in_place(free_space = 2%);   // 1 to 5 %
 keyed_storage: in_place(free_space = 2%, change_budget = 16_777_216);
 ring_bytes: 33_554_432;                     // optional: a 32 MiB write-ahead ring
 ring_growth: 25;                            // optional: the ring may grow to 25 % of the file
+checkpoint_bytes: 4_194_304;                // optional: shorter pauses, at some cost in throughput
 ```
 
 `ring_bytes` sizes the write-ahead ring new files get: keyed storage's own
@@ -286,12 +287,14 @@ checkpoints, and a segment stays in the file once added: a file updated in
 place grows by up to that share in exchange for fewer checkpoints. In the
 `cells` benchmark (1 GB of 1 KiB cells updated 64 at a time) the default grew
 the file by 35 MB and made 42 % more updates per second than `ring_growth: 0`,
-which keeps the ring at its first segment and the file at its size. `change_budget = B` in `in_place(..)` bounds what one round of
-changes allocates (1 MiB to 1 TiB, default 64 MiB). Both ring options are
+which keeps the ring at its first segment and the file at its size.
+`checkpoint_bytes` bounds what one automatic checkpoint puts in place
+([checkpoint pauses](api-reference.md#checkpoint-pauses)). `change_budget = B` in `in_place(..)` bounds what one round of
+changes allocates (1 MiB to 1 TiB, default 64 MiB). The ring options are
 refused in a format with no ring: no keyed storage, no matrix blocks, and a
 log that is not a region (neither `log_storage: region;` nor the default
 region, which needs `schema_hash: computed` and no `log_storage: linear;`).
-None of the three is part of the schema hash.
+None of them is part of the schema hash.
 
 With this declaration a format stores its keyed blocks in a B-tree inside the
 file, updated in place, instead of appending every update to the log. The file

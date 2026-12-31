@@ -28,6 +28,7 @@ impl FormatSpecBuilder {
             growing_matrix: None,
             ring_bytes: None,
             ring_growth_percent: FormatSpec::DEFAULT_RING_GROWTH_PERCENT,
+            checkpoint_bytes: None,
             keyed_storage: None,
             block_identities: &[],
             layout: LayoutSpec::varlit_native(),
@@ -191,6 +192,12 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// See [`FormatSpec::with_checkpoint_bytes`].
+    pub const fn checkpoint_bytes(mut self, bytes: u64) -> Self {
+        self.checkpoint_bytes = Some(bytes);
+        self
+    }
+
     /// See [`FormatSpec::with_keyed_storage`].
     pub const fn keyed_storage(mut self, storage: KeyedStorage) -> Self {
         self.keyed_storage = Some(storage);
@@ -273,6 +280,10 @@ impl FormatSpecBuilder {
         .with_transaction_limit(self.transaction_limit);
         let spec = match self.ring_bytes {
             Some(bytes) => spec.with_ring_bytes(bytes),
+            None => spec,
+        };
+        let spec = match self.checkpoint_bytes {
+            Some(bytes) => spec.with_checkpoint_bytes(bytes),
             None => spec,
         };
         let spec = match self.keyed_storage {

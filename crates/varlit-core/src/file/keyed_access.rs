@@ -186,6 +186,7 @@ impl VarlitFile {
             ));
         }
         ring.set_growth_percent(self.spec.ring_growth_percent());
+        ring.set_checkpoint_bytes(self.spec.checkpoint_bytes());
         let _ = self.keyed.set(KeyedEngine::Writer(Box::new(KeyedWriter {
             heap,
             ring: Some(ring),
@@ -609,6 +610,7 @@ impl VarlitFile {
         if !self.keyed_shares_ring() {
             let (heap, mut ring) = KeyedHeap::open(&mut FileTiles::new(self), meta, tuning)?;
             ring.set_growth_percent(self.spec.ring_growth_percent());
+            ring.set_checkpoint_bytes(self.spec.checkpoint_bytes());
             return Ok(KeyedWriter {
                 heap,
                 ring: Some(ring),

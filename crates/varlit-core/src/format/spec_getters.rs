@@ -3,9 +3,10 @@
 // reads through these getters and sets through the `with_*` methods.
 // Included by `format.rs`, whose module it shares.
 //
-// Two settings are read through methods defined with their setters:
-// `ring_bytes()` (the declared ring) and `ring_growth_percent()` (the share
-// of the file the ring may grow to). Anchors are read through
+// Three settings are read through methods defined with their setters:
+// `ring_bytes()` (the declared ring), `ring_growth_percent()` (the share
+// of the file the ring may grow to) and `checkpoint_bytes()` (the bound on
+// one automatic checkpoint). Anchors are read through
 // `effective_anchors()`.
 impl FormatSpec {
     /// The magic bytes every file of this format starts with.

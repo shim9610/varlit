@@ -28,7 +28,8 @@ chose. A reader that falls further behind than the ring holds gets
 checkpoint's pause grows with the file: in the `sim` scaling study, step p99
 was 66 ms at 0.25 GB and 540 ms at 10 GB with the median flat, and calling
 `checkpoint()` every step cut it from 245 to 94 ms at 4 GB
-([benchmarks](benchmarks.md#scaling-study)). `verify_matrix_metadata()` visits the tiles that exist; its cost is
+([benchmarks](benchmarks.md#scaling-study)). `checkpoint_bytes` bounds it, at
+some cost in throughput ([API reference](api-reference.md#checkpoint-pauses)). `verify_matrix_metadata()` visits the tiles that exist; its cost is
 proportional to written tiles, not to the cells a reader intends to access.
 
 `ReadLimits` has no matrix residency, verification or cache-size settings; they

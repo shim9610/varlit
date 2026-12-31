@@ -461,12 +461,18 @@ impl KeyedHeap {
         // Once publications fill half of what the ring may grow to, put all
         // of them in place in one pass, before a frame finds no room and
         // checkpoints a few of them: one read of the ring per half ring, and
-        // a page changed by several publications copied once. The checkpoint settles on the
+        // a page changed by several publications copied once. A declared
+        // bound puts only its share in place. The checkpoint settles on the
         // next publications' barriers instead of two of its own.
         if ring.published_ring_bytes() >= ring.checkpoint_after() {
-            ring.checkpoint_lazily(store, 0)?;
+            let kept = ring.lazily_kept();
+            ring.checkpoint_lazily(store, kept)?;
             self.stats.checkpoints += 1;
-            self.raise(store, ring)?;
+            // What stays in the ring keeps the snapshots that read it: only
+            // the generations put in place are marked, by the checkpoint.
+            if kept == 0 {
+                self.raise(store, ring)?;
+            }
         }
         Ok(())
     }

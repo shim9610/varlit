@@ -500,6 +500,9 @@ pub(crate) struct RingStore {
     pub(crate) stats: WriterStats,
     /// The share of the file, in percent, the ring may grow to.
     growth_percent: u64,
+    /// The ring bytes after which an automatic checkpoint stops, if set
+    /// ([`crate::FormatSpec::with_checkpoint_bytes`]).
+    checkpoint_bytes: Option<u64>,
     /// The entries of `checks` that are runs still growing, the one
     /// extended last first and the free places last. Such a check's CRC is
     /// not in `checks` until the run is sealed: when the generation is
@@ -728,6 +731,7 @@ impl RingStore {
             named: (0, 0),
             stats: WriterStats::default(),
             growth_percent: u64::from(crate::FormatSpec::DEFAULT_RING_GROWTH_PERCENT),
+            checkpoint_bytes: None,
             runs: [const { None }; MAX_OPEN_RUNS],
             run_bytes: 0,
             link: None,
@@ -963,6 +967,12 @@ impl RingStore {
     /// Lets the ring grow to `percent` of what the file holds.
     pub(crate) fn set_growth_percent(&mut self, percent: u8) {
         self.growth_percent = u64::from(percent.min(100));
+    }
+
+    /// Lets an automatic checkpoint stop once it put `bytes` of the ring in
+    /// place.
+    pub(crate) fn set_checkpoint_bytes(&mut self, bytes: Option<u64>) {
+        self.checkpoint_bytes = bytes;
     }
 
     /// The most segments the ring may have now: as many as fit the share of

@@ -477,6 +477,7 @@ impl TiledMatrix {
         let mut writer = TileWriter::create(store, geom.try_clone()?, ring, creation_id)?;
         let creation = creation_id;
         writer.engine.set_growth_percent(spec.ring_growth_percent());
+        writer.engine.set_checkpoint_bytes(spec.checkpoint_bytes());
         // The block pair's extents are in the metadata record, so an open
         // needs no dims.
         let meta = writer.meta;
@@ -609,6 +610,7 @@ impl TiledMatrix {
         let (geom, names, creation) = Self::opened_shape(spec, store, meta, record_len)?;
         let mut writer = TileWriter::open(store, geom.try_clone()?, meta)?;
         writer.engine.set_growth_percent(spec.ring_growth_percent());
+        writer.engine.set_checkpoint_bytes(spec.checkpoint_bytes());
         let scratch = MatrixScratch::for_geometry(&geom)?;
         let payloads = MatrixScratch::payload_batch(&geom)?;
         Ok(Self {

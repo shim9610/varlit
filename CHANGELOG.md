@@ -575,6 +575,14 @@ This release has breaking API changes; see the
   digests, header tails, `mark_tail`, matrix blocks, keyed storage and
   record replacement ([durability model](docs/durability-model.md#linked-commit)).
 
+- Added: `checkpoint_bytes: N;` in `varlit_format!`
+  (`FormatSpec::with_checkpoint_bytes`, also on the builder) bounds how much
+  one automatic checkpoint puts in place, for shorter pauses on large files
+  and with many small updates. It costs throughput in a writer that never
+  idles, so it is off unless declared
+  ([API reference](docs/api-reference.md#checkpoint-pauses),
+  [measurements](docs/benchmarks.md#sim)).
+
 - Added: `VarlitFile::convert_from_stream` copies the confirmed records of
   a stream file, deletes included, into a new native file of a format that
   declares the same blocks, typically with `transaction_marker(...,

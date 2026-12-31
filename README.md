@@ -288,8 +288,9 @@ fn main() -> varlit::Result<()> {
   the log, `put_keyed_batch` and `replace_keyed_range` for
   [keyed storage](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#keyed-storage), `put_matrix_region` for a
   [matrix](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#matrix-api).
-- **`checkpoint()`** chooses when the write-ahead ring is emptied, and
-  `storage_stats()` counts what the storage did.
+- **Pauses**: `checkpoint()` chooses when the write-ahead ring is emptied,
+  [`checkpoint_bytes`](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#checkpoint-pauses)
+  bounds how much one automatic checkpoint does, and `storage_stats()` counts what the storage did.
 - **A [hash chain](https://github.com/shim9610/varlit/blob/main/docs/api-reference.md#a-hash-chain-over-the-log-records)** over the log
   shows whether its history was changed (experimental).
 

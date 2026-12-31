@@ -178,7 +178,15 @@ pub fn run(data: &[u8]) {
     ));
     let _cleanup = Scratch { path: path.clone() };
     let _ = std::fs::remove_file(&path);
-    let spec = FuzzKeyedFormat::spec();
+    // A trailing odd byte, no operation of its own, picks a bound on
+    // automatic checkpoints, in a ring small enough to run many.
+    let spec = match data.as_chunks::<2>().1 {
+        [bound] => FuzzKeyedFormat::spec()
+            .with_checkpoint_bytes(1 + (u64::from(*bound) << 9))
+            .with_ring_bytes(varlit::FormatSpec::MIN_RING_BYTES)
+            .with_ring_growth_percent(*bound % 13),
+        _ => FuzzKeyedFormat::spec(),
+    };
     let mut writer = varlit::VarlitFile::create(spec, &path).expect("create");
     let mut reader: Option<varlit::VarlitFile> = None;
     // What the writer sees, and what was last published (what a reader that

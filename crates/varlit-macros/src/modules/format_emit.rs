@@ -60,6 +60,10 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
         .ring_growth
         .as_ref()
         .map(|percent| quote!(.with_ring_growth_percent(#percent)));
+    let checkpoint_bytes_step = input
+        .checkpoint_bytes
+        .as_ref()
+        .map(|bytes| quote!(.with_checkpoint_bytes(#bytes)));
     // The declaration reaches the spec, and its schema hash, before the
     // computed hash is taken. Undeclared, the spec keeps `LogStorage::Auto`.
     let log_storage_step = match (&input.log_region, &input.log_linear) {
@@ -560,6 +564,7 @@ pub(super) fn expand_format(input: FormatInput) -> TokenStream2 {
                 #matrix_spec_step
                 #ring_step
                 #ring_growth_step
+                #checkpoint_bytes_step
                 #transaction_limit_step
                 .with_block_identities(BLOCK_IDENTITIES)
                 .with_layout(#layout)

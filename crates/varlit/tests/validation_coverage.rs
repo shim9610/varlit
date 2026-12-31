@@ -2239,7 +2239,7 @@ const CONTRACTS: &[Contract] = &[
         valid { let dir = private_tempdir::private_tempdir()?; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[<Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR])?; assert!(r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let v = <Probe as varlit::VarlitBlock>::__VARLIT_RECORD_VALIDATOR; let r = varlit::__core::check_file(QualificationProbe::spec(), dir.path().join("missing"), &[v, v])?; assert!(!r.passed()); assert!(!r.checks().iter().any(|c| c.code == "registry.complete" && c.status == varlit::FileCheckStatus::Passed)); Ok(()) }
     ),
-    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@42a1a2b3e40f3748", generated "check_file",
+    contract!("macros/modules/format_emit.rs::format_emit::generator:expand_format@ef12c6a368e02955", generated "check_file",
         valid { let dir = private_tempdir::private_tempdir()?; let path = dir.path().join("ok"); { let mut w = QualificationProbe::create(&path)?; w.push(&Probe { value: 1 })?; w.sync()?; } let r = QualificationProbe::check_file_with_resource_limits(&path, varlit::ReadLimits::STANDARD)?; assert!(r.passed(), "{r:#?}"); let r = QualificationProbe::check_file(&path)?; assert!(r.passed()); Ok(()) },
         invalid { let dir = private_tempdir::private_tempdir()?; let r = QualificationProbe::check_file(dir.path().join("missing"))?; assert!(!r.passed()); let r = QualificationProbe::check_file_with_resource_limits(dir.path().join("missing"), varlit::ReadLimits::STANDARD)?; assert!(!r.passed()); Ok(()) }
     ),
@@ -2735,6 +2735,14 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/format.rs::format::FormatSpec::fn:with_ring_growth_percent@771000a6fbd89861",
         valid { let dir = private_tempdir::private_tempdir()?; let spec = KeyedStore::spec().with_ring_growth_percent(40); let mut file = varlit::VarlitFile::create(spec, dir.path().join("grow"))?; file.put_keyed(&KeyedValue { id: 1, bytes: vec![1; 100] })?; file.sync()?; assert_eq!(spec.ring_growth_percent(), 40); Ok(()) },
         invalid { let spec = KeyedStore::spec().with_ring_growth_percent(101); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("ring growth")), "a share past the file is refused, not capped"); let dir = private_tempdir::private_tempdir()?; assert!(varlit::VarlitFile::create(spec, dir.path().join("over")).is_err()); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:checkpoint_bytes@5dadbd112ae6c6b2",
+        valid { assert_eq!(KeyedStore::spec().with_checkpoint_bytes(4096).checkpoint_bytes(), Some(4096)); Ok(()) },
+        invalid { assert_eq!(KeyedStore::spec().checkpoint_bytes(), None, "unset unless declared"); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpec::fn:with_checkpoint_bytes@e6c568a24e4979bd",
+        valid { let dir = private_tempdir::private_tempdir()?; let spec = KeyedStore::spec().with_checkpoint_bytes(1); let mut file = varlit::VarlitFile::create(spec, dir.path().join("bounded"))?; file.put_keyed(&KeyedValue { id: 1, bytes: vec![1; 100] })?; file.sync()?; assert_eq!(spec.computed_schema_hash(), KeyedStore::spec().computed_schema_hash()); Ok(()) },
+        invalid { let spec = KeyedStore::spec().with_checkpoint_bytes(0); assert!(matches!(spec.validate(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("checkpoint bytes"))); let dir = private_tempdir::private_tempdir()?; assert!(varlit::VarlitFile::create(spec, dir.path().join("zero")).is_err()); Ok(()) }
     ),
     // Log regions: an experimental declaration, carried in the spec and its
     // schema hash. A file keeps its log in a region with matrix blocks
@@ -5025,6 +5033,10 @@ const CONTRACTS: &[Contract] = &[
     contract!("core/format.rs::format::FormatSpecBuilder::fn:ring_growth_percent@5a5e79fe00737e3e",
         valid { let spec = keyed_builder().keyed_storage(varlit::KeyedStorage::IN_PLACE).ring_growth_percent(40).build()?; assert_eq!(spec.ring_growth_percent(), 40); assert_eq!(probe_builder().build()?.ring_growth_percent(), varlit::FormatSpec::DEFAULT_RING_GROWTH_PERCENT); Ok(()) },
         invalid { assert!(matches!(keyed_builder().keyed_storage(varlit::KeyedStorage::IN_PLACE).ring_growth_percent(101).build(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("ring growth"))); Ok(()) }
+    ),
+    contract!("core/format.rs::format::FormatSpecBuilder::fn:checkpoint_bytes@98d2da5a9ac38f42",
+        valid { let spec = keyed_builder().keyed_storage(varlit::KeyedStorage::IN_PLACE).checkpoint_bytes(1 << 20).build()?; assert_eq!(spec.checkpoint_bytes(), Some(1 << 20)); assert_eq!(probe_builder().build()?.checkpoint_bytes(), None); Ok(()) },
+        invalid { assert!(matches!(keyed_builder().keyed_storage(varlit::KeyedStorage::IN_PLACE).checkpoint_bytes(0).build(), Err(varlit::Error::InvalidFormatSpec(message)) if message.contains("checkpoint bytes"))); Ok(()) }
     ),
     contract!("core/format.rs::format::FormatSpecBuilder::fn:keyed_storage@635d75afd40e24ce",
         valid { let storage = varlit::KeyedStorage::IN_PLACE.with_free_space_percent(2); let spec = keyed_builder().keyed_storage(storage).build()?; assert_eq!(spec.keyed_storage(), Some(storage)); assert_eq!(spec.computed_schema_hash(), KeyedStore::spec().computed_schema_hash()); Ok(()) },

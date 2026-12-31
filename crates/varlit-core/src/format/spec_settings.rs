@@ -57,6 +57,7 @@ impl FormatSpec {
             growing_matrix: None,
             ring_bytes: None,
             ring_growth_percent: Self::DEFAULT_RING_GROWTH_PERCENT,
+            checkpoint_bytes: None,
             keyed_storage: None,
             ring_host: false,
             log_storage: LogStorage::Auto,
@@ -333,6 +334,33 @@ impl FormatSpec {
     /// the declared value, or [`Self::DEFAULT_RING_GROWTH_PERCENT`].
     pub const fn ring_growth_percent(&self) -> u8 {
         self.ring_growth_percent
+    }
+
+    /// Bounds how much one automatic checkpoint puts in place: whole
+    /// publications, oldest first, until they held `bytes` of the
+    /// write-ahead ring. More when the next change needs more room.
+    ///
+    /// Unset, a checkpoint frees at least half of the ring, or all of it,
+    /// so its pause grows with the ring, and the ring with the file (see
+    /// [`Self::with_ring_growth_percent`]). A bound keeps the pause about
+    /// the same whatever the file's size, at the cost of more checkpoints,
+    /// two barriers each, and so of throughput
+    /// ([benchmarks](https://github.com/shim9610/varlit/blob/main/docs/benchmarks.md#sim)).
+    ///
+    /// It does not bound [`VarlitFile::checkpoint`](crate::VarlitFile::checkpoint),
+    /// which empties the ring, nor the checkpoint before a publication too
+    /// large for the ring, which needs all of it. [`Self::validate`]
+    /// refuses 0. The file does not record the setting: each writer applies
+    /// its own. It has no effect in a format without a ring.
+    pub const fn with_checkpoint_bytes(mut self, bytes: u64) -> Self {
+        self.checkpoint_bytes = Some(bytes);
+        self
+    }
+
+    /// The bound on what one automatic checkpoint puts in place
+    /// ([`Self::with_checkpoint_bytes`]); `None` when unset.
+    pub const fn checkpoint_bytes(&self) -> Option<u64> {
+        self.checkpoint_bytes
     }
 
     /// The write-ahead ring size new files get, when declared; `None` for

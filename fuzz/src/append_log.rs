@@ -144,6 +144,10 @@ fn format(policy: u8, bits: u8) -> Format {
         spec = spec
             .with_log_storage(LogStorage::Region)
             .with_ring_bytes(69_632);
+        // One publication at a time instead of half the ring.
+        if policy >= 128 {
+            spec = spec.with_checkpoint_bytes(1);
+        }
     }
     // An option the rest of the format refuses is left out.
     let take = |bit: u8, now: FormatSpec, with: FormatSpec| {

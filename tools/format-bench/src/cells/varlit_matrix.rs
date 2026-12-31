@@ -40,6 +40,9 @@ fn key(id: u32) -> MatrixKey {
 pub struct W(VarlitFile);
 /// The ring a candidate names (`matrix-ring64m`), else the default.
 fn spec(cand: &str) -> varlit::FormatSpec {
+    bounded(declared(cand))
+}
+fn declared(cand: &str) -> varlit::FormatSpec {
     match cand {
         "matrix-ring32m" => CellGrid::spec().with_ring_bytes(32 << 20),
         "matrix-ring64m" => CellGrid::spec().with_ring_bytes(64 << 20),

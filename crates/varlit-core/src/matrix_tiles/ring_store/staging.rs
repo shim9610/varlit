@@ -71,6 +71,13 @@ impl RingStore {
         self.ring.used(self.header.tail, self.header.head)
     }
 
+    /// The ring bytes a lazy checkpoint leaves: none, or with a bound on
+    /// checkpoints what is past it.
+    pub(crate) fn lazily_kept(&self) -> u64 {
+        self.checkpoint_bytes
+            .map_or(0, |bytes| self.published_ring_bytes().saturating_sub(bytes))
+    }
+
     /// The newest generation in place: ranges staged in it or before are no
     /// longer in any overlay.
     ///
@@ -468,6 +475,7 @@ impl RingStore {
             }
             self.grow(store)?;
         }
+        self.make_overlay_room(store, target, whole)?;
         let in_place = self.checkpointed();
         let overlay = &mut self.layers.overlay;
         if overlay.len() == overlay.capacity() && overlay.get(target).is_none() {
@@ -510,6 +518,31 @@ impl RingStore {
         );
         debug_assert!(inserted, "room was made above");
         Ok(true)
+    }
+
+    /// With a bound on checkpoints, makes room in a full overlay for a range
+    /// at `target` by bounded checkpoints: without it, the range starts an
+    /// index, which puts everything published in place at once. Does nothing
+    /// without a bound, or when only the open generation fills the overlay.
+    fn make_overlay_room(
+        &mut self,
+        store: &mut dyn TileStore,
+        target: u64,
+        need: u64,
+    ) -> Result<()> {
+        if self.checkpoint_bytes.is_none() {
+            return Ok(());
+        }
+        while self.layers.overlay.len() == self.layers.overlay.capacity()
+            && self.layers.overlay.get(target).is_none()
+            && self.header.published > self.header.checkpointed
+        {
+            // The open frame ends here, as before an index: a checkpoint
+            // runs between frames.
+            self.close_frame(store, false)?;
+            self.checkpoint(store, need)?;
+        }
+        Ok(())
     }
 
     /// Buffers `bytes` for `at`, after what is held when it follows on;

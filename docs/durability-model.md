@@ -595,6 +595,13 @@ place include one of the newest (see
 [the ring and checkpoints](#the-ring-and-checkpoints)). Nothing runs in the
 background.
 
+How many generations one automatic checkpoint takes is a matter of pace, not
+of safety. By default it takes the oldest ones until half the ring is free;
+`FormatSpec::with_checkpoint_bytes` (`checkpoint_bytes: N;`) lets it stop after
+about `N` ring bytes. The order of writes and syncs is the same
+(`a_crash_keeping_any_writes_while_checkpoints_settle_shows_a_whole_publication`
+runs with both).
+
 `checkpoint()` runs the same work when the caller asks: it syncs, then puts
 every published generation in place and empties the ring, with the same two
 syncs and the same header order, so a crash during it recovers as one during
