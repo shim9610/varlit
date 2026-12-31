@@ -542,7 +542,7 @@
     "crates/varlit-core/src/matrix_tiles/mod.rs": "da8183014c71d0c2",
     "crates/varlit-core/src/matrix_tiles/reader_lock.rs": "36114c9e65832fc9",
     "crates/varlit-core/src/matrix_tiles/ring_store.rs": "ff0e41a7364fced9",
-    "crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs": "b63487700a22a55e",
+    "crates/varlit-core/src/matrix_tiles/ring_store/checkpoint.rs": "2910aa8b5cb7f988",
     "crates/varlit-core/src/matrix_tiles/ring_store/staging.rs": "03bf028be62b5631",
     "crates/varlit-core/src/matrix_tiles/store.rs": "1c9af11257336fbd",
     "crates/varlit-core/src/matrix_tiles/tests.rs": "79277063d7cc47c0",

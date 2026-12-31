@@ -38,11 +38,8 @@ impl RingStore {
                         // asks for just that, in its own steps.
                         let (at_cursor, at_start) = ring.room(end, cursor);
                         let free_total = area - ring.used(end, cursor);
-                        let enough =
-                            free_total >= area / 2 || ring.used(header.tail, end) >= bound;
-                        if (at_cursor.max(at_start) >= need && enough)
-                            || end == cursor
-                        {
+                        let enough = free_total >= area / 2 || ring.used(header.tail, end) >= bound;
+                        if (at_cursor.max(at_start) >= need && enough) || end == cursor {
                             chosen = Some((generation, end));
                         }
                     }
