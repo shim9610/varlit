@@ -4,7 +4,7 @@ All notable repository releases are documented here. Varlit (formerly Varve) fol
 versioning; while the crates remain below 1.0, incompatible Rust API changes
 increment the minor version.
 
-## 0.14.0 - Unreleased
+## 0.14.0-beta.1 - Unreleased
 
 This release has breaking API changes; see the
 [upgrade notes](docs/api-changes.md#0140).

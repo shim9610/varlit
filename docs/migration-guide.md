@@ -6,8 +6,8 @@ performs semantic conversion in Rust.
 
 ## Upgrading from 0.13 to 0.14
 
-0.14 is not released yet; this describes its integration branch. Once it is,
-set the requirement to `varlit = "0.14"`. The
+0.14 is in beta (0.14.0-beta.1) and not on crates.io; the
+[README](../README.md) shows how to depend on it. Once 0.14.0 is published, set the requirement to `varlit = "0.14"`. The
 [0.14 upgrade notes](api-changes.md#0140) list every API change.
 What most code meets:
 

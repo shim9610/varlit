@@ -3,9 +3,9 @@
 This is a practical public API map for application authors. It is not a
 rustdoc replacement; it explains which API to reach for and what it means.
 
-This page describes the Varlit 0.14.0 API (unreleased), including read
+This page describes the Varlit 0.14.0-beta.1 API (not on crates.io), including read
 validation selection, range streaming and fallible ownership. See [API
-changes](api-changes.md#0140) for what changed since 0.13.7.
+changes](api-changes.md#0140) for what changed since 0.13.
 
 ## Read validation
 

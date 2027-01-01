@@ -1,6 +1,6 @@
 # Varlit
 
-Version: **0.14.0** · Rust **1.95+** · MIT OR Apache-2.0
+Version: **0.14.0-beta.1** · Rust **1.95+** · MIT OR Apache-2.0
 
 Varlit defines typed binary block formats in Rust. Declare the block layouts and
 policies, append application-sized blocks, and let independent readers follow
@@ -8,15 +8,21 @@ published data. The library provides codecs, reads into caller-owned buffers,
 in-place keyed storage, tiled matrices, explicit durability, recovery and
 optional compression or memory mapping.
 
+This branch holds the beta of 0.14, which is not on crates.io: depend on it
+from the repository. Its API and file format may still change before 0.14.0.
+
 ```toml
 [dependencies]
-varlit = { version = "0.14.0" }
+varlit = { version = "0.14.0-beta.1", git = "https://github.com/shim9610/varlit" }
 ```
+
+The published release is 0.13.8
+([its documentation](https://docs.rs/varlit/0.13.8)).
 
 0.13.0 changes the API and the matrix and stream file layouts: upgrading
 from 0.12.1 is covered by the
 [migration guide](https://github.com/shim9610/varlit/blob/main/docs/migration-guide.md#upgrading-from-0121-to-0130).
-The unreleased 0.14 changes the API again (commits return `CommitOutcome`,
+0.14 changes the API again (commits return `CommitOutcome`,
 the stream handles are deprecated) and keeps the log of a new file in a shared
 region that earlier releases do not read; see the
 [0.14 upgrade notes](https://github.com/shim9610/varlit/blob/main/docs/api-changes.md#0140).

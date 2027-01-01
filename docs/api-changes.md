@@ -409,7 +409,7 @@ See [the spec](spec.md#variable-blocks-in-positional-slots).
 ### Other additions
 
 New, nothing to change in existing code (details in the
-[changelog](../CHANGELOG.md#0140---unreleased)):
+[changelog](../CHANGELOG.md#0140-beta1---unreleased)):
 
 - linked commits, `transaction_marker(on_flush | explicit, linked)`, under
   which `commit` and `flush` publish nothing and `commit_durable` (or
