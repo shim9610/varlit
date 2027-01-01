@@ -6,8 +6,6 @@
 //! stored extents are changed and the fixed part's CRC32 is put right, so
 //! only the checks under test can refuse them.
 
-#![cfg(feature = "integrity")]
-
 use varlit::{Error, FormatSpec, MatrixDimensions, MatrixKey, ReadLimits, varlit_format};
 
 varlit_format! {
@@ -115,7 +113,7 @@ fn created(path: &std::path::Path, scan: u64, ch: u64) -> varlit::Result<()> {
     let mut writer = spec().create_writer_with_dims(path, dims(scan, ch))?;
     writer.write_matrix_cell(MatrixKey::new(1, 1), &Cell { value: 7 })?;
     writer.commit_matrix_cell::<Cell>(MatrixKey::new(1, 1))?;
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 fn limit_of<T>(result: varlit::Result<T>) -> &'static str {
@@ -254,7 +252,7 @@ fn a_grown_matrix_reopens_under_the_limits_of_its_create() -> varlit::Result<()>
     let key = MatrixKey::new(1000, 3);
     writer.write_matrix_cell(key, &Cell { value: 1000 })?;
     writer.commit_matrix_cell::<Cell>(key)?;
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 /// Stored extents that give a longer metadata layout than the metadata
@@ -291,7 +289,7 @@ fn extents_that_outgrow_the_metadata_record_are_refused() -> varlit::Result<()> 
     std::fs::write(&path, &pristine)?;
     let mut writer = spec().open_writer(&path)?;
     writer.write_matrix_aux("thumbnail", 296, &[1, 2, 3, 4])?;
-    writer.sync()
+    writer.sync().map(|_| ())
 }
 
 /// The channel extent of a format whose first block does not span the
@@ -318,5 +316,5 @@ fn a_channel_dimension_outside_the_first_block_keeps_its_layout() -> varlit::Res
     let mut writer = spec.open_writer(&path)?;
     assert!(writer.is_matrix_channel_committed("threshold", 4999)?);
     writer.write_matrix_aux("thumbnail", 60, &[9, 9, 9, 9])?;
-    writer.sync()
+    writer.sync().map(|_| ())
 }

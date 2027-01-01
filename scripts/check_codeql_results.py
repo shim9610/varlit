@@ -6,6 +6,39 @@ import math
 from pathlib import Path
 
 
+# Known false positives, matched exactly: a rule, the paths it may be in, and
+# the names every flagged source must have. `rust/cleartext-logging` treats any
+# value named `account` as sensitive; the tests and the benchmark tool key
+# their sample records by a field of that name and print it in assertion and
+# panic messages. Nothing outside these paths, no other rule and no source of
+# another name is exempt, so a real finding still fails the gate.
+EXEMPT = [
+    {
+        'rule': 'rust/cleartext-logging',
+        'paths': ('crates/varlit/tests/', 'tools/format-bench/'),
+        'sources': {'account', '__varlit_field_account', 'get_account(...)'},
+    },
+]
+
+
+def _uris(result):
+    return [loc.get('physicalLocation', {}).get('artifactLocation', {}).get('uri')
+            for loc in result.get('locations', [])]
+
+
+def exempt(rule_id, result):
+    """Whether `result` is one of the exact false positives in `EXEMPT`."""
+    sources = [loc.get('message', {}).get('text')
+               for loc in result.get('relatedLocations', []) if 'id' in loc]
+    uris = _uris(result)
+    for entry in EXEMPT:
+        if (rule_id == entry['rule']
+                and uris and all(isinstance(u, str) and u.startswith(entry['paths']) for u in uris)
+                and sources and all(source in entry['sources'] for source in sources)):
+            return True
+    return False
+
+
 def validate(report):
     if report.get('version') != '2.1.0' or not report.get('runs'):
         raise ValueError('missing CodeQL SARIF runs')
@@ -44,7 +77,7 @@ def validate(report):
             severity = float(rule.get('properties', {}).get('security-severity', 0))
             if not math.isfinite(severity) or not 0 <= severity <= 10:
                 raise ValueError('invalid security severity')
-            if severity >= 7 or result.get('level') == 'error':
+            if (severity >= 7 or result.get('level') == 'error') and not exempt(rule_id, result):
                 findings.append(rule_id)
     if findings:
         raise ValueError(f'{len(findings)} blocking CodeQL findings: {sorted(set(findings))}')

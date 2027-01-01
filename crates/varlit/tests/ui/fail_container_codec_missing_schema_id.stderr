@@ -23,6 +23,6 @@ help: the trait `VarlitEmpty` is not implemented for `Packed`
              BTreeMap<K, V>
              ChunkedBytes
              HashMap<K, V, S>
-             Option<T>
+             KeyRef<T>
            and $N others
    = note: required for `[Packed; 2]` to implement `VarlitEmpty`

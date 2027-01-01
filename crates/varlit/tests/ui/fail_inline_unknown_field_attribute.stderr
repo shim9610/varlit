@@ -1,0 +1,5 @@
+error: unsupported varlit field attribute
+  --> tests/ui/fail_inline_unknown_field_attribute.rs:10:26
+   |
+10 |                 #[varlit(rename = "v")]
+   |                          ^^^^^^

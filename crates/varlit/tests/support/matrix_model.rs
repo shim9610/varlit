@@ -55,7 +55,9 @@ pub fn run(data: &[u8]) -> varlit::Result<()> {
                 published = working;
                 published_aux = working_aux;
             }
-            4 => writer.flush()?,
+            4 => {
+                writer.flush()?;
+            }
             5 => {
                 reader.follow()?;
                 captured = published;

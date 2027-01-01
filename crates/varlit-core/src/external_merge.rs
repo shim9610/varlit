@@ -188,6 +188,7 @@ fn store_value<T: VarlitBlock>(
             bound,
             "materialized bytes",
             payload,
+            spec.legacy_positional(),
         )?;
         // The key's previous value is dead once this one is stored, so its
         // bytes are reused when the new encoding fits them; only a value that
@@ -354,7 +355,9 @@ where
                 }
                 let order = MergeOrder::for_record(shard, entry.sequence, ordinal);
                 let order_key = order_bytes(order);
-                let mut budget = MaterializationBudget::new(spec);
+                // Decoded by the input's own positional rule, which its
+                // container marker records; the spill below is the output's.
+                let mut budget = MaterializationBudget::new(input.spec());
                 let logical_len = entry.logical_payload_len_snapshot(spec, &input.snapshot)?;
                 budget.consume(logical_len)?;
                 let (key, put, op) = if entry.block_id == T::ID {
@@ -403,6 +406,7 @@ where
                     budget.remaining(),
                     "materialized bytes",
                     &mut encoded,
+                    spec.legacy_positional(),
                 )?;
                 budget.consume(encoded.len() as u64)?;
                 let hash = hasher.hash_one(&key);

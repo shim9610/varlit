@@ -18,6 +18,8 @@ fn main() -> varlit::Result<()> {
     generate_matrix(&corpus, &scratch)?;
     generate_streams(&corpus)?;
     generate_damage(&corpus)?;
+    generate_append_log(&corpus)?;
+    generate_features(&corpus)?;
     fs::remove_dir_all(&scratch)?;
     Ok(())
 }
@@ -190,7 +192,47 @@ fn generate_streams(corpus: &Path) -> varlit::Result<()> {
 
 /// Seeds for the targets that build a valid file themselves and damage it:
 /// one per damage mode, and the undamaged case.
+fn generate_append_log(corpus: &Path) -> varlit::Result<()> {
+    use varlit_fuzz::append_log_seeds::{FOUND, histories};
+    let root = corpus.join("append_log_faults");
+    fs::create_dir_all(&root)?;
+    for (name, input) in histories() {
+        fs::write(root.join(name), input)?;
+    }
+    for (name, input) in FOUND {
+        fs::write(root.join(name), input)?;
+    }
+    Ok(())
+}
+
+fn generate_features(corpus: &Path) -> varlit::Result<()> {
+    for (target, seeds) in [
+        ("feature_damage", varlit_fuzz::feature_damage::seeds()),
+        ("lock_marker", varlit_fuzz::lock_marker::seeds()),
+        ("record_replacement", varlit_fuzz::replacement::seeds()),
+        ("layout_write", varlit_fuzz::layout_write::seeds()),
+        ("keyed_merge", varlit_fuzz::merge::seeds()),
+    ] {
+        let output = corpus.join(target);
+        fs::create_dir_all(&output)?;
+        for (name, input) in seeds {
+            fs::write(output.join(name), input)?;
+        }
+    }
+    Ok(())
+}
+
 fn generate_damage(corpus: &Path) -> varlit::Result<()> {
+    // Every batch operation of the keyed model, a reader and a reopen among
+    // them.
+    let model = corpus.join("keyed_storage_model");
+    fs::create_dir_all(&model)?;
+    for seed in (0..=255u8).step_by(16) {
+        let history = [
+            15, seed, 23, seed, 31, seed, 6, 0, 4, 0, 6, 0, 31, seed, 5, 0,
+        ];
+        fs::write(model.join(format!("batches-{seed:03}")), history)?;
+    }
     let keyed = corpus.join("keyed_storage_corrupt");
     fs::create_dir_all(&keyed)?;
     // Undamaged; an overwrite, bit flips and a cut, each in the middle.
@@ -250,6 +292,14 @@ fn generate_damage(corpus: &Path) -> varlit::Result<()> {
         [2u8 | 2 << 3, 0x56, 0x52, 0x45, 0x43],
     )?;
     fs::write(published.join("cut"), [2u8 | 3 << 3, 0x90])?;
+
+    // A file with a shared log region: one input per kind of damage, and
+    // the committed fixture as a whole file with mutations of it.
+    let region = corpus.join("log_region_damage");
+    fs::create_dir_all(&region)?;
+    for (name, input) in varlit_fuzz::log_region::seeds()? {
+        fs::write(region.join(name), input)?;
+    }
     Ok(())
 }
 

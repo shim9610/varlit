@@ -301,6 +301,7 @@ impl RecordFields<'_> {
                 scratch.resize(len, 0);
             }
             self.read(field.at, end, &mut scratch[..len])?;
+            let _rule = crate::codec::PositionalRuleScope::enter(self.spec.legacy_positional());
             Decoder::decode_from_slice_accounted_into(
                 &scratch[..len],
                 self.endian,

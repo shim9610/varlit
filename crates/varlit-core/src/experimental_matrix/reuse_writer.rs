@@ -253,6 +253,7 @@ impl ReuseWriter {
             T::ENDIAN.unwrap_or(self.geometry.spec.endian),
             add(b.stride, 1)?,
             "experimental matrix cell",
+            false,
         )?;
         if encoded.len() as u64 != b.stride {
             return Err(invalid("cell encoding length"));
@@ -370,8 +371,17 @@ impl ReuseWriter {
                     write_at(&self.file, old_at, &old)?;
                 }
             }
-            crate::durability::sync_all(&self.file, self.geometry.spec.device_flush)?;
+        } else {
+            // The head reads as published, but the barrier over it may have
+            // failed: storage can still hold the one before, and a barrier
+            // alone would not write it again.
+            write_at(
+                &self.file,
+                PAGE * (1 + generation % 2),
+                &head_bytes(self.head, self.creation_id),
+            )?;
         }
+        crate::durability::sync_all(&self.file, self.geometry.spec.device_flush)?;
         self.reset()
     }
     fn publish(&mut self) -> Result<()> {

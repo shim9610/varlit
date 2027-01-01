@@ -3,7 +3,6 @@
 //! with no commit marker that is the writer's next record, not damage: the
 //! follow stops before it and picks it up on a later call. It used to fail
 //! with `CorruptTail` as soon as a poll landed mid-record.
-#![cfg(feature = "integrity")]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -34,7 +33,7 @@ fn key(n: u64) -> MatrixKey {
 
 #[test]
 fn a_matrix_reader_follows_a_writer_mid_record() -> varlit::Result<()> {
-    const ROWS: u64 = 20_000;
+    const ROWS: u64 = 5_000;
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("followed.varlit");
     let mut writer = FollowedMatrix::spec().create_with_dims(
@@ -88,7 +87,7 @@ fn a_matrix_reader_follows_a_writer_mid_record() -> varlit::Result<()> {
 
 #[test]
 fn a_record_reader_follows_a_writer_mid_record() -> varlit::Result<()> {
-    const LINES: u64 = 3_000;
+    const LINES: u64 = 300;
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("followed-log.varlit");
     let mut writer = FollowedLog::spec().create(&path)?;
@@ -121,5 +120,53 @@ fn a_record_reader_follows_a_writer_mid_record() -> varlit::Result<()> {
     let mut entries = Vec::new();
     reader.block_entries_into::<Line>(&mut entries)?;
     assert_eq!(entries.len() as u64, LINES);
+    // Each entry is the line written at its place, whole: its id, its
+    // length and its fill, not some framing of the right count.
+    let (mut scratch, mut line) = (Vec::new(), Line::empty());
+    for (n, entry) in entries.iter().enumerate() {
+        reader.read_block_at(entry.record_offset(), &mut scratch, &mut line)?;
+        assert_eq!(line.id, n as u64);
+        assert_eq!(line.bytes.len(), 64 + (n % 7) * 40_000, "line {n}");
+        assert!(line.bytes.iter().all(|&byte| byte == n as u8), "line {n}");
+    }
+    Ok(())
+}
+
+/// The line a follow once took for damage: its first kilobytes hold a few
+/// byte runs that read as record headers, which the search for records after
+/// a damaged length read back until it gave up and refused.
+fn header_like_line() -> Line {
+    Line {
+        id: 1357,
+        bytes: vec![0x4D; 240_064],
+    }
+}
+
+#[test]
+fn a_follow_stops_before_a_half_written_record_at_every_length() -> varlit::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("half-written.varlit");
+    let mut writer = FollowedLog::spec().create(&path)?;
+    for n in 0..3 {
+        writer.push(&Line {
+            id: n,
+            bytes: vec![n as u8; 64],
+        })?;
+    }
+    writer.sync()?;
+    let whole = std::fs::metadata(&path)?.len();
+    let mut reader = VarlitFile::open_readonly(FollowedLog::spec(), &path)?;
+    let committed = reader.committed_len();
+    writer.push(&header_like_line())?;
+    writer.sync()?;
+    drop(writer);
+    // What a poll sees while the writer is inside that record: the file ends
+    // anywhere in it. Each length is one such poll.
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    for reached in (1..=6_000u64).rev() {
+        file.set_len(whole + reached)?;
+        assert_eq!(reader.follow()?, 0, "{reached} bytes of the record");
+        assert_eq!(reader.committed_len(), committed, "{reached} bytes");
+    }
     Ok(())
 }

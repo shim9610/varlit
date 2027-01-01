@@ -21,7 +21,7 @@
 //! the scanning handle answers, from a starting point the header supplied, at a
 //! cost that does not move when the file grows.
 
-#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
+#![cfg(feature = "__test-fault-injection")]
 
 use std::collections::HashMap;
 

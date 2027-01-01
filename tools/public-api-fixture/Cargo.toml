@@ -20,11 +20,10 @@ publish = false
 experimental-matrix-reuse = ["varlit/experimental-matrix-reuse"]
 
 [dependencies]
-# `compression-zstd` + `integrity` are required to CONSTRUCT a `ChunkedBytes`
-# value (docs/api-reference.md: "Compression requires the `compression-zstd`
-# feature ... `ChunkedBytes` additionally requires `integrity`"). Every other
-# type covered here is available with default features.
-varlit = { path = "../../crates/varlit", features = ["compression-zstd", "integrity"] }
+# `compression-zstd` is required to CONSTRUCT a `ChunkedBytes` value
+# (docs/api-reference.md: "Compression requires the `compression-zstd`
+# feature"). Every other type covered here is available with default features.
+varlit = { path = "../../crates/varlit", features = ["compression-zstd"] }
 
 # Detach from the repository workspace: this crate must resolve `varlit` the way
 # an external consumer does.

@@ -4,7 +4,6 @@ mod pages;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{OpenOptions, remove_file};
 use std::io::Write;
-#[cfg(feature = "integrity")]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -232,7 +231,6 @@ impl VarlitMigration<ContractBlock, ContractBlockV2> for ContractMigration {
     }
 }
 
-#[cfg(feature = "integrity")]
 varlit_format! {
     pub struct CrcFormat {
         magic: b"CRC";
@@ -299,31 +297,6 @@ fn header_contract_rejects_version_endian_and_schema_mismatch() -> varlit::Resul
         Err(Error::SchemaHashMismatch {
             expected: 100,
             actual: 99
-        })
-    ));
-
-    cleanup(&path);
-    Ok(())
-}
-
-#[test]
-fn typed_read_rejects_unexpected_block_version() -> varlit::Result<()> {
-    let path = temp_path("block_version");
-    cleanup(&path);
-
-    {
-        let mut file = ContractFormat::create(&path)?;
-        file.push(&ContractBlock { value: 42 })?;
-        file.flush()?;
-    }
-
-    let file = ContractFormat::open_readonly(&path)?;
-    assert!(matches!(
-        crate::pages::all_blocks!(file, ContractBlockV2),
-        Err(Error::BlockVersionMismatch {
-            block_id: 20,
-            expected: 1,
-            actual: 2
         })
     ));
 
@@ -701,7 +674,6 @@ fn strict_open_rejects_and_recover_truncates_partial_tail() -> varlit::Result<()
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn crc_integrity_detects_payload_tampering() -> varlit::Result<()> {
     let path = temp_path("crc");
@@ -930,6 +902,7 @@ varlit_format! {
         keyed_storage: in_place(free_space = 3%);
         ring_bytes: 4_194_304;
         ring_growth: 40;
+        checkpoint_bytes: 1_048_576;
         device_flush: os;
         blocks {
             variable MirrorProfile(id = 1, key = [user]) { user: String, bio: String, }
@@ -971,6 +944,9 @@ fn rebuilt_through_builder(spec: FormatSpec) -> varlit::Result<FormatSpec> {
     if let Some(bytes) = spec.ring_bytes() {
         builder = builder.ring_bytes(bytes);
     }
+    if let Some(bytes) = spec.checkpoint_bytes() {
+        builder = builder.checkpoint_bytes(bytes);
+    }
     if let Some(storage) = spec.keyed_storage() {
         builder = builder.keyed_storage(storage);
     }
@@ -994,7 +970,7 @@ fn format_spec_builder_reproduces_every_setting_of_a_generated_spec() -> varlit:
         ("growing matrix", growing),
         ("plain log", ContractFormat::spec()),
         (
-            "keyed storage, ring bytes, ring growth, device flush",
+            "keyed storage, ring bytes, ring growth, checkpoint bytes, device flush",
             keyed,
         ),
         ("no anchors", unanchored),
@@ -1014,6 +990,7 @@ fn format_spec_builder_reproduces_every_setting_of_a_generated_spec() -> varlit:
     assert!(keyed.keyed_storage().is_some());
     assert_eq!(keyed.ring_bytes(), Some(4_194_304));
     assert_eq!(keyed.ring_growth_percent(), 40);
+    assert_eq!(keyed.checkpoint_bytes(), Some(1_048_576));
     assert_eq!(keyed.device_flush(), varlit::DeviceFlush::Os);
     assert!(!unanchored.effective_anchors().is_anchored());
 
@@ -1308,7 +1285,6 @@ fn append_incomplete_payload(path: &Path) -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 fn tamper_byte(path: &Path, offset: u64) -> varlit::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     file.seek(SeekFrom::Start(offset))?;

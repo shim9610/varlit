@@ -85,6 +85,10 @@ pub(crate) mod memory {
         /// The sync numbered this fails instead, as a crash before the
         /// barrier would, leaving the writes since the last sync pending.
         pub fail_sync_at: Option<u64>,
+        /// The sync numbered this copies the store as it stands before the
+        /// barrier into `before_sync`, and then succeeds.
+        pub copy_sync_at: Option<u64>,
+        pub before_sync: Option<MemStore>,
     }
 
     #[derive(Clone, Default)]
@@ -143,6 +147,33 @@ pub(crate) mod memory {
             store.0.borrow_mut().bytes = bytes;
             store
         }
+        /// The file after a crash that keeps, of each write since the last
+        /// sync, the bytes `keep(index, len)` names (a range within the
+        /// write's `len` bytes; empty for none): a device may make any
+        /// sectors of a write durable and lose the others.
+        pub(crate) fn crashed_cutting(
+            &self,
+            keep: &dyn Fn(usize, usize) -> std::ops::Range<usize>,
+        ) -> Self {
+            let shared = self.0.borrow();
+            let mut bytes = shared.durable.clone();
+            for (index, (at, data)) in shared.since_sync.iter().enumerate() {
+                let kept = keep(index, data.len());
+                let (from, to) = (kept.start.min(data.len()), kept.end.min(data.len()));
+                if from >= to {
+                    continue;
+                }
+                let end = *at as usize + to;
+                if bytes.len() < end {
+                    bytes.resize(end, 0);
+                }
+                bytes[*at as usize + from..end].copy_from_slice(&data[from..to]);
+            }
+            let store = Self::default();
+            store.0.borrow_mut().durable = bytes.clone();
+            store.0.borrow_mut().bytes = bytes;
+            store
+        }
         /// A copy holding this store's bytes cut back to `len`, as a
         /// recovery that drops an unacknowledged tail leaves a file.
         pub(crate) fn truncated(&self, len: u64) -> Self {
@@ -158,6 +189,17 @@ pub(crate) mod memory {
         }
         pub(crate) fn len(&self) -> u64 {
             self.0.borrow().bytes.len() as u64
+        }
+        /// Keeps a copy of the store as the `n`th sync from now finds it:
+        /// what a crash at that barrier would leave, without ending the
+        /// history there.
+        pub(crate) fn copy_before_sync_in(&self, n: u64) {
+            let mut shared = self.0.borrow_mut();
+            shared.copy_sync_at = Some(shared.syncs + n);
+        }
+        /// The copy [`Self::copy_before_sync_in`] asked for.
+        pub(crate) fn take_before_sync(&self) -> Option<MemStore> {
+            self.0.borrow_mut().before_sync.take()
         }
         /// Makes the `n`th sync from now fail.
         pub(crate) fn fail_sync_in(&self, n: u64) {
@@ -221,6 +263,17 @@ pub(crate) mod memory {
             let mut shared = self.0.borrow_mut();
             if shared.fail_sync_at == Some(shared.syncs + 1) {
                 return Err(crate::Error::Io(std::io::Error::other("injected crash")));
+            }
+            if shared.copy_sync_at == Some(shared.syncs + 1) {
+                let copy = Shared {
+                    bytes: shared.bytes.clone(),
+                    durable: shared.durable.clone(),
+                    since_sync: shared.since_sync.clone(),
+                    syncs: shared.syncs,
+                    appends: shared.appends.clone(),
+                    ..Shared::default()
+                };
+                shared.before_sync = Some(MemStore(Rc::new(RefCell::new(copy))));
             }
             shared.durable = shared.bytes.clone();
             shared.since_sync.clear();

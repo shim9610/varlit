@@ -32,10 +32,10 @@ fn ordinary_layout_spec(spec: FormatSpec) -> FormatSpec {
 
 /// The limits a custom-layout format must declare before it may be opened.
 ///
-/// `FileLen` is not among them, for the reason given at
-/// `crate::file::ensure_native_write_limits`: nothing enforces it any more, and
-/// requiring a declaration that no check consults refuses a format for a number
-/// that could not have changed any outcome.
+/// `FileLen` is not among them, as at
+/// `crate::file::ensure_native_write_limits`: it bounds no allocation, so an
+/// undeclared one is no limit and no error. A declared one is enforced at
+/// every open and before every segment a writer appends.
 fn ensure_layout_open_limits(spec: FormatSpec) -> Result<()> {
     for key in [
         ReadLimitKey::ScanBytes,
@@ -60,9 +60,11 @@ fn ensure_layout_writer_open_limits(spec: FormatSpec) -> Result<()> {
 }
 
 fn ensure_custom_layout_spec(spec: FormatSpec) -> Result<()> {
-    if spec.layout.preset != LayoutPreset::None {
+    // `none` and `custom` both declare a layout that owns byte zero; they
+    // are validated alike and differ in the schema hash alone.
+    if spec.layout.preset == LayoutPreset::VarlitNative {
         return Err(Error::InvalidFormatSpec(
-            "layout reader/writer requires preset: none",
+            "layout reader/writer requires preset: none or preset: custom",
         ));
     }
     if spec.layout.first_segment().is_none() {
@@ -75,6 +77,16 @@ fn ensure_custom_layout_spec(spec: FormatSpec) -> Result<()> {
 
 fn inspect_native_layout_file<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<LayoutFileInfo> {
     let path = path.as_ref();
+    // The declared form of the log, or, for `LogStorage::Auto`, the form
+    // the file was written in. The segments are the append log's records;
+    // a region keeps its records inside chunks, which this does not lay
+    // out.
+    let spec = spec.resolve_log_storage_for_open(path);
+    if matches!(spec.log_storage(), crate::LogStorage::Region) {
+        return Err(Error::InvalidFormatSpec(
+            "layout inspection lays out the append log: a file whose log is a log region is not supported",
+        ));
+    }
     let mut header_file =
         crate::primary_file::open_data_file(std::fs::OpenOptions::new().read(true), path)?;
     let file_header_len = crate::file::read_file_header(spec, &mut header_file)?;
@@ -391,8 +403,8 @@ fn caller_field_value<'a>(
         .ok_or(Error::LayoutFieldMissing(name))
 }
 
-fn write_static_layout_fields(
-    file: &mut File,
+fn write_static_layout_fields<W: Write>(
+    file: &mut W,
     descriptors: &[LayoutFieldDescriptor],
     fields: &[LayoutFieldValue],
     endian: Endian,

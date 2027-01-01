@@ -383,47 +383,40 @@ fn the_next_same_key_mutation_never_links_around(which: UserTrait, op: Op, route
     }
 }
 
-macro_rules! atomicity_tests {
-    ($($name:ident: $which:ident, $op:ident, $route:ident;)*) => {
-        $(
-            mod $name {
-                use super::*;
+/// Every user trait the tail machinery could touch, on both mutations,
+/// through both generated routes.
+const CASES: [(UserTrait, Op, Route); 12] = [
+    (UserTrait::Clone, Op::Push, Route::Inherent),
+    (UserTrait::Clone, Op::Push, Route::Trait),
+    (UserTrait::Clone, Op::Delete, Route::Inherent),
+    (UserTrait::Clone, Op::Delete, Route::Trait),
+    (UserTrait::Hash, Op::Push, Route::Inherent),
+    (UserTrait::Hash, Op::Push, Route::Trait),
+    (UserTrait::Hash, Op::Delete, Route::Inherent),
+    (UserTrait::Hash, Op::Delete, Route::Trait),
+    (UserTrait::Eq, Op::Push, Route::Inherent),
+    (UserTrait::Eq, Op::Push, Route::Trait),
+    (UserTrait::Eq, Op::Delete, Route::Inherent),
+    (UserTrait::Eq, Op::Delete, Route::Trait),
+];
 
-                #[test]
-                fn leaves_no_trace() {
-                    a_panicking_key_trait_leaves_no_trace(
-                        UserTrait::$which,
-                        Op::$op,
-                        Route::$route,
-                    );
-                }
-
-                #[test]
-                fn never_links_around() {
-                    the_next_same_key_mutation_never_links_around(
-                        UserTrait::$which,
-                        Op::$op,
-                        Route::$route,
-                    );
-                }
-            }
-        )*
-    };
+/// Runs `property` on every case. The case is printed before it runs, so the
+/// output of a failing test ends with the case that failed.
+fn in_every_case(property: fn(UserTrait, Op, Route)) {
+    for (which, op, route) in CASES {
+        println!("case: {which:?}/{op:?}/{route:?}");
+        property(which, op, route);
+    }
 }
 
-atomicity_tests! {
-    clone_push_inherent: Clone, Push, Inherent;
-    clone_push_trait: Clone, Push, Trait;
-    clone_delete_inherent: Clone, Delete, Inherent;
-    clone_delete_trait: Clone, Delete, Trait;
-    hash_push_inherent: Hash, Push, Inherent;
-    hash_push_trait: Hash, Push, Trait;
-    hash_delete_inherent: Hash, Delete, Inherent;
-    hash_delete_trait: Hash, Delete, Trait;
-    eq_push_inherent: Eq, Push, Inherent;
-    eq_push_trait: Eq, Push, Trait;
-    eq_delete_inherent: Eq, Delete, Inherent;
-    eq_delete_trait: Eq, Delete, Trait;
+#[test]
+fn a_panicking_key_trait_leaves_no_trace_in_any_case() {
+    in_every_case(a_panicking_key_trait_leaves_no_trace);
+}
+
+#[test]
+fn the_next_same_key_mutation_never_links_around_in_any_case() {
+    in_every_case(the_next_same_key_mutation_never_links_around);
 }
 
 /// The structural assertion behind all of the above: a generated keyed

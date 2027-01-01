@@ -1,5 +1,7 @@
 //! Allocation refusal uses a synthetic allocator, never host memory exhaustion.
-#![cfg(all(feature = "integrity", feature = "compression-zstd", not(miri)))]
+#![cfg(all(feature = "compression-zstd", not(miri)))]
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 #[path = "support/pages.rs"]
 mod pages;
 

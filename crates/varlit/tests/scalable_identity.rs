@@ -1,6 +1,8 @@
 //! Stream creation identity: every create stamps a distinct nonce inside the
 //! primary, so two files created with identical content still differ.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::fs;
 use std::path::Path;
 

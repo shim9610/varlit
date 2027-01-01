@@ -97,6 +97,12 @@ impl StreamMutationPermit<'_> {
         // rollback fail, which is the pair that poisons the writer below.
         // Nothing is written and nothing is truncated, so the file is exactly
         // what a real rolled-back write leaves behind.
+        // Before the first byte: the writer never leaves a file its own
+        // limits refuse to open.
+        let marker = records
+            .iter()
+            .all(|(block_id, _)| *block_id == crate::sync_marker::SYNC_BLOCK_ID);
+        crate::file::admit_stream_append_end(self.spec, marker, new_eof)?;
         let injected_rollback_failure = take_injected_append_rollback_failure();
         let write = if injected_rollback_failure {
             Err(std::io::Error::other(

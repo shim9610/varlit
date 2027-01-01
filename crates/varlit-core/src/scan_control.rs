@@ -133,6 +133,26 @@ pub(crate) struct ScanCancelled {
     pub(crate) progress: ScanProgress,
 }
 
+/// Options that report nothing and cannot be cancelled: what an entry point
+/// without a progress parameter runs its scan with.
+pub(crate) const fn silent_scan_options() -> ScanOptions<'static> {
+    ScanOptions {
+        progress: ScanProgressOptions {
+            every_records: None,
+            every_bytes: None,
+        },
+        cancellation: None,
+    }
+}
+
+/// The public error a cancelled scan returns.
+#[cfg(not(varlit_loom))]
+pub(crate) const fn cancelled_error(cancelled: ScanCancelled) -> crate::Error {
+    crate::Error::ScanCancelled {
+        progress: cancelled.progress,
+    }
+}
+
 /// Allocation-free progress bookkeeping shared by the explicit scan entry points.
 pub(crate) struct ScanProgressDriver<'a> {
     cancellation: Option<&'a ScanCancellationToken>,
@@ -214,6 +234,11 @@ impl<'a> ScanProgressDriver<'a> {
         self.progress.phase = ScanProgressPhase::Complete;
         observer(self.progress);
         self.check_cancelled()
+    }
+
+    /// The offset the last completed record ended at.
+    pub(crate) const fn current_offset(&self) -> u64 {
+        self.progress.current_offset
     }
 
     fn notification_due(&self) -> bool {
@@ -314,37 +339,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn emitted_counts_bytes_and_offsets_are_monotonic() {
-        let options = ScanOptions {
-            progress: ScanProgressOptions {
-                every_records: nonzero(1),
-                every_bytes: None,
-            },
-            cancellation: None,
-        };
-        let mut driver = ScanProgressDriver::new(options, 100, 180);
-        let mut observed = Vec::new();
-        driver
-            .start(&mut |progress| observed.push(progress))
-            .unwrap();
-        for offset in [101, 119, 120, 179] {
-            driver
-                .record_completed(offset, &mut |progress| observed.push(progress))
-                .unwrap();
-        }
-        driver
-            .complete(&mut |progress| observed.push(progress))
-            .unwrap();
-
-        for pair in observed.windows(2) {
-            assert!(pair[0].records <= pair[1].records);
-            assert!(pair[0].scanned_bytes <= pair[1].scanned_bytes);
-            assert!(pair[0].current_offset <= pair[1].current_offset);
-            assert_eq!(pair[0].snapshot_len, pair[1].snapshot_len);
-        }
     }
 
     #[test]

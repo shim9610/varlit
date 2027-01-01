@@ -130,6 +130,8 @@ const fn commit_policy_hash_byte(policy: CommitPolicy) -> u8 {
         CommitPolicy::TransactionMarker(TransactionMarkerMode::Explicit) => 4,
         CommitPolicy::TransactionMarker(TransactionMarkerMode::OnFlushSingleBarrier) => 5,
         CommitPolicy::TransactionMarker(TransactionMarkerMode::ExplicitSingleBarrier) => 6,
+        CommitPolicy::TransactionMarker(TransactionMarkerMode::OnFlushLinked) => 7,
+        CommitPolicy::TransactionMarker(TransactionMarkerMode::ExplicitLinked) => 8,
     }
 }
 

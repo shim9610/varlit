@@ -1,7 +1,8 @@
 # Matrix tiles at computed positions
 
-Status: design for 0.13.0 (matrix layout version 3). Implementation lands in
-the PR that adds this page.
+Status: implemented in 0.13.0 (matrix layout version 3). Since 0.14 a matrix
+file with a log region carries layout version 4: the same layout, with
+the region's area in the extra area.
 
 ## Problem
 

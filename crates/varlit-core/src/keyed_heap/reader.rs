@@ -16,22 +16,55 @@ use crate::{Error, Result};
 /// in a file whose matrix shares the ring, the matrix reader's, so both show
 /// one generation.
 pub(crate) struct KeyedReader {
-    meta: u64,
+    pub(crate) meta: u64,
     /// The creation identity in the metadata record, as read at open.
     creation: [u8; 16],
     state: State,
     roots: Roots,
     /// Tree pages of this snapshot, kept in memory taken at open.
     cache: PageCache,
+    /// Whether the pages carry an identity to check.
+    identity: bool,
+    /// Lookups run, for the storage statistics.
+    lookups: u64,
 }
 
 impl KeyedReader {
     /// Opens the newest published generation of the keyed storage whose
-    /// metadata payload is at `meta`, and a ring reader of its ring.
-    pub(crate) fn open(source: &dyn TileSource, meta: u64) -> Result<(Self, RingReader)> {
-        let fixed = Self::fixed(source, meta)?;
+    /// metadata payload is at `meta`, and a ring reader of its ring. `log`
+    /// says whether the format keeps a log region area in the record: a
+    /// record of the other layout is refused by its version.
+    pub(crate) fn open(
+        source: &dyn TileSource,
+        meta: u64,
+        log: bool,
+    ) -> Result<(Self, RingReader)> {
+        let fixed = Self::fixed(source, meta)?.require_log(log)?;
         let mut ring = RingReader::open(source, fixed.ring)?;
-        let reader = Self::open_on(source, &mut ring, meta)?;
+        let cache = PageCache::new(fixed.identity)?;
+        let reader = Self::open_with(source, &mut ring, meta, fixed, cache)?;
+        Ok((reader, ring))
+    }
+
+    /// [`Self::open`] for keyed storage that only hosts the ring of a
+    /// log-only format's log region: it holds no keyed block, so the reader
+    /// keeps no tree page, and the ring reader keeps the fewest pages
+    /// (`matrix_tiles::index::MIN_CACHE_PAGES`) in place of the 1 MiB a
+    /// matrix or keyed reader keeps.
+    pub(crate) fn open_ring_host(source: &dyn TileSource, meta: u64) -> Result<(Self, RingReader)> {
+        let fixed = Self::fixed(source, meta)?.require_log(true)?;
+        let mut ring = RingReader::open_with_cache_pages(
+            source,
+            fixed.ring,
+            crate::matrix_tiles::index::MIN_CACHE_PAGES,
+        )?;
+        let reader = Self::open_with(
+            source,
+            &mut ring,
+            meta,
+            fixed,
+            PageCache::none(fixed.identity),
+        )?;
         Ok((reader, ring))
     }
 
@@ -42,7 +75,20 @@ impl KeyedReader {
         reader: &mut RingReader,
         meta: u64,
     ) -> Result<Self> {
-        let fixed = Self::fixed(source, meta)?;
+        // In a file with a matrix the log region area is in the matrix's
+        // metadata record, never here.
+        let fixed = Self::fixed(source, meta)?.require_log(false)?;
+        let cache = PageCache::new(fixed.identity)?;
+        Self::open_with(source, reader, meta, fixed, cache)
+    }
+
+    fn open_with(
+        source: &dyn TileSource,
+        reader: &mut RingReader,
+        meta: u64,
+        fixed: Fixed,
+        cache: PageCache,
+    ) -> Result<Self> {
         if fixed.ring != (reader.ring.base, reader.ring.len) {
             return Err(Error::InvalidCanonicalEncoding(
                 "keyed storage names another ring than the matrix",
@@ -53,7 +99,9 @@ impl KeyedReader {
             creation: fixed.creation,
             state: State::default(),
             roots: Roots::default(),
-            cache: PageCache::new()?,
+            cache,
+            identity: fixed.identity,
+            lookups: 0,
         };
         keyed.load_state(source, reader)?;
         // Every page the metadata names is inside the file. A follow
@@ -96,6 +144,17 @@ impl KeyedReader {
     /// for a trusted file).
     pub(crate) fn set_verify(&mut self, verify: bool) {
         self.cache.verify = verify;
+    }
+
+    /// The height of the tallest tree of this snapshot.
+    pub(crate) fn tallest(&self) -> u64 {
+        self.roots.tallest()
+    }
+
+    /// Cumulative `(lookups, page hits, page loads)`: whole tree pages
+    /// taken from the page cache, and read through the snapshot.
+    pub(crate) const fn page_counters(&self) -> (u64, u64, u64) {
+        (self.lookups, self.cache.hits, self.cache.misses)
     }
 
     pub(crate) const fn state(&self) -> &State {
@@ -142,7 +201,7 @@ impl KeyedReader {
             cache: &mut self.cache,
             missed: false,
         };
-        let mut ctx = Ctx::new(&mut view, source);
+        let mut ctx = Ctx::new(&mut view, source, self.identity);
         tree::seek(&mut ctx, self.roots.slots[slot].root(), from, &mut page).map(Some)
     }
 
@@ -160,8 +219,36 @@ impl KeyedReader {
             cache: &mut self.cache,
             missed: false,
         };
-        let mut ctx = Ctx::new(&mut view, source);
+        let mut ctx = Ctx::new(&mut view, source, self.identity);
         tree::scan(&mut ctx, cursor, &mut page, visit)
+    }
+
+    /// Finds the record `of` names and passes its payload from offset
+    /// `from` to `visit` a part of `buf.len()` bytes at a time (see
+    /// [`tree::find_value_parts`]). Every read is checked against the ring,
+    /// as a scan's are: the parts are one snapshot's, and a reader the ring
+    /// moves past gets `SnapshotExpired`.
+    pub(crate) fn value_parts(
+        &mut self,
+        source: &dyn TileSource,
+        reader: &mut RingReader,
+        of: tree::ValueOf<'_>,
+        from: u64,
+        buf: &mut [u8],
+        visit: &mut tree::Part<'_>,
+    ) -> Result<Option<u64>> {
+        self.lookups += 1;
+        let Some(slot) = self.roots.find(of.block_id) else {
+            return Ok(None);
+        };
+        let mut view = Cached {
+            inner: reader,
+            cache: &mut self.cache,
+            missed: false,
+        };
+        let mut ctx = Ctx::new(&mut view, source, self.identity);
+        let root = self.roots.slots[slot].root();
+        tree::find_value_parts(&mut ctx, root, of, from, buf, visit)
     }
 
     /// Finds `key` of `block_id` and reads its payload into `buf`, checking
@@ -179,6 +266,7 @@ impl KeyedReader {
         buf: &mut Vec<u8>,
         encode: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
     ) -> Result<bool> {
+        self.lookups += 1;
         for _ in 0..8 {
             let mut unsettled = Unsettled {
                 reader,
@@ -189,7 +277,14 @@ impl KeyedReader {
                 cache: &mut self.cache,
                 missed: false,
             };
-            let result = attempt(&mut view, source, &self.roots, lookup, buf, encode);
+            let result = attempt(
+                &mut view,
+                source,
+                (&self.roots, self.identity),
+                lookup,
+                buf,
+                encode,
+            );
             let missed = view.missed;
             let oldest = unsettled.oldest;
             // Nothing came from the file: every page was this snapshot's,
@@ -231,7 +326,7 @@ pub(crate) struct Lookup {
 fn attempt(
     view: &mut dyn View,
     source: &dyn TileSource,
-    roots: &Roots,
+    (roots, identity): (&Roots, bool),
     lookup: Lookup,
     buf: &mut Vec<u8>,
     encode: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
@@ -249,7 +344,7 @@ fn attempt(
         return Ok(false);
     };
     let mut page = [0u8; NODE_BYTES];
-    let mut ctx = Ctx::new(view, source);
+    let mut ctx = Ctx::new(view, source, identity);
     let key = KeySrc::Parts(key);
     let (path, found) = tree::find(&mut ctx, roots.slots[slot].root(), &key, &mut page)?;
     let Some(body) = found else {

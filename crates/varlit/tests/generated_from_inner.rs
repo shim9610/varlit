@@ -3,6 +3,8 @@
 //! `Error::InvalidMagic`, the same magic with another schema with
 //! `Error::SchemaHashMismatch`. Limits are not schema and may differ.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use varlit::{
     Error, ResourceLimits, StreamOptions, VarlitStreamReader, VarlitStreamWriter, varlit_format,
 };

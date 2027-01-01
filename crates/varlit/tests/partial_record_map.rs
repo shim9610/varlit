@@ -97,10 +97,12 @@ fn a_completed_map_is_the_open_scans_index() -> varlit::Result<()> {
 fn find_stops_at_the_answer_instead_of_at_the_end() -> varlit::Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("stops.varlit");
-    build(&path, 20_000)?;
+    // Enough records that the seven the walk frames are under a hundredth of
+    // the file, which is the ratio asserted at the end.
+    build(&path, 2_000)?;
     let file = MapFormat::open_readonly(&path)?;
     let total = crate::pages::all_entries!(file).len();
-    assert!(total > 20_000);
+    assert!(total > 2_000);
 
     // The whole index, for comparison: every record framed.
     let (_all, whole) = framed(|| {

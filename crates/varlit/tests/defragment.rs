@@ -20,7 +20,6 @@
 //! The assertions still walk the chain rather than counting records, because a
 //! record count cannot tell a correct chain from one that skips a survivor.
 
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 

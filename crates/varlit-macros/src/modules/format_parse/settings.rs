@@ -110,36 +110,48 @@ pub(super) fn parse_commit_choice(input: ParseStream<'_>) -> Result<ParsedCommit
             let mode: Ident = args.parse()?;
             // `transaction_marker(mode, single_barrier)`: one storage barrier
             // per durable commit (requires crc32_with_header integrity).
-            let mut single_barrier = false;
+            // `transaction_marker(mode, linked)`: markers carry the CRC of
+            // the bytes since the previous marker; opens check a bounded
+            // window.
+            let mut barrier = None;
             if !args.is_empty() {
                 args.parse::<Token![,]>()?;
-                let barrier: Ident = args.parse()?;
-                if barrier != "single_barrier" {
-                    return Err(syn::Error::new_spanned(barrier, "expected single_barrier"));
+                let ident: Ident = args.parse()?;
+                if ident != "single_barrier" && ident != "linked" {
+                    return Err(syn::Error::new_spanned(
+                        ident,
+                        "expected single_barrier or linked",
+                    ));
                 }
-                single_barrier = true;
+                barrier = Some(ident.to_string());
             }
             if !args.is_empty() {
-                return Err(
-                    args.error("transaction_marker accepts a mode and an optional single_barrier")
-                );
+                return Err(args.error(
+                    "transaction_marker accepts a mode and an optional single_barrier or linked",
+                ));
             }
-            match mode.to_string().as_str() {
-                "on_flush" => Ok(ParsedCommitChoice::Append(if single_barrier {
+            let on_flush = match mode.to_string().as_str() {
+                "on_flush" => true,
+                "explicit" => false,
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        mode,
+                        "expected on_flush or explicit",
+                    ));
+                }
+            };
+            Ok(ParsedCommitChoice::Append(match (on_flush, barrier.as_deref()) {
+                (true, None) => CommitChoice::TransactionMarkerOnFlush,
+                (false, None) => CommitChoice::TransactionMarkerExplicit,
+                (true, Some("single_barrier")) => {
                     CommitChoice::TransactionMarkerOnFlushSingleBarrier
-                } else {
-                    CommitChoice::TransactionMarkerOnFlush
-                })),
-                "explicit" => Ok(ParsedCommitChoice::Append(if single_barrier {
+                }
+                (false, Some("single_barrier")) => {
                     CommitChoice::TransactionMarkerExplicitSingleBarrier
-                } else {
-                    CommitChoice::TransactionMarkerExplicit
-                })),
-                _ => Err(syn::Error::new_spanned(
-                    mode,
-                    "expected on_flush or explicit",
-                )),
-            }
+                }
+                (true, _) => CommitChoice::TransactionMarkerOnFlushLinked,
+                (false, _) => CommitChoice::TransactionMarkerExplicitLinked,
+            }))
         }
         "cell_bitmap" => {
             let body;

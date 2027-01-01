@@ -6,6 +6,8 @@
 //! that the confirmed prefix a reader sees never changes; the state machine
 //! drives writers, readers and reopens through arbitrary histories.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::fs;
 use std::path::Path;
 

@@ -254,7 +254,7 @@ pub(super) fn encode_liveness_block(flags: u16) -> [u8; 8 + LIVENESS_PAYLOAD_LEN
     block
 }
 
-/// Not gated on the `integrity` feature, unlike the record checksums.
+/// Not selected by the format's integrity policy, unlike the record checksums.
 ///
 /// Four bytes of header, written once per writer open and once per release, is
 /// not a place where a checksum is a cost worth declaring away — and the thing

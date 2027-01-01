@@ -10,100 +10,108 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         ));
     }
     let mut block_id = None;
-    let mut version = quote!(1u16);
     let mut version_value: u16 = 1;
-    let mut kind = quote!(::varlit::__core::BlockKind::Fixed);
-    let mut kind_name = "fixed";
-    let mut variable_block = false;
-    let mut endian = quote!(::core::option::Option::None);
-    let mut endian_name = "default";
+    let mut kind_decl = KindDecl::Fixed;
+    let mut endian_decl: Option<EndianDecl> = None;
     let mut immediate = false;
     let mut immediate_seen = false;
     let mut immediate_if: Option<syn::Path> = None;
     let mut key_fields: Vec<Ident> = Vec::new();
+    let mut keyed_placement: Option<(KeyedPlacementDecl, syn::Path)> = None;
+    let mut hash_chain: Option<bool> = None;
+    let mut own_log_region: Option<bool> = None;
+    let mut facade: Option<syn::Path> = None;
+    let mut seen = Vec::new();
 
     for attr in &input.attrs {
         if !attr.path().is_ident("varlit") {
             continue;
         }
+        // A refused kind, endian or durability is reported against the whole
+        // `name = value`, as `meta.error` spans it.
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("id") {
+                note_block_setting(&mut seen, "id", &meta.path)?;
                 let value: LitInt = meta.value()?.parse()?;
                 block_id = Some(value.base10_parse::<u32>()?);
                 Ok(())
             } else if meta.path.is_ident("version") {
-                let value: LitInt = meta.value()?.parse()?;
-                let parsed = value.base10_parse::<u16>()?;
-                version = quote!(#parsed);
-                version_value = parsed;
+                note_block_setting(&mut seen, "version", &meta.path)?;
+                version_value = parse_version_decl(meta.value()?)?;
                 Ok(())
             } else if meta.path.is_ident("kind") {
-                let value: LitStr = meta.value()?.parse()?;
-                kind = match value.value().as_str() {
-                    "fixed" => {
-                        variable_block = false;
-                        kind_name = "fixed";
-                        quote!(::varlit::__core::BlockKind::Fixed)
-                    }
-                    "matrix" => {
-                        variable_block = false;
-                        kind_name = "matrix";
-                        quote!(::varlit::__core::BlockKind::Matrix)
-                    }
-                    "variable" => {
-                        variable_block = true;
-                        kind_name = "variable";
-                        quote!(::varlit::__core::BlockKind::Variable)
-                    }
-                    other => {
-                        return Err(meta.error(format!(
-                            "unsupported varlit kind {other:?}; use \"fixed\", \"variable\", or \"matrix\""
-                        )));
-                    }
-                };
+                note_block_setting(&mut seen, "kind", &meta.path)?;
+                kind_decl = parse_kind_decl(meta.value()?).map_err(|error| meta.error(error))?;
                 Ok(())
             } else if meta.path.is_ident("endian") {
-                let value: LitStr = meta.value()?.parse()?;
-                endian = match value.value().as_str() {
-                    "little" => {
-                        endian_name = "little";
-                        quote!(::core::option::Option::Some(::varlit::__core::Endian::Little))
-                    }
-                    "big" => {
-                        endian_name = "big";
-                        quote!(::core::option::Option::Some(::varlit::__core::Endian::Big))
-                    }
-                    other => {
-                        return Err(meta.error(format!(
-                            "unsupported endian {other:?}; use \"little\" or \"big\""
-                        )));
-                    }
-                };
+                note_block_setting(&mut seen, "endian", &meta.path)?;
+                endian_decl =
+                    Some(parse_endian_decl(meta.value()?).map_err(|error| meta.error(error))?);
                 Ok(())
             } else if meta.path.is_ident("durability") {
-                if immediate_seen { return Err(meta.error("duplicate durability")); }
+                note_block_setting(&mut seen, "durability", &meta.path)?;
                 immediate_seen = true;
-                let value: LitStr = meta.value()?.parse()?;
-                immediate = match value.value().as_str() {
-                    "immediate" => true,
-                    "deferred" => false,
-                    _ => return Err(meta.error("expected immediate or deferred")),
-                };
+                immediate =
+                    parse_durability_decl(meta.value()?).map_err(|error| meta.error(error))?;
                 Ok(())
             } else if meta.path.is_ident("immediate_if") {
-                if immediate_if.is_some() { return Err(meta.error("duplicate immediate_if")); }
-                let value: LitStr = meta.value()?.parse()?;
-                immediate_if = Some(value.parse()?);
+                note_block_setting(&mut seen, "immediate_if", &meta.path)?;
+                immediate_if = Some(parse_immediate_if_decl(meta.value()?)?);
                 Ok(())
             } else if meta.path.is_ident("key") {
-                let value: LitStr = meta.value()?.parse()?;
-                key_fields = parse_key_fields(&value)?;
+                note_block_setting(&mut seen, "key", &meta.path)?;
+                key_fields = parse_key_decl(meta.value()?, &meta.path)?;
+                Ok(())
+            } else if meta.path.is_ident("keyed_storage") {
+                note_block_setting(&mut seen, "keyed_storage", &meta.path)?;
+                let placement =
+                    parse_keyed_placement_decl(meta.value()?).map_err(|error| meta.error(error))?;
+                keyed_placement = Some((placement, meta.path.clone()));
+                Ok(())
+            } else if meta.path.is_ident("hash_chain") {
+                note_block_setting(&mut seen, "hash_chain", &meta.path)?;
+                hash_chain = Some(
+                    parse_hash_chain_member_decl(meta.value()?)
+                        .map_err(|error| meta.error(error))?,
+                );
+                Ok(())
+            } else if meta.path.is_ident("log_region") {
+                note_block_setting(&mut seen, "log_region", &meta.path)?;
+                own_log_region =
+                    Some(parse_log_region_decl(meta.value()?).map_err(|error| meta.error(error))?);
+                Ok(())
+            } else if meta.path.is_ident("crate") {
+                if facade.is_some() {
+                    return Err(meta.error("duplicate varlit crate path"));
+                }
+                facade = Some(parse_facade_path(meta.value()?)?);
                 Ok(())
             } else {
                 Err(meta.error("unsupported varlit block attribute"))
             }
         })?;
     }
+
+    let version = quote!(#version_value);
+    let kind_name = kind_decl.name();
+    let variable_block = kind_decl == KindDecl::Variable;
+    let kind = match kind_decl {
+        KindDecl::Fixed => quote!(::varlit::__core::BlockKind::Fixed),
+        KindDecl::Variable => quote!(::varlit::__core::BlockKind::Variable),
+        KindDecl::Matrix => quote!(::varlit::__core::BlockKind::Matrix),
+    };
+    let endian_name = endian_decl.map_or("default", EndianDecl::name);
+    let endian = match endian_decl {
+        None => quote!(::core::option::Option::None),
+        Some(EndianDecl::Little) => {
+            quote!(::core::option::Option::Some(
+                ::varlit::__core::Endian::Little
+            ))
+        }
+        Some(EndianDecl::Big) => {
+            quote!(::core::option::Option::Some(::varlit::__core::Endian::Big))
+        }
+    };
 
     if kind_name == "matrix" && (immediate_seen || immediate_if.is_some()) {
         return Err(syn::Error::new_spanned(
@@ -125,11 +133,24 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             "varlit block id is reserved; use an id below 0xFFFF_FF00",
         ));
     }
-    for (index, key) in key_fields.iter().enumerate() {
-        if key_fields[(index + 1)..].iter().any(|other| other == key) {
-            return Err(syn::Error::new_spanned(key, "duplicate varlit key field"));
-        }
+    check_key_fields(&key_fields, "duplicate varlit key field")?;
+    if let Some((_, at)) = &keyed_placement
+        && key_fields.is_empty()
+    {
+        return Err(syn::Error::new_spanned(at, KEYED_PLACEMENT_NEEDS_KEY));
     }
+    let keyed_placement = keyed_placement.map(|(placement, _)| {
+        let variant = match placement {
+            KeyedPlacementDecl::InPlace => quote!(InPlace),
+            KeyedPlacementDecl::Log => quote!(Log),
+        };
+        quote! {
+            const KEYED_PLACEMENT: ::varlit::__core::KeyedPlacement =
+                ::varlit::__core::KeyedPlacement::#variant;
+        }
+    });
+    let hash_chain = hash_chain.map(|member| quote!(const HASH_CHAIN: bool = #member;));
+    let own_log_region = own_log_region.map(|own| quote!(const OWN_LOG_REGION: bool = #own;));
     let fields = match input.data {
         Data::Struct(data) => match data.fields {
             Fields::Named(fields) => fields.named,
@@ -152,25 +173,14 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     for (index, field) in fields.iter().enumerate() {
         let name = field.ident.clone().expect("named field");
         let ty = field.ty.clone();
-        let mut field_id = (index as u32) + 1;
-        let mut default = false;
+        let mut decl = FieldDecl::default();
         for attr in &field.attrs {
-            if !attr.path().is_ident("varlit") {
-                continue;
+            if attr.path().is_ident("varlit") {
+                parse_field_attr(attr, &mut decl)?;
             }
-            attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("field_id") {
-                    let value: LitInt = meta.value()?.parse()?;
-                    field_id = value.base10_parse::<u32>()?;
-                    Ok(())
-                } else if meta.path.is_ident("default") {
-                    default = true;
-                    Ok(())
-                } else {
-                    Err(meta.error("unsupported varlit field attribute"))
-                }
-            })?;
         }
+        let field_id = decl.field_id.unwrap_or((index as u32) + 1);
+        let default = decl.default;
         if default && !variable_block {
             return Err(syn::Error::new_spanned(
                 &name,
@@ -184,27 +194,18 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             default,
         });
     }
-    for (index, field) in descriptors.iter().enumerate() {
-        if field.field_id == 0 {
-            return Err(syn::Error::new_spanned(
-                &field.name,
-                "varlit field_id must be non-zero",
-            ));
-        }
-        if descriptors[(index + 1)..]
+    check_field_ids(
+        descriptors
             .iter()
-            .any(|other| other.field_id == field.field_id)
-        {
-            return Err(syn::Error::new_spanned(
-                &field.name,
-                "duplicate varlit field_id",
-            ));
-        }
-    }
+            .map(|field| (&field.name, field.field_id)),
+    )?;
 
+    // A fixed block's fields are positional: a variable-kind field type is
+    // written behind its length (`encode_positional`), every other one as its
+    // own codec writes it.
     let fixed_encode = descriptors.iter().map(|field| {
         let name = &field.name;
-        quote!(::varlit::__core::VarlitEncode::encode_varlit(&self.#name, encoder)?;)
+        quote!(::varlit::__core::__private::encode_positional(&self.#name, encoder)?;)
     });
     let field_descriptors = descriptors.iter().map(|field| {
         let name = field.name.to_string();
@@ -222,7 +223,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     let fixed_decode = descriptors.iter().map(|field| {
         let name = &field.name;
         let ty = &field.ty;
-        quote!(#name: decoder.decode_value::<#ty>()?)
+        quote!(#name: ::varlit::__core::__private::decode_positional::<#ty>(decoder)?)
     });
 
     let variable_encode = descriptors.iter().map(|field| {
@@ -270,10 +271,15 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             quote!(#name: #var.unwrap_or_default())
         } else {
             quote! {
-                #name: #var.ok_or(::varlit::__core::Error::MissingField {
-                    field: #field_name,
-                    field_id: #field_id,
-                })?
+                #name: match #var {
+                    ::core::option::Option::Some(value) => value,
+                    ::core::option::Option::None => {
+                        return ::core::result::Result::Err(::varlit::__core::Error::MissingField {
+                            field: #field_name,
+                            field_id: #field_id,
+                        });
+                    }
+                }
             }
         }
     });
@@ -281,7 +287,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     // In-place decoding into an existing value (reusing what its fields own).
     let fixed_decode_into = descriptors.iter().map(|field| {
         let name = &field.name;
-        quote!(decoder.decode_value_into(&mut out.#name)?;)
+        quote!(::varlit::__core::__private::decode_positional_into(decoder, &mut out.#name)?;)
     });
     let seen_vars = descriptors.iter().map(|field| {
         let var = seen_ident(&field.name);
@@ -463,7 +469,7 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             .collect();
         let value_fixed_encode = value_fields.iter().map(|field| {
             let name = &field.name;
-            quote!(::varlit::__core::VarlitEncode::encode_varlit(&self.#name, encoder)?;)
+            quote!(::varlit::__core::__private::encode_positional(&self.#name, encoder)?;)
         });
         let value_variable_encode = value_fields.iter().map(|field| {
             let name = &field.name;
@@ -479,12 +485,19 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                 quote!(::core::clone::Clone::clone_from(&mut out.#name, &key.#index);)
             }
         });
-        let key_decode = key_fields
-            .iter()
-            .map(|name| quote!(decoder.decode_value_into(&mut out.#name)?;));
+        // A single key field is the whole key payload; several are the
+        // elements of a tuple, which are positional.
+        let single_key = key_fields.len() == 1;
+        let key_decode = key_fields.iter().map(|name| {
+            if single_key {
+                quote!(decoder.decode_value_into(&mut out.#name)?;)
+            } else {
+                quote!(::varlit::__core::__private::decode_positional_into(decoder, &mut out.#name)?;)
+            }
+        });
         let value_fixed_decode = value_fields.iter().map(|field| {
             let name = &field.name;
-            quote!(decoder.decode_value_into(&mut out.#name)?;)
+            quote!(::varlit::__core::__private::decode_positional_into(decoder, &mut out.#name)?;)
         });
         let value_seen = value_fields.iter().map(|field| {
             let var = seen_ident(&field.name);
@@ -609,25 +622,8 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
     };
     let is_keyed = !key_fields.is_empty();
     let codec_identity_asserts = field_codec_identity_asserts(&descriptors);
-    let undelimited_field_asserts = if variable_block {
-        Vec::new()
-    } else {
-        undelimited_field_asserts(&descriptors)
-    };
-    // A variable block is its field records and nothing else, and its decode
-    // reads records until its input ends; a fixed or matrix block reads its
-    // fields in order, so it reads to its end exactly when its last field does.
-    let undelimited = if variable_block {
-        quote!(true)
-    } else if descriptors.is_empty() {
-        quote!(false)
-    } else {
-        let field_flags = descriptors.iter().map(|field| {
-            let ty = &field.ty;
-            quote!(<#ty as ::varlit::__core::VarlitEncode>::__VARLIT_UNDELIMITED)
-        });
-        quote!(#(#field_flags)||*)
-    };
+    let positional_undelimited =
+        positional_undelimited_tokens(&descriptors, variable_block, &key_fields);
     let schema_fingerprint = schema_fingerprint(
         block_id,
         version_value,
@@ -716,10 +712,15 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
                 quote!(#name: #var)
             } else {
                 quote! {
-                    #name: #var.ok_or(::varlit::__core::Error::MissingField {
-                        field: #field_name,
-                        field_id: #field_id,
-                    })?
+                    #name: match #var {
+                        ::core::option::Option::Some(value) => value,
+                        ::core::option::Option::None => {
+                            return ::core::result::Result::Err(::varlit::__core::Error::MissingField {
+                                field: #field_name,
+                                field_id: #field_id,
+                            });
+                        }
+                    }
                 }
             }
         });
@@ -755,9 +756,8 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         quote!()
     };
 
-    Ok(quote! {
+    let tokens = quote! {
         #(#codec_identity_asserts)*
-        #(#undelimited_field_asserts)*
 
         #view_items
 
@@ -765,7 +765,9 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             const WIRE_TYPE: ::varlit::__core::WireType = ::varlit::__core::WireType::Nested;
             const SCHEMA_ID: u64 = <Self as ::varlit::__core::VarlitBlock>::SCHEMA_FINGERPRINT;
             #[doc(hidden)]
-            const __VARLIT_UNDELIMITED: bool = #undelimited;
+            const __VARLIT_UNDELIMITED: bool = #variable_block;
+            #[doc(hidden)]
+            const __VARLIT_POSITIONAL_UNDELIMITED: bool = #positional_undelimited;
 
             fn encode_varlit(&self, encoder: &mut ::varlit::__core::Encoder) -> ::varlit::__core::Result<()> {
                 #encode_body
@@ -775,6 +777,8 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
         impl ::varlit::__core::VarlitDecode for #ident {
             const WIRE_TYPE: ::varlit::__core::WireType = ::varlit::__core::WireType::Nested;
             const SCHEMA_ID: u64 = <Self as ::varlit::__core::VarlitBlock>::SCHEMA_FINGERPRINT;
+            #[doc(hidden)]
+            const __VARLIT_UNDELIMITED: bool = #variable_block;
 
             fn decode_varlit(decoder: &mut ::varlit::__core::Decoder<'_>) -> ::varlit::__core::Result<Self> {
                 #decode_body
@@ -800,6 +804,9 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
             const KIND: ::varlit::__core::BlockKind = #kind;
             const ENDIAN: ::core::option::Option<::varlit::__core::Endian> = #endian;
             const IS_KEYED: bool = #is_keyed;
+            #keyed_placement
+            #hash_chain
+            #own_log_region
             const IMMEDIATE: bool = #immediate;
             #immediate_method
             const SCHEMA_FINGERPRINT: u64 = #schema_fingerprint;
@@ -831,35 +838,38 @@ pub(super) fn expand_varlit_block(input: DeriveInput) -> Result<TokenStream2> {
 
         #keyed_impl
         #replace_impl
-    })
+    };
+    Ok(rebrand_facade(tokens, facade.as_ref()))
 }
 
-/// Compile-time refusal of a fixed or matrix block field whose codec reads to
-/// the end of its input (`VarlitEncode::__VARLIT_UNDELIMITED`, such as a
-/// variable block, or an `Option`, `Vec`, array, map or tuple holding one)
-/// anywhere but last: the fields are read in order, so it would read the
-/// fields after it as its own. Checked through the const rather than the
-/// spelling, so a type alias cannot hide it.
-pub(super) fn undelimited_field_asserts(fields: &[FieldDescriptor]) -> Vec<TokenStream2> {
-    let Some((_, leading)) = fields.split_last() else {
-        return Vec::new();
-    };
-    leading
-        .iter()
-        .map(|field| {
-            let ty = &field.ty;
-            let name = field.name.to_string();
-            let message = format!(
-                "varlit field `{name}` holds a variable-kind block, which has no length of its own, so it can only be the last field of a fixed or matrix block; move it last, or make this block `kind = \"variable\"`"
-            );
+/// `VarlitEncode::__VARLIT_POSITIONAL_UNDELIMITED` of a derived block:
+/// whether its bytes put a variable block in a positional slot, and so depend
+/// on the file's positional rule.
+///
+/// A variable block's fields carry their own length, so only what each field
+/// type holds counts; a fixed or matrix block's fields are positional, so a
+/// variable-kind field type counts as well. Several key fields of a keyed
+/// block are the elements of its key tuple, which are positional whatever
+/// the block's kind.
+pub(super) fn positional_undelimited_tokens(
+    fields: &[FieldDescriptor],
+    variable_block: bool,
+    key_fields: &[Ident],
+) -> TokenStream2 {
+    let terms = fields.iter().map(|field| {
+        let ty = &field.ty;
+        let positional =
+            !variable_block || (key_fields.len() > 1 && key_fields.contains(&field.name));
+        if positional {
             quote! {
-                const _: () = ::core::assert!(
-                    !<#ty as ::varlit::__core::VarlitEncode>::__VARLIT_UNDELIMITED,
-                    #message
-                );
+                <#ty as ::varlit::__core::VarlitEncode>::__VARLIT_UNDELIMITED
+                    || <#ty as ::varlit::__core::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED
             }
-        })
-        .collect()
+        } else {
+            quote!(<#ty as ::varlit::__core::VarlitEncode>::__VARLIT_POSITIONAL_UNDELIMITED)
+        }
+    });
+    quote!(false #(|| #terms)*)
 }
 
 pub(super) fn option_ident(name: &Ident) -> Ident {

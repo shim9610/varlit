@@ -79,6 +79,9 @@ def main():
         "dirty": bool(capture(["git", "status", "--porcelain"])),
         "platform": platform.platform(),
         "machine": platform.machine(),
+        # Set when the tests are built for a target other than the host's,
+        # such as 32-bit Windows on an x64 runner.
+        "target": os.environ.get("CARGO_BUILD_TARGET"),
         "rustc": capture(["rustc", "-vV"]),
         "scope": "native small-budget I/O correctness; not endurance or throughput",
         "cases": [],

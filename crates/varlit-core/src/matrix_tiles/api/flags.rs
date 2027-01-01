@@ -177,14 +177,16 @@ impl TiledMatrix {
         let mut scratch = self.scratch()?;
         for (block, (_, category)) in self.names.blocks.iter().enumerate() {
             let geom = self.geom.blocks[block];
+            let cols = self.geom.tile_cols(block);
             let mut damaged = false;
             let mut from = 0;
             while let Some((at, tile)) = self.next_tile(source, block, from)? {
                 from = at + 1;
                 let mut header = [0u8; crate::width::small(super::geometry::TILE_HEADER_LEN)];
                 self.read(source, tile, &mut header)?;
-                let row = u64::from_le_bytes(header[16..24].try_into().expect("eight"));
-                let col = u64::from_le_bytes(header[24..32].try_into().expect("eight"));
+                // The tile this position holds, not the one the header
+                // names: a chunk offset moved to other tiles is found here.
+                let (row, col) = (at / cols, at % cols);
                 let ok = geom
                     .check_tile_header(TileCoord { row, col }, &header)
                     .is_ok()

@@ -1,0 +1,34 @@
+error[E0080]: evaluation panicked: matrix fields must have a width fixed by their type; this codec does not
+  --> tests/ui/fail_matrix_record_ref_field.rs:5:1
+   |
+ 5 | / varlit_format! {
+ 6 | |     pub format RefMatrixFormat {
+ 7 | |         magic: b"RFMX";
+ 8 | |         version: 1;
+...  |
+26 | | }
+   | |_^ evaluation of `<BadCell as varlit::VarlitMatrixBlock>::SLOT_STRIDE` failed inside this call
+   |
+note: inside `<BadCell as VarlitMatrixBlock>::SLOT_STRIDE::__varlit_matrix_encoded_width`
+  --> tests/ui/fail_matrix_record_ref_field.rs:5:1
+   |
+ 5 | / varlit_format! {
+ 6 | |     pub format RefMatrixFormat {
+ 7 | |         magic: b"RFMX";
+ 8 | |         version: 1;
+...  |
+26 | | }
+   | |_^ the failure occurred here
+
+note: erroneous constant encountered
+  --> tests/ui/fail_matrix_record_ref_field.rs:5:1
+   |
+ 5 | / varlit_format! {
+ 6 | |     pub format RefMatrixFormat {
+ 7 | |         magic: b"RFMX";
+ 8 | |         version: 1;
+...  |
+26 | | }
+   | |_^
+   |
+   = note: this note originates in the macro `varlit_format` (in Nightly builds, run with -Z macro-backtrace for more info)

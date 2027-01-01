@@ -1,9 +1,11 @@
 # Bounded keyed storage
 
-Status: in progress. The indexed primary is removed; keyed storage (step 2
-below: record heap, slot buckets, compaction) is implemented as an opt-in
-declaration and is being reworked to hold the bounds under "Bounds at the
-extremes"; sorted runs and the removal of keyed history are pending.
+Status: partly implemented. The indexed primary is removed; keyed storage
+(steps 1 and 2 below, now the [B-tree of 4 KiB
+pages](#the-b-tree-of-4-kib-pages-version-5)) is implemented as an opt-in
+declaration and holds the bounds under "Bounds at the extremes". Step 4 was
+revised: keyed history stays, for a block placed in the log by declaration
+(`keyed_storage = log`, #97). Sorted runs (step 3) are not implemented.
 
 ## Problem
 
@@ -37,6 +39,10 @@ spreadsheet to grow its file without limit, and varlit should not either.
    append-only: file order is write order, and their growth is information.
 
 ## What goes away
+
+This section describes keyed storage. It no longer describes every keyed
+block: a block placed in the log (`keyed_storage = log`) keeps its history,
+see [Implementation order](#implementation-order), step 4.
 
 - **History of keyed records.** `keyed_chain`, `prev_same_key_offset` and the
   `keyed_offset_chain` index policy. A key has one current value.
@@ -164,9 +170,16 @@ occupied is reused only after its generation is reclaimed.
    space, see below), slot buckets, free list, ratio compaction, a per-key
    `get`.
 3. Sorted runs for `key_order = increasing`.
-4. Remove keyed history (`keyed_offset_chain`, `keyed_chain`, tombstone
-   accumulation, `merge_keyed_files` and `compact_keyed_files`) in one change,
-   with a one-time converter for existing files. Until then both paths exist.
+4. Revised. The plan was to remove keyed history (`keyed_offset_chain`,
+   `keyed_chain`, tombstone accumulation, `merge_keyed_files` and
+   `compact_keyed_files`) in one change, with a one-time converter for
+   existing files. Keyed blocks in the log stay instead, as a declared
+   choice: a block whose history is the information (an audit trail) is
+   placed in the log with `keyed_storage = log`, every version kept, and
+   nothing in keyed storage replaces that. What remains open is making
+   keyed storage the default placement, and which of the log's keyed
+   machinery (the offset chain, merge and compaction) a format that mixes
+   both placements may use; today it refuses them.
 
 ## Placement within the heap
 

@@ -4,7 +4,6 @@
 //! following, reading and checkpointing allocate nothing: the counting
 //! allocator below sees every allocation the test thread makes.
 // The test format declares `integrity: crc32`.
-#![cfg(feature = "integrity")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell as StdCell;
@@ -89,7 +88,7 @@ fn matrix_data_paths_allocate_nothing_after_open() -> varlit::Result<()> {
             writer.write_matrix_cell(key, &cell)?;
             writer.commit_matrix_cell::<Wide>(key)?;
         }
-        writer.sync()
+        writer.sync().map(|_| ())
     };
     let mut writer = WideAlloc::spec().create_writer_with_dims(&path, dims(rows, cols))?;
     let mut reader = WideAlloc::spec().open_reader(&path)?;

@@ -53,6 +53,9 @@ impl KeyedHeap {
         to: u64,
     ) -> Result<u64> {
         let (head, mut in_place) = self.alloc_page_placed(store, ring, Use::Overflow)?;
+        // Every page of the chain is taken in this generation: what a page
+        // written whole carries as its stamp (`super::super::identity`).
+        let generation = ring.published() + 1;
         let mut page_at = head;
         let mut at = from;
         loop {
@@ -67,6 +70,9 @@ impl KeyedHeap {
             #[allow(clippy::cast_possible_truncation, reason = "at most a page")]
             page[20..22].copy_from_slice(&(n as u16).to_le_bytes());
             page[24..32].copy_from_slice(&next.to_le_bytes());
+            if self.fixed.identity {
+                identity::set_link(&mut page[..identity::LINK_BYTES], 0, generation);
+            }
             let bytes = crate::width::index(n)?;
             self.rec_read(
                 &*store,
@@ -75,12 +81,14 @@ impl KeyedHeap {
                 at,
                 &mut page[tree::OVERFLOW_AT..tree::OVERFLOW_AT + bytes],
             )?;
-            tree::seal(&mut page);
+            tree::seal(&mut page, page_at, self.fixed.identity);
             // A page carved, or freed by a generation in place, is one no
             // generation from the mark on uses and nothing staged covers
             // past its link: its bytes past the link go straight to the
             // file. The link, which the published free list may still
-            // follow, is left as it is.
+            // follow, is left as it is: its stamp is then the generation
+            // that freed the page (zero for a page carved), no later than
+            // this one.
             if !(in_place && ring.write_unreferenced(store, page_at + 16, &page[16..])?) {
                 ring.stage(store, page_at, &page)?;
             }
@@ -96,7 +104,9 @@ impl KeyedHeap {
 
     /// Frees every page of the overflow chain of the cell `body`: as many
     /// pages as its bytes past the cell take, and a chain of any other
-    /// length (one that loops, or ends early) is refused.
+    /// length (one that loops, or ends early) is refused, as is a page
+    /// stamped after the cell's page was written (`identity::check_stamp`):
+    /// a page the cell no longer owns is never freed through it.
     pub(super) fn free_chain(
         &mut self,
         store: &mut dyn TileStore,
@@ -117,13 +127,14 @@ impl KeyedHeap {
                 return Err(bad());
             }
             left -= 1;
-            let mut header = [0u8; 16];
-            let header_at = page.checked_add(16).ok_or_else(bad)?;
-            self.read(store, ring, header_at, &mut header)?;
-            if &header[..4] != tree::OVERFLOW_MAGIC {
+            // The link and the header, in one read.
+            let mut header = [0u8; 32];
+            self.read(store, ring, page, &mut header)?;
+            identity::check_stamp(&header, body.key.bound)?;
+            if &header[16..20] != tree::OVERFLOW_MAGIC {
                 return Err(corrupt("keyed overflow page"));
             }
-            let next = u64::from_le_bytes(header[8..16].try_into().expect("eight"));
+            let next = u64::from_le_bytes(header[24..32].try_into().expect("eight"));
             self.free_page(store, ring, page, Use::Overflow)?;
             page = next;
         }

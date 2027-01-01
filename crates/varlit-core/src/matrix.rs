@@ -4,18 +4,21 @@
 
 use crate::{BlockKind, Error, FormatSpec, Result, TryClone, VarlitMatrixBlock};
 
+/// The extent of one named matrix dimension.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixDimensionValue {
     pub name: String,
     pub value: u64,
 }
 
+/// The extents of the dimensions of a matrix, by name. Given when a matrix file is created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixDimensions {
     values: Vec<MatrixDimensionValue>,
 }
 
 impl MatrixDimensions {
+    /// Creates the dimensions from `(name, extent)` pairs, in the order given.
     pub fn from_pairs<const N: usize>(pairs: [(&'static str, u64); N]) -> Self {
         let values = pairs
             .into_iter()
@@ -27,6 +30,7 @@ impl MatrixDimensions {
         Self { values }
     }
 
+    /// Returns the extent of the dimension `name`, or `None` when there is none.
     pub fn get(&self, name: &str) -> Option<u64> {
         self.values
             .iter()
@@ -34,6 +38,7 @@ impl MatrixDimensions {
             .map(|value| value.value)
     }
 
+    /// Returns the dimensions in the order they were given.
     pub fn values(&self) -> &[MatrixDimensionValue] {
         &self.values
     }
@@ -75,6 +80,7 @@ impl MatrixKey {
     }
 }
 
+/// Whether a matrix cell is committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixCellStatus {
@@ -82,6 +88,8 @@ pub enum MatrixCellStatus {
     NotCommitted,
 }
 
+/// A bit vector of fixed length, packed eight bits to a byte. It has a codec, so it can be a field
+/// value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackedBitmap {
     bit_len: u64,
@@ -113,6 +121,9 @@ fn packed_bitmap_bytes(bit_len: u64) -> Result<u64> {
 }
 
 impl PackedBitmap {
+    /// Creates a bitmap of `bit_len` bits, all clear.
+    ///
+    /// Fails when the byte length overflows or the bytes cannot be allocated.
     pub fn new(bit_len: u64) -> Result<Self> {
         Ok(Self {
             bit_len,
@@ -120,10 +131,13 @@ impl PackedBitmap {
         })
     }
 
+    /// Returns the number of bits.
     pub fn bit_len(&self) -> u64 {
         self.bit_len
     }
 
+    /// Returns bit `ordinal`. Fails with [`Error::InvalidCanonicalEncoding`] when `ordinal` is
+    /// not below [`Self::bit_len`].
     pub fn get(&self, ordinal: u64) -> Result<bool> {
         if ordinal >= self.bit_len {
             return Err(Error::InvalidCanonicalEncoding(
@@ -133,6 +147,8 @@ impl PackedBitmap {
         get_bit(&self.bytes, ordinal)
     }
 
+    /// Sets bit `ordinal` to `value`. Fails with [`Error::InvalidCanonicalEncoding`] when
+    /// `ordinal` is not below [`Self::bit_len`].
     pub fn set(&mut self, ordinal: u64, value: bool) -> Result<()> {
         if ordinal >= self.bit_len {
             return Err(Error::InvalidCanonicalEncoding(
@@ -142,6 +158,7 @@ impl PackedBitmap {
         set_bit(&mut self.bytes, ordinal, value)
     }
 
+    /// Returns the packed bytes, `bit_len` rounded up to whole bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -201,6 +218,7 @@ impl crate::VarlitDecode for PackedBitmap {
     }
 }
 
+/// How serious a [`MatrixRecoveryFinding`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixCorruptionSeverity {
@@ -209,6 +227,7 @@ pub enum MatrixCorruptionSeverity {
     Advisory,
 }
 
+/// Which part of a matrix a [`MatrixRecoveryFinding`] concerns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixCorruptionKind {
@@ -218,6 +237,8 @@ pub enum MatrixCorruptionKind {
     Slot,
 }
 
+/// One problem found in the metadata of a matrix: what is affected, how serious it is and a
+/// message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixRecoveryFinding {
@@ -226,6 +247,9 @@ pub struct MatrixRecoveryFinding {
     pub message: String,
 }
 
+/// A step that a [`MatrixRecoveryReport`] recommends.
+/// [`VarlitFile::apply_matrix_recovery_action`](crate::VarlitFile::apply_matrix_recovery_action)
+/// carries out the clearing ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixRecoveryAction {
@@ -236,6 +260,7 @@ pub enum MatrixRecoveryAction {
     Restart,
 }
 
+/// The findings of a matrix metadata check and the actions recommended for them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixRecoveryReport {
@@ -256,6 +281,8 @@ pub struct MatrixRegion {
 }
 
 impl MatrixRegion {
+    /// Creates the region of rows `rows` and columns `cols`. The ranges are not checked; see
+    /// [`Self::is_empty`].
     pub const fn new(rows: std::ops::Range<u64>, cols: std::ops::Range<u64>) -> Self {
         Self {
             row_start: rows.start,
@@ -275,10 +302,12 @@ impl MatrixRegion {
         Self::new(rows, col..col + 1)
     }
 
+    /// Returns `true` when the region has no rows or no columns.
     pub const fn is_empty(&self) -> bool {
         self.row_start >= self.row_end || self.col_start >= self.col_end
     }
 
+    /// Returns `true` when the cell at `key` lies in the region.
     pub const fn contains(&self, key: MatrixKey) -> bool {
         key.scan >= self.row_start
             && key.scan < self.row_end
@@ -332,6 +361,8 @@ pub struct MatrixPage {
     pub next: Option<MatrixCursor>,
 }
 
+/// How far a commit category got: `Clean` when none or all of it is committed, `Partial` with the
+/// counts otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixResumeSignal {
@@ -339,6 +370,9 @@ pub enum MatrixResumeSignal {
     Partial { committed: u64, total: u64 },
 }
 
+/// Describes a cell that was written and durably committed: its block, commit category and key, and
+/// the file offset and length of its slot. Passed to the hook of
+/// [`VarlitFile::write_matrix_cell_durable`](crate::VarlitFile::write_matrix_cell_durable).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatrixCommitEvent {
@@ -542,5 +576,92 @@ mod commit_event_tests {
         assert_eq!(key, MatrixKey::new(3, 5));
         assert_eq!(slot_offset, 4096);
         assert_eq!(slot_len, 4);
+    }
+}
+
+/// `ensure_matrix_block` against a spec `FormatSpec::validate` would refuse:
+/// a matrix block in the block table with no entry in the matrix table.
+/// Every open validates first, so no handle carries such a spec; the check
+/// is what keeps a cell from being read or written without its geometry.
+#[cfg(test)]
+mod block_check_tests {
+    use super::*;
+    use crate::{
+        BlockDescriptor, Decoder, Encoder, Endian, IndexPolicy, IntegrityPolicy, ManifestPolicy,
+        RecoveryPolicy, VarlitDecode, VarlitEncode, WireType,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Cell(u64);
+
+    impl VarlitEncode for Cell {
+        const WIRE_TYPE: WireType = WireType::U64;
+
+        fn encode_varlit(&self, encoder: &mut Encoder) -> Result<()> {
+            self.0.encode_varlit(encoder)
+        }
+    }
+
+    impl VarlitDecode for Cell {
+        const WIRE_TYPE: WireType = WireType::U64;
+
+        fn decode_varlit(decoder: &mut Decoder<'_>) -> Result<Self> {
+            Ok(Self(u64::decode_varlit(decoder)?))
+        }
+    }
+
+    impl crate::VarlitBlock for Cell {
+        const ID: u32 = 23;
+        const VERSION: u16 = 1;
+        const KIND: BlockKind = BlockKind::Matrix;
+        const ENDIAN: Option<Endian> = None;
+        const IS_KEYED: bool = false;
+        const SCHEMA_FINGERPRINT: u64 = 0x4D41_5452_4958_0023;
+    }
+
+    impl VarlitMatrixBlock for Cell {
+        const DIMENSIONS: [&'static str; 2] = ["row", "col"];
+        const CATEGORY: &'static str = "cell";
+        const SLOT_STRIDE: u64 = 8;
+    }
+
+    const BLOCKS: &[BlockDescriptor] =
+        &[BlockDescriptor::new(23, "Cell", 1, BlockKind::Matrix, &[])];
+
+    const IDENTITIES: &[crate::BlockIdentity] = &[crate::BlockIdentity::new(
+        23,
+        None,
+        false,
+        0x4D41_5452_4958_0023,
+    )];
+
+    fn spec(blocks: &'static [BlockDescriptor]) -> FormatSpec {
+        FormatSpec::new(
+            b"MTXCHECK",
+            1,
+            Endian::Little,
+            0,
+            IndexPolicy::ScanOnOpen,
+            IntegrityPolicy::None,
+            RecoveryPolicy::Strict,
+            ManifestPolicy::None,
+            blocks,
+        )
+        .with_block_identities(IDENTITIES)
+    }
+
+    #[test]
+    fn a_matrix_block_without_a_matrix_descriptor_is_missing() {
+        assert!(matches!(
+            ensure_matrix_block::<Cell>(spec(BLOCKS)),
+            Err(Error::MatrixBlockMissing(23))
+        ));
+        // And one the block table does not hold at all is not registered.
+        assert!(matches!(
+            ensure_matrix_block::<Cell>(spec(&[])),
+            Err(Error::UnregisteredBlock(23))
+        ));
+        // Validation is what keeps a handle from carrying the first spec.
+        assert!(spec(BLOCKS).validate().is_err());
     }
 }

@@ -20,6 +20,7 @@ use std::path::PathBuf;
 /// implementations remain available for source compatibility, outside this
 /// contract. BTreeMap has no implementation until its allocations are fallible.
 pub trait TryClone: Sized {
+    /// Returns a copy of `self`, or an error when an allocation it needs is refused.
     fn try_clone(&self) -> Result<Self>;
 
     /// Clone a slice, releasing any partial result on failure. The default

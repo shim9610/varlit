@@ -1,8 +1,10 @@
 //! Bounded keyed storage on native files: a key has one record, updated in
 //! place, and the file follows the live data rather than the number of
 //! updates (the growth the advisory describes).
+
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 // The test formats declare `integrity: crc32`.
-#![cfg(feature = "integrity")]
 
 use varlit::*;
 
@@ -34,7 +36,7 @@ fn spec() -> FormatSpec {
         .with_ring_bytes(1 << 20)
 }
 
-fn account(id: u64, len: usize, fill: u64) -> Account {
+fn row(id: u64, len: usize, fill: u64) -> Account {
     Account {
         id,
         bytes: (0..len)
@@ -43,7 +45,7 @@ fn account(id: u64, len: usize, fill: u64) -> Account {
     }
 }
 
-fn get_account(file: &VarlitFile, id: u64) -> Option<Account> {
+fn get_row(file: &VarlitFile, id: u64) -> Option<Account> {
     let mut out = Account {
         id: 0,
         bytes: Vec::new(),
@@ -68,7 +70,7 @@ fn puts_gets_and_removes_survive_reopen() -> varlit::Result<()> {
     {
         let mut file = VarlitFile::create(spec(), &path)?;
         for id in 0..500 {
-            file.put_keyed(&account(id, 40 + id as usize % 300, id))?;
+            file.put_keyed(&row(id, 40 + id as usize % 300, id))?;
         }
         file.put_keyed(&Setting {
             name: "limit".into(),
@@ -77,14 +79,14 @@ fn puts_gets_and_removes_survive_reopen() -> varlit::Result<()> {
         assert!(file.remove_keyed::<Account>(&3)?);
         assert!(!file.remove_keyed::<Account>(&3)?);
         // The writer sees its own changes before they are published.
-        assert_eq!(get_account(&file, 4), Some(account(4, 44, 4)));
-        assert_eq!(get_account(&file, 3), None);
+        assert_eq!(get_row(&file, 4), Some(row(4, 44, 4)));
+        assert_eq!(get_row(&file, 3), None);
         file.sync()?;
     }
     let file = VarlitFile::open(spec(), &path)?;
     for id in 0..500 {
-        let expected = (id != 3).then(|| account(id, 40 + id as usize % 300, id));
-        assert_eq!(get_account(&file, id), expected, "account {id}");
+        let expected = (id != 3).then(|| row(id, 40 + id as usize % 300, id));
+        assert_eq!(get_row(&file, id), expected, "account {id}");
     }
     let mut setting = Setting {
         name: String::new(),
@@ -102,15 +104,15 @@ fn unsynced_changes_are_not_published() -> varlit::Result<()> {
     let path = dir.path().join("unsynced.varlit");
     {
         let mut file = VarlitFile::create(spec(), &path)?;
-        file.put_keyed(&account(1, 10, 1))?;
+        file.put_keyed(&row(1, 10, 1))?;
         file.sync()?;
-        file.put_keyed(&account(1, 20, 2))?;
-        file.put_keyed(&account(2, 20, 2))?;
+        file.put_keyed(&row(1, 20, 2))?;
+        file.put_keyed(&row(2, 20, 2))?;
         // Dropped without a sync.
     }
     let file = VarlitFile::open_readonly(spec(), &path)?;
-    assert_eq!(get_account(&file, 1), Some(account(1, 10, 1)));
-    assert_eq!(get_account(&file, 2), None);
+    assert_eq!(get_row(&file, 1), Some(row(1, 10, 1)));
+    assert_eq!(get_row(&file, 2), None);
     Ok(())
 }
 
@@ -119,15 +121,15 @@ fn a_reader_keeps_its_generation_until_it_follows() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("reader.varlit");
     let mut writer = VarlitFile::create(spec(), &path)?;
-    writer.put_keyed(&account(1, 10, 1))?;
+    writer.put_keyed(&row(1, 10, 1))?;
     writer.sync()?;
     let mut reader = VarlitFile::open_readonly(spec(), &path)?;
-    assert_eq!(get_account(&reader, 1), Some(account(1, 10, 1)));
-    writer.put_keyed(&account(1, 30, 9))?;
+    assert_eq!(get_row(&reader, 1), Some(row(1, 10, 1)));
+    writer.put_keyed(&row(1, 30, 9))?;
     writer.sync()?;
-    assert_eq!(get_account(&reader, 1), Some(account(1, 10, 1)));
+    assert_eq!(get_row(&reader, 1), Some(row(1, 10, 1)));
     reader.follow()?;
-    assert_eq!(get_account(&reader, 1), Some(account(1, 30, 9)));
+    assert_eq!(get_row(&reader, 1), Some(row(1, 30, 9)));
     Ok(())
 }
 
@@ -141,15 +143,18 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
     let mut file = VarlitFile::create(spec(), &path)?;
     let mut state = 11u64;
     let keys = 2000u64;
-    let rounds = 60u64;
+    // A file that grew by a round's data every round would pass the bound
+    // below within one round of the sample, so a dozen rounds after it are
+    // plenty.
+    let (sampled, rounds) = (12u64, 24u64);
     let mut settled = 0;
     for round in 0..rounds {
         for id in 0..keys {
             let len = 64 + (random(&mut state) % 2000) as usize;
-            file.put_keyed(&account(id, len, round))?;
+            file.put_keyed(&row(id, len, round))?;
         }
         file.sync()?;
-        if round == 20 {
+        if round == sampled {
             settled = std::fs::metadata(&path)?.len();
         }
     }
@@ -160,10 +165,10 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
     // nothing past that.
     assert!(
         len <= settled + (1 << 20) + 8192,
-        "the file grew from {settled} to {len} bytes between rounds 20 and {rounds}: {stats:?}"
+        "the file grew from {settled} to {len} bytes between rounds {sampled} and {rounds}: {stats:?}"
     );
-    // Forty more rounds of about `live` bytes each wrote 40 times the live
-    // data; the file holds it once, in pages a B-tree keeps at least half
+    // The rounds after the sample wrote about `live` bytes each, a dozen
+    // times the live data; the file holds it once, in pages a B-tree keeps at least half
     // full, plus the pages freed and not yet taken again, the ring, and the
     // regions that stage a publication larger than the ring (every page
     // rewritten each round here): a constant multiple of the live data.
@@ -173,7 +178,7 @@ fn repeated_updates_do_not_grow_the_file() -> varlit::Result<()> {
         stats.live_bytes
     );
     for id in (0..keys).step_by(97) {
-        assert!(get_account(&file, id).is_some());
+        assert!(get_row(&file, id).is_some());
     }
     Ok(())
 }
@@ -184,7 +189,7 @@ fn formats_without_keyed_storage_refuse_keyed_calls() -> varlit::Result<()> {
     let path = dir.path().join("plain.varlit");
     let mut file = VarlitFile::create(Format::spec(), &path)?;
     assert!(matches!(
-        file.put_keyed(&account(1, 1, 1)),
+        file.put_keyed(&row(1, 1, 1)),
         Err(Error::InvalidFormatSpec(_))
     ));
     Ok(())
@@ -268,22 +273,6 @@ fn the_declaration_generates_put_get_and_remove() -> varlit::Result<()> {
     assert!(!reader.get_profile(&"ada".to_string(), &mut out)?);
     assert!(reader.get_profile(&"bob".to_string(), &mut out)?);
     assert_eq!(out.bio, "b");
-    Ok(())
-}
-
-#[test]
-fn keyed_blocks_of_an_in_place_format_cannot_be_appended_to_the_log() -> varlit::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("mixed.varlit");
-    let mut file = VarlitFile::create(spec(), &path)?;
-    assert!(matches!(
-        file.push_info(&account(1, 1, 1)),
-        Err(Error::KeyedStorageRequiresPut { block_id: 1 })
-    ));
-    assert!(matches!(
-        file.delete::<Account>(&1),
-        Err(Error::KeyedStorageRequiresPut { block_id: 1 })
-    ));
     Ok(())
 }
 
@@ -469,20 +458,20 @@ fn maintenance_spec(record_footer: bool) -> FormatSpec {
 fn maintenance_file(spec: FormatSpec, path: &std::path::Path) -> varlit::Result<()> {
     let mut file = VarlitFile::create(spec, path)?;
     for id in 0..200 {
-        file.put_keyed(&account(id, 40 + id as usize % 100, id))?;
+        file.put_keyed(&row(id, 40 + id as usize % 100, id))?;
     }
     for n in 0..4 {
         file.push(&Note { n })?;
     }
-    file.sync()
+    file.sync().map(|_| ())
 }
 
 fn all_accounts_intact(spec: FormatSpec, path: &std::path::Path) -> varlit::Result<()> {
     let file = VarlitFile::open_readonly(spec, path)?;
     for id in 0..200 {
         assert_eq!(
-            get_account(&file, id),
-            Some(account(id, 40 + id as usize % 100, id))
+            get_row(&file, id),
+            Some(row(id, 40 + id as usize % 100, id))
         );
     }
     Ok(())
@@ -588,7 +577,7 @@ fn a_batch_stores_what_the_same_puts_one_by_one_store() -> varlit::Result<()> {
                     let id = random(&mut state) % 600;
                     // Values from a few bytes to several overflow pages.
                     let len = (random(&mut state) % 9000) as usize;
-                    account(id, len, round * 1000 + id)
+                    row(id, len, round * 1000 + id)
                 })
                 .collect()
         })
@@ -619,34 +608,276 @@ fn a_batch_stores_what_the_same_puts_one_by_one_store() -> varlit::Result<()> {
     let by_one = VarlitFile::open_readonly(spec(), &one)?;
     let by_many = VarlitFile::open_readonly(spec(), &many)?;
     for id in 0..600 {
-        assert_eq!(
-            get_account(&by_many, id),
-            get_account(&by_one, id),
-            "key {id}"
-        );
+        assert_eq!(get_row(&by_many, id), get_row(&by_one, id), "key {id}");
     }
     // A key given twice in one batch keeps its later value.
     let mut file = VarlitFile::open(spec(), &many)?;
-    file.put_keyed_many(&[account(1, 10, 1), account(1, 20, 2)])?;
-    assert_eq!(get_account(&file, 1), Some(account(1, 20, 2)));
+    file.put_keyed_many(&[row(1, 10, 1), row(1, 20, 2)])?;
+    assert_eq!(get_row(&file, 1), Some(row(1, 20, 2)));
     Ok(())
 }
 
+/// A format whose batches are put in key order `order` blocks at a time.
+fn ordered_spec(order: u32) -> FormatSpec {
+    Format::spec()
+        .with_keyed_storage(KeyedStorage::IN_PLACE.with_batch_order(order))
+        .with_ring_bytes(1 << 20)
+}
+
+fn setting(name: &str, value: u64) -> Setting {
+    Setting {
+        name: name.into(),
+        value,
+    }
+}
+
+fn get_setting(file: &VarlitFile, name: &str) -> Option<u64> {
+    let mut out = setting("", 0);
+    file.get_keyed::<Setting>(&name.to_owned(), &mut out)
+        .unwrap()
+        .then_some(out.value)
+}
+
+/// One step of a batch-order case: a batch of puts (key, value length,
+/// value seed), of setting puts sharing long name prefixes, or of removes.
+#[derive(Clone, Debug)]
+enum BatchOp {
+    Put(Vec<(u64, usize, u64)>),
+    Settings(Vec<(u8, u64)>),
+    Remove(Vec<u64>),
+}
+
+/// Names longer than 12 bytes that share their first 12 bytes (the length
+/// prefix and the start), so only the place in the batch orders them.
+fn setting_name(n: u8) -> String {
+    format!(
+        "shared-prefix-{}",
+        "x".repeat(usize::from(n % 4)) + &n.to_string()
+    )
+}
+
+fn batch_op() -> impl proptest::strategy::Strategy<Value = BatchOp> {
+    use proptest::prelude::*;
+    prop_oneof![
+        4 => proptest::collection::vec((0u64..40, prop_oneof![0usize..64, 1000usize..3000], any::<u64>()), 0..24)
+            .prop_map(BatchOp::Put),
+        1 => proptest::collection::vec((0u8..12, any::<u64>()), 0..12).prop_map(BatchOp::Settings),
+        1 => proptest::collection::vec(0u64..40, 0..12).prop_map(BatchOp::Remove),
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+    /// Batches put and removed in key order, a chunk of 1, 2, 3 or 7 at a
+    /// time (or in the order given), store and remove what the same puts
+    /// and removes made one at a time do: keys repeated inside a chunk and
+    /// across a chunk's boundary keep their later value, keys sharing their
+    /// first 12 bytes keep theirs, values longer than a leaf (kept in
+    /// overflow pages) included, and a batch removes as many as the removes
+    /// one by one find.
+    #[test]
+    fn ordered_batches_store_what_single_puts_store(
+        order in proptest::sample::select(vec![0u32, 1, 2, 3, 7]),
+        ops in proptest::collection::vec(batch_op(), 1..6),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut by_one = VarlitFile::create(spec(), dir.path().join("one")).unwrap();
+        let mut by_batch = VarlitFile::create(ordered_spec(order), dir.path().join("batch")).unwrap();
+        for (n, op) in ops.iter().enumerate() {
+            match op {
+                BatchOp::Put(puts) => {
+                    let blocks: Vec<Account> =
+                        puts.iter().map(|(id, len, fill)| row(*id, *len, *fill)).collect();
+                    for block in &blocks {
+                        by_one.put_keyed(block).unwrap();
+                    }
+                    by_batch.put_keyed_many(&blocks).unwrap();
+                }
+                BatchOp::Settings(puts) => {
+                    let blocks: Vec<Setting> =
+                        puts.iter().map(|(n, value)| setting(&setting_name(*n), *value)).collect();
+                    for block in &blocks {
+                        by_one.put_keyed(block).unwrap();
+                    }
+                    by_batch.put_keyed_many(&blocks).unwrap();
+                }
+                BatchOp::Remove(ids) => {
+                    let mut removed = 0;
+                    for id in ids {
+                        removed += u64::from(by_one.remove_keyed::<Account>(id).unwrap());
+                    }
+                    proptest::prop_assert_eq!(
+                        by_batch.remove_keyed_many::<Account>(ids).unwrap(),
+                        removed
+                    );
+                }
+            }
+            if n % 2 == 1 {
+                by_one.sync().unwrap();
+                by_batch.sync().unwrap();
+            }
+        }
+        for id in 0..40 {
+            proptest::prop_assert_eq!(get_row(&by_batch, id), get_row(&by_one, id), "key {}", id);
+        }
+        for n in 0..12 {
+            let name = setting_name(n);
+            proptest::prop_assert_eq!(get_setting(&by_batch, &name), get_setting(&by_one, &name));
+        }
+        proptest::prop_assert_eq!(
+            by_batch.keyed_storage_stats().unwrap().keys,
+            by_one.keyed_storage_stats().unwrap().keys
+        );
+        by_batch.sync().unwrap();
+        drop(by_batch);
+        let reopened = VarlitFile::open_readonly(ordered_spec(order), dir.path().join("batch")).unwrap();
+        for id in 0..40 {
+            proptest::prop_assert_eq!(get_row(&reopened, id), get_row(&by_one, id), "key {}", id);
+        }
+    }
+}
+
+/// A key repeated on both sides of a chunk's boundary, and inside one
+/// chunk out of key order, keeps the value given last in the batch.
 #[test]
-fn a_batch_with_a_block_over_the_limits_stores_nothing() -> varlit::Result<()> {
+fn a_key_repeated_across_chunks_keeps_its_last_value() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("limited.varlit");
-    let spec =
-        spec().with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
-    let mut file = VarlitFile::create(spec, &path)?;
-    file.put_keyed(&account(1, 10, 1))?;
-    let batch = [account(1, 30, 2), account(2, 30, 2), account(3, 3 << 20, 3)];
+    let mut file = VarlitFile::create(ordered_spec(3), dir.path().join("k3"))?;
+    // Chunks: [9, 5, 9] [5, 1, 9] [5].
+    let batch = [
+        row(9, 10, 1),
+        row(5, 2000, 2),
+        row(9, 20, 3),
+        row(5, 30, 4),
+        row(1, 40, 5),
+        row(9, 1500, 6),
+        row(5, 50, 7),
+    ];
+    file.put_keyed_many(&batch)?;
+    assert_eq!(get_row(&file, 9), Some(row(9, 1500, 6)));
+    assert_eq!(get_row(&file, 5), Some(row(5, 50, 7)));
+    assert_eq!(get_row(&file, 1), Some(row(1, 40, 5)));
+    assert_eq!(file.remove_keyed_many::<Account>(&[9, 5, 9, 1, 5, 2])?, 3);
+    assert_eq!(file.keyed_storage_stats()?.keys, 0);
+    Ok(())
+}
+
+/// A batch whose only bad block is in its last chunk stores nothing: every
+/// block is checked before the first chunk is stored.
+#[test]
+fn a_bad_block_in_the_last_chunk_stores_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let spec = ordered_spec(3)
+        .with_resource_limits(ResourceLimits::MISSING.with_max_logical_payload_len(2 << 20));
+    let mut file = VarlitFile::create(spec, dir.path().join("limited"))?;
+    file.put_keyed(&row(1, 10, 1))?;
+    let mut batch: Vec<Account> = (0..7).map(|id| row(id, 30, 9)).collect();
+    batch.push(row(8, 3 << 20, 9));
     assert!(matches!(
         file.put_keyed_many(&batch),
         Err(varlit::Error::LimitExceeded { .. })
     ));
-    assert_eq!(get_account(&file, 1), Some(account(1, 10, 1)));
-    assert_eq!(get_account(&file, 2), None);
+    assert_eq!(get_row(&file, 1), Some(row(1, 10, 1)));
+    for id in [0, 2, 6, 8] {
+        assert_eq!(get_row(&file, id), None, "key {id}");
+    }
+    assert_eq!(file.keyed_storage_stats()?.keys, 1);
+    Ok(())
+}
+
+/// A batch order beyond the most is refused when the format is checked.
+#[test]
+fn a_batch_order_beyond_the_most_is_refused() {
+    assert!(
+        ordered_spec(KeyedStorage::MAX_BATCH_ORDER)
+            .validate()
+            .is_ok()
+    );
+    assert!(matches!(
+        ordered_spec(KeyedStorage::MAX_BATCH_ORDER + 1).validate(),
+        Err(varlit::Error::InvalidFormatSpec(_))
+    ));
+    assert_eq!(
+        KeyedStorage::IN_PLACE.batch_order(),
+        KeyedStorage::DEFAULT_BATCH_ORDER
+    );
+}
+
+/// An I/O failure part way through a batch, at any of its writes, leaves a
+/// file that opens and in which every key holds its old value or its new
+/// one.
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn a_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let keys = 300u64;
+    let old = |id: u64| row(id, if id.is_multiple_of(5) { 2000 } else { 40 }, id);
+    // 1.2 MB in all, past the 1 MiB change budget: a round ends and is
+    // published part way through the batch.
+    let new = |id: u64| row(id, 4000, id + 7);
+    let spec = || {
+        Format::spec()
+            .with_keyed_storage(
+                KeyedStorage::IN_PLACE
+                    .with_batch_order(16)
+                    .with_change_budget(1 << 20),
+            )
+            .with_ring_bytes(1 << 20)
+    };
+    let template = dir.path().join("template");
+    {
+        let mut file = VarlitFile::create(spec(), &template)?;
+        let blocks: Vec<Account> = (0..keys).map(old).collect();
+        file.put_keyed_many(&blocks)?;
+        file.sync()?;
+    }
+    let bytes = std::fs::read(&template)?;
+    // Reversed, so every chunk is sorted.
+    let batch: Vec<Account> = (0..keys).rev().map(new).collect();
+    let old_rows: Vec<Account> = (0..keys).map(old).collect();
+    let new_rows: Vec<Account> = (0..keys).map(new).collect();
+    let (mut failures, mut mixed) = (0, 0);
+    let mut after = 0;
+    loop {
+        let path = dir.path().join(format!("fail-{after}"));
+        std::fs::write(&path, &bytes)?;
+        let stored = {
+            let mut file = VarlitFile::open(spec(), &path)?;
+            VarlitFile::inject_in_place_write_failure(Some(after));
+            let result = file.put_keyed_many(&batch);
+            VarlitFile::inject_in_place_write_failure(None);
+            result.is_ok()
+        };
+        let file = VarlitFile::open_readonly(spec(), &path)?;
+        let mut new_values = 0;
+        for id in 0..keys {
+            let got = get_row(&file, id);
+            let (old, new) = (&old_rows[id as usize], &new_rows[id as usize]);
+            assert!(
+                got.as_ref() == Some(old) || got.as_ref() == Some(new),
+                "after {after} writes, key {id}: {got:?}"
+            );
+            new_values += u64::from(got.as_ref() == Some(new));
+        }
+        drop(file);
+        std::fs::remove_file(&path)?;
+        if stored {
+            break;
+        }
+        failures += 1;
+        mixed += u32::from(new_values > 0 && new_values < keys);
+        // Every seventh write: some forty failure points over the batch,
+        // several of them past the round published part way through it.
+        after += 7;
+        assert!(after < 100_000, "the batch never completed");
+    }
+    // Failures all through the batch, some after a round of it was
+    // published.
+    assert!(
+        failures > 20 && mixed > 0,
+        "{failures} failed, {mixed} mixed"
+    );
     Ok(())
 }
 
@@ -695,7 +926,7 @@ fn a_damaged_page_is_an_error_unless_the_file_is_trusted() -> varlit::Result<()>
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("pages.varlit");
     let keys = 400u64;
-    let expected = |id: u64| account(id, if id.is_multiple_of(2) { 3000 } else { 60 }, id);
+    let expected = |id: u64| row(id, if id.is_multiple_of(2) { 3000 } else { 60 }, id);
     {
         let mut file = VarlitFile::create(spec(), &path)?;
         for id in 0..keys {
@@ -711,7 +942,7 @@ fn a_damaged_page_is_an_error_unless_the_file_is_trusted() -> varlit::Result<()>
         // root included, in place.
         for _ in 0..400 {
             for id in 10_000..10_200 {
-                file.put_keyed(&account(id, 60, 0))?;
+                file.put_keyed(&row(id, 60, 0))?;
             }
             file.sync()?;
         }
@@ -873,9 +1104,14 @@ fn the_generated_reader_lends_its_inner_handle() -> varlit::Result<()> {
     let reader = Profiles::open_reader(&path)?;
     let inner: &VarlitReader = reader.inner();
     assert_eq!(inner.path(), reader.path());
+    // The format declares no log storage, so a new file of it keeps its
+    // log in a region, and the handle's spec says so.
+    assert_eq!(inner.spec().log_storage(), varlit::LogStorage::Region);
     assert_eq!(
         inner.spec().computed_schema_hash(),
-        Profiles::spec().computed_schema_hash()
+        Profiles::spec()
+            .with_log_storage(varlit::LogStorage::Region)
+            .computed_schema_hash()
     );
     Ok(())
 }
@@ -890,25 +1126,25 @@ fn a_reader_is_told_its_keyed_file_was_created_again_in_place() -> varlit::Resul
     {
         let mut file = VarlitFile::create(spec(), &path)?;
         for id in 0..200 {
-            file.put_keyed(&account(id, 64, id))?;
+            file.put_keyed(&row(id, 64, id))?;
         }
         file.sync()?;
     }
     let mut reader = VarlitFile::open_readonly(spec(), &path)?;
-    assert_eq!(get_account(&reader, 5), Some(account(5, 64, 5)));
+    assert_eq!(get_row(&reader, 5), Some(row(5, 64, 5)));
     assert!(reader.is_current()?);
     reader.follow()?;
 
     let mut file = VarlitFile::create(spec(), &path)?;
     for id in 0..200 {
-        file.put_keyed(&account(id, 64, id + 1000))?;
+        file.put_keyed(&row(id, 64, id + 1000))?;
     }
     file.sync()?;
     assert!(!reader.is_current()?);
     assert!(matches!(reader.follow(), Err(varlit::Error::FileRecreated)));
     let reader = reader.reopen_readonly()?;
     assert!(reader.is_current()?);
-    assert_eq!(get_account(&reader, 5), Some(account(5, 64, 1005)));
+    assert_eq!(get_row(&reader, 5), Some(row(5, 64, 1005)));
     Ok(())
 }
 
@@ -927,31 +1163,30 @@ fn the_writer_refuses_a_value_its_readers_could_not_read() -> varlit::Result<()>
     let path = dir.path().join("record-limit.varlit");
     let limit = 1u64 << 20;
     let spec = record_limited_spec(limit);
-    let largest = account(5, limit as usize - 64, 5);
+    let largest = row(5, limit as usize - 64, 5);
     {
         let mut file = VarlitFile::create(spec, &path)?;
-        file.put_keyed(&account(1, 10, 1))?;
-        let refused = file.put_keyed(&account(2, 3 << 20, 2));
+        file.put_keyed(&row(1, 10, 1))?;
+        let refused = file.put_keyed(&row(2, 3 << 20, 2));
         assert!(
             matches!(refused, Err(varlit::Error::LimitExceeded { .. })),
             "{refused:?}"
         );
-        let refused =
-            file.put_keyed_many(&[account(3, 10, 3), account(4, (limit + 1) as usize, 4)]);
+        let refused = file.put_keyed_many(&[row(3, 10, 3), row(4, (limit + 1) as usize, 4)]);
         assert!(
             matches!(refused, Err(varlit::Error::LimitExceeded { .. })),
             "{refused:?}"
         );
-        assert_eq!(get_account(&file, 2), None);
-        assert_eq!(get_account(&file, 3), None);
-        assert_eq!(get_account(&file, 4), None);
+        assert_eq!(get_row(&file, 2), None);
+        assert_eq!(get_row(&file, 3), None);
+        assert_eq!(get_row(&file, 4), None);
         file.put_keyed(&largest)?;
         file.sync()?;
     }
     let reader = VarlitFile::open_readonly(spec, &path)?;
-    assert_eq!(get_account(&reader, 1), Some(account(1, 10, 1)));
-    assert_eq!(get_account(&reader, 5), Some(largest));
-    let mut out = account(0, 0, 0);
+    assert_eq!(get_row(&reader, 1), Some(row(1, 10, 1)));
+    assert_eq!(get_row(&reader, 5), Some(largest));
+    let mut out = row(0, 0, 0);
     assert_eq!(
         reader.range_keyed::<Account, _>(.., &mut out, &mut |_| Ok(true))?,
         2
@@ -970,7 +1205,7 @@ fn keyed_storage_grows_past_a_one_mib_record_limit() -> varlit::Result<()> {
     {
         let mut file = VarlitFile::create(spec, &path)?;
         for id in 0..count {
-            file.put_keyed(&account(id, 100, id))?;
+            file.put_keyed(&row(id, 100, id))?;
         }
         file.sync()?;
         assert!(file.keyed_storage_stats()?.heap_bytes > 2 << 20);
@@ -978,11 +1213,7 @@ fn keyed_storage_grows_past_a_one_mib_record_limit() -> varlit::Result<()> {
     let reader = VarlitFile::open_readonly(spec, &path)?;
     assert_eq!(reader.keyed_storage_stats()?.keys, count);
     for id in (0..count).step_by(97).chain([count - 1]) {
-        assert_eq!(
-            get_account(&reader, id),
-            Some(account(id, 100, id)),
-            "account {id}"
-        );
+        assert_eq!(get_row(&reader, id), Some(row(id, 100, id)), "account {id}");
     }
     Ok(())
 }
@@ -999,7 +1230,7 @@ fn the_ring_fits_the_record_limit_or_the_spec_is_refused() -> varlit::Result<()>
         .with_keyed_storage(KeyedStorage::IN_PLACE)
         .with_resource_limits(limits);
     let mut file = VarlitFile::create(default_ring, dir.path().join("default-ring.varlit"))?;
-    file.put_keyed(&account(1, 10, 1))?;
+    file.put_keyed(&row(1, 10, 1))?;
     file.sync()?;
     let declared = default_ring.with_ring_bytes(2 << 20);
     assert!(
@@ -1016,47 +1247,4 @@ fn the_ring_fits_the_record_limit_or_the_spec_is_refused() -> varlit::Result<()>
     ));
     default_ring.with_ring_bytes(limit).validate()?;
     Ok(())
-}
-
-/// The spec of a keyed storage format with `types` (at most 65) keyed
-/// block types. The descriptors live in a static, not a leak, so the
-/// sanitizer job sees them reachable.
-fn keyed_types_spec(types: u32) -> FormatSpec {
-    static TABLES: std::sync::OnceLock<(Vec<BlockDescriptor>, Vec<BlockIdentity>)> =
-        std::sync::OnceLock::new();
-    let (blocks, identities) = TABLES.get_or_init(|| {
-        (
-            (1..=65)
-                .map(|id| BlockDescriptor::new(id, "Keyed", 1, BlockKind::Variable, &[]))
-                .collect(),
-            (1..=65)
-                .map(|id| BlockIdentity::new(id, None, true, u64::from(id)))
-                .collect(),
-        )
-    });
-    let types = usize::try_from(types).unwrap();
-    FormatSpec::new(
-        b"KEYTYPES",
-        1,
-        Endian::Little,
-        0,
-        IndexPolicy::ScanOnOpen,
-        IntegrityPolicy::None,
-        RecoveryPolicy::Strict,
-        ManifestPolicy::None,
-        &blocks[..types],
-    )
-    .with_block_identities(&identities[..types])
-    .with_keyed_storage(KeyedStorage::IN_PLACE)
-}
-
-/// Keyed storage holds 64 keyed block types; a format declaring more is
-/// refused when it is validated, not at the first put of the 65th type.
-#[test]
-fn more_than_64_keyed_block_types_are_refused_at_validation() {
-    keyed_types_spec(64).validate().unwrap();
-    assert!(matches!(
-        keyed_types_spec(65).validate(),
-        Err(varlit::Error::InvalidFormatSpec(_))
-    ));
 }

@@ -1,0 +1,5 @@
+error: field defaults are only supported on variable blocks
+  --> tests/ui/fail_inline_fixed_default_attribute.rs:11:17
+   |
+11 |                 value: u32,
+   |                 ^^^^^

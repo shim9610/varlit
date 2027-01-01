@@ -93,6 +93,7 @@ pub(crate) fn prepare_stream_user_record_into<T: VarlitBlock>(
             endian,
             logical_limit,
             ReadLimitKey::LogicalPayloadLen.resource(),
+            spec.legacy_positional(),
         )?;
         let stored = prepare_user_record_payload(spec, T::ID, T::KIND, &logical)?;
         return prepare_stream_record_into(
@@ -118,6 +119,7 @@ pub(crate) fn prepare_stream_user_record_into<T: VarlitBlock>(
             requested: RECORD_HEADER_LEN,
         })?;
     out.resize(start + crate::width::small(RECORD_HEADER_LEN), 0);
+    let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
         logical_limit,
@@ -190,6 +192,7 @@ pub(crate) fn prepare_stream_user_record<T: VarlitBlock>(
         endian,
         logical_limit,
         ReadLimitKey::LogicalPayloadLen.resource(),
+        spec.legacy_positional(),
     )?;
     let stored = prepare_user_record_payload(spec, T::ID, T::KIND, &logical)?;
     prepare_stream_record(
@@ -270,14 +273,16 @@ pub(crate) fn fresh_stream_creation_nonce() -> [u8; MATRIX_CREATION_NONCE_LEN] {
 /// rather than a keyed metadata envelope. That keeps the record at the smallest
 /// possible size, so it fits inside any payload limit that admits a 16-byte
 /// user record and needs no exemption from the caller's read limits.
-/// Builds a sync marker record; see [`crate::sync_marker`].
-pub(crate) fn prepare_stream_sync_record(
+/// Appends a sync marker record to `out`, the writer's staging buffer; see
+/// [`crate::sync_marker`].
+pub(crate) fn prepare_stream_sync_record_into(
     spec: FormatSpec,
     payload: &[u8],
     sequence: u64,
     record_offset: u64,
-) -> Result<PreparedStreamRecord> {
-    prepare_stream_record(
+    out: &mut Vec<u8>,
+) -> Result<PreparedRecordParts> {
+    prepare_stream_record_into(
         spec,
         crate::sync_marker::SYNC_BLOCK_ID,
         1,
@@ -288,6 +293,7 @@ pub(crate) fn prepare_stream_sync_record(
         record_offset,
         None,
         None,
+        out,
     )
 }
 

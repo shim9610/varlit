@@ -613,7 +613,6 @@ fn word_matrix_spec() -> FormatSpec {
     .with_read_limits(ReadLimits::finite_all(u64::MAX))
 }
 
-#[cfg(feature = "integrity")]
 fn matrix_crc_spec() -> FormatSpec {
     matrix_spec_with_integrity(varlit::IntegrityPolicy::Crc32)
 }
@@ -1326,7 +1325,6 @@ fn matrix_byte_copy_migration_scaffold_copies_compatible_committed_slot() -> var
 /// file it wraps holds: rows and columns of committed cells, the single and
 /// per-channel commit flags and the resume signal. A reader opened afterwards
 /// agrees.
-#[cfg(feature = "integrity")]
 #[test]
 fn writer_matrix_reads_and_resume_queries_forward_to_the_file() -> varlit::Result<()> {
     let path = temp_path("matrix_writer_forwarders");
@@ -1870,7 +1868,7 @@ fn flag_grid_spec(
 }
 
 // Issue #194: a per-channel bit set before a single flag must survive the
-// single, the next page write, and a close (which checkpoints the ring).
+// single, the next page write, and a checkpoint.
 #[test]
 fn matrix_channel_flag_set_before_a_single_survives_it_and_a_checkpoint() -> varlit::Result<()> {
     let path = temp_path("matrix_flag_grid_generated");
@@ -1893,7 +1891,7 @@ fn matrix_channel_flag_set_before_a_single_survives_it_and_a_checkpoint() -> var
             assert!(reader.is_threshold_committed(1)?);
             assert!(reader.is_master_grid_committed()?);
         }
-        drop(writer);
+        writer.checkpoint()?;
     }
     {
         let reader = GeneratedMatrixFormat::open_reader(&path)?;
@@ -1943,7 +1941,7 @@ fn matrix_flag_pages_stay_apart_from_several_singles() -> varlit::Result<()> {
         writer.set_matrix_channel_committed("threshold", 0, true)?;
         writer.write_matrix_aux("thumbnail", 4, &[7])?;
         writer.sync()?;
-        writer.close()?;
+        writer.checkpoint()?;
     }
     {
         let reader = spec.open_reader(&path)?;
@@ -1990,7 +1988,7 @@ fn matrix_aux_written_before_singles_survives_them_and_a_checkpoint() -> varlit:
         );
         writer.write_matrix_aux("thumbnail", 8, &[4])?;
         writer.sync()?;
-        writer.close()?;
+        writer.checkpoint()?;
     }
     {
         let reader = spec.open_reader(&path)?;

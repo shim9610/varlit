@@ -6,6 +6,9 @@ const CHUNKED_HEADER_LEN: usize = 32;
 const CHUNK_ENTRY_LEN: usize = 16;
 const ALGORITHM_ZSTD: u8 = 1;
 
+/// A byte payload stored as zstd-compressed chunks, each with its lengths and a CRC32, after a
+/// header that gives the chunk length and the total decoded length. This type holds the encoded
+/// form; a byte range can be decoded without decoding the other chunks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkedBytes {
     encoded: Vec<u8>,
@@ -29,6 +32,12 @@ struct ChunkEntry {
 }
 
 impl ChunkedBytes {
+    /// Splits `payload` into chunks of `chunk_len` bytes (the last may be shorter), compresses
+    /// each with zstd at `level`, and builds the encoded form with a per-chunk CRC-32.
+    ///
+    /// Fails with [`Error::InvalidChunkedBytes`] when `chunk_len` is zero or above `u32::MAX`, or
+    /// a count or length does not fit its 32-bit field, and with [`Error::AllocationFailed`] when
+    /// the output cannot be reserved.
     pub fn from_zstd_chunks(
         payload: &[u8],
         chunk_len: usize,
@@ -81,15 +90,20 @@ impl ChunkedBytes {
         Self::from_encoded(encoded)
     }
 
+    /// Takes ownership of an already encoded value after validating its structure.
+    ///
+    /// Fails with [`Error::InvalidChunkedBytes`] when `encoded` is malformed.
     pub fn from_encoded(encoded: Vec<u8>) -> Result<Self> {
         validate_chunked_bytes(&encoded, false)?;
         Ok(Self { encoded })
     }
 
+    /// Returns the encoded bytes.
     pub fn encoded(&self) -> &[u8] {
         &self.encoded
     }
 
+    /// Consumes the value and returns the encoded bytes.
     pub fn into_encoded(self) -> Vec<u8> {
         self.encoded
     }
@@ -162,12 +176,6 @@ impl ChunkedBytes {
                 provided: 0,
             });
         }
-        #[cfg(not(feature = "integrity"))]
-        {
-            let _ = (max_window_bytes, &mut visit);
-            Err(Error::IntegrityFeatureDisabled)
-        }
-        #[cfg(feature = "integrity")]
         {
             let mut decoder =
                 crate::compression_buffers::StreamDecompressor::new(max_window_bytes)?;
@@ -315,6 +323,8 @@ impl ChunkedBytes {
         Ok(written)
     }
 
+    /// Decompresses the whole payload, refusing one longer than the logical payload limit of
+    /// [`ReadLimits::STANDARD`]; see [`Self::decode_to_vec_limited`].
     pub fn decode_to_vec(&self) -> Result<Vec<u8>> {
         let limit = ReadLimits::STANDARD
             .max_logical_payload_len
@@ -322,6 +332,11 @@ impl ChunkedBytes {
         self.decode_to_vec_limited(limit)
     }
 
+    /// Decompresses the whole payload into a new vector.
+    ///
+    /// Fails with [`Error::DecompressedLengthLimitExceeded`] when the declared length exceeds
+    /// `max_uncompressed_len`, and with an error when the encoded form is malformed, a chunk does
+    /// not decompress to what its entry declares, or the output cannot be reserved.
     pub fn decode_to_vec_limited(&self, max_uncompressed_len: u64) -> Result<Vec<u8>> {
         let header = parse_header(&self.encoded)?;
         if header.uncompressed_len > max_uncompressed_len {
@@ -660,17 +675,11 @@ fn parse_entry(encoded: &[u8], offset: usize) -> Result<ChunkEntry> {
     })
 }
 
-#[cfg(feature = "integrity")]
 fn crc32_bytes(bytes: &[u8]) -> Result<u32> {
     Ok(crc32fast::hash(bytes))
 }
 
-#[cfg(not(feature = "integrity"))]
-fn crc32_bytes(_bytes: &[u8]) -> Result<u32> {
-    Err(Error::IntegrityFeatureDisabled)
-}
-
-#[cfg(all(test, feature = "compression-zstd", feature = "integrity"))]
+#[cfg(all(test, feature = "compression-zstd"))]
 mod oom_tests {
     use super::*;
     #[test]

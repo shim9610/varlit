@@ -2,8 +2,13 @@ use std::io;
 
 use thiserror::Error;
 
+/// The result type of this crate: `Ok(T)` or an [`enum@Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Every error the library returns.
+///
+/// `#[non_exhaustive]`: match with a wildcard arm. [`crate::classify_error`] gives the
+/// part of the system an error points at, and [`crate::error_hint`] a first action.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -46,7 +51,7 @@ pub enum Error {
     AppendedButImmediateFailed { sequence: u64, source: Box<Error> },
 
     #[error("io error: {0}")]
-    Io(#[from] io::Error),
+    Io(#[source] io::Error),
 
     #[error("invalid file magic")]
     InvalidMagic,
@@ -176,6 +181,22 @@ pub enum Error {
     #[error("block id {0} is not registered in this format")]
     UnregisteredBlock(u32),
 
+    /// A typed reference names a record of another block type than its own
+    /// (`docs/design/typed-references.md`).
+    #[error("reference to block {expected} names a record of block {found}")]
+    ReferenceTypeMismatch { expected: u32, found: u32 },
+
+    /// A typed reference names nothing this handle can read: no record of
+    /// its block starts at its offset with its sequence, the key is absent,
+    /// or the reference is null.
+    #[error("reference to block {block_id} names nothing this handle can read")]
+    DanglingReference { block_id: u32 },
+
+    /// A typed reference that cannot name anything: a record range whose
+    /// ends are out of order, or in different log regions.
+    #[error("invalid reference: {0}")]
+    InvalidReference(&'static str),
+
     #[error("invalid format spec: {0}")]
     InvalidFormatSpec(&'static str),
 
@@ -238,6 +259,13 @@ pub enum Error {
     #[error("replacement changed the block key")]
     ReplacementKeyMismatch,
 
+    /// No longer returned: integrity checking is always compiled in since
+    /// 0.14.0. The variant stays for one release so that code matching on it
+    /// keeps building, and is removed together with the `integrity` feature.
+    #[deprecated(
+        since = "0.14.0",
+        note = "integrity checking is always compiled in; this error is no longer returned"
+    )]
     #[error("checksum requested, but the integrity feature is not enabled")]
     IntegrityFeatureDisabled,
 
@@ -246,6 +274,28 @@ pub enum Error {
 
     #[error("compression requested, but the compression-zstd feature is not enabled")]
     CompressionFeatureDisabled,
+
+    /// The format declares a hash chain over SHA-256 or HMAC-SHA-256, and
+    /// this build was made without the `hash-chain` feature.
+    #[error("a hash chain over SHA-256 requires the hash-chain feature")]
+    HashChainFeatureDisabled,
+
+    /// A writer of a format with a hash chain over a keyed or application
+    /// function was asked to append, or to verify, before a hasher was lent
+    /// ([`crate::VarlitFile::set_chain_hash`]), or was lent one with another
+    /// function id.
+    #[error("the format's hash chain needs a hasher with function id {function}")]
+    ChainHashRequired { function: u8 },
+
+    /// The hash chain over the log records does not hold. `link_index` and
+    /// `offset` name the link (or, for [`crate::ChainMismatchKind::Unlinked`],
+    /// the record) where verification stopped.
+    #[error("hash chain mismatch ({kind:?}) at link {link_index}, offset {offset}")]
+    ChainMismatch {
+        kind: crate::ChainMismatchKind,
+        link_index: u64,
+        offset: u64,
+    },
 
     #[error("unsupported compression algorithm {0}")]
     UnsupportedCompressionAlgorithm(u8),
@@ -286,8 +336,8 @@ pub enum Error {
     #[error("format version mismatch: expected {expected}, got {actual}")]
     FormatVersionMismatch { expected: u16, actual: u16 },
 
-    /// The file's matrix or keyed storage was laid out by another version of
-    /// the library than this build reads. Its metadata record is intact (its
+    /// The file's matrix, keyed storage or log region was laid out by another
+    /// version of the library than this build reads. Its metadata record is intact (its
     /// checksum holds); only the layout version differs.
     #[error(
         "{storage} layout version mismatch: this build reads {expected}, the file has {actual}"
@@ -340,7 +390,7 @@ pub enum Error {
     KeyedChainNotDeclared { block_id: u32 },
 
     #[error(
-        "block {block_id} is keyed and this format stores keyed blocks in place: write it with \
+        "block {block_id} is keyed and this format stores it in keyed storage: write it with \
          put_keyed and remove it with remove_keyed, not by appending to the log"
     )]
     KeyedStorageRequiresPut { block_id: u32 },
@@ -350,6 +400,12 @@ pub enum Error {
          read's callback only through the record it is given"
     )]
     KeyedStorageBusy,
+
+    /// An operation of a keyed batch handed to
+    /// [`VarlitFile::replace_keyed_range`](crate::VarlitFile::replace_keyed_range)
+    /// has a key outside the range it replaces. Nothing was changed.
+    #[error("a keyed batch operation on block {block_id} lies outside the replaced key range")]
+    KeyedBatchOutsideRange { block_id: u32 },
 
     #[error("the requested operation is unsupported by bounded streaming handles")]
     StreamingUnsupported,
@@ -699,6 +755,29 @@ pub enum Error {
 
     #[error("adapter diagnostic: {0}")]
     AdapterDiagnostic(&'static str),
+
+    #[error(
+        "no batch buffer is lent to this writer: lend one with lend_batch_buffer, or pass a \
+         buffer to push_batch"
+    )]
+    BatchBufferNotLent,
+}
+
+/// An error of this crate that crossed an `std::io` interface comes back
+/// as itself, not wrapped in [`Error::Io`]:
+/// a limit refused inside a `Write` is the same error as one refused
+/// outside it.
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        if !error.get_ref().is_some_and(|inner| inner.is::<Self>()) {
+            return Self::Io(error);
+        }
+        match error.into_inner().map(|inner| inner.downcast::<Self>()) {
+            Some(Ok(inner)) => *inner,
+            Some(Err(other)) => Self::Io(io::Error::other(other)),
+            None => Self::Io(io::ErrorKind::Other.into()),
+        }
+    }
 }
 
 impl Error {

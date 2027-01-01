@@ -1,6 +1,8 @@
 //! Confirmed generations stay readable while a writer is Dirty. Following
 //! updates a handle explicitly and can resume existing parsers without replay.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::sync::{
     Barrier,
     atomic::{AtomicBool, Ordering},

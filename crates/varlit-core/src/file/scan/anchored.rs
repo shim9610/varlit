@@ -71,6 +71,8 @@ fn anchored_open<B: ScanBuffer>(
     // once per anchor in it.
     let mut k = last;
     let mut limit = end;
+    let mut published = None;
+    let mut window = ScanWindow::new()?;
     let (summary, mut progress) = loop {
         if k == 0 {
             out.reset();
@@ -84,13 +86,36 @@ fn anchored_open<B: ScanBuffer>(
         if anchor.record_start < append_start || anchor.record_start >= limit {
             continue;
         }
+        // Storage nothing published is lost in any order when the power is: an
+        // anchor inside it may have survived a record before it. A writer
+        // that started there would append after the lost record, and the next
+        // open to start before it would find it.
+        if !intent.reads_only() {
+            let len = match published {
+                Some(len) => len,
+                None => *published.insert(published_storage_end(
+                    spec,
+                    file,
+                    append_start,
+                    end,
+                    anchor.record_start,
+                )?),
+            };
+            if anchor.record_start > len {
+                continue;
+            }
+        }
         let walk = |file: &mut crate::primary_file::PrimaryFile,
                     out: &mut B,
-                    to: u64|
+                    to: u64,
+                    window: &mut ScanWindow|
          -> Result<ScanProgress> {
             out.reset();
             let mut progress = ScanProgress::new(spec, anchor.record_start, 0, None)?;
             progress.scanned.seed_from_anchor(&summary)?;
+            // Where the records the summary counts end, when the walk finds
+            // none after them: the record over the anchor may be torn.
+            progress.scanned.physical_end = Some(anchor.record_start);
             if !intent.reads_only() && spec.block_residency.iter().any(|block| !block.resident) {
                 // As the full scan does for a writer: the boundaries this
                 // walk frames are proved as it goes. One before the anchor
@@ -100,9 +125,9 @@ fn anchored_open<B: ScanBuffer>(
                     resident_index::boundary_budget(spec),
                 ));
             }
-            resume_record_scan(spec, file, progress, intent, out, to)
+            resume_record_scan(spec, file, progress, intent, out, to, window)
         };
-        let progress = walk(file, out, limit)?;
+        let progress = walk(file, out, limit, &mut window)?;
         if spec.commit_policy.is_transaction_marker() && progress.latest_commit_end.is_none() {
             limit = anchor.record_start;
             continue;
@@ -110,7 +135,7 @@ fn anchored_open<B: ScanBuffer>(
         if limit == end {
             break (summary, progress);
         }
-        let progress = walk(file, out, end)?;
+        let progress = walk(file, out, end, &mut window)?;
         break (summary, progress);
     };
     out.finish(spec, &mut progress.scanned)?;
@@ -265,7 +290,7 @@ pub(super) fn frame_open_digest(
     }
     let mut accounting = ScanAccounting::default();
     let entry = match read_record_entry_at(
-        spec,
+        &spec,
         file,
         file_len,
         record_offset,
@@ -276,6 +301,7 @@ pub(super) fn frame_open_digest(
             partial_boundary: None,
             checksum_boundary: None,
             verify_checksums: true,
+            follows_writer: false,
         },
         &mut accounting,
     )? {
@@ -484,6 +510,7 @@ pub(super) fn corroborate_header_tails(
         partial_boundary: None,
         checksum_boundary: None,
         verify_checksums: true,
+        follows_writer: false,
     };
     let mut accounting = ScanAccounting::default();
     // A cold slot, or one whose table overflowed its capacity. Both say "I know
@@ -496,7 +523,7 @@ pub(super) fn corroborate_header_tails(
     }
     // (a)
     let RecordRead::Entry(marker) = read_record_entry_at(
-        spec,
+        &spec,
         file,
         file_len,
         slot.commit_offset,
@@ -517,7 +544,7 @@ pub(super) fn corroborate_header_tails(
             break;
         }
         let RecordRead::Entry(entry) =
-            read_record_entry_at(spec, file, file_len, cursor, checks, &mut accounting)?
+            read_record_entry_at(&spec, file, file_len, cursor, checks, &mut accounting)?
         else {
             return Ok(None);
         };
@@ -537,7 +564,7 @@ pub(super) fn corroborate_header_tails(
             return Ok(None);
         }
         let RecordRead::Entry(entry) =
-            read_record_entry_at(spec, file, file_len, *offset, checks, &mut accounting)?
+            read_record_entry_at(&spec, file, file_len, *offset, checks, &mut accounting)?
         else {
             return Ok(None);
         };
@@ -590,7 +617,8 @@ pub(super) fn read_lazy_block_tails(
     // fallback decides where the file really ends.
     if spec.commit_policy.single_barrier()
         && let Some(marker) = digest.block_tails.tail(COMMIT_BLOCK_ID)
-        && verify_single_barrier_commit(spec, file, append_start, file_len, marker)?.is_some()
+        && verify_single_barrier_commit(spec, file, append_start, file_len, marker)?
+            != SingleBarrierCommit::Whole
     {
         return Err(Error::InvalidIndexSegment);
     }

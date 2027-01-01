@@ -4,12 +4,18 @@ use std::path::Path;
 use crate::traits::KeyedBlockContract;
 use crate::{FormatSpec, Result, VarlitKeyedBlock};
 
+/// A keyed block whose value can be updated by merge operations: `Op` is the operation
+/// type, and [`Self::apply_op`] applies one operation to a value.
 pub trait VarlitMerge: VarlitKeyedBlock + Clone {
+    /// The merge operation, stored in the file as an internal record.
     type Op: crate::VarlitEncode + crate::VarlitDecode;
 
+    /// Applies `op` to this value, or returns an error when it cannot be applied.
     fn apply_op(&mut self, op: Self::Op) -> Result<()>;
 }
 
+/// One change to a keyed block in a merge: store a value, delete a key, or apply an operation to a
+/// key's value.
 #[non_exhaustive]
 pub enum MergeAction<T>
 where
@@ -20,6 +26,7 @@ where
     Op { key: T::Key, op: T::Op },
 }
 
+/// A [`MergeAction`] with the sequence number that orders it.
 pub struct SequencedMergeAction<T>
 where
     T: VarlitMerge,

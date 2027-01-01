@@ -1,6 +1,6 @@
 //! Copy this pattern into tests/format_check.rs in an application project.
 //! Run: cargo run --example check_format [-- existing-file.varlit]
-use varlit::varlit_format;
+use varlit::{FileCheckReport, FileCheckStatus, varlit_format};
 
 varlit_format! {
     pub format AppFormat {
@@ -12,11 +12,22 @@ varlit_format! {
     }
 }
 
+/// `passed()` needs every condition verified. A file with a log region (the
+/// default for this format) or keyed storage leaves `file.published_extent`
+/// unverified: nothing else may be, and nothing may be violated.
+fn sound(report: &FileCheckReport) -> bool {
+    report.checks().iter().all(|check| match check.status {
+        FileCheckStatus::Passed | FileCheckStatus::NotApplicable => true,
+        FileCheckStatus::Unverified => check.code == "file.published_extent",
+        _ => false,
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = std::env::args_os().nth(1) {
         let report = AppFormat::check_file(path)?;
         println!("{report:#?}");
-        if !report.passed() {
+        if !sound(&report) {
             return Err("file check has violated or unverified conditions".into());
         }
         return Ok(());
@@ -49,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let report = AppFormat::check_file(&path)?;
     println!("{report:#?}");
-    if !report.passed() {
+    if !sound(&report) {
         return Err("file check has violated or unverified conditions".into());
     }
     Ok(())

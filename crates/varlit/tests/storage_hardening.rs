@@ -554,92 +554,109 @@ fn write_keyed_merge_input(path: &std::path::Path, keys: u64) -> varlit::Result<
     Ok(())
 }
 
-/// STO4-P2: a failure after the temp exists but before the publication scope
-/// must leave no rewrite artifact behind.
+/// A compact whose publication fails leaves what that failure promises.
+///
+/// - A failure after the temp exists but before the publication scope must
+///   leave no rewrite artifact behind.
+/// - A rename that fails before the file system is asked (on Windows, the
+///   rename through a handle could not reserve the buffer for the target
+///   name) publishes nothing: no output, no temp.
+/// - An indeterminate publication keeps its temp: the guard must not touch
+///   the one temp whose retention is the documented contract.
+///
+/// Where nothing was published the input is unchanged and the same job
+/// succeeds next time, leaving nothing behind.
 #[cfg(feature = "__test-fault-injection")]
 #[test]
-fn rewrite_temp_is_removed_when_preparation_fails_after_creation() -> varlit::Result<()> {
+fn a_compact_that_fails_to_publish_leaves_what_its_failure_promises() -> varlit::Result<()> {
+    struct Case {
+        name: &'static str,
+        inject: fn(u64),
+        expected: fn(&Error) -> bool,
+        keeps_temp: bool,
+    }
+    let cases = [
+        Case {
+            name: "preparation",
+            inject: varlit::VarlitFile::inject_rewrite_temp_preparation_failures,
+            expected: |error| matches!(error, Error::Io(_)),
+            keeps_temp: false,
+        },
+        Case {
+            name: "rename",
+            inject: varlit::VarlitFile::inject_rename_failures,
+            // The rename's own error.
+            expected: |error| {
+                matches!(error, Error::Io(source)
+                    if source.kind() == std::io::ErrorKind::OutOfMemory)
+            },
+            keeps_temp: false,
+        },
+        Case {
+            name: "indeterminate",
+            inject: varlit::VarlitFile::inject_replace_indeterminate_failures,
+            expected: |error| matches!(error, Error::ReplacePublicationIndeterminate { .. }),
+            keeps_temp: true,
+        },
+    ];
     let _gate = fault_gate();
-    let directory = tempfile::tempdir()?;
-    let input = directory.path().join("raii-input.varlit");
-    let output = directory.path().join("raii-output.varlit");
-    write_keyed_merge_input(&input, 8)?;
+    for case in cases {
+        let name = case.name;
+        let directory = tempfile::tempdir()?;
+        let input = directory.path().join(format!("{name}-input.varlit"));
+        let output = directory.path().join(format!("{name}-output.varlit"));
+        write_keyed_merge_input(&input, 8)?;
+        let before = std::fs::read(&input)?;
+        assert!(
+            rewrite_leftovers(directory.path())?.is_empty(),
+            "{name}: the fixture must start clean"
+        );
 
-    assert!(
-        rewrite_leftovers(directory.path())?.is_empty(),
-        "the fixture must start clean"
-    );
+        (case.inject)(1);
+        let result = varlit::compact_keyed_file::<StorageKeyedValue, _>(
+            StorageKeyedFormat::spec(),
+            input.as_path(),
+            output.as_path(),
+        );
+        (case.inject)(0);
+        let error = result.expect_err("the injected failure must fail the compact");
+        assert!((case.expected)(&error), "{name}: got {error:?}");
 
-    varlit::VarlitFile::inject_rewrite_temp_preparation_failures(1);
-    let error = varlit::compact_keyed_file::<StorageKeyedValue, _>(
-        StorageKeyedFormat::spec(),
-        input.as_path(),
-        output.as_path(),
-    )
-    .expect_err("the injected preparation failure must fail the compact");
-    varlit::VarlitFile::inject_rewrite_temp_preparation_failures(0);
-    assert!(
-        matches!(error, Error::Io(_)),
-        "expected the injected io failure, got {error:?}"
-    );
+        let leftovers = rewrite_leftovers(directory.path())?;
+        if case.keeps_temp {
+            assert!(
+                leftovers.iter().any(|name| !name.ends_with(".lock")),
+                "the temp may be the only surviving copy of the new generation and \
+                 must be preserved for reconciliation: {leftovers:?}"
+            );
+            continue;
+        }
+        assert!(!output.exists(), "{name}: a failed compact published");
+        assert!(
+            leftovers.is_empty(),
+            "{name}: a failure before publication must leave no rewrite \
+             artifact: {leftovers:?}"
+        );
+        assert_eq!(std::fs::read(&input)?, before, "{name}");
 
-    assert!(!output.exists(), "a failed compact must publish nothing");
-    let leftovers = rewrite_leftovers(directory.path())?;
-    assert!(
-        leftovers.is_empty(),
-        "a failure between temp creation and publication must leave no \
-         rewrite artifact: {leftovers:?}"
-    );
-
-    // The guard did not generalise into deleting a temp it should keep, and
-    // the next compact still works.
-    varlit::compact_keyed_file::<StorageKeyedValue, _>(
-        StorageKeyedFormat::spec(),
-        input.as_path(),
-        output.as_path(),
-    )?;
-    assert!(
-        rewrite_leftovers(directory.path())?.is_empty(),
-        "a successful compact must still leave nothing behind"
-    );
-    let compacted = StorageKeyedFormat::open(&output)?;
-    assert_eq!(
-        crate::pages::all_blocks!(compacted, StorageKeyedValue)?.len(),
-        8
-    );
-    Ok(())
-}
-
-/// STO4-P2: the guard must not touch the one temp whose retention is the
-/// documented contract.
-#[cfg(feature = "__test-fault-injection")]
-#[test]
-fn indeterminate_merge_publication_still_retains_its_rewrite_temp() -> varlit::Result<()> {
-    let _gate = fault_gate();
-    let directory = tempfile::tempdir()?;
-    let input = directory.path().join("indeterminate-input.varlit");
-    let output = directory.path().join("indeterminate-output.varlit");
-    write_keyed_merge_input(&input, 8)?;
-
-    varlit::VarlitFile::inject_replace_indeterminate_failures(1);
-    let error = varlit::compact_keyed_file::<StorageKeyedValue, _>(
-        StorageKeyedFormat::spec(),
-        input.as_path(),
-        output.as_path(),
-    )
-    .expect_err("the injected indeterminate publication must fail the compact");
-    varlit::VarlitFile::inject_replace_indeterminate_failures(0);
-    assert!(
-        matches!(error, Error::ReplacePublicationIndeterminate { .. }),
-        "expected a typed indeterminate publication, got {error:?}"
-    );
-
-    let leftovers = rewrite_leftovers(directory.path())?;
-    assert!(
-        leftovers.iter().any(|name| !name.ends_with(".lock")),
-        "the temp may be the only surviving copy of the new generation and \
-         must be preserved for reconciliation: {leftovers:?}"
-    );
+        // The guard did not generalise into deleting a temp it should keep,
+        // and the next compact still works.
+        varlit::compact_keyed_file::<StorageKeyedValue, _>(
+            StorageKeyedFormat::spec(),
+            input.as_path(),
+            output.as_path(),
+        )?;
+        assert!(
+            rewrite_leftovers(directory.path())?.is_empty(),
+            "{name}: a successful compact must still leave nothing behind"
+        );
+        let compacted = StorageKeyedFormat::open(&output)?;
+        assert_eq!(
+            crate::pages::all_blocks!(compacted, StorageKeyedValue)?.len(),
+            8,
+            "{name}"
+        );
+    }
     Ok(())
 }
 

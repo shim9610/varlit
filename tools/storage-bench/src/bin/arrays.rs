@@ -1,3 +1,6 @@
+#![allow(deprecated)]
+// exercises the deprecated stream handles
+
 // Handles live on worker stacks; avoid an extra benchmark-only allocation/indirection.
 #![allow(clippy::large_enum_variant)]
 //! Logical samples, independently optimized physical representations, identical query outputs.

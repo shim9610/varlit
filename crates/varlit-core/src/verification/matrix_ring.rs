@@ -4,7 +4,7 @@
 //! are outside these harnesses.
 use super::{
     ENTRY_HEADER, FRAME_HEADER, FRAME_MAGIC, FRAME_MIN, FRAMES_AT, FramePlan, HEADER_SLOT,
-    MAX_RING_BYTES, MIN_RING, Ring, RingHeader, overlap, stream_entry,
+    MAX_RING_BYTES, MIN_RING, Ring, RingHeader, RunStep, overlap, run_step, stream_entry,
 };
 
 fn any_ring() -> Ring {
@@ -119,12 +119,15 @@ fn a_stepped_frame_lies_inside_the_ring_and_the_next_offset_is_valid() {
     }
 }
 
-/// A recovery that rejects a publication writes over the magic of each of
+/// A recovery that rejects a publication writes over the check of each of
 /// its frames. A frame header is looked for at a ring offset only when a
-/// whole header, and the magic written over, lie inside the frame area of
-/// the ring record, at the logical offset a scan reads that frame from. From
-/// a frame the walk goes on to an offset inside the area again, on a word
-/// boundary: the ring's start, or an offset past the frame, so it always
+/// whole header lies inside the frame area of the ring record, at the
+/// logical offset a scan reads that frame from. The check written over is
+/// the last four bytes of the frame its header describes (a wrap marker is
+/// `FRAME_MIN` bytes), after the header and inside the ring record, and is
+/// found for every wrap marker and for exactly the frames that fit there.
+/// From a frame the walk goes on to an offset inside the area again, on a
+/// word boundary: the ring's start, or an offset past the frame, so it always
 /// moves on and the frames of one publication are each visited once.
 #[kani::proof]
 fn a_retired_frame_lies_inside_the_ring_and_the_walk_moves_on() {
@@ -143,6 +146,16 @@ fn a_retired_frame_lies_inside_the_ring_and_the_walk_moves_on() {
             let end = u128::from(ring.base) + u128::from(ring.len);
             assert!(logical + FRAME_MAGIC.len() as u128 <= end);
             assert!(logical + u128::from(FRAME_HEADER) <= end);
+            match ring.check_at(at, wrap, len) {
+                Some(check) => {
+                    let frame = if wrap { FRAME_MIN } else { len };
+                    assert_eq!(u128::from(check) + 4, logical + u128::from(frame));
+                    assert!(u128::from(check) >= logical + u128::from(FRAME_HEADER));
+                    assert!(u128::from(check) + 4 <= end);
+                    assert!(wrap || ring.after_frame(at, len).is_some());
+                }
+                None => assert!(!wrap && ring.after_frame(at, len).is_none()),
+            }
             match ring.after_retired(at, wrap, len) {
                 Some(next) => {
                     assert!(next < area);
@@ -302,5 +315,56 @@ fn a_read_through_the_frame_buffer_copies_exactly_the_overlap() {
             assert_eq!(covered, in_read && in_held);
         }
         None => assert!(!fits || !(in_read && in_held)),
+    }
+}
+
+/// A direct write grows a run of adjacent writes only when it begins on the
+/// byte after the run's last, and the check that then names the run names
+/// exactly the run's bytes and the write's, no other, within the length a
+/// check holds. Whenever the write shares a byte with the checked bytes the
+/// answer is that it overlaps, so a run is never extended over bytes it or
+/// another check already names; a range that would end past the last file
+/// offset is answered the same way. Nothing here wraps for any start,
+/// length, target or write length.
+#[kani::proof]
+fn a_write_grows_a_run_only_as_one_range_a_check_names() {
+    let start: u64 = kani::any();
+    let len: u32 = kani::any();
+    let target: u64 = kani::any();
+    let add: u64 = kani::any();
+    let end = u128::from(start) + u128::from(len);
+    let written_end = u128::from(target) + u128::from(add);
+    let fits = end <= u128::from(u64::MAX) && written_end <= u128::from(u64::MAX);
+    // Any byte of the file.
+    let byte: u64 = kani::any();
+    let in_run = byte >= start && u128::from(byte) < end;
+    let in_write = byte >= target && u128::from(byte) < written_end;
+    let step = run_step(start, len, target, add);
+    match step {
+        RunStep::Extends(grown) => {
+            assert!(fits);
+            assert_eq!(u128::from(target), end);
+            assert_eq!(u128::from(grown), u128::from(len) + u128::from(add));
+            let in_grown =
+                byte >= start && u128::from(byte) < u128::from(start) + u128::from(grown);
+            assert_eq!(in_grown, in_run || in_write);
+            assert!(!(in_run && in_write));
+        }
+        RunStep::Full => {
+            assert!(fits);
+            assert_eq!(u128::from(target), end);
+            assert!(u128::from(len) + u128::from(add) > u128::from(u32::MAX));
+        }
+        RunStep::Overlaps => {
+            assert!(!fits || (u128::from(target) < end && u128::from(start) < written_end));
+        }
+        RunStep::Apart => {
+            assert!(fits);
+            assert!(u128::from(target) != end);
+            assert!(!(in_run && in_write));
+        }
+    }
+    if in_run && in_write {
+        assert_eq!(step, RunStep::Overlaps);
     }
 }

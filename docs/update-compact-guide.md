@@ -54,8 +54,16 @@ let mut file = AppFormat::open("users.varlit")?;
 file.push(&User { id: 1, name: "old".to_string() })?; // put
 file.push_op::<User>(&1, &RenameUser { name: "new".to_string() })?;
 file.delete::<User>(&2)?; // tombstone
-file.flush()?;
+file.sync()?;
 ```
+
+In a file whose log is a shared region (what a new file of a format with
+`schema_hash: computed` and none of the policies a region refuses gets by
+default), the put, the op and the tombstone go into the region as history and
+become visible to readers at the next `sync`, not at a `flush`. With the
+append log (`log_storage: linear;`, or a format that cannot hold a region)
+nothing changes. See
+[log storage](format-author-guide.md#the-same-declarations-inline-and-derived).
 
 Read modes:
 
@@ -109,7 +117,9 @@ The first compact API is scoped to one keyed block type per call; non-keyed
 records and unrelated block ids are not copied.
 
 Merge and compact outputs are published through same-directory temp files,
-flush/sync, and atomic replacement.
+flush/sync, and atomic replacement. They read a file whose log is a shared
+region, and the output is created as any new file of the format is, with a
+region where the format gets one by default.
 
 ## Merge And Compact Working Storage
 
@@ -136,6 +146,17 @@ payload heap allocations and allocator overhead.
 
 ## Direct Replacement
 
+A file whose log is a shared region (the default for a new file where the
+format can hold one; see
+[log storage](format-author-guide.md#the-same-declarations-inline-and-derived))
+is not rewritten by these calls: `replace_block`, `replace_rewrite` ("native
+rewrite") and `defragment` refuse it with `InvalidFormatSpec`, and
+`replace_fixed`, `replace` of a fixed block and
+`replace_fixed_in_place_exclusive` refuse it the same way, before reading
+anything.
+A format whose records must be replaced declares `log_storage: linear;`, and
+so keeps the append log in every new file.
+
 `replace_fixed` is the safe fixed replacement path, and the one
 `replace(index, block)` picks for a fixed block on a format that writes no
 record footer. The canonical payload size must be unchanged. Varlit copies
@@ -158,6 +179,11 @@ than recounting, so the next append would reuse a sequence and the file would
 stop opening. Both such formats declare `block_offset_chain`, so `replace`
 routes them to `replace_block` and the capability is not lost; only a direct
 call meets the refusal.
+
+Both are also refused on a `transaction_marker(.., single_barrier)` format:
+each marker there checks the records it commits, so one of them written again
+in place would take its transaction back. `replace` uses `replace_block` for
+such a format.
 
 A format declaring `index: header_tails` is not refused — that region has a cold
 state a digest record has not — but an in-place replacement resets it: until the following commit warms it

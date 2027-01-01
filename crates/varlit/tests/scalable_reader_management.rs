@@ -1,5 +1,7 @@
 //! Thread ownership, snapshot lag, and cold-open writer admission.
 
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::sync::{
     Barrier,
     atomic::{AtomicBool, Ordering},

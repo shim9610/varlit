@@ -2,6 +2,7 @@
 // module it shares.
 #[allow(non_upper_case_globals)]
 impl IndexPolicy {
+    /// Scan on open only: no checkpoint and no offset chains.
     pub const ScanOnOpen: Self = Self {
         scan_on_open: true,
         checkpoint_on_flush: false,
@@ -12,6 +13,7 @@ impl IndexPolicy {
         header_tails: false,
     };
 
+    /// Scan on open, with an index checkpoint appended on flush.
     pub const CheckpointOnFlush: Self = Self {
         scan_on_open: true,
         checkpoint_on_flush: true,
@@ -22,6 +24,7 @@ impl IndexPolicy {
         header_tails: false,
     };
 
+    /// Scan on open, with the block offset chain; see [`Self::block_offset_chain()`].
     pub const BlockOffsetChain: Self = Self {
         scan_on_open: true,
         checkpoint_on_flush: false,
@@ -32,6 +35,8 @@ impl IndexPolicy {
         header_tails: false,
     };
 
+    /// Scan on open, with the block and keyed offset chains; see
+    /// [`Self::keyed_offset_chain()`].
     pub const KeyedOffsetChain: Self = Self {
         scan_on_open: true,
         checkpoint_on_flush: false,
@@ -53,6 +58,9 @@ impl IndexPolicy {
         header_tails: false,
     };
 
+    /// Builds a policy from the four basic flags exactly as given, with segments, open digests
+    /// and header tails off. Unlike the `with_*` setters, it turns on no flag that another
+    /// needs.
     pub const fn new(
         scan_on_open: bool,
         checkpoint_on_flush: bool,
@@ -70,11 +78,13 @@ impl IndexPolicy {
         }
     }
 
+    /// Sets [`Self::scan_on_open()`].
     pub const fn with_scan_on_open(mut self, enabled: bool) -> Self {
         self.scan_on_open = enabled;
         self
     }
 
+    /// Sets [`Self::checkpoint_on_flush()`]. Enabling it also enables scan on open.
     pub const fn with_checkpoint_on_flush(mut self, enabled: bool) -> Self {
         self.checkpoint_on_flush = enabled;
         if enabled {
@@ -83,6 +93,7 @@ impl IndexPolicy {
         self
     }
 
+    /// Sets [`Self::block_offset_chain()`]. Enabling it also enables scan on open.
     pub const fn with_block_offset_chain(mut self, enabled: bool) -> Self {
         self.block_offset_chain = enabled;
         if enabled {
@@ -91,6 +102,8 @@ impl IndexPolicy {
         self
     }
 
+    /// Sets [`Self::keyed_offset_chain()`]. Enabling it also enables scan on open and the block
+    /// offset chain.
     pub const fn with_keyed_offset_chain(mut self, enabled: bool) -> Self {
         self.keyed_offset_chain = enabled;
         if enabled {
@@ -320,6 +333,8 @@ impl IndexPolicy {
         self.header_tails
     }
 
+    /// Returns `true` when the policy needs a footer after each record: with the block offset
+    /// chain, the keyed offset chain or segments on flush.
     pub const fn requires_record_footer(self) -> bool {
         self.block_offset_chain || self.keyed_offset_chain || self.segment_on_flush
     }

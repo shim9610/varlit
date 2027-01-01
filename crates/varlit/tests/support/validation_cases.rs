@@ -45,6 +45,8 @@ domains! {
         OnFlush => TransactionMarkerMode::OnFlush, Explicit => TransactionMarkerMode::Explicit,
         OnFlushSingleBarrier => TransactionMarkerMode::OnFlushSingleBarrier,
         ExplicitSingleBarrier => TransactionMarkerMode::ExplicitSingleBarrier,
+        OnFlushLinked => TransactionMarkerMode::OnFlushLinked,
+        ExplicitLinked => TransactionMarkerMode::ExplicitLinked,
     };
     CompressionPolicy => COMPRESSION_SHAPES {
         None => CompressionPolicy::None,

@@ -30,10 +30,16 @@ pub(crate) struct PageCache {
     /// Whether a page read from the file has its checksum checked before
     /// it is kept.
     pub(crate) verify: bool,
+    /// Whether the file's pages carry an identity: their checksums then
+    /// cover their offsets ([`super::tree::check`]).
+    pub(crate) identity: bool,
+    /// Whole pages lookups took from the cache, and read from the file.
+    pub(crate) hits: u64,
+    pub(crate) misses: u64,
 }
 
 impl PageCache {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new(identity: bool) -> Result<Self> {
         let len = SETS * WAYS * NODE_BYTES;
         let mut pages = Vec::new();
         pages
@@ -55,7 +61,25 @@ impl PageCache {
             ways: ways.into_boxed_slice(),
             clock: 0,
             verify: true,
+            identity,
+            hits: 0,
+            misses: 0,
         })
+    }
+
+    /// A cache that keeps no page, for a reader that looks nothing up: the
+    /// keyed storage that only hosts the ring of a log-only format's log
+    /// region holds no keyed block.
+    pub(crate) fn none(identity: bool) -> Self {
+        Self {
+            pages: Box::default(),
+            ways: Box::default(),
+            clock: 0,
+            verify: true,
+            identity,
+            hits: 0,
+            misses: 0,
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -68,6 +92,9 @@ impl PageCache {
     }
 
     fn get(&mut self, at: u64) -> Option<&[u8]> {
+        if self.ways.is_empty() {
+            return None;
+        }
         let set = Self::set(at);
         self.clock += 1;
         let index = (set * WAYS..set * WAYS + WAYS).find(|&i| self.ways[i].at == at)?;
@@ -76,6 +103,9 @@ impl PageCache {
     }
 
     fn put(&mut self, at: u64, page: &[u8]) {
+        if self.ways.is_empty() {
+            return;
+        }
         let set = Self::set(at);
         self.clock += 1;
         let index = (set * WAYS..set * WAYS + WAYS)
@@ -105,12 +135,14 @@ impl View for Cached<'_> {
         }
         if let Some(page) = self.cache.get(at) {
             buf.copy_from_slice(page);
+            self.cache.hits += 1;
             return Ok(());
         }
+        self.cache.misses += 1;
         self.missed = true;
         self.inner.read(source, at, buf)?;
         if self.cache.verify {
-            super::tree::check(buf)?;
+            super::tree::check(buf, at, self.cache.identity)?;
         }
         self.cache.put(at, buf);
         Ok(())
@@ -125,7 +157,7 @@ mod tests {
     /// bytes; clearing forgets them all.
     #[test]
     fn a_set_keeps_its_two_most_recent_pages() {
-        let mut cache = PageCache::new().unwrap();
+        let mut cache = PageCache::new(true).unwrap();
         let page = |fill: u8| [fill; NODE_BYTES];
         // Three pages of one set.
         let base = NODE_BYTES as u64;

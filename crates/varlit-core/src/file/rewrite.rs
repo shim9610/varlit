@@ -64,7 +64,7 @@ fn validate_generation_file_inner(
         ));
     }
     let mut accounting = ScanAccounting::default();
-    accounting.advance(spec, append_start)?;
+    accounting.advance(&spec, append_start)?;
     let mut offset = append_start;
     // Increasing runs with disjoint ranges prove uniqueness without scratch.
     // Overlapping ranges take the bounded external-sort fallback.
@@ -72,7 +72,8 @@ fn validate_generation_file_inner(
     let mut walked = 0usize;
     // The walk is sequential, so it reads through a window rather than three
     // small reads per record; checkpoint rows read positionally underneath.
-    let mut window = scan::WindowedReader::new(file)?;
+    let mut scan_window = scan::ScanWindow::new()?;
+    let mut window = scan::WindowedReader::new(file, &mut scan_window);
     for (position, expected) in directory_records(expected_entries).enumerate() {
         let expected = expected?;
         let expected = &expected;
@@ -83,7 +84,7 @@ fn validate_generation_file_inner(
             ));
         }
         let actual = match read_record_entry_at(
-            spec,
+            &spec,
             &mut window,
             file_len,
             offset,
@@ -94,6 +95,7 @@ fn validate_generation_file_inner(
                 partial_boundary: None,
                 checksum_boundary: None,
                 verify_checksums: true,
+                follows_writer: false,
             },
             &mut accounting,
         )? {
@@ -167,6 +169,59 @@ enum RewritePayload<'a> {
     Bytes(&'a [u8]),
     Snapshot { offset: u64, len: u64 },
     Index(IndexPayload<'a>),
+}
+
+/// The commit markers of a generation being rewritten.
+///
+/// A marker names what it commits by offset, count and checksum, and a
+/// rewrite changes all three, so each is built again for the records it
+/// follows in the new generation. The generation is synced whole before it is
+/// published: every marker in it is durable, and proves what precedes it.
+struct RewrittenMarkers {
+    /// The records after the newest marker written, as the writer's own scope
+    /// holds them; the writer goes on with it on the new generation.
+    scope: CommitScope,
+    payload: [u8; COMMIT_MARKER_V2_LEN],
+}
+
+impl RewrittenMarkers {
+    fn new() -> Self {
+        let mut scope = CommitScope::FRESH;
+        scope.anchor_at(None);
+        Self {
+            scope,
+            payload: [0; COMMIT_MARKER_V2_LEN],
+        }
+    }
+
+    /// The payload of the marker `source`, written at `offset`; `None` when
+    /// its own holds as it is: the bare marker of 0.13 names nothing.
+    fn payload(
+        &mut self,
+        spec: FormatSpec,
+        source: &RecordIndexEntry,
+        offset: u64,
+    ) -> Option<RewritePayload<'_>> {
+        if spec.commit_policy.single_barrier() {
+            self.payload = self.scope.marker().encode(crate::Endian::Little);
+            return Some(RewritePayload::Bytes(&self.payload));
+        }
+        if source.payload_len != COMMIT_PAYLOAD_PROVEN_LEN as u64 {
+            return None;
+        }
+        let payload = &mut self.payload[..COMMIT_PAYLOAD_PROVEN_LEN];
+        payload.copy_from_slice(&scan::PlainMarker::encode(offset));
+        Some(RewritePayload::Bytes(payload))
+    }
+
+    /// Counts a record of the new generation.
+    fn note(&mut self, written: &RecordIndexEntry) {
+        if written.block_id == COMMIT_BLOCK_ID {
+            self.scope.anchor_at(Some(written.record_offset));
+        } else {
+            self.scope.note(written);
+        }
+    }
 }
 
 fn rewrite_record_streaming(
@@ -352,9 +407,6 @@ fn write_staged_record(
     footer: &[u8],
     verify: Option<&RecordIndexEntry>,
 ) -> Result<Option<u32>> {
-    if cfg!(not(feature = "integrity")) && spec.integrity_policy != IntegrityPolicy::None {
-        return Ok(None);
-    }
     let header_len = crate::width::small(RECORD_HEADER_LEN);
     let payload_len = match payload {
         RewritePayload::Bytes(bytes) => bytes.len(),
@@ -652,7 +704,6 @@ fn rewrite_replacement_record_streaming(
 /// Validate the copied source and checksum the replacement in one payload pass.
 /// Snapshot copies keep the header fields intact. Forking the CRC state before
 /// the changed footer avoids a second read or hash of the payload.
-#[cfg(feature = "integrity")]
 fn copy_verified_snapshot_record(
     spec: FormatSpec,
     snapshot: &SnapshotFile,
@@ -721,7 +772,6 @@ fn copy_verified_snapshot_record(
 // Keeping each sized array in its own call frame avoids reserving the wide
 // frame when a small record is copied. Source CRC and footer validation remain
 // in the caller and still precede publication.
-#[cfg(feature = "integrity")]
 #[inline(never)]
 fn copy_snapshot_payload_crc<const BUFFER: usize>(
     payload: &mut crc32fast::Hasher,
@@ -749,18 +799,6 @@ fn copy_snapshot_payload_crc<const BUFFER: usize>(
             })?;
     }
     Ok(())
-}
-
-#[cfg(not(feature = "integrity"))]
-fn copy_verified_snapshot_record(
-    _spec: FormatSpec,
-    _snapshot: &SnapshotFile,
-    _output: &mut PrimaryFile,
-    _source: &RecordIndexEntry,
-    _offset: u64,
-    _len: u64,
-) -> Result<crc32fast::Hasher> {
-    Err(Error::IntegrityFeatureDisabled)
 }
 
 fn validate_replacement_predecessors(

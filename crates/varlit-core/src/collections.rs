@@ -39,6 +39,9 @@ use crate::{
 pub(crate) struct MaterializationBudget {
     limit: u64,
     remaining: u64,
+    /// The positional rule of the file the spec was resolved against (see
+    /// `crate::format::PositionalRule`): every decode follows it.
+    legacy_positional: bool,
 }
 
 impl MaterializationBudget {
@@ -50,6 +53,7 @@ impl MaterializationBudget {
         Self {
             limit,
             remaining: limit,
+            legacy_positional: spec.legacy_positional(),
         }
     }
 
@@ -91,6 +95,7 @@ impl MaterializationBudget {
     }
 
     pub(crate) fn decode<T: VarlitDecode>(&mut self, bytes: &[u8], endian: Endian) -> Result<T> {
+        let _rule = crate::codec::PositionalRuleScope::enter(self.legacy_positional);
         Decoder::decode_from_slice_accounted(bytes, endian, &mut self.remaining)
     }
 
@@ -100,6 +105,7 @@ impl MaterializationBudget {
         endian: Endian,
         out: &mut T,
     ) -> Result<()> {
+        let _rule = crate::codec::PositionalRuleScope::enter(self.legacy_positional);
         Decoder::decode_from_slice_accounted_into(bytes, endian, &mut self.remaining, out)
     }
 
@@ -112,10 +118,14 @@ impl MaterializationBudget {
         out: &mut T,
         part: crate::codec::KeyedPart<'_, T::Key>,
     ) -> Result<()> {
+        let _rule = crate::codec::PositionalRuleScope::enter(self.legacy_positional);
         Decoder::decode_keyed_accounted_into(bytes, endian, &mut self.remaining, out, part)
     }
 }
 
+/// The records of one block type in a handle's snapshot. It holds index entries, not
+/// decoded values: [`Self::get`] and [`Self::cursor`] read and decode a record when
+/// asked.
 #[derive(Debug)]
 pub struct BlockVec<T> {
     spec: FormatSpec,
@@ -152,10 +162,12 @@ where
         }
     }
 
+    /// Returns the number of records of the block type.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Returns `true` when the snapshot holds no record of the block type.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -217,6 +229,8 @@ where
     }
 }
 
+/// A forward cursor over the records of a [`BlockVec`] that decodes each record into a value the
+/// caller owns. Created by [`BlockVec::cursor`].
 pub struct BlockCursor<'a, T> {
     collection: &'a BlockVec<T>,
     index: usize,
@@ -242,6 +256,8 @@ where
     }
 }
 
+/// The records of one keyed block type, addressed by key: [`Self::get`] decodes the
+/// latest record of a key. [`Self::as_blocks`] gives the underlying [`BlockVec`].
 #[derive(Debug)]
 pub struct KeyedBlockVec<K, T> {
     inner: BlockVec<T>,
@@ -261,10 +277,12 @@ where
         Self { inner, by_key }
     }
 
+    /// Returns the number of distinct keys.
     pub fn len(&self) -> usize {
         self.by_key.len()
     }
 
+    /// Returns `true` when there are no keys.
     pub fn is_empty(&self) -> bool {
         self.by_key.is_empty()
     }
@@ -296,10 +314,12 @@ where
         Ok(true)
     }
 
+    /// Returns the keys, in no particular order.
     pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.by_key.keys()
     }
 
+    /// Returns the underlying collection of the block type's records.
     pub fn as_blocks(&self) -> &BlockVec<T> {
         &self.inner
     }

@@ -1,6 +1,8 @@
 //! Differential coverage of owned, streaming and mapped reads.
 //! Mappings only exist while the test file is immutable, including after damage.
-#![cfg(all(feature = "integrity", feature = "compression-zstd", feature = "mmap"))]
+#![cfg(all(feature = "compression-zstd", feature = "mmap"))]
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 #[path = "support/pages.rs"]
 mod pages;
 

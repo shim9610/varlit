@@ -1,0 +1,65 @@
+error: matrix blocks require commit: cell_bitmap { ... }
+  --> tests/ui/fail_matrix_format_rules.rs:28:20
+   |
+28 |             matrix Cell(id = 1, dims = [scan, ch], category = analysis) {
+   |                    ^^^^
+
+error: matrix blocks require dims { ... }
+  --> tests/ui/fail_matrix_format_rules.rs:56:20
+   |
+56 |             matrix Cell(id = 1, dims = [scan, ch], category = analysis) {
+   |                    ^^^^
+
+error: matrix commit keyspace must not be empty
+  --> tests/ui/fail_matrix_format_rules.rs:88:20
+   |
+88 |             matrix Cell(id = 1, dims = [scan, ch], category = analysis) {
+   |                    ^^^^
+
+error: P0 matrix commit keyspace must contain exactly two dimensions
+   --> tests/ui/fail_matrix_format_rules.rs:120:20
+    |
+120 |             matrix Cell(id = 1, dims = [scan, ch], category = analysis) {
+    |                    ^^^^
+
+error: matrix commit keyspace dimension is not declared in dims
+   --> tests/ui/fail_matrix_format_rules.rs:148:31
+    |
+148 |             keyspace = [scan, depth];
+    |                               ^^^^^
+
+error: P0 matrix block dims must contain exactly two dimensions
+   --> tests/ui/fail_matrix_format_rules.rs:184:59
+    |
+184 |             matrix Cell(id = 1, dims = [scan], category = analysis) {
+    |                                                           ^^^^^^^^
+
+error: matrix block dimension is not declared in dims
+   --> tests/ui/fail_matrix_format_rules.rs:216:47
+    |
+216 |             matrix Cell(id = 1, dims = [scan, depth], category = analysis) {
+    |                                               ^^^^^
+
+error: matrix block category is not declared in commit categories
+   --> tests/ui/fail_matrix_format_rules.rs:248:63
+    |
+248 |             matrix Cell(id = 1, dims = [scan, ch], category = review) {
+    |                                                               ^^^^^^
+
+error: matrix cell commit category must be unique per block
+   --> tests/ui/fail_matrix_format_rules.rs:283:64
+    |
+283 |             matrix Other(id = 2, dims = [scan, ch], category = analysis) {
+    |                                                                ^^^^^^^^
+
+error: duplicate matrix commit keyspace entry
+   --> tests/ui/fail_matrix_format_rules.rs:311:25
+    |
+311 |             keyspace = [scan, scan];
+    |                         ^^^^
+
+error: duplicate matrix commit categories entry
+   --> tests/ui/fail_matrix_format_rules.rs:344:27
+    |
+344 |             categories = [analysis, analysis];
+    |                           ^^^^^^^^

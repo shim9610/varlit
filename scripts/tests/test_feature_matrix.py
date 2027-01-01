@@ -46,6 +46,20 @@ class FeatureDiscoveryTests(unittest.TestCase):
         })
         self.assertEqual(len(cases["singletons"]), 2)
 
+    def test_deprecated_no_op_feature_gets_no_job_and_gates_no_code(self):
+        cases = gate.feature_matrix({
+            "varlit": {"features": {"default": [], "integrity": [], "mmap": ["varlit-core/mmap"]}},
+            "varlit-core": {"features": {"integrity": [], "mmap": []}},
+        })
+        self.assertEqual([entry["name"] for entry in cases["singletons"]], ["varlit-mmap"])
+        self.assertEqual(cases["interactions"], [])
+        self.assertEqual(gate.gated_on_no_op_feature(gate.ROOT), [])
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "crates/app/src/lib.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text('#[cfg(feature = "integrity")]\nfn gated() {}\n')
+            self.assertEqual(gate.gated_on_no_op_feature(Path(directory)), ["crates/app/src/lib.rs: integrity"])
+
     def test_matrix_arguments_cannot_inject_shell_commands(self):
         for name in ["a b", "a;exit", "$(id)", "a\nb"]:
             with self.subTest(name=name), self.assertRaises(ValueError):
@@ -62,3 +76,39 @@ class FeatureDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(pairs), 6)
         self.assertEqual({frozenset(row["flags"].split()[-1].split(",")) for row in pairs}, expected)
         self.assertTrue(all("--workspace --no-default-features" in row["flags"] for row in pairs))
+
+    def test_a_feature_that_turns_another_on_is_not_paired_with_it(self):
+        pairs = gate.feature_matrix({
+            "varlit": {"features": {"mmap": [], "zero-copy": ["mmap", "varlit-core/zero-copy"], "zstd": []}},
+        })["interactions"]
+        self.assertEqual([row["name"] for row in pairs],
+                         ["pair-varlit-mmap--varlit-zstd", "pair-varlit-zero-copy--varlit-zstd"])
+
+    def test_a_facade_pair_runs_the_tests_that_name_either_feature(self):
+        manifests = {
+            "varlit": {"features": {"mmap": [], "zero-copy": ["mmap"], "zstd": []}},
+            "varlit-core": {"features": {"private-mode": []}},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            tests = Path(directory)
+            (tests / "plain.rs").write_text("#[test]\nfn plain() {}\n")
+            (tests / "views.rs").write_text('#![cfg(feature = "mmap")]\n')
+            (tests / "packed.rs").write_text('#[cfg(feature = "zstd")]\nmod packed {}\n')
+            (tests / "split.rs").write_text("mod part;\n")
+            (tests / "split").mkdir()
+            (tests / "split/part.rs").write_text('#[cfg(feature="zero-copy")]\nfn part() {}\n')
+            pairs = {row["name"]: row for row in gate.feature_matrix(manifests, tests)["interactions"]}
+        # `zero-copy` turns `mmap` on, so tests gated on `mmap` run too.
+        self.assertEqual(
+            pairs["pair-varlit-zero-copy--varlit-zstd"]["run"],
+            "-p varlit --no-default-features --features zero-copy,zstd --lib"
+            " --test packed --test split --test views")
+        self.assertEqual(
+            pairs["pair-varlit-mmap--varlit-zstd"]["run"],
+            "-p varlit --no-default-features --features mmap,zstd --lib --test packed --test views")
+        # A pair with a feature outside the facade runs everything.
+        core = pairs["pair-varlit-mmap--varlit-core-private-mode"]
+        self.assertEqual(core["run"], core["flags"])
+        # Every pair still type-checks the whole workspace.
+        self.assertTrue(all(row["flags"].startswith("--workspace --no-default-features")
+                            for row in pairs.values()))

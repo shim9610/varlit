@@ -125,14 +125,7 @@ fn replacement_policy_spec() -> FormatSpec {
     let spec = replace_test_spec()
         .with_index_policy(IndexPolicy::new(true, true, true, false))
         .with_commit_policy(CommitPolicy::RecordFooter);
-    #[cfg(feature = "integrity")]
-    {
-        spec.with_integrity_policy(IntegrityPolicy::Crc32WithHeader)
-    }
-    #[cfg(not(feature = "integrity"))]
-    {
-        spec
-    }
+    spec.with_integrity_policy(IntegrityPolicy::Crc32WithHeader)
 }
 
 #[test]
@@ -641,19 +634,17 @@ fn assert_double_publication_fault_reports_both_facts(api: ReplacementApi) -> Re
     Ok(())
 }
 
+// Each API has its own arm for a pending parent sync, so each is called.
 #[test]
-fn block_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
-    assert_double_publication_fault_reports_both_facts(ReplacementApi::Block)
-}
-
-#[test]
-fn fixed_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
-    assert_double_publication_fault_reports_both_facts(ReplacementApi::Fixed)
-}
-
-#[test]
-fn rewrite_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
-    assert_double_publication_fault_reports_both_facts(ReplacementApi::Rewrite)
+fn every_replacement_double_publication_fault_reports_both_facts() -> Result<()> {
+    for api in [
+        ReplacementApi::Block,
+        ReplacementApi::Fixed,
+        ReplacementApi::Rewrite,
+    ] {
+        assert_double_publication_fault_reports_both_facts(api)?;
+    }
+    Ok(())
 }
 
 /// The header a replacement writes carries no published end (issue #197).
@@ -670,19 +661,15 @@ fn a_replacement_header_carries_no_published_end() -> Result<()> {
     let marker = test_spec().with_commit_policy(CommitPolicy::TransactionMarker(
         crate::TransactionMarkerMode::OnFlush,
     ));
-    #[cfg_attr(not(feature = "integrity"), allow(unused_mut))]
-    let mut cases = vec![
+    // The header tails region needs record checksums.
+    let tails = marker
+        .with_integrity_policy(IntegrityPolicy::Crc32)
+        .with_index_policy(IndexPolicy::BlockOffsetChain.with_header_tails(true));
+    let cases = vec![
         (marker, file_header_extensions(marker)?),
         (test_spec(), stream_file_header_extensions(test_spec())?),
+        (tails, file_header_extensions(tails)?),
     ];
-    // The header tails region needs record checksums.
-    #[cfg(feature = "integrity")]
-    {
-        let tails = marker
-            .with_integrity_policy(IntegrityPolicy::Crc32)
-            .with_index_policy(IndexPolicy::BlockOffsetChain.with_header_tails(true));
-        cases.push((tails, file_header_extensions(tails)?));
-    }
     for (spec, blank) in cases {
         let slots_at = blank
             .windows(4)

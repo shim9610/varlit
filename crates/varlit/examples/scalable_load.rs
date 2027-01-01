@@ -1,5 +1,8 @@
 //! Real-byte load study; driven by scripts/load_scalable.py. No library changes.
 //! Every returned payload is compared in full against an independent oracle.
+
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};

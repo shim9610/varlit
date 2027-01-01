@@ -14,13 +14,20 @@ tempfile = "3"
 
 [dependencies.varlit]
 path = "../crates/varlit"
-version = "0.13.8"
-features = ["integrity", "mmap", "zero-copy", "compression-zstd", "experimental-matrix-reuse", "__test-fault-injection"]
+version = "0.14.0-beta.1"
+features = ["mmap", "zero-copy", "compression-zstd", "experimental-matrix-reuse", "__test-fault-injection"]
 
 # Use independent workspace for fuzzers
 [workspace]
 members = ["."]
 
+
+[[bin]]
+name = "append_log_faults"
+path = "fuzz_targets/append_log_faults.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "native_arbitrary"
@@ -123,6 +130,48 @@ bench = false
 [[bin]]
 name = "published_end_damage"
 path = "fuzz_targets/published_end_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "log_region_damage"
+path = "fuzz_targets/log_region_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feature_damage"
+path = "fuzz_targets/feature_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lock_marker"
+path = "fuzz_targets/lock_marker.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record_replacement"
+path = "fuzz_targets/record_replacement.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_write"
+path = "fuzz_targets/layout_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyed_merge"
+path = "fuzz_targets/keyed_merge.rs"
 test = false
 doc = false
 bench = false

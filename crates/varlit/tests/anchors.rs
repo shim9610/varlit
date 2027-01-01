@@ -5,7 +5,6 @@
 //! These use an 8 KiB spacing with 256-byte anchors so that small files cross
 //! many anchors, with records both smaller and larger than the spacing.
 
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 
@@ -67,7 +66,10 @@ fn write(path: &std::path::Path, records: u64) -> varlit::Result<()> {
             file.flush()?;
         }
     }
-    file.flush()?;
+    // A barrier before the last marker, so that the marker names the file
+    // proven: a writer open reads back what its newest marker does not
+    // (`tests/marker_proven_end.rs`), and these tests measure the anchors.
+    file.commit_durable()?;
     Ok(())
 }
 
@@ -424,7 +426,7 @@ fn an_in_place_replacement_keeps_the_summaries_after_it_current() -> varlit::Res
                 other: !1_000,
             },
         )?;
-        file.flush()?;
+        file.commit_durable()?;
     }
     // The later summaries count the replaced record's new sequence instead of
     // being withdrawn, so the open still starts at the newest anchor.
@@ -522,7 +524,7 @@ fn a_default_spec_open_reads_about_one_spacing() -> varlit::Result<()> {
                 file.flush()?;
             }
         }
-        file.flush()?;
+        file.commit_durable()?;
     }
     let total = VarlitFile::open_readonly_scan(spec, &path)?.record_count()?;
     let reader = framed_by(|| VarlitFile::open_readonly(spec, &path).map(drop))?;
@@ -557,6 +559,9 @@ fn a_default_spec_open_reads_about_one_spacing() -> varlit::Result<()> {
 #[cfg(feature = "__test-fault-injection")]
 #[test]
 fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
+    // Enough records for dozens of anchors; the walks below are quadratic
+    // in the anchor count.
+    const RECORDS: u64 = 1_000;
     let directory = tempfile::tempdir()?;
     for rewritten in [false, true] {
         let path = directory.path().join(if rewritten {
@@ -564,7 +569,7 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
         } else {
             "between.varlit"
         });
-        write(&path, 3_000)?;
+        write(&path, RECORDS)?;
         if rewritten {
             let mut file = spec().open(&path)?;
             // Tick #20 (the index counts this block's records), same value.
@@ -611,7 +616,7 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
                 blobs += 1;
             }
         }
-        assert_eq!((ticks, blobs), (3_000, 3_000));
+        assert_eq!((ticks, blobs), (RECORDS, RECORDS));
 
         // By sequence: every sequence, from the anchor before it.
         let mut buffer = Vec::new();
@@ -656,8 +661,8 @@ fn lookups_between_anchors_match_a_full_scan() -> varlit::Result<()> {
         assert!(k > 20, "only {k} anchors");
 
         // Chains walk back across every anchor from the seeded tails.
-        assert_eq!(file.block_chain(Tick::ID)?.count(), 3_000);
-        assert_eq!(file.block_chain(Blob::ID)?.count(), 3_000);
+        assert_eq!(file.block_chain(Tick::ID)?.count() as u64, RECORDS);
+        assert_eq!(file.block_chain(Blob::ID)?.count() as u64, RECORDS);
     }
     Ok(())
 }
@@ -744,11 +749,22 @@ fn merge_and_compact_read_inputs_that_open_from_an_anchor() -> varlit::Result<()
     compact_keyed_file::<Account, _>(spec, &merged, &compacted)?;
     compact_keyed_files::<Account, _>(spec, &base, &[&delta], &direct)?;
 
-    let live = (RECORDS - RECORDS / 4) as usize;
+    // The first quarter carries its operation, the second is deleted, the
+    // rest is as written: in every output, not only as many keys.
+    let expected: std::collections::HashMap<u64, Account> = (0..RECORDS)
+        .filter(|id| !(RECORDS / 4..RECORDS / 2).contains(id))
+        .map(|id| {
+            let mut account = account(id);
+            if id < RECORDS / 4 {
+                account.note = vec![7; 16];
+            }
+            (id, account)
+        })
+        .collect();
     for path in [&merged, &compacted, &direct] {
         let file = spec.open_readonly(path)?;
         let values = file.materialized_keyed_blocks::<Account>()?;
-        assert_eq!(values.len(), live);
+        assert!(values == expected, "{}", path.display());
     }
     Ok(())
 }

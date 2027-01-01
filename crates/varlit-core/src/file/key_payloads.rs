@@ -61,7 +61,34 @@ fn encode_logical_payload_limited<T: VarlitEncode>(
         endian,
         logical_limit,
         ReadLimitKey::LogicalPayloadLen.resource(),
+        spec.legacy_positional(),
     )
+}
+
+/// The record buffer a writable handle gets when it opens: room for a
+/// chunked record's header and table, sized by the format's logical-payload
+/// limit (at most 1 MiB, see `record_chunks::plain_prefix_room`), zeroed, and
+/// 4 KiB more for the payload encoded after it. A record of up to that size,
+/// the first one included, is then written without an allocator call; a
+/// larger one grows the buffer once to its size, and the handle keeps it.
+fn writer_record_buffer(spec: FormatSpec) -> Result<Vec<u8>> {
+    const FIRST_PAYLOAD: usize = 4 * 1024;
+    let room = spec
+        .read_limits
+        .require(ReadLimitKey::LogicalPayloadLen)
+        .ok()
+        .map(|limit| record_chunks::plain_prefix_room(limit.unwrap_or(u64::MAX)).unwrap_or(0))
+        .unwrap_or(0);
+    let mut buffer = Vec::new();
+    let capacity = room.saturating_add(FIRST_PAYLOAD);
+    buffer
+        .try_reserve_exact(capacity)
+        .map_err(|_| Error::AllocationFailed {
+            resource: "writer record buffer",
+            requested: capacity as u64,
+        })?;
+    buffer.resize(room, 0);
+    Ok(buffer)
 }
 
 /// Leaves exactly `room` bytes in `buffer`, zeroed the first time and kept
@@ -95,6 +122,7 @@ fn encode_logical_payload_limited_after<T: VarlitEncode>(
         .read_limits
         .require(ReadLimitKey::LogicalPayloadLen)?
         .unwrap_or(u64::MAX);
+    let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
         logical_limit,
@@ -175,6 +203,7 @@ where
         })?;
     payload.extend_from_slice(&T::ID.to_le_bytes());
     payload.extend_from_slice(&[0; 8]);
+    let _rule = crate::codec::PositionalRuleScope::enter(spec.legacy_positional());
     let mut encoder = crate::codec::Encoder::new_limited_appending(
         endian,
         key_limit,
@@ -231,6 +260,7 @@ where
         spec.endian,
         key_limit,
         ReadLimitKey::LogicalPayloadLen.resource(),
+        spec.legacy_positional(),
     )?;
     // the op encoder inherits whatever budget the key left over, so
     // the combined encoding can never buffer past the logical payload limit.
@@ -240,6 +270,7 @@ where
         spec.endian,
         op_limit,
         ReadLimitKey::LogicalPayloadLen.resource(),
+        spec.legacy_positional(),
     )?;
     let total_len = ENVELOPE_LEN
         .checked_add(key_payload.len() as u64)

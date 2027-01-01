@@ -127,7 +127,7 @@ fn append_open_scan_bench(records: usize) -> varlit::Result<()> {
             })?;
         }
         file.flush()?;
-        file.sync()
+        file.sync().map(|_| ())
     })?;
     report("append fixed", Work::records(records), Some(&path), elapsed);
 

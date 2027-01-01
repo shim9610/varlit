@@ -161,7 +161,6 @@ fn spilled_open_peak_and_retained_memory_do_not_scale_with_record_count() -> var
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn segment_link_staging_obeys_the_buffer_before_falling_back() -> varlit::Result<()> {
     let dir = tempfile::tempdir()?;

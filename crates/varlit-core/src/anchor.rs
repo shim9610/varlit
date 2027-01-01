@@ -68,6 +68,7 @@ impl AnchorPolicy {
         }
     }
 
+    /// Returns `true` when the policy places anchors, that is, when it is not [`Self::NONE`].
     pub const fn is_anchored(self) -> bool {
         self.flags & ANCHORED != 0
     }
@@ -93,6 +94,10 @@ impl AnchorPolicy {
         Some((block, hole))
     }
 
+    /// Returns the policy when its spacing is usable.
+    ///
+    /// Fails with [`Error::InvalidFormatSpec`] when the spacing exceeds 2^40 bytes or does not
+    /// satisfy the rule of [`AnchorLayout::new`].
     pub fn validate(self) -> Result<Self> {
         if self.is_anchored() && (self.flags & BLOCK_SHIFT_MASK) as u32 + BLOCK_SHIFT_BASE > 40 {
             return Err(Error::InvalidFormatSpec(
@@ -135,6 +140,11 @@ pub struct AnchorLayout {
 }
 
 impl AnchorLayout {
+    /// Creates a layout for a file whose append log starts at `start`, with spacing `block` and
+    /// anchors of `hole` bytes.
+    ///
+    /// Fails with [`Error::InvalidFormatSpec`] unless `hole` is at least 64 and `block` is at
+    /// least twice `hole`.
     pub fn new(start: u64, block: u64, hole: u64) -> Result<Self> {
         if hole < MIN_ANCHOR_HOLE || block <= hole || block - hole < hole {
             return Err(Error::InvalidFormatSpec(
@@ -144,12 +154,15 @@ impl AnchorLayout {
         Ok(Self { start, block, hole })
     }
 
+    /// Returns the offset at which the file's append log starts.
     pub const fn start(&self) -> u64 {
         self.start
     }
+    /// Returns the anchor spacing in bytes.
     pub const fn block(&self) -> u64 {
         self.block
     }
+    /// Returns the length of each anchor in bytes.
     pub const fn hole(&self) -> u64 {
         self.hole
     }
@@ -837,5 +850,202 @@ mod tests {
             damaged[i] ^= 1;
             assert_eq!(Anchor::decode(&layout, 2, &damaged), None, "byte {i}");
         }
+    }
+
+    const APPEND_START: u64 = 1024;
+    const RECORD_START: u64 = 9000;
+
+    fn native_summary(
+        records_before: u64,
+        high_water: Option<u64>,
+        segment: Option<(u64, u64)>,
+        tails: &[(u32, u64)],
+    ) -> Vec<u8> {
+        let mut bytes = vec![0u8; 256];
+        assert!(encode_summary(
+            &mut bytes,
+            records_before,
+            high_water,
+            segment,
+            tails.iter().copied(),
+        ));
+        bytes
+    }
+
+    fn decode_native(bytes: &[u8]) -> Option<AnchorSummary> {
+        AnchorSummary::decode(bytes, APPEND_START, RECORD_START)
+    }
+
+    #[test]
+    fn a_native_summary_round_trips_and_an_implausible_one_is_not_trusted() {
+        let tails = [(3, 2000), (7, 8999)];
+        let bytes = native_summary(40, Some(55), Some((12, 5000)), &tails);
+        assert_eq!(
+            decode_native(&bytes),
+            Some(AnchorSummary {
+                records_before: 40,
+                sequence_high_water: Some(55),
+                tails: tails.to_vec(),
+                segment: Some((12, 5000)),
+            })
+        );
+        assert_eq!(
+            decode_native(&native_summary(0, None, None, &[])),
+            Some(AnchorSummary {
+                records_before: 0,
+                sequence_high_water: None,
+                tails: Vec::new(),
+                segment: None,
+            })
+        );
+
+        // More records than headers fit before the anchor's record.
+        let most = (RECORD_START - APPEND_START) / 16;
+        assert!(decode_native(&native_summary(most, None, None, &[])).is_some());
+        assert_eq!(
+            decode_native(&native_summary(most + 1, None, None, &[])),
+            None
+        );
+        assert_eq!(
+            decode_native(&native_summary(u64::MAX, None, None, &[])),
+            None
+        );
+
+        // A segment cursor outside the records and the log before the anchor.
+        for segment in [
+            (0, 5000),
+            (41, 5000),
+            (12, APPEND_START),
+            (12, RECORD_START + 1),
+        ] {
+            assert_eq!(
+                decode_native(&native_summary(40, None, Some(segment), &[])),
+                None,
+                "{segment:?}"
+            );
+        }
+        assert!(decode_native(&native_summary(40, None, Some((40, RECORD_START)), &[])).is_some());
+
+        // Tails outside the log before the anchor, or not ascending by id.
+        for tails in [
+            [(3, APPEND_START - 1), (7, 8999)],
+            [(3, 2000), (7, RECORD_START)],
+            [(7, 2000), (3, 8999)],
+            [(3, 2000), (3, 8999)],
+        ] {
+            assert_eq!(
+                decode_native(&native_summary(40, None, None, &tails)),
+                None,
+                "{tails:?}"
+            );
+        }
+
+        // A tail count the range cannot hold, unknown flags, reserved bytes,
+        // an incomplete summary and a range too short to hold one.
+        let mut crowded = bytes.clone();
+        crowded[SUMMARY_AT + 4..SUMMARY_AT + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_native(&crowded), None);
+        let room = (256 - 4 - SUMMARY_AT - SUMMARY_PREFIX) / SUMMARY_TAIL;
+        crowded[SUMMARY_AT + 4..SUMMARY_AT + 8].copy_from_slice(&(room as u32 + 1).to_le_bytes());
+        assert_eq!(decode_native(&crowded), None);
+        let mut unknown = bytes.clone();
+        unknown[SUMMARY_AT] |= 0x10;
+        assert_eq!(decode_native(&unknown), None);
+        let mut reserved = bytes.clone();
+        reserved[SUMMARY_AT + 2] = 1;
+        assert_eq!(decode_native(&reserved), None);
+        let mut incomplete = bytes.clone();
+        incomplete[SUMMARY_AT] &= !(SUMMARY_COMPLETE as u8);
+        assert_eq!(decode_native(&incomplete), None);
+        assert_eq!(
+            decode_native(&bytes[..SUMMARY_AT + SUMMARY_PREFIX + 3]),
+            None
+        );
+        // A stream writer's summary is no native summary.
+        let mut stream = vec![0u8; 256];
+        assert!(encode_stream_summary(&mut stream, 40, 56, [].into_iter()));
+        assert_eq!(decode_native(&stream), None);
+    }
+
+    fn stream_summary(
+        records_before: u64,
+        next_sequence: u64,
+        tails: &[(u32, u64, u64)],
+    ) -> Vec<u8> {
+        let mut bytes = vec![0u8; 256];
+        assert!(encode_stream_summary(
+            &mut bytes,
+            records_before,
+            next_sequence,
+            tails.iter().copied(),
+        ));
+        bytes
+    }
+
+    /// The decoded summary and the tails it handed over.
+    fn decode_stream(bytes: &[u8]) -> (Option<StreamSummary>, Vec<(u32, u64, u64)>) {
+        let mut tails = Vec::new();
+        let summary = StreamSummary::decode(bytes, APPEND_START, RECORD_START, |id, at, seq| {
+            tails.push((id, at, seq))
+        });
+        (summary, tails)
+    }
+
+    #[test]
+    fn a_stream_summary_round_trips_and_an_implausible_one_hands_over_no_tail() {
+        let tails = [(3, 2000, 10), (7, 8999, 55)];
+        let bytes = stream_summary(40, 56, &tails);
+        assert_eq!(
+            decode_stream(&bytes),
+            (
+                Some(StreamSummary {
+                    records_before: 40,
+                    next_sequence: 56,
+                }),
+                tails.to_vec()
+            )
+        );
+
+        let refused = (None, Vec::new());
+        let most = (RECORD_START - APPEND_START) / 16;
+        assert!(decode_stream(&stream_summary(most, 56, &tails)).0.is_some());
+        assert_eq!(
+            decode_stream(&stream_summary(most + 1, 56, &tails)),
+            refused
+        );
+
+        // One bad tail after a good one: neither is handed over.
+        for tails in [
+            [(3, 2000, 10), (7, RECORD_START, 55)],
+            [(3, 2000, 10), (7, APPEND_START - 1, 55)],
+            [(3, 2000, 10), (7, 8999, 56)],
+            [(3, 2000, 10), (3, 8999, 55)],
+            [(7, 2000, 10), (3, 8999, 55)],
+        ] {
+            assert_eq!(
+                decode_stream(&stream_summary(40, 56, &tails)),
+                refused,
+                "{tails:?}"
+            );
+        }
+
+        let mut crowded = bytes.clone();
+        crowded[SUMMARY_AT + 4..SUMMARY_AT + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_stream(&crowded), refused);
+        let room = (256 - 4 - SUMMARY_AT - STREAM_SUMMARY_PREFIX) / STREAM_SUMMARY_TAIL;
+        crowded[SUMMARY_AT + 4..SUMMARY_AT + 8].copy_from_slice(&(room as u32 + 1).to_le_bytes());
+        assert_eq!(decode_stream(&crowded), refused);
+        let mut reserved = bytes.clone();
+        reserved[SUMMARY_AT + 3] = 1;
+        assert_eq!(decode_stream(&reserved), refused);
+        assert_eq!(
+            decode_stream(&bytes[..SUMMARY_AT + STREAM_SUMMARY_PREFIX + 3]),
+            refused
+        );
+        // A native summary is no stream summary.
+        assert_eq!(
+            decode_stream(&native_summary(40, Some(55), None, &[(3, 2000)])),
+            refused
+        );
     }
 }

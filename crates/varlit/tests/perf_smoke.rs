@@ -135,7 +135,6 @@ fn perf_matrix_aux_spec() -> FormatSpec {
     perf_matrix_spec().with_matrix_aux(AUX)
 }
 
-#[cfg(feature = "integrity")]
 fn perf_matrix_crc_spec() -> FormatSpec {
     perf_matrix_spec_with_integrity(varlit::IntegrityPolicy::Crc32)
 }
@@ -350,7 +349,6 @@ fn perf_smoke_core_paths() -> varlit::Result<()> {
         adapter_toolkit_paths(case)?;
         matrix_direct_access(case)?;
         matrix_aux_region_access(case)?;
-        #[cfg(feature = "integrity")]
         matrix_crc_direct_access(case)?;
     }
 
@@ -938,7 +936,7 @@ fn matrix_aux_region_access(case: PerfCase) -> varlit::Result<()> {
             let value = (index as u32).wrapping_add(round);
             writer.write_matrix_aux("scratch", offset, &value.to_le_bytes())?;
         }
-        writer.sync() // aux writes are published through the ring, like cells
+        writer.sync().map(|_| ()) // aux writes are published through the ring, like cells
     };
     let elapsed = timed(|| write_aux(0))?;
     // The first publication may append one overflow region for its staged
@@ -977,7 +975,6 @@ fn matrix_aux_region_access(case: PerfCase) -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 fn matrix_crc_direct_access(case: PerfCase) -> varlit::Result<()> {
     matrix_direct_access_with_spec(case, perf_matrix_crc_spec(), "matrix crc", true)
 }
@@ -1090,7 +1087,7 @@ fn matrix_direct_access_with_spec(
             )?;
             writer.commit_matrix_cell::<PerfMatrixCell>(key)?;
         }
-        writer.sync() // publishes the matrix generation; flush() does not
+        writer.sync().map(|_| ()) // publishes the matrix generation; flush() does not
     };
     let elapsed = timed(|| overwrite(1))?;
     // The first overwrite publication may append one overflow region for

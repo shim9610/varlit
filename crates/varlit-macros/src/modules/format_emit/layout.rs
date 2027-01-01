@@ -242,5 +242,15 @@ pub(super) fn commit_tokens(choice: CommitChoice) -> TokenStream2 {
                 ::varlit::__core::TransactionMarkerMode::ExplicitSingleBarrier
             )
         },
+        CommitChoice::TransactionMarkerOnFlushLinked => quote! {
+            ::varlit::__core::CommitPolicy::TransactionMarker(
+                ::varlit::__core::TransactionMarkerMode::OnFlushLinked
+            )
+        },
+        CommitChoice::TransactionMarkerExplicitLinked => quote! {
+            ::varlit::__core::CommitPolicy::TransactionMarker(
+                ::varlit::__core::TransactionMarkerMode::ExplicitLinked
+            )
+        },
     }
 }

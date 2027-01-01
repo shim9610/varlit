@@ -1,3 +1,5 @@
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 use std::path::Path;
 
 use varlit::{

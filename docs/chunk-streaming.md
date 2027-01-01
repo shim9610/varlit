@@ -87,7 +87,7 @@ storage. The encoded input is
 already held by `ChunkedBytes`; this API does not stream that input from disk.
 The callback also controls any memory it retains.
 
-Nonempty reads require `compression-zstd` and `integrity`. No default logical
+Nonempty reads require `compression-zstd`. No default logical
 size cap is silently lifted: this separate API uses an explicit range and window
 policy, and never requests the whole decoded size as a heap allocation. This
 policy does not change the limits applied when acquiring/decoding the enclosing
@@ -133,4 +133,4 @@ writes and `Interrupted`. The writer is not flushed.
 
 Decoded-output buffering is one chunk. zstd additionally allocates its context,
 and the encoded container stays resident in `ChunkedBytes`. Nonempty payloads
-require `compression-zstd` and `integrity`.
+require `compression-zstd`.

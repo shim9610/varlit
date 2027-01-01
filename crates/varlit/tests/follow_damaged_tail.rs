@@ -11,7 +11,7 @@
 //! first uncommitted record byte-flipped: open `Ok`, follow
 //! `Err(ChecksumMismatch { offset: 818 })`.
 
-#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
+#![cfg(feature = "__test-fault-injection")]
 
 use varlit::{VarlitBlock, varlit_format};
 

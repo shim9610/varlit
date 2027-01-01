@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::primary_file::PrimaryFile;
+#[cfg(test)]
 use crate::scalable_extent::{UntrustedRecordPointer, ValidatedRecordPointer};
 use crate::{
     Error, Result,
@@ -15,7 +16,21 @@ use crate::{
 pub(crate) struct SnapshotFile {
     file: Arc<PrimaryFile>,
     bounds: SnapshotBounds,
+    /// For a view of a file's log regions: the maps its offsets are read
+    /// through. Such a snapshot's offsets are record offsets of the
+    /// regions (a stream position, with the number of an own region in the
+    /// bits above it) and its length is the shared region's end; every read
+    /// is split at region record and chunk boundaries. `None` for a
+    /// snapshot of the file itself.
+    stream: Option<Arc<crate::matrix_tiles::log_io::LogMaps>>,
+    /// The end of each own region this view shows, as a stream position:
+    /// own region `i` at `own_ends[i - 1]`. Zero for a region the file does
+    /// not have, and in a snapshot of the file itself.
+    own_ends: OwnEnds,
 }
+
+/// The ends of a view's own log regions, as stream positions.
+pub(crate) type OwnEnds = [u64; crate::matrix_tiles::log_region::MAX_REGIONS - 1];
 
 /// Proof that the backing file physically reaches an offset.
 ///
@@ -41,11 +56,11 @@ impl WrittenThrough {
     }
 }
 
-#[cfg(all(test, feature = "integrity"))]
+#[cfg(test)]
 std::thread_local! {
     static READ_REQUESTS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
-#[cfg(all(test, feature = "integrity"))]
+#[cfg(test)]
 pub(crate) fn take_read_requests() -> (u64, u64) {
     READ_REQUESTS.with(|s| s.replace((0, 0)))
 }
@@ -67,6 +82,100 @@ impl SnapshotFile {
         Ok(Self {
             file: crate::fallible::try_arc(file)?,
             bounds,
+            stream: None,
+            own_ends: [0; crate::matrix_tiles::log_region::MAX_REGIONS - 1],
+        })
+    }
+
+    /// A view of the log regions `maps` reads, the shared one `len` stream
+    /// bytes long and own region `i` `own_ends[i - 1]`: its offsets are
+    /// record offsets of the regions. The maps were allocated when the
+    /// handle opened; making the view allocates nothing.
+    pub(crate) fn stream_view(
+        &self,
+        maps: &Arc<crate::matrix_tiles::log_io::LogMaps>,
+        len: u64,
+        own_ends: OwnEnds,
+    ) -> Self {
+        Self {
+            file: Arc::clone(&self.file),
+            bounds: SnapshotBounds::new(ByteLength::new(len)),
+            stream: Some(Arc::clone(maps)),
+            own_ends,
+        }
+    }
+
+    /// The end of log region `region` this view shows, as a stream
+    /// position: the snapshot's length for the shared region (0).
+    pub(crate) fn region_end(&self, region: u8) -> u64 {
+        match region {
+            0 => self.len(),
+            own => self
+                .own_ends
+                .get(usize::from(own) - 1)
+                .copied()
+                .unwrap_or(0),
+        }
+    }
+
+    /// Whether this is a view of a file's log regions with own regions.
+    pub(crate) fn has_own_regions(&self) -> bool {
+        self.stream.as_ref().is_some_and(|maps| maps.len() > 1)
+    }
+
+    /// How many log regions this view reads: 0 for a snapshot of the file
+    /// itself.
+    pub(crate) fn regions(&self) -> u8 {
+        self.stream
+            .as_ref()
+            .map_or(0, |maps| u8::try_from(maps.len()).unwrap_or(u8::MAX))
+    }
+
+    /// The end of the region record offset `offset` names, as a record
+    /// offset: what no read at `offset` may pass.
+    pub(crate) fn end_for(&self, offset: u64) -> u64 {
+        use crate::matrix_tiles::log_region::{region_of, region_offset};
+        match region_of(offset) {
+            0 => self.len(),
+            own if self.stream.is_some() => region_offset(own, self.region_end(own)),
+            _ => self.len(),
+        }
+    }
+
+    /// The bounds a read at `offset` is checked against: those of the
+    /// region it names.
+    fn bounds_for(&self, offset: u64) -> SnapshotBounds {
+        if crate::matrix_tiles::log_region::region_of(offset) == 0 {
+            return self.bounds;
+        }
+        SnapshotBounds::new(ByteLength::new(self.end_for(offset)))
+    }
+
+    /// Rebinds own region `region` of a view to the end of a write that has
+    /// already completed: growth only, as [`Self::with_written_len`].
+    pub(crate) fn with_own_written(&self, region: u8, written: WrittenThrough) -> Result<Self> {
+        let end = written.end_offset();
+        let mut own_ends = self.own_ends;
+        let slot = usize::from(region)
+            .checked_sub(1)
+            .and_then(|at| own_ends.get_mut(at))
+            .filter(|_| self.stream.is_some())
+            .ok_or(Error::InvalidCanonicalEncoding(
+                "record offset names no log region of the file",
+            ))?;
+        if end < *slot {
+            return Err(Error::SnapshotRangeOutOfBounds {
+                offset: 0,
+                len: end,
+                snapshot_len: *slot,
+            });
+        }
+        *slot = end;
+        Ok(Self {
+            file: Arc::clone(&self.file),
+            bounds: self.bounds,
+            stream: self.stream.clone(),
+            own_ends,
         })
     }
 
@@ -98,6 +207,8 @@ impl SnapshotFile {
         Ok(Self {
             file: Arc::clone(&self.file),
             bounds,
+            stream: self.stream.clone(),
+            own_ends: self.own_ends,
         })
     }
 
@@ -139,18 +250,27 @@ impl SnapshotFile {
         Ok(Self {
             file: Arc::clone(&self.file),
             bounds: SnapshotBounds::new(ByteLength::new(len)),
+            stream: self.stream.clone(),
+            own_ends: self.own_ends,
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn validate(
         &self,
         pointer: UntrustedRecordPointer,
         has_footer: bool,
     ) -> Result<ValidatedRecordPointer> {
-        self.bounds.validate_native_record(pointer, has_footer)
+        self.bounds_for(pointer.record_offset())
+            .validate_native_record(pointer, has_footer)
     }
 
     pub(crate) fn cursor_at(&self, offset: u64) -> Result<SnapshotCursor> {
+        if self.stream.is_some() {
+            return Err(Error::InvalidFormatSpec(
+                "a buffered cursor does not read a log region",
+            ));
+        }
         self.check_range(offset, 0)?;
         let mut reader = BufReader::with_capacity(64 * 1024, self.file.try_clone()?);
         // A cloned handle's cursor starts at zero; position it explicitly.
@@ -183,7 +303,7 @@ impl SnapshotFile {
     /// [`PrimaryFile::will_need`] for a range inside this snapshot; a range
     /// outside it is ignored, since the read that follows reports it.
     pub(crate) fn will_need(&self, offset: u64, len: u64) {
-        if self.check_range(offset, len).is_ok() {
+        if self.stream.is_none() && self.check_range(offset, len).is_ok() {
             self.file.will_need(offset, len);
         }
     }
@@ -193,29 +313,21 @@ impl SnapshotFile {
             u64::try_from(buffer.len()).map_err(|_| Error::LengthOverflow { value: u64::MAX })?;
         self.check_range(offset, len)?;
 
-        #[cfg(all(test, feature = "integrity"))]
+        #[cfg(test)]
         READ_REQUESTS.with(|s| {
             let (calls, bytes) = s.get();
             s.set((calls + 1, bytes + len));
         });
 
-        let mut consumed = 0usize;
-        while consumed < buffer.len() {
-            let Some(current_offset) = offset.checked_add(
-                u64::try_from(consumed).map_err(|_| Error::LengthOverflow { value: u64::MAX })?,
-            ) else {
-                return Err(Error::ResourceArithmeticOverflow {
-                    resource: "snapshot read offset",
-                });
-            };
-            match self.file.read_at(&mut buffer[consumed..], current_offset) {
-                Ok(0) => return Err(Error::UnexpectedEof),
-                Ok(read) => consumed += read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error.into()),
-            }
+        // A log region's stream: each piece is one run of bytes in the file.
+        if let Some(maps) = &self.stream {
+            return maps.read(
+                &mut |at, piece| read_file_exact(&self.file, at, piece),
+                offset,
+                buffer,
+            );
         }
-        Ok(())
+        read_file_exact(&self.file, offset, buffer)
     }
 
     /// **This allocates.** [`read_into_at`](Self::read_into_at) takes the
@@ -356,13 +468,34 @@ impl SnapshotFile {
     }
 
     fn check_range(&self, offset: u64, len: u64) -> Result<()> {
-        self.bounds
+        self.bounds_for(offset)
             .validate_range(FileOffset::new(offset), ByteLength::new(len))?;
         Ok(())
     }
 }
 
 /// A private seek position over positional I/O, never the shared OS file offset.
+/// Fills `buffer` from `file` at `offset`.
+fn read_file_exact(file: &PrimaryFile, offset: u64, buffer: &mut [u8]) -> Result<()> {
+    let mut consumed = 0usize;
+    while consumed < buffer.len() {
+        let Some(current_offset) = offset.checked_add(
+            u64::try_from(consumed).map_err(|_| Error::LengthOverflow { value: u64::MAX })?,
+        ) else {
+            return Err(Error::ResourceArithmeticOverflow {
+                resource: "snapshot read offset",
+            });
+        };
+        match file.read_at(&mut buffer[consumed..], current_offset) {
+            Ok(0) => return Err(Error::UnexpectedEof),
+            Ok(read) => consumed += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub(crate) struct SnapshotReader {
     snapshot: SnapshotFile,
@@ -378,12 +511,22 @@ impl SnapshotReader {
 #[cfg(any(unix, windows))]
 impl Read for SnapshotReader {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let available = self.snapshot.len().saturating_sub(self.position);
+        let available = self
+            .snapshot
+            .end_for(self.position)
+            .saturating_sub(self.position);
         let len = buffer
             .len()
             .min(usize::try_from(available).unwrap_or(usize::MAX));
         if len == 0 {
             return Ok(0);
+        }
+        if self.snapshot.stream.is_some() {
+            self.snapshot
+                .read_exact_at(self.position, &mut buffer[..len])
+                .map_err(std::io::Error::other)?;
+            self.position += len as u64;
+            return Ok(len);
         }
         let read = self
             .snapshot
@@ -592,28 +735,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_length_does_not_grow_with_the_file() {
-        let path = temp_path();
-        std::fs::write(&path, b"old").unwrap();
-        let snapshot = SnapshotFile::new(File::open(&path).unwrap()).unwrap();
-        OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"new")
-            .unwrap();
-
-        assert!(matches!(
-            snapshot.read_vec_at(0, 6, 6, "test"),
-            Err(Error::SnapshotRangeOutOfBounds {
-                snapshot_len: 3,
-                ..
-            })
-        ));
-        remove_file(path).unwrap();
-    }
-
-    #[test]
     fn snapshot_length_rebinding_and_growth_are_fallible() {
         let path = temp_path();
         std::fs::write(&path, b"old").unwrap();
@@ -638,6 +759,15 @@ mod tests {
         let shortened = grown.with_len(2).unwrap();
 
         assert_eq!(snapshot.len(), 3);
+        // The first snapshot does not follow the file: the appended byte is
+        // outside it.
+        assert!(matches!(
+            snapshot.read_vec_at(0, 4, 4, "test"),
+            Err(Error::SnapshotRangeOutOfBounds {
+                snapshot_len: 3,
+                ..
+            })
+        ));
         assert_eq!(grown.len(), 4);
         assert_eq!(grown.read_vec_at(0, 4, 4, "test").unwrap(), b"old!");
         assert_eq!(shortened.len(), 2);

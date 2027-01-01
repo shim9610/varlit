@@ -3,12 +3,19 @@
 // Included by `layout.rs`, whose module it shares.
 
 impl FormatSpec {
+    /// Validates the format, then creates the custom-layout file at `path`, truncating an existing
+    /// one, and returns a [`LayoutWriter`]. The format must declare `preset: none` or `preset:
+    /// custom` with a segment; a file header may hold no caller-supplied fields. See
+    /// [`Self::create_layout_writer_with_header`].
     pub fn create_layout_writer<P: AsRef<Path>>(self, path: P) -> Result<LayoutWriter> {
         let spec = ordinary_layout_spec(self);
         spec.validate()?;
         LayoutWriter::create_inner(spec, path, &[])
     }
 
+    /// As [`Self::create_layout_writer`], with `limits` applied through
+    /// [`Self::tighten_read_limits`]: a limit can become stricter than the format declares, not
+    /// looser.
     pub fn create_layout_writer_with_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -17,6 +24,8 @@ impl FormatSpec {
         self.tighten_read_limits(limits).create_layout_writer(path)
     }
 
+    /// As [`Self::create_layout_writer`], with `limits` applied through
+    /// [`Self::with_resource_limits`]: each limit set in `limits` replaces the format's.
     pub fn create_layout_writer_with_resource_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -25,6 +34,10 @@ impl FormatSpec {
         self.with_resource_limits(limits).create_layout_writer(path)
     }
 
+    /// As [`Self::create_layout_writer`], for trusted input: limit checks treat a limit the format
+    /// leaves unset, or declares as
+    /// [`ReadLimit::TrustedUnbounded`](crate::ReadLimit::TrustedUnbounded), as no limit. Finite
+    /// declared limits still apply.
     pub fn create_layout_writer_trusted_unbounded<P: AsRef<Path>>(
         self,
         path: P,
@@ -34,6 +47,9 @@ impl FormatSpec {
         LayoutWriter::create_inner(spec, path, &[])
     }
 
+    /// As [`Self::create_layout_writer`], with `fields` giving the caller-supplied values of the
+    /// declared file header. A value the header does not declare is refused before the file is
+    /// touched.
     pub fn create_layout_writer_with_header<P: AsRef<Path>>(
         self,
         path: P,
@@ -44,6 +60,9 @@ impl FormatSpec {
         LayoutWriter::create_inner(spec, path, fields)
     }
 
+    /// As [`Self::create_layout_writer_with_header`], with `limits` applied through
+    /// [`Self::tighten_read_limits`]: a limit can become stricter than the format declares, not
+    /// looser.
     pub fn create_layout_writer_with_header_and_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -54,6 +73,8 @@ impl FormatSpec {
             .create_layout_writer_with_header(path, fields)
     }
 
+    /// As [`Self::create_layout_writer_with_header`], with `limits` applied through
+    /// [`Self::with_resource_limits`]: each limit set in `limits` replaces the format's.
     pub fn create_layout_writer_with_header_and_resource_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -64,6 +85,10 @@ impl FormatSpec {
             .create_layout_writer_with_header(path, fields)
     }
 
+    /// As [`Self::create_layout_writer_with_header`], for trusted input: limit checks treat a limit
+    /// the format leaves unset, or declares as
+    /// [`ReadLimit::TrustedUnbounded`](crate::ReadLimit::TrustedUnbounded), as no limit. Finite
+    /// declared limits still apply.
     pub fn create_layout_writer_with_header_trusted_unbounded<P: AsRef<Path>>(
         self,
         path: P,
@@ -74,12 +99,17 @@ impl FormatSpec {
         LayoutWriter::create_inner(spec, path, fields)
     }
 
+    /// Validates the format, then opens the existing custom-layout file at `path` for appending
+    /// segments. The file is scanned to count its segments, and the writer lock is taken.
     pub fn open_layout_writer<P: AsRef<Path>>(self, path: P) -> Result<LayoutWriter> {
         let spec = ordinary_layout_spec(self);
         spec.validate()?;
         LayoutWriter::open_inner(spec, path)
     }
 
+    /// As [`Self::open_layout_writer`], with `limits` applied through
+    /// [`Self::tighten_read_limits`]: a limit can become stricter than the format declares, not
+    /// looser.
     pub fn open_layout_writer_with_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -88,6 +118,8 @@ impl FormatSpec {
         self.tighten_read_limits(limits).open_layout_writer(path)
     }
 
+    /// As [`Self::open_layout_writer`], with `limits` applied through
+    /// [`Self::with_resource_limits`]: each limit set in `limits` replaces the format's.
     pub fn open_layout_writer_with_resource_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -96,6 +128,10 @@ impl FormatSpec {
         self.with_resource_limits(limits).open_layout_writer(path)
     }
 
+    /// As [`Self::open_layout_writer`], for trusted input: limit checks treat a limit the format
+    /// leaves unset, or declares as
+    /// [`ReadLimit::TrustedUnbounded`](crate::ReadLimit::TrustedUnbounded), as no limit. Finite
+    /// declared limits still apply.
     pub fn open_layout_writer_trusted_unbounded<P: AsRef<Path>>(
         self,
         path: P,
@@ -105,12 +141,17 @@ impl FormatSpec {
         LayoutWriter::open_inner(spec, path)
     }
 
+    /// Validates the format, then opens the custom-layout file at `path` read-only and locates its
+    /// segments. Returns a [`LayoutReader`].
     pub fn open_layout_reader<P: AsRef<Path>>(self, path: P) -> Result<LayoutReader> {
         let spec = ordinary_layout_spec(self);
         spec.validate()?;
         LayoutReader::open_inner(spec, path)
     }
 
+    /// As [`Self::open_layout_reader`], with `limits` applied through
+    /// [`Self::tighten_read_limits`]: a limit can become stricter than the format declares, not
+    /// looser.
     pub fn open_layout_reader_with_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -119,6 +160,8 @@ impl FormatSpec {
         self.tighten_read_limits(limits).open_layout_reader(path)
     }
 
+    /// As [`Self::open_layout_reader`], with `limits` applied through
+    /// [`Self::with_resource_limits`]: each limit set in `limits` replaces the format's.
     pub fn open_layout_reader_with_resource_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -127,6 +170,10 @@ impl FormatSpec {
         self.with_resource_limits(limits).open_layout_reader(path)
     }
 
+    /// As [`Self::open_layout_reader`], for trusted input: limit checks treat a limit the format
+    /// leaves unset, or declares as
+    /// [`ReadLimit::TrustedUnbounded`](crate::ReadLimit::TrustedUnbounded), as no limit. Finite
+    /// declared limits still apply.
     pub fn open_layout_reader_trusted_unbounded<P: AsRef<Path>>(
         self,
         path: P,
@@ -136,12 +183,18 @@ impl FormatSpec {
         LayoutReader::open_inner(spec, path)
     }
 
+    /// Validates the format, then reads the layout of the file at `path`: its plan, file header and
+    /// every segment. Works for the varlit-native layout as well as a custom one. A file that ends
+    /// part-way through is an error here; [`Self::inspect_layout_file_report`] reports it instead.
     pub fn inspect_layout_file<P: AsRef<Path>>(self, path: P) -> Result<LayoutFileInfo> {
         let spec = ordinary_layout_spec(self);
         spec.validate()?;
         inspect_layout_file_inner(spec, path)
     }
 
+    /// As [`Self::inspect_layout_file`], with `limits` applied through
+    /// [`Self::tighten_read_limits`]: a limit can become stricter than the format declares, not
+    /// looser.
     pub fn inspect_layout_file_with_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -150,6 +203,8 @@ impl FormatSpec {
         self.tighten_read_limits(limits).inspect_layout_file(path)
     }
 
+    /// As [`Self::inspect_layout_file`], with `limits` applied through
+    /// [`Self::with_resource_limits`]: each limit set in `limits` replaces the format's.
     pub fn inspect_layout_file_with_resource_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -158,6 +213,10 @@ impl FormatSpec {
         self.with_resource_limits(limits).inspect_layout_file(path)
     }
 
+    /// As [`Self::inspect_layout_file`], for trusted input: limit checks treat a limit the format
+    /// leaves unset, or declares as
+    /// [`ReadLimit::TrustedUnbounded`](crate::ReadLimit::TrustedUnbounded), as no limit. Finite
+    /// declared limits still apply.
     pub fn inspect_layout_file_trusted_unbounded<P: AsRef<Path>>(
         self,
         path: P,
@@ -167,12 +226,18 @@ impl FormatSpec {
         inspect_layout_file_inner(spec, path)
     }
 
+    /// As [`Self::inspect_layout_file`], but a custom-layout file that ends inside its header or
+    /// inside a segment yields the segments read so far and a [`LayoutScanReport::tail`] saying
+    /// where and why the scan stopped.
     pub fn inspect_layout_file_report<P: AsRef<Path>>(self, path: P) -> Result<LayoutScanReport> {
         let spec = ordinary_layout_spec(self);
         spec.validate()?;
         inspect_layout_file_report_inner(spec, path)
     }
 
+    /// As [`Self::inspect_layout_file_report`], with `limits` applied through
+    /// [`Self::tighten_read_limits`]: a limit can become stricter than the format declares, not
+    /// looser.
     pub fn inspect_layout_file_report_with_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -182,6 +247,8 @@ impl FormatSpec {
             .inspect_layout_file_report(path)
     }
 
+    /// As [`Self::inspect_layout_file_report`], with `limits` applied through
+    /// [`Self::with_resource_limits`]: each limit set in `limits` replaces the format's.
     pub fn inspect_layout_file_report_with_resource_limits<P: AsRef<Path>>(
         self,
         path: P,
@@ -191,6 +258,10 @@ impl FormatSpec {
             .inspect_layout_file_report(path)
     }
 
+    /// As [`Self::inspect_layout_file_report`], for trusted input: limit checks treat a limit the
+    /// format leaves unset, or declares as
+    /// [`ReadLimit::TrustedUnbounded`](crate::ReadLimit::TrustedUnbounded), as no limit. Finite
+    /// declared limits still apply.
     pub fn inspect_layout_file_report_trusted_unbounded<P: AsRef<Path>>(
         self,
         path: P,
@@ -242,6 +313,7 @@ fn inspect_layout_file_report_inner<P: AsRef<Path>>(
         None,
     ))?;
     let file_len = snapshot.len();
+    spec.read_limits.check_file_len(file_len)?;
     let header = match read_file_header(spec, &snapshot) {
         Ok(header) => header,
         Err(error) => {

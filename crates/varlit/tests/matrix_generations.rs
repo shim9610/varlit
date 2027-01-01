@@ -8,7 +8,6 @@ fn readers_keep_snapshots_and_follow_across_integrity_policies() -> varlit::Resu
     {
         for integrity in [
             varlit::IntegrityPolicy::None,
-            #[cfg(feature = "integrity")]
             varlit::IntegrityPolicy::Crc32,
         ] {
             let dir = tempfile::tempdir()?;
@@ -122,7 +121,6 @@ fn dirty_overwrites_and_aux_remain_invisible_until_sync_and_follow() -> varlit::
 fn readers_keep_one_generation_across_concurrent_overwrites_and_clear() -> varlit::Result<()> {
     let policies = [
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ];
     for integrity in policies {
@@ -248,12 +246,14 @@ fn explicit_immediate_publishes_to_a_following_reader() -> varlit::Result<()> {
     Ok(())
 }
 
+/// An explicit policy commits log records at a commit only; under `on_flush` a
+/// sync commits them with the matrix cells it publishes.
 #[test]
 fn matrix_only_sync_never_publishes_a_native_tail_that_recovery_will_truncate() -> varlit::Result<()>
 {
-    for mode in [
-        varlit::TransactionMarkerMode::Explicit,
-        varlit::TransactionMarkerMode::OnFlush,
+    for (mode, synced) in [
+        (varlit::TransactionMarkerMode::Explicit, 1),
+        (varlit::TransactionMarkerMode::OnFlush, 2),
     ] {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("marker.varlit");
@@ -276,7 +276,7 @@ fn matrix_only_sync_never_publishes_a_native_tail_that_recovery_will_truncate() 
             filled_out(|o| old.read_matrix_cell::<Cell>(key, o))?.value,
             2
         );
-        assert_eq!(crate::pages::all_blocks!(old, Log)?.len(), 1);
+        assert_eq!(crate::pages::all_blocks!(old, Log)?.len(), synced);
         drop(writer);
         let mut recovered = spec.open_writer(&path)?;
         assert_eq!(
@@ -284,11 +284,11 @@ fn matrix_only_sync_never_publishes_a_native_tail_that_recovery_will_truncate() 
             2
         );
         let reopened = spec.open_reader(&path)?;
-        assert_eq!(crate::pages::all_blocks!(reopened, Log)?.len(), 1);
+        assert_eq!(crate::pages::all_blocks!(reopened, Log)?.len(), synced);
         recovered.push(&Log { value: 3 })?;
         recovered.commit_durable()?;
         old.follow()?;
-        assert_eq!(crate::pages::all_blocks!(old, Log)?.len(), 2);
+        assert_eq!(crate::pages::all_blocks!(old, Log)?.len(), synced + 1);
     }
     Ok(())
 }
@@ -298,7 +298,6 @@ fn skipped_generations_update_growing_shrinking_and_reordered_bitmap_indexes() -
 {
     for integrity in [
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ] {
         let dir = tempfile::tempdir()?;
@@ -413,7 +412,6 @@ fn tiny_bitmap_budget_follows_growing_and_shrinking_indexes() -> varlit::Result<
 fn default_matrix_admission_is_independent_of_the_working_set() -> varlit::Result<()> {
     let policies = [
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ];
     for integrity in policies {
@@ -506,7 +504,6 @@ fn follow_spills_many_changed_bitmap_slots_without_publishing_dirty_state() -> v
 fn matrix_cell_mapping_charges_only_its_window_and_cow_pages() -> varlit::Result<()> {
     let policies = [
         varlit::IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
         varlit::IntegrityPolicy::Crc32,
     ];
     for integrity in policies {

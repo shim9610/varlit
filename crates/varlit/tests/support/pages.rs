@@ -102,10 +102,6 @@ impl<T: Clone> Blocks<T> {
         })
     }
 
-    pub fn get_value(&self, index: usize) -> varlit::Result<Option<T>> {
-        Ok(self.0.get(index).cloned())
-    }
-
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.0.iter()
     }

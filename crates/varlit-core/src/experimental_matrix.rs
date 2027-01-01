@@ -226,7 +226,7 @@ fn open_sidecar(path: &Path) -> Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+        opts.custom_flags(crate::win32::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = opts.open(path)?;
     crate::file::verify_dedicated_lock_marker(path, &file)?;
@@ -881,7 +881,10 @@ impl MatrixWriter {
     /// not assume rollback or blindly replay non-idempotent application actions.
     pub fn sync(&mut self) -> Result<()> {
         match &mut self.inner {
-            WriterInner::Native(w) => Ok(w.sync()?),
+            WriterInner::Native(w) => {
+                w.sync()?;
+                Ok(())
+            }
             WriterInner::Reuse(w) => {
                 if w.poisoned {
                     return Err(MatrixReuseError::Poisoned);

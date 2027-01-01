@@ -283,6 +283,11 @@ pub(crate) fn repack(page: &mut [u8], scratch: &mut [u8]) -> PageResult<()> {
 /// The first entry for which `probe` is not `Less`: the insertion point of a
 /// key `probe` compares entries against (`probe(i)` is entry `i` compared
 /// with the key). Entries are sorted, so this is a binary search.
+///
+/// Inlined so that the calls to `probe` are direct in every build: without
+/// it that depends on how the crate is split for code generation, and a
+/// lookup costs 3% more instructions where they are not.
+#[inline]
 pub(crate) fn search_entries(
     n: usize,
     probe: &mut dyn FnMut(usize) -> Result<Ordering>,

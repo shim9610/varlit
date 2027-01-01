@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(feature = "compression-zstd")]
 use varlit::VarlitEmpty;
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 use varlit::decode_from_slice;
 #[cfg(feature = "compression-zstd")]
 use varlit::{
@@ -465,8 +465,11 @@ fn format_contract_requires_computed_schema_hash() -> varlit::Result<()> {
     let value = compressible(9, 16 * 1024);
     {
         let mut file = spec.create(&path)?;
+        // The computed hash gives this new file a log region by default, so
+        // only `sync` publishes the record.
+        assert!(spec.log_region_by_default());
         file.push(&value)?;
-        file.flush()?;
+        file.sync()?;
     }
     let file = spec.open_readonly(&path)?;
     assert_eq!(
@@ -623,7 +626,7 @@ fn compressed_checkpoint_and_rewrite_preserve_length_hint() -> varlit::Result<()
     Ok(())
 }
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 #[test]
 fn chunked_bytes_roundtrip_and_chunk_crc_detection() -> varlit::Result<()> {
     let payload = (0..8192)
@@ -634,6 +637,7 @@ fn chunked_bytes_roundtrip_and_chunk_crc_detection() -> varlit::Result<()> {
 
     let encoded = encode_to_vec(&chunked, Endian::Little)?;
     let decoded: ChunkedBytes = decode_from_slice(&encoded, Endian::Little)?;
+    assert_eq!(decoded, chunked);
     assert_eq!(decoded.decode_to_vec()?, payload);
 
     let mut corrupt = chunked.into_encoded();
@@ -710,7 +714,7 @@ fn chunked_bytes_default_decode_enforces_standard_logical_limit() -> varlit::Res
     Ok(())
 }
 
-#[cfg(all(feature = "compression-zstd", feature = "integrity"))]
+#[cfg(feature = "compression-zstd")]
 #[test]
 fn chunked_bytes_limited_decode_checks_logical_len_before_allocation() -> varlit::Result<()> {
     let chunked = ChunkedBytes::from_zstd_chunks(&[1, 2, 3, 4], 2, CompressionLevel::Fast)?;
@@ -724,16 +728,7 @@ fn chunked_bytes_limited_decode_checks_logical_len_before_allocation() -> varlit
     Ok(())
 }
 
-#[cfg(all(feature = "compression-zstd", not(feature = "integrity")))]
-#[test]
-fn chunked_bytes_requires_integrity_for_chunk_crc() {
-    assert!(matches!(
-        varlit::ChunkedBytes::from_zstd_chunks(&[1, 2, 3, 4], 2, varlit::CompressionLevel::Fast),
-        Err(Error::IntegrityFeatureDisabled)
-    ));
-}
-
-#[cfg(all(feature = "integrity", not(feature = "compression-zstd")))]
+#[cfg(not(feature = "compression-zstd"))]
 #[test]
 fn chunked_bytes_requires_zstd_backend_for_chunk_compression() {
     assert!(matches!(
@@ -846,4 +841,37 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     let mut value = [0; 4];
     value.copy_from_slice(&bytes[offset..offset + 4]);
     u32::from_le_bytes(value)
+}
+
+/// The computed hash folds the recovery policy, which a handle may replace:
+/// the file still is of the format its header names.
+#[cfg(feature = "compression-zstd")]
+#[test]
+fn a_format_contract_file_opens_under_either_recovery_policy() -> varlit::Result<()> {
+    let path = temp_path("format_contract_policy");
+    cleanup(&path);
+    let declared = ContractCompressionFormat::spec().with_computed_schema_hash();
+    let value = compressible(5, 16 * 1024);
+    {
+        let mut file = declared.create(&path)?;
+        file.push(&value)?;
+        file.sync()?;
+    }
+    for policy in [
+        varlit::RecoveryPolicy::Strict,
+        varlit::RecoveryPolicy::TruncateTail,
+    ] {
+        let spec = declared.with_recovery_policy(policy);
+        for file in [
+            varlit::VarlitFile::open_readonly(spec, &path)?,
+            varlit::VarlitFile::open_recover(spec, &path)?,
+        ] {
+            assert_eq!(
+                first_of(crate::pages::all_blocks!(file, CompressibleBlock)?)?,
+                Some(value.clone())
+            );
+        }
+    }
+    cleanup(&path);
+    Ok(())
 }

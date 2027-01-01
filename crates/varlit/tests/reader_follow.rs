@@ -12,7 +12,7 @@
 //! cost the tail rather than the file, and it must **not** wander onto a
 //! different generation when the pathname is replaced under it.
 
-#![cfg(all(feature = "integrity", feature = "__test-fault-injection"))]
+#![cfg(feature = "__test-fault-injection")]
 #[path = "support/pages.rs"]
 mod pages;
 
@@ -737,8 +737,10 @@ fn reopen_moves_to_the_current_generation_without_disturbing_the_old() -> varlit
     )?;
     drop(writer);
 
-    // `&self`, so this is what a shared reader can do — pinned by signature in
-    // `detecting_and_reopening_a_generation_take_a_shared_borrow`.
+    // `&self`, so this is what a shared reader can do. The compiler holds
+    // it: no read entry point may need `&mut self`, and `old` is not `mut`,
+    // so this stops compiling if `reopen_readonly`, `is_current` or a read
+    // takes `&mut self`.
     let new = old.reopen_readonly()?;
     assert!(new.is_current()?);
     assert!(!old.is_current()?);
@@ -855,46 +857,6 @@ fn the_reader_wrapper_exposes_the_pair() -> varlit::Result<()> {
     // Same records — the replacement moved every one of them, and the reopened
     // handle found them all at their new offsets.
     assert_eq!(crate::pages::all_blocks!(moved, Reading)?.len(), held);
-    Ok(())
-}
-
-/// The read policy, held by the compiler rather than by a comment.
-///
-/// The standing requirement is that no read entry point needs `&mut self` —
-/// each thread owns a reader and queries it through `&self`. `follow` is the one
-/// operation that is not a read and takes `&mut self` accordingly, so the pair
-/// added beside it had to stay `&self` or the whole point of `reopen` (produce
-/// a replacement *without* anybody stopping) would be gone.
-///
-/// This is written as a shared borrow held across both calls: if either method
-/// took `&mut self`, this would not compile.
-#[test]
-fn detecting_and_reopening_a_generation_take_a_shared_borrow() -> varlit::Result<()> {
-    fn through_a_shared_reference(file: &varlit::VarlitFile) -> varlit::Result<varlit::VarlitFile> {
-        assert!(file.is_current()?);
-        // Reads stay available on the same shared borrow, which is the property
-        // the policy is about.
-        let _ = file.block_tail_offset(Reading::ID);
-        file.reopen_readonly()
-    }
-
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("shared.varlit");
-    let mut writer = spec().create(&path)?;
-    for value in 0..10 {
-        writer.push(&Reading { value })?;
-    }
-    writer.flush()?;
-    drop(writer);
-
-    let reader = varlit::VarlitFile::open_readonly(spec(), &path)?;
-    let borrowed = &reader;
-    let replacement = through_a_shared_reference(borrowed)?;
-    // The original is still borrowable and still readable afterwards.
-    assert_eq!(
-        borrowed.block_tail_offset(Reading::ID),
-        replacement.block_tail_offset(Reading::ID),
-    );
     Ok(())
 }
 

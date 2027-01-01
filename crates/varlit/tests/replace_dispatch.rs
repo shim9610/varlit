@@ -22,7 +22,6 @@
 //! footer-bearing format the chains have to survive too, so the footered cases
 //! walk the chain.
 
-#![cfg(feature = "integrity")]
 #[path = "support/pages.rs"]
 mod pages;
 
@@ -64,6 +63,8 @@ varlit_format! {
         version: 1;
         endian: little;
         schema_hash: computed;
+        // Replacement is a function of the append log.
+        log_storage: linear;
         integrity: crc32;
         index: scan_on_open;
         commit: none;

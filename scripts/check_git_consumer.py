@@ -22,6 +22,8 @@ def main():
         consumer = Path(directory)
         (consumer / "src").mkdir()
         shutil.copyfile(ROOT / "tools/public-api-fixture/src/main.rs", consumer / "src/main.rs")
+        # `integrity` is a deprecated feature that enables nothing; naming it
+        # here checks that a dependent crate which still does keeps building.
         (consumer / "Cargo.toml").write_text(
             '[package]\nname = "varlit-git-consumer"\nversion = "0.0.0"\n'
             'edition = "2024"\npublish = false\n\n[dependencies]\n'

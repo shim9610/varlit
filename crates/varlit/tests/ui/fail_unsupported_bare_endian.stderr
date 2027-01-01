@@ -1,0 +1,5 @@
+error: expected little or big
+ --> tests/ui/fail_unsupported_bare_endian.rs:4:34
+  |
+4 | #[varlit(id = 423, kind = fixed, endian = middle)]
+  |                                  ^^^^^^^^^^^^^^^

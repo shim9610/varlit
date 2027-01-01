@@ -52,7 +52,7 @@ impl ScanProgress {
             base_segment: None,
         };
         let mut accounting = ScanAccounting::default();
-        accounting.advance(spec, prefix_charge)?;
+        accounting.advance(&spec, prefix_charge)?;
         Ok(Self {
             from,
             next: from,
@@ -61,6 +61,22 @@ impl ScanProgress {
             all_sequences: None,
             accounting,
         })
+    }
+}
+
+impl ScanProgress {
+    /// Progress for a new range, built in place of this one: the per-block
+    /// tail table is cleared and kept, so a handle that scans again and again
+    /// (a follow) does not build it anew each time.
+    pub(super) fn renewed(
+        self,
+        spec: FormatSpec,
+        from: u64,
+        resume_commit_end: Option<u64>,
+    ) -> Result<Self> {
+        let mut next = Self::new(spec, from, 0, resume_commit_end)?;
+        next.scanned.reuse_tails(self.scanned.newest);
+        Ok(next)
     }
 }
 
@@ -76,12 +92,24 @@ impl ScanProgress {
 pub(super) struct WindowedReader<'f> {
     file: &'f mut crate::primary_file::PrimaryFile,
     pos: u64,
-    window: Box<[u8; SCAN_WINDOW]>,
+    window: &'f mut [u8; SCAN_WINDOW],
     start: u64,
     len: usize,
 }
 
 const SCAN_WINDOW: usize = 16 * 1024;
+
+/// The buffer a [`WindowedReader`] reads through. A scan run once at open
+/// makes its own; a handle that scans again later (a follow) keeps one and
+/// lends it to every scan, so a later scan allocates nothing for it.
+#[derive(Debug)]
+pub(super) struct ScanWindow(Box<[u8; SCAN_WINDOW]>);
+
+impl ScanWindow {
+    pub(super) fn new() -> Result<Self> {
+        Ok(Self(crate::fallible::try_box([0u8; SCAN_WINDOW])?))
+    }
+}
 
 impl<'f> WindowedReader<'f> {
     /// The file underneath, for what is not a sequential read. The window is
@@ -91,14 +119,17 @@ impl<'f> WindowedReader<'f> {
         self.file
     }
 
-    pub(super) fn new(file: &'f mut crate::primary_file::PrimaryFile) -> Result<Self> {
-        Ok(Self {
+    pub(super) fn new(
+        file: &'f mut crate::primary_file::PrimaryFile,
+        window: &'f mut ScanWindow,
+    ) -> Self {
+        Self {
             file,
             pos: 0,
-            window: crate::fallible::try_box([0u8; SCAN_WINDOW])?,
+            window: &mut window.0,
             start: 0,
             len: 0,
-        })
+        }
     }
 }
 
@@ -184,6 +215,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
     intent: ScanIntent,
     entries: &mut B,
     file_len: u64,
+    window: &mut ScanWindow,
 ) -> Result<ScanProgress> {
     let ScanProgress {
         from,
@@ -195,8 +227,12 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
     } = progress;
     let header_len = from;
     let has_nonresident = spec.block_residency.iter().any(|block| !block.resident);
-    let mut window = WindowedReader::new(file)?;
+    let mut window = WindowedReader::new(file, window);
     let file = &mut window;
+    // Where a recovery ends the file when it drops what follows the newest
+    // marker: past the segment and digest written behind that marker, which
+    // `committed_prefix_len` keeps too.
+    let mut kept_end = latest_commit_end;
     while offset < file_len {
         let partial_boundary = match spec.commit_policy {
             CommitPolicy::None
@@ -210,11 +246,13 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
             CommitPolicy::RecordFooter => Some(offset),
             CommitPolicy::TransactionMarker(_) => Some(latest_commit_end.unwrap_or(header_len)),
         };
-        let checksum_boundary = if spec.commit_policy.is_transaction_marker() {
-            latest_commit_end
-        } else {
-            None
-        };
+        // Before the first marker too: the first transaction of a file is torn
+        // by a crash like any later one, and a marker after the damage that
+        // proves it was durable is looked for in either case.
+        let checksum_boundary = spec
+            .commit_policy
+            .is_transaction_marker()
+            .then(|| latest_commit_end.unwrap_or(header_len));
         // A recovery scan verifies whatever the policy says, because a checksum
         // mismatch is the evidence `RecoveryPolicy::TruncateTail` truncates on:
         // `checksum_boundary` above is only reachable through this check.
@@ -229,7 +267,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                     == IntegrityVerification::AtOpen);
         let before_attempt = accounting;
         let read = match read_record_entry_at(
-            spec,
+            &spec,
             file,
             file_len,
             offset,
@@ -237,6 +275,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 partial_boundary,
                 checksum_boundary,
                 verify_checksums,
+                follows_writer: intent == ScanIntent::Follow,
             },
             &mut accounting,
         ) {
@@ -253,18 +292,30 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 // The cursor still names this incomplete/damaged frame. A
                 // later retry must not charge its extent for a second time.
                 accounting = before_attempt;
+                if tail.unfinished_storage_append && intent != ScanIntent::Follow {
+                    refuse_cut_short_storage(spec, file.inner(), tail.offset, file_len, intent)?;
+                }
                 match intent {
                     ScanIntent::ReadOnly | ScanIntent::Follow => break,
                     ScanIntent::Recover if spec.recovery_policy == RecoveryPolicy::TruncateTail => {
-                        file.inner().set_len(tail.truncate_to)?;
+                        let cut = match kept_end {
+                            Some(kept) if latest_commit_end == Some(tail.truncate_to) => kept,
+                            _ => tail.truncate_to,
+                        };
+                        file.inner().cut_torn_tail(cut)?;
                         break;
                     }
                     ScanIntent::Writer if spec.commit_policy.is_transaction_marker() => break,
+                    // As for a writer: the step that marks the kept tail cuts
+                    // what never became a record.
+                    ScanIntent::Recover if spec.recovery_policy == RecoveryPolicy::MarkTail => {
+                        break;
+                    }
                     // An append of storage the writer had not finished: no
                     // publication names it, so the next writer cuts it off
                     // and appends from where it began.
                     ScanIntent::Writer | ScanIntent::Recover if tail.unfinished_storage_append => {
-                        file.inner().set_len(tail.offset)?;
+                        file.inner().cut_torn_tail(tail.offset)?;
                         break;
                     }
                     ScanIntent::Writer | ScanIntent::Recover => {
@@ -286,7 +337,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                 let mut replay_accounting = ScanAccounting::default();
                 while replay < entry.record_offset {
                     let old = match read_record_entry_at(
-                        spec,
+                        &spec,
                         file,
                         file_len,
                         replay,
@@ -294,6 +345,7 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
                             partial_boundary: None,
                             checksum_boundary: None,
                             verify_checksums: false,
+                            follows_writer: false,
                         },
                         &mut replay_accounting,
                     )? {
@@ -339,6 +391,13 @@ pub(super) fn resume_record_scan<B: ScanBuffer>(
         }
         if entry.block_id == COMMIT_BLOCK_ID {
             latest_commit_end = Some(offset);
+            kept_end = latest_commit_end;
+        } else if match entry.block_id {
+            SEGMENT_BLOCK_ID => latest_commit_end == Some(entry.record_offset),
+            OPEN_DIGEST_BLOCK_ID => kept_end == Some(entry.record_offset),
+            _ => false,
+        } {
+            kept_end = Some(offset);
         }
         if resident {
             entries.push_entry(entry)?;
@@ -373,7 +432,9 @@ pub(super) fn scan_records_range_at_len<B: ScanBuffer>(
             resident_index::boundary_budget(spec),
         ));
     }
-    let mut progress = resume_record_scan(spec, file, progress, intent, entries, file_len)?;
+    let mut window = ScanWindow::new()?;
+    let mut progress =
+        resume_record_scan(spec, file, progress, intent, entries, file_len, &mut window)?;
     entries.finish(spec, &mut progress.scanned)?;
     Ok(progress.scanned)
 }

@@ -341,7 +341,7 @@ fn mmap_rejects_entries_outside_snapshot() -> varlit::Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "integrity", feature = "zero-copy"))]
+#[cfg(feature = "zero-copy")]
 #[test]
 fn mapped_record_reads_verify_crc_before_exposing_bytes() -> varlit::Result<()> {
     use std::io::{Seek, SeekFrom, Write};
@@ -618,39 +618,6 @@ fn mapped_record_survives_append_with_eight_independent_readers() -> varlit::Res
 
 #[cfg(feature = "zero-copy")]
 #[test]
-fn zero_copy_raw_fixed_views_the_payload_on_its_own_byte_order() -> varlit::Result<()> {
-    let path = temp_path("raw_fixed");
-    cleanup(&path);
-
-    {
-        let mut file = MmapFormat::create(&path)?;
-        file.push(&RawPoint {
-            x: 0x1122_3344,
-            y: 0x5566_7788,
-        })?;
-        file.flush()?;
-    }
-
-    let file = MmapFormat::open_readonly(&path)?;
-    // SAFETY: The fixture is not modified while the mapping is alive.
-    let mmap = unsafe { file.mmap_payloads()? };
-    assert_native_view(
-        unsafe { mmap.raw_fixed::<RawPoint>(0) },
-        Some(&RawPoint {
-            x: 0x1122_3344,
-            y: 0x5566_7788,
-        }),
-    );
-    assert_native_view(unsafe { mmap.raw_fixed::<RawPoint>(1) }, None);
-
-    drop(mmap);
-    drop(file);
-    cleanup(&path);
-    Ok(())
-}
-
-#[cfg(feature = "zero-copy")]
-#[test]
 fn zero_copy_rejects_variable_raw_block() -> varlit::Result<()> {
     let path = temp_path("raw_variable");
     cleanup(&path);
@@ -919,6 +886,8 @@ fn a_native_order_raw_type_is_viewed_or_refused_and_decoding_converts() -> varli
     // SAFETY: The fixture is not modified while the mapping is alive.
     let mmap = unsafe { file.mmap_payloads()? };
     assert_native_view(unsafe { mmap.raw_fixed::<RawPoint>(0) }, Some(&value));
+    // An ordinal past the last record of the block is no view, not an error.
+    assert_native_view(unsafe { mmap.raw_fixed::<RawPoint>(1) }, None);
     let entry = mmap.index_entries()[0].clone();
     let mut decoded = <RawPoint as varlit::VarlitEmpty>::empty();
     mmap.decode_block_into(&entry, &mut Vec::new(), &mut decoded)?;

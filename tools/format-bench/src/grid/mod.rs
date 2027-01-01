@@ -293,8 +293,9 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
     m.set("candidate", cand.as_str());
     let sh = shape();
     m.set("shape", format!("{sh:?}"));
+    m.set("logical_bytes", (sh.iter().product::<usize>() * 4) as u64);
     let mut step = vec![0f32; step_len()];
-    let t = Timer::start();
+    let ph = Phase::start();
     let mut gen_s = 0.0;
     let mut w = create(fmt, &cand, &p)?;
     for ts in 0..sh[0] {
@@ -308,7 +309,9 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
     }
     w.finish()?;
     drop(step);
-    m.set("write_s", t.secs() - gen_s);
+    let write_s = ph.t_secs() - gen_s;
+    let write_s = ph.end_timed(&mut m, "write", sh[0] as u64, write_s);
+    m.set("write_s", write_s);
     m.set("bytes", dir_bytes(dir));
     m.set("writer_peak_rss_mb", peak_rss_mb());
 
@@ -380,6 +383,7 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
     let t = Timer::start();
     let mut r = open(fmt, &cand, &p)?;
     m.set("open_ms", t.secs() * 1e3);
+    let ph = Phase::start();
     let mut total = 0.0;
     let mut out = Vec::new();
     for (name, sels) in &sets {
@@ -412,6 +416,8 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
     }
     m.set("ensmean_s", secs);
     total += secs;
+    let slabs = sets.iter().map(|(_, sels)| sels.len()).sum::<usize>() + means.len();
+    ph.end(&mut m, "query", slabs as u64);
     m.set("reads_s", total);
     m.set("peak_rss_mb", peak_rss_mb());
     m.set("verified", true);

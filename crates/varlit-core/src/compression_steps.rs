@@ -3,7 +3,6 @@
 /// Every accepted backend step consumes input or produces bounded output.
 /// Thus even a backend that returns a perpetual nonzero hint cannot make this
 /// wrapper spin without exhausting one of the two finite extents.
-#[cfg(any(feature = "integrity", kani))]
 #[cfg_attr(kani, kani::ensures(|result: &Option<u64>| {
     let total = decoded as u128 + written as u128;
     let admitted = before <= after && after <= input_len

@@ -18,15 +18,21 @@ impl View for RingReader {
     }
 }
 
-/// A view and the file it reads.
+/// A view and the file it reads, and whether the file's pages carry an
+/// identity ([`super::identity`]) to check.
 pub(crate) struct Ctx<'a> {
     pub view: &'a mut dyn View,
     pub source: &'a dyn TileSource,
+    pub identity: bool,
 }
 
 impl<'a> Ctx<'a> {
-    pub(crate) fn new(view: &'a mut dyn View, source: &'a dyn TileSource) -> Self {
-        Self { view, source }
+    pub(crate) fn new(view: &'a mut dyn View, source: &'a dyn TileSource, identity: bool) -> Self {
+        Self {
+            view,
+            source,
+            identity,
+        }
     }
 
     pub(crate) fn read(&mut self, at: u64, buf: &mut [u8]) -> Result<()> {

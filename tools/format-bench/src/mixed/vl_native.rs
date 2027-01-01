@@ -23,6 +23,10 @@ varlit_format! {
         endian: little;
         integrity: crc32_with_header;
         index: header_tails;
+        // A group commit holds up to MAX_GROUP windows (about 16.6 MB), and
+        // followers must see it whole: the default 4 MiB transaction
+        // limit would commit it in pieces.
+        max_transaction_bytes: inf;
         commit: transaction_marker(explicit);
         blocks: [VA, VB, VC];
     }
@@ -40,6 +44,10 @@ varlit_format! {
         endian: little;
         integrity: crc32_with_header;
         index: header_tails;
+        // A group commit holds up to MAX_GROUP windows (about 16.6 MB), and
+        // followers must see it whole: the default 4 MiB transaction
+        // limit would commit it in pieces.
+        max_transaction_bytes: inf;
         commit: transaction_marker(explicit, single_barrier);
         blocks: [VA, VB, VC];
     }

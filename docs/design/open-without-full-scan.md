@@ -1,6 +1,6 @@
 # Opening a native file without a full scan
 
-Status: design for 0.13.0. Implementation lands in the PR that adds this page.
+Status: implemented in 0.13.0.
 
 ## Goal
 

@@ -40,8 +40,8 @@ cache, buffer or scratch allowance.
 
 An explicit CRC-on selection requires a CRC-bearing format. A format declaring
 `IntegrityPolicy::None` reports `InvalidFormatSpec` for `FULL` or `CRC_ONLY`;
-there is no stored checksum to verify. Reading a CRC-bearing format still
-requires the existing `integrity` Cargo feature. The stored `IntegrityPolicy`
+there is no stored checksum to verify. Reading a CRC-bearing format needed
+the `integrity` Cargo feature until 0.13.1 and needs none since 0.14.0. The stored `IntegrityPolicy`
 is never rewritten to simulate an unchecked read.
 
 ## I/O contract

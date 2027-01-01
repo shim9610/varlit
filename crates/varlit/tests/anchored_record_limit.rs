@@ -2,7 +2,7 @@
 //! anchor's summary counts are part of the file's count, although this open
 //! did not frame them.
 
-#![cfg(feature = "integrity")]
+#![allow(deprecated)] // exercises the deprecated stream handles
 
 use varlit::{
     AnchorPolicy, CommitPolicy, Error, FormatSpec, StreamOptions, VarlitBlock, VarlitFile,

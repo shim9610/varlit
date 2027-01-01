@@ -17,6 +17,9 @@
 //! re-executed child of this test binary, spawned with `current_dir` set to a
 //! temporary directory — the subprocess pattern `scalable_crash_faults` and
 //! `policies` already use for process-scoped state.
+
+#![allow(deprecated)] // exercises the deprecated stream handles
+
 #[path = "support/pages.rs"]
 mod pages;
 

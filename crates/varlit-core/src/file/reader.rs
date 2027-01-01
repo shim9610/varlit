@@ -10,10 +10,12 @@ pub struct VarlitReader {
 }
 
 impl VarlitReader {
+    /// See [`VarlitFile::matrix_generation`].
     pub fn matrix_generation(&self) -> Option<u64> {
         self.file.matrix_generation()
     }
 
+    /// Opens `path` read-only. See [`VarlitFile::open_readonly`].
     pub fn open<P: AsRef<Path>>(spec: FormatSpec, path: P) -> Result<Self> {
         Ok(Self {
             file: VarlitFile::open_readonly(spec, path)?,
@@ -29,7 +31,18 @@ impl VarlitReader {
         self.file.follow()
     }
 
-    /// See [`VarlitFile::is_current`].
+    /// See [`VarlitFile::snapshot_status`].
+    pub fn snapshot_status(&mut self) -> Result<crate::SnapshotStatus> {
+        self.file.snapshot_status()
+    }
+
+    /// See [`VarlitFile::committed_len`].
+    pub fn committed_len(&self) -> u64 {
+        self.file.committed_len()
+    }
+
+    /// Whether the path still names the file this reader holds. See
+    /// [`VarlitFile::is_current`].
     pub fn is_current(&self) -> Result<bool> {
         self.file.is_current()
     }
@@ -66,14 +79,17 @@ impl VarlitReader {
         })
     }
 
+    /// Returns the underlying read-only [`VarlitFile`].
     pub fn into_inner(self) -> VarlitFile {
         self.file
     }
 
+    /// See [`VarlitFile::spec`].
     pub fn spec(&self) -> FormatSpec {
         self.file.spec()
     }
 
+    /// See [`VarlitFile::path`].
     pub fn path(&self) -> &Path {
         self.file.path()
     }
@@ -86,6 +102,58 @@ impl VarlitReader {
     /// See [`VarlitFile::get_keyed`].
     pub fn get_keyed<T: VarlitKeyedBlock>(&self, key: &T::Key, out: &mut T) -> Result<bool> {
         self.file.get_keyed(key, out)
+    }
+
+    /// See [`VarlitFile::read_record_ref`].
+    pub fn read_record_ref<T: VarlitBlock>(
+        &self,
+        reference: &crate::RecordRef<T>,
+        scratch: &mut Vec<u8>,
+        out: &mut T,
+    ) -> Result<()> {
+        self.file.read_record_ref(reference, scratch, out)
+    }
+
+    /// See [`VarlitFile::read_record_range`].
+    pub fn read_record_range<T: VarlitBlock>(
+        &self,
+        range: &crate::RecordRange<T>,
+        from: Option<PageCursor>,
+        payload: &mut Vec<u8>,
+        out: &mut [T],
+    ) -> Result<Page> {
+        self.file.read_record_range(range, from, payload, out)
+    }
+
+    /// See [`VarlitFile::read_key_ref`].
+    pub fn read_key_ref<T: VarlitKeyedBlock>(
+        &self,
+        reference: &crate::KeyRef<T>,
+        out: &mut T,
+    ) -> Result<()> {
+        self.file.read_key_ref(reference, out)
+    }
+
+    /// See [`VarlitFile::read_matrix_ref`].
+    pub fn read_matrix_ref<T: VarlitMatrixBlock>(
+        &self,
+        reference: &crate::MatrixRef<T>,
+        from: Option<MatrixCursor>,
+        out: &mut [T],
+    ) -> Result<MatrixPage> {
+        self.file.read_matrix_ref(reference, from, out)
+    }
+
+    /// See [`VarlitFile::read_keyed_value_parts`].
+    pub fn read_keyed_value_parts<T: VarlitKeyedBlock>(
+        &self,
+        key: &T::Key,
+        offset: u64,
+        buf: &mut [u8],
+        visit: &mut dyn FnMut(crate::KeyedValuePart<'_>) -> Result<bool>,
+    ) -> Result<Option<u64>> {
+        self.file
+            .read_keyed_value_parts::<T>(key, offset, buf, visit)
     }
 
     /// See [`VarlitFile::range_keyed`].
@@ -105,6 +173,11 @@ impl VarlitReader {
     /// See [`VarlitFile::keyed_storage_stats`].
     pub fn keyed_storage_stats(&self) -> Result<crate::KeyedStorageStats> {
         self.file.keyed_storage_stats()
+    }
+
+    /// See [`VarlitFile::storage_stats`].
+    pub fn storage_stats(&self) -> Result<crate::StorageStats> {
+        self.file.storage_stats()
     }
 
     /// Reads a block out of the editable header region.
@@ -136,10 +209,12 @@ impl VarlitReader {
         self.file.header_slots_sealed()
     }
 
+    /// See [`VarlitFile::mode`]. A reader is read-only.
     pub fn mode(&self) -> OpenMode {
         self.file.mode()
     }
 
+    /// See [`VarlitFile::metadata`].
     pub fn metadata(&self, key: &str) -> Result<Option<Vec<u8>>> {
         self.file.metadata(key)
     }
@@ -149,6 +224,7 @@ impl VarlitReader {
         self.file.metadata_into(key, out)
     }
 
+    /// See [`VarlitFile::all_metadata`].
     pub fn all_metadata(&self) -> Result<Vec<(String, Vec<u8>)>> {
         self.file.all_metadata()
     }
@@ -158,6 +234,7 @@ impl VarlitReader {
         self.file.all_metadata_into(out)
     }
 
+    /// See [`VarlitFile::schema_manifest`].
     pub fn schema_manifest(&self) -> Result<Option<SchemaManifest>> {
         self.file.schema_manifest()
     }
@@ -191,6 +268,7 @@ impl VarlitReader {
         self.file.decode_blocks_into::<T>(out)
     }
 
+    /// See [`VarlitFile::blocks_migrated`].
     pub fn blocks_migrated<From, To, M>(&self) -> Result<Vec<To>>
     where
         From: VarlitBlock,
@@ -210,6 +288,7 @@ impl VarlitReader {
         self.file.blocks_migrated_into::<From, To, M>(out)
     }
 
+    /// See [`VarlitFile::keyed_blocks`].
     pub fn keyed_blocks<T>(&self) -> Result<KeyedBlockVec<T::Key, T>>
     where
         T: VarlitKeyedBlock,
@@ -230,6 +309,7 @@ impl VarlitReader {
         self.file.keyed_blocks_into::<T>(entries, by_key)
     }
 
+    /// See [`VarlitFile::materialized_keyed_blocks`].
     pub fn materialized_keyed_blocks<T>(&self) -> Result<HashMap<T::Key, T>>
     where
         T: VarlitMerge,
@@ -247,6 +327,8 @@ impl VarlitReader {
         self.file.materialized_keyed_blocks_into::<T>(out)
     }
 
+    /// Iterates lazily over the records of the snapshot; each item can fail. See
+    /// [`VarlitFile::scan`].
     pub fn scan(&self) -> impl Iterator<Item = Result<BlockEvent>> + '_ {
         self.file.scan()
     }
@@ -254,6 +336,18 @@ impl VarlitReader {
     /// Verifies every record's stored checksum. See [`VarlitFile::verify_all`].
     pub fn verify_all(&self) -> Result<usize> {
         self.file.verify_all()
+    }
+
+    /// See [`VarlitFile::verify_all_with_progress`].
+    pub fn verify_all_with_progress<F>(
+        &self,
+        scan: crate::ScanOptions<'_>,
+        observer: F,
+    ) -> Result<usize>
+    where
+        F: FnMut(crate::ScanProgress),
+    {
+        self.file.verify_all_with_progress(scan, observer)
     }
 
     /// See [`VarlitFile::index_entries`].
@@ -371,6 +465,7 @@ impl VarlitReader {
         self.file.decode_block_into::<T>(entry, scratch, out)
     }
 
+    /// See [`VarlitFile::key_tail_offsets`].
     pub fn key_tail_offsets<T>(&self) -> Result<HashMap<T::Key, u64>>
     where
         T: VarlitKeyedBlock,
@@ -388,6 +483,7 @@ impl VarlitReader {
         self.file.key_tail_offsets_into::<T>(out)
     }
 
+    /// See [`VarlitFile::read_matrix_cell`].
     pub fn read_matrix_cell<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
@@ -504,6 +600,7 @@ impl VarlitReader {
         self.file.matrix_cell_payload_into::<T>(key, out)
     }
 
+    /// See [`VarlitFile::matrix_aux_len`].
     pub fn matrix_aux_len(&self, name: &str) -> Result<u64> {
         self.file.matrix_aux_len(name)
     }
@@ -519,6 +616,7 @@ impl VarlitReader {
         self.file.read_matrix_aux_into(name, offset, len, out)
     }
 
+    /// See [`VarlitFile::matrix_cell_status`].
     pub fn matrix_cell_status<T: VarlitMatrixBlock>(
         &self,
         key: MatrixKey,
@@ -526,14 +624,17 @@ impl VarlitReader {
         self.file.matrix_cell_status::<T>(key)
     }
 
+    /// See [`VarlitFile::is_matrix_single_committed`].
     pub fn is_matrix_single_committed(&self, name: &str) -> Result<bool> {
         self.file.is_matrix_single_committed(name)
     }
 
+    /// See [`VarlitFile::is_matrix_channel_committed`].
     pub fn is_matrix_channel_committed(&self, name: &str, channel: u64) -> Result<bool> {
         self.file.is_matrix_channel_committed(name, channel)
     }
 
+    /// See [`VarlitFile::matrix_resume_signal`].
     pub fn matrix_resume_signal(&self, category: &str) -> Result<MatrixResumeSignal> {
         self.file.matrix_resume_signal(category)
     }

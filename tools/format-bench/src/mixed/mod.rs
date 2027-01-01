@@ -278,6 +278,7 @@ pub trait AcqReader {
 mod vl_native;
 mod vl_native_raw;
 mod vl_native_rec;
+mod vl_region;
 mod vl_stream;
 use vl_stream as vl;
 
@@ -329,7 +330,7 @@ fn producer<R: Send + 'static>(
 
 pub fn candidates(engine: &str) -> Result<&'static [&'static str]> {
     Ok(match engine {
-        "varlit" => &["native", "native-rec", "native-raw", "stream"],
+        "varlit" => &["native", "native-rec", "native-raw", "stream", "region"],
         "sqlite" | "hdf5" | "parquet" => &["default"],
         _ => return Err(format!("unknown engine {engine}").into()),
     })
@@ -344,6 +345,9 @@ pub fn adapter_files(engine: &str, cand: &str) -> &'static str {
         ("varlit", "native-raw") => {
             "src/mixed/vl_native_raw.rs,src/mixed/vl_native.rs,src/mixed/vl_stream.rs"
         }
+        ("varlit", "region") => {
+            "src/mixed/vl_region.rs,src/mixed/vl_native.rs,src/mixed/vl_stream.rs"
+        }
         ("varlit", _) => "src/mixed/vl_stream.rs",
         ("sqlite", _) => "src/mixed/sq.rs",
         ("hdf5", _) => "src/mixed/h5.rs",
@@ -357,6 +361,7 @@ fn create(engine: &str, cand: &str, p: &Path) -> Result<Box<dyn AcqWriter>> {
         ("varlit", "native") => vl_native::create(p),
         ("varlit", "native-rec") => vl_native_rec::create(p),
         ("varlit", "native-raw") => vl_native_raw::create(p),
+        ("varlit", "region") => vl_region::create(p),
         ("sqlite", _) => sq::create(p),
         #[cfg(feature = "hdf5")]
         ("hdf5", _) => h5::create(p),
@@ -370,6 +375,7 @@ fn open(engine: &str, cand: &str, p: &Path, want: [bool; 3]) -> Result<Box<dyn A
         ("varlit", "native") => vl_native::open(p, want),
         ("varlit", "native-rec") => vl_native_rec::open(p, want),
         ("varlit", "native-raw") => vl_native_raw::open(p, want),
+        ("varlit", "region") => vl_region::open(p, want),
         ("sqlite", _) => sq::open(p, want),
         #[cfg(feature = "hdf5")]
         ("hdf5", _) => h5::open(p, want),
@@ -417,6 +423,7 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    let ph = Phase::start();
     let start = std::time::Instant::now();
     let (ra, rb, rc) = (
         producer(NA, gen_a, start),
@@ -508,7 +515,9 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
     }
     drop(w);
     let mut m = Metrics::default();
+    ph.end_timed(&mut m, "write", windows(), wall);
     m.set("candidate", cand.as_str());
+    m.set("logical_bytes", windows() * bytes_per_window());
     m.set("writer_peak_rss_mb", peak_rss_mb());
     let data_s = windows() as f64 * WIN_NS as f64 / 1e9;
     m.set("write_s", wall);
@@ -631,6 +640,17 @@ pub fn run(fmt: &str, dir: &Path) -> Result<Metrics> {
         "catchup_peak_rss_mb",
         v["peak_rss_mb"].as_u64().unwrap_or(0),
     );
+    // Its reads per window: time and I/O calls.
+    let r = &v["read_meter"];
+    let per = |x: f64| x / r["reads"].as_u64().unwrap_or(0).max(1) as f64;
+    m.set(
+        "query_op_us",
+        per(r["read_s"].as_f64().unwrap_or(0.0) * 1e6),
+    );
+    let io = r["read_io"].as_array().cloned().unwrap_or_default();
+    for (name, x) in ["reads", "writes", "majflt", "disk_bytes"].iter().zip(io) {
+        m.set(&format!("query_{name}"), per(x.as_f64().unwrap_or(0.0)));
+    }
     Ok(m)
 }
 
@@ -654,6 +674,8 @@ pub fn follower_main(fmt: &str, dir: &Path, role: &str, idx: usize) -> Result<()
         verify: verify(),
     };
     let cpu0 = process_cpu_s();
+    let mut meter = ReadMeter::default();
+    meter.begin();
     while !s.finished() {
         if r.poll(&mut s)? {
             s.observe();
@@ -661,10 +683,11 @@ pub fn follower_main(fmt: &str, dir: &Path, role: &str, idx: usize) -> Result<()
             std::thread::sleep(POLL);
         }
     }
+    meter.end(windows());
     let cpu_s = process_cpu_s() - cpu0;
     std::hint::black_box(s.sum);
     let out = serde_json::json!({ "lags": s.lags, "b_seen_ns": s.b_seen_ns, "inconsistent": s.inconsistent, "observations": s.observations,
-        "cpu_s": cpu_s, "peak_rss_mb": peak_rss_mb() });
+        "cpu_s": cpu_s, "peak_rss_mb": peak_rss_mb(), "read_meter": meter.json() });
     std::fs::write(dir.join(format!("mixed-{idx}.json")), out.to_string())?;
     Ok(())
 }

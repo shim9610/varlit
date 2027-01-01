@@ -174,3 +174,31 @@ fn a_known_length_is_what_measuring_would_give() {
         );
     }
 }
+
+/// A slot names the durable marker it was given or none, never another
+/// offset, and naming one does not change what readers are told.
+#[kani::proof]
+fn a_slot_names_the_durable_marker_it_was_given_or_none() {
+    let end: u64 = kani::any();
+    let seq: u64 = kani::any();
+    let marker: u64 = kani::any();
+    kani::assume(marker < end);
+    let slot = Slot::active(end, seq, Some(marker));
+    assert!(slot.flags & ACTIVE != 0 && slot.end == end && slot.seq == seq);
+    match slot.durable_marker() {
+        Some(named) => assert_eq!(named, marker),
+        None => assert!(end - marker >= 1 << 30),
+    }
+    assert_eq!(Slot::active(end, seq, None).durable_marker(), None);
+}
+
+/// Whatever a slot's flags are, the marker it names is never past its end.
+/// (One at the end is no marker: the open drops it, `read_durable_marker`.)
+#[kani::proof]
+fn a_named_durable_marker_is_never_past_the_end() {
+    let slot = any_slot();
+    if let Some(marker) = slot.durable_marker() {
+        assert!(slot.flags & ACTIVE != 0);
+        assert!(marker <= slot.end);
+    }
+}

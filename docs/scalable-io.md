@@ -1,5 +1,15 @@
 # Scalable Stream I/O
 
+> **Deprecated in 0.14.0.** The stream entry points
+> (`VarlitStreamWriter::create` and `open`, `VarlitStreamReader::open`, and
+> the generated `create_stream_writer`, `open_stream_writer` and
+> `open_stream_reader`) carry `#[deprecated]` and are planned for removal in
+> the release after 0.14. The handles work as described below; only opening
+> one warns. Native handles with a `transaction_marker(..., linked)` format
+> cover what they do, and `VarlitFile::convert_from_stream` converts an
+> existing stream file; see the
+> [upgrade notes](api-changes.md#the-stream-handles-are-deprecated).
+
 This guide covers the stream handles of the default public API. They are the
 Varlit path intended for very large append logs. Their normal open, append and
 follow paths do not rescan the complete native prefix. A stream file carries
@@ -18,7 +28,8 @@ publication work.
 > by key is available on the native handles, opt-in, through
 > `keyed_storage: in_place` ([keyed storage](api-reference.md#keyed-storage)):
 > one record per key in an in-file B-tree updated in place. Every stream
-> constructor refuses a keyed-storage format with `StreamingUnsupported`. See
+> constructor refuses a format with keyed storage, matrix blocks, a hash
+> chain or `log_storage: region` with `StreamingUnsupported`. See
 > the [migration guide](migration-guide.md) for existing indexed files.
 
 The resident `create_writer`, `open_reader`, `blocks`, and `keyed_blocks`
@@ -44,8 +55,9 @@ keyed lookup. Stream handles keep primary open/append work independent of the
 complete native directory; choose a digest when native open scans are the
 immediate cost to reduce.
 
-> **API availability.** Stream handles, finite keys and scan control are part
-> of the default public API, also with `--no-default-features`. Remove
+> **API availability.** Stream handles (deprecated, see above), finite keys
+> and scan control are part of the default public API, also with
+> `--no-default-features`. Remove
 > `high-cardinality-dev` from Cargo manifests.
 > Repository release and long-duration load qualification are tracked separately.
 > A release tag does not establish a completed endurance test.
@@ -54,8 +66,9 @@ immediate cost to reduce.
 > See [Known Limitations §3](known-limitations.md#3-stream-api-status)
 > and [§6](known-limitations.md#6-not-verified) for the remaining scope.
 
-This guide describes Varlit 0.13.0, including read-check selection and fallible
-token construction. See [API changes](api-changes.md#0130).
+This guide describes the stream handles as of the unreleased Varlit 0.14 line,
+including read-check selection and fallible token construction. See
+[API changes](api-changes.md#0140).
 
 ## Private spill policy
 
@@ -154,7 +167,7 @@ IDs are preserved. A non-key field named `key` is therefore rejected.
 let key = FrameKey::from_values((1, 2))?;
 let record = Frame { key, payload: 17 };
 writer.push_frame(&record)?; // resident writer
-writer.flush()?;
+writer.sync()?; // a new file of this format keeps its log in a region: `sync` publishes
 let mut latest = Frame::empty();
 let found = reader.frames_by_key()?.get(&FrameKey::Scan1Frame2, &mut latest)?;
 assert_eq!(key.values(), (1, 2));
@@ -309,7 +322,8 @@ Keep one writer owner and use a bounded MPSC queue for multiple producers.
 Open an independent reader handle per worker and use `follow()` plus persistent
 cursors to consume new published data. Reader block buffers and caches add
 across readers; include producer staging, queue contents and the active writer
-when sizing memory. For native append-only files, `mmap_payload_window` and
+when sizing memory. For native append-log files (a file whose log is a
+region refuses mmap record views), `mmap_payload_window` and
 `mmap_payloads` can capture confirmed immutable records while the writer appends
 strictly after them. These unsafe APIs require the application to exclude
 truncation, replacement, compaction and every operation that could modify or

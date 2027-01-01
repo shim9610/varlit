@@ -17,11 +17,7 @@ varlit_format! {
     }
 }
 fn policies() -> Vec<IntegrityPolicy> {
-    vec![
-        IntegrityPolicy::None,
-        #[cfg(feature = "integrity")]
-        IntegrityPolicy::Crc32,
-    ]
+    vec![IntegrityPolicy::None, IntegrityPolicy::Crc32]
 }
 fn key(i: u64, width: u64) -> MatrixKey {
     MatrixKey::new(i / width, i % width)
@@ -211,7 +207,6 @@ fn declaration_order_selects_contiguous_columns_and_generated_run_methods() -> v
     Ok(())
 }
 
-#[cfg(feature = "integrity")]
 #[test]
 fn corrupted_chunk_cell_is_not_returned_by_bulk_read() -> varlit::Result<()> {
     use std::io::{Seek, SeekFrom, Write};
@@ -609,17 +604,217 @@ fn a_run_whose_end_overflows_is_refused_not_wrapped() -> varlit::Result<()> {
             MatrixKey::new(0, u64::MAX),
             MatrixKey::new(u64::MAX, u64::MAX),
         ] {
-            assert!(
-                w.write_matrix_run_bytes::<Cell>(start, &[0u8; 8 * 16])
-                    .is_err(),
-                "write at {start:?}"
-            );
-            assert!(
-                w.read_matrix_run_bytes_into::<Cell>(start, &mut [0u8; 8 * 16])
-                    .is_err(),
-                "read at {start:?}"
-            );
+            // A key outside the block is that error. A row of a growing
+            // dimension is inside it, however far: its position overflows.
+            let far_row = growing && start.col() < 10;
+            for (what, result) in [
+                (
+                    "write",
+                    w.write_matrix_run_bytes::<Cell>(start, &[0u8; 8 * 16]),
+                ),
+                (
+                    "read",
+                    w.read_matrix_run_bytes_into::<Cell>(start, &mut [0u8; 8 * 16]),
+                ),
+            ] {
+                match result {
+                    Err(Error::InvalidMatrixLayout) if far_row => {}
+                    Err(Error::MatrixKeyOutOfBounds { scan, ch }) if !far_row => {
+                        assert_eq!((scan, ch), (start.row(), start.col()));
+                    }
+                    other => panic!("{what} at {start:?}, growing {growing}: {other:?}"),
+                }
+            }
         }
     }
+    Ok(())
+}
+
+/// A matrix of 300 x 200 cells of [`Cell`]: several tiles each way.
+fn ordered_writer(path: &std::path::Path, growing: bool) -> varlit::Result<varlit::VarlitWriter> {
+    sized_writer(path, growing, 300)
+}
+
+/// A matrix of `rows` x 200 cells of [`Cell`], in tiles of 64 x 64.
+fn sized_writer(
+    path: &std::path::Path,
+    growing: bool,
+    rows: u64,
+) -> varlit::Result<varlit::VarlitWriter> {
+    spec(IntegrityPolicy::None, growing).create_writer_with_dims(
+        path,
+        MatrixDimensions::from_pairs([("row", if growing { 7 } else { rows }), ("col", 200)]),
+    )
+}
+
+/// The rows of the matrix the batch property runs on: three tiles down and
+/// four across, so a batch still spans several tiles each way.
+const BATCH_ROWS: u64 = 130;
+const BATCH_CELLS: u64 = BATCH_ROWS * 200;
+
+/// The first `cells` cells of the two files read the same, committed or not.
+fn same_cells(
+    a: &std::path::Path,
+    b: &std::path::Path,
+    growing: bool,
+    cells: u64,
+) -> varlit::Result<()> {
+    let spec = spec(IntegrityPolicy::None, growing);
+    let a = spec.open_reader(a)?;
+    let b = spec.open_reader(b)?;
+    for i in 0..cells {
+        let (mut x, mut y) = (Cell { value: 0 }, Cell { value: 0 });
+        let rx = a.read_matrix_cell(key(i, 200), &mut x).map(|()| x.value);
+        let ry = b.read_matrix_cell(key(i, 200), &mut y).map(|()| y.value);
+        assert_eq!(rx.ok(), ry.ok(), "cell {i}");
+    }
+    Ok(())
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(12))]
+
+    /// Batches put in tile order, 4096 keys at a time, store what the same
+    /// cells put one by one store: keys in any order over several tiles,
+    /// clustered and repeated (a repeat inside a chunk and across a chunk's
+    /// boundary keeps its later value), on tiles new in the batch and on
+    /// tiles already published.
+    #[test]
+    fn ordered_cell_batches_store_what_single_puts_store(
+        growing in proptest::bool::ANY,
+        batches in proptest::collection::vec(
+            proptest::collection::vec(
+                proptest::prop_oneof![0u64..BATCH_CELLS, 20_000u64..20_400, 7u64..9],
+                0..9_000,
+            ),
+            1..4,
+        ),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, many) = (dir.path().join("one"), dir.path().join("many"));
+        let mut by_one = sized_writer(&one, growing, BATCH_ROWS).unwrap();
+        let mut by_batch = sized_writer(&many, growing, BATCH_ROWS).unwrap();
+        for (n, at) in batches.iter().enumerate() {
+            let keys: Vec<MatrixKey> = at.iter().map(|i| key(*i, 200)).collect();
+            let values: Vec<Cell> = (0..at.len() as u64)
+                .map(|v| Cell { value: ((n as u64) << 32) | v })
+                .collect();
+            for (k, v) in keys.iter().zip(&values) {
+                by_one.put_matrix_cell(*k, v).unwrap();
+            }
+            by_batch.put_matrix_cells(&keys, &values).unwrap();
+            by_one.sync().unwrap();
+            by_batch.sync().unwrap();
+        }
+        drop(by_one);
+        drop(by_batch);
+        same_cells(&many, &one, growing, BATCH_CELLS).unwrap();
+    }
+}
+
+/// A cell repeated on both sides of a chunk's boundary (keys 4095 and 4096
+/// of the batch) and inside one chunk keeps the value given last.
+#[test]
+fn a_cell_repeated_across_chunks_keeps_its_last_value() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = ordered_writer(&dir.path().join("cells"), false)?;
+    let mut at: Vec<u64> = (0..9000).map(|i| (i * 7919) % 50_000).collect();
+    at[4095] = 123;
+    at[4096] = 123;
+    at[10] = 456;
+    at[4000] = 456;
+    at[8999] = 123;
+    let keys: Vec<MatrixKey> = at.iter().map(|i| key(*i, 200)).collect();
+    let values: Vec<Cell> = (0..at.len() as u64).map(|value| Cell { value }).collect();
+    w.put_matrix_cells(&keys, &values)?;
+    let mut one = Cell { value: 0 };
+    w.read_matrix_cell(key(123, 200), &mut one)?;
+    assert_eq!(one.value, 8999);
+    w.read_matrix_cell(key(456, 200), &mut one)?;
+    assert_eq!(one.value, 4000);
+    Ok(())
+}
+
+/// A batch whose only bad key is in its last chunk changes nothing.
+#[test]
+fn a_bad_key_in_the_last_chunk_stages_nothing() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = ordered_writer(&dir.path().join("cells"), false)?;
+    let mut keys: Vec<MatrixKey> = (0..9000).map(|i| key(i, 200)).collect();
+    keys[8999] = MatrixKey::new(300, 0);
+    let values: Vec<Cell> = (0..9000).map(|value| Cell { value }).collect();
+    assert!(matches!(
+        w.put_matrix_cells(&keys, &values),
+        Err(Error::MatrixKeyOutOfBounds { scan: 300, ch: 0 })
+    ));
+    let mut one = Cell { value: 0 };
+    for i in [0u64, 4095, 4096, 8998] {
+        assert!(
+            matches!(
+                w.read_matrix_cell(key(i, 200), &mut one),
+                Err(Error::MatrixNotCommitted)
+            ),
+            "cell {i}"
+        );
+    }
+    Ok(())
+}
+
+/// An I/O failure part way through a batch, at any of its writes, leaves a
+/// file that opens and in which every cell holds its old value or its new
+/// one.
+#[cfg(feature = "__test-fault-injection")]
+#[test]
+fn a_cell_batch_that_fails_part_way_leaves_old_or_new_values() -> varlit::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let template = dir.path().join("template");
+    let cells = 60_000u64;
+    {
+        let mut w = ordered_writer(&template, false)?;
+        let values: Vec<Cell> = (0..cells).map(|value| Cell { value }).collect();
+        w.put_matrix_run(key(0, 200), &values)?;
+        w.sync()?;
+    }
+    let bytes = std::fs::read(&template)?;
+    let at: Vec<u64> = (0..6000).map(|i| (i * 7919) % cells).collect();
+    let keys: Vec<MatrixKey> = at.iter().map(|i| key(*i, 200)).collect();
+    let values: Vec<Cell> = at
+        .iter()
+        .map(|i| Cell {
+            value: i + 1_000_000,
+        })
+        .collect();
+    let (mut failures, mut after) = (0, 0);
+    let mut read = vec![Cell { value: 0 }; cells as usize];
+    loop {
+        let path = dir.path().join(format!("fail-{after}"));
+        std::fs::write(&path, &bytes)?;
+        let stored = {
+            let mut w = spec(IntegrityPolicy::None, false).open_writer(&path)?;
+            varlit::VarlitFile::inject_in_place_write_failure(Some(after));
+            let result = w.put_matrix_cells(&keys, &values).and_then(|()| w.sync());
+            varlit::VarlitFile::inject_in_place_write_failure(None);
+            result.is_ok()
+        };
+        let r = spec(IntegrityPolicy::None, false).open_reader(&path)?;
+        // Every cell was committed by the template, so one run reads them all.
+        r.read_matrix_run_into(key(0, 200), &mut read)?;
+        for (i, one) in (0..cells).zip(&read) {
+            assert!(
+                one.value == i || one.value == i + 1_000_000,
+                "after {after} writes, cell {i}: {}",
+                one.value
+            );
+        }
+        drop(r);
+        std::fs::remove_file(&path)?;
+        if stored {
+            break;
+        }
+        failures += 1;
+        after += 1 + after / 8;
+        assert!(after < 1_000_000, "the batch never completed");
+    }
+    assert!(failures > 10, "{failures} failed");
     Ok(())
 }

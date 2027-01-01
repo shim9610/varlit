@@ -6,7 +6,9 @@
 mod model;
 #[test]
 fn reuse_model_histories_cover_dirty_discard_and_eviction() {
-    for seed in model::seeds(false) {
+    // The first 36 seeds hold every combination of page size, rows per
+    // chunk and chunk size, and every reader cache size.
+    for seed in model::seeds(false).into_iter().take(36) {
         model::run(&seed, false);
     }
 }

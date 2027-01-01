@@ -1,6 +1,9 @@
 // `FormatSpec` schema views: the debug dump, the computed schema hash and
 // block identities. Included by `format.rs`, whose module it shares.
 impl FormatSpec {
+    /// A multi-line text description of the spec: version, endian, schema hashes, policies, layout
+    /// parts, the matrix declaration and every block with its fields. For debugging and for
+    /// comparing two specs.
     pub fn schema_debug_dump(&self) -> String {
         let mut output = String::new();
         output.push_str("varlit schema\n");
@@ -36,6 +39,23 @@ impl FormatSpec {
                 "effective_layout_part {} {:?}\n",
                 part.name, part.kind
             ));
+        }
+        // Only when declared: the dump of every other spec stays as it was.
+        if matches!(self.log_storage, LogStorage::Region) {
+            output.push_str("log_storage: Region\n");
+            for identity in self.block_identities {
+                if identity.has_own_log_region() {
+                    output.push_str(&format!("own_log_region {}\n", identity.id()));
+                }
+            }
+        }
+        if let Some(chain) = self.hash_chain {
+            output.push_str(&format!("hash_chain: {}\n", chain.function_id()));
+            for identity in self.block_identities {
+                if !identity.in_hash_chain() {
+                    output.push_str(&format!("hash_chain_off {}\n", identity.id()));
+                }
+            }
         }
         for override_policy in self.block_compression {
             output.push_str(&format!(
@@ -97,7 +117,12 @@ impl FormatSpec {
     /// declaration order, so two blocks with the same field id/name/type set
     /// in different declaration order must hash differently), and — when
     /// [`FormatSpec::block_identities()`] is populated — the block's endian
-    /// override, keyedness, and generated codec fingerprint.
+    /// override, keyedness, and generated codec fingerprint, and a marker
+    /// for a keyed block that a keyed-storage format places in the append
+    /// log ([`KeyedPlacement::Log`]).
+    ///
+    /// A format that declares a log region ([`LogStorage::Region`]) folds
+    /// one more marker; a format that declares none hashes as it did.
     ///
     /// Version 3  inherits transitive custom-codec identity: the
     /// generated fingerprints in [`FormatSpec::block_identities()`] resolve each
@@ -109,19 +134,6 @@ impl FormatSpec {
     /// *compared* at open is a separate opt-in; see
     /// [`FormatSpec::schema_hash()`].
     pub fn computed_schema_hash(&self) -> u64 {
-        self.schema_hash_folding(false)
-    }
-
-    /// The hash a later release (0.14 and later) stores in a new file of this
-    /// format whose log it keeps in a shared log region: this spec's hash with
-    /// `log-region-v1` folded where that release folds it. This build has no
-    /// log region and cannot read such a file; the hash lets it say so instead
-    /// of reporting a changed declaration.
-    pub(crate) fn schema_hash_of_a_log_region_file(&self) -> u64 {
-        self.schema_hash_folding(true)
-    }
-
-    fn schema_hash_folding(&self, log_region: bool) -> u64 {
         let mut hash = Fnv1a64::new();
         hash.write_bytes(b"varve-schema-v3");
         hash.write_u16(self.version);
@@ -184,13 +196,44 @@ impl FormatSpec {
         }
         // Folded only when declared: keyed records then live in the heap,
         // not in the log, and a reader of the other kind finds none.
-        if let Some(keyed) = self.keyed_storage {
+        // Keyed storage that only hosts a log-only format's ring is not
+        // declared: the log region marker below names the file.
+        if let Some(keyed) = self.keyed_storage
+            && !self.ring_host
+        {
             hash.write_bytes(b"keyed-storage-v1");
             hash.write_bytes(&keyed.free_space_permille.to_le_bytes());
         }
-        // Never declared in this build; see `schema_hash_of_a_log_region_file`.
-        if log_region {
+        // Folded only when declared: log records then live in a region and
+        // are published through the ring, and a reader of the append log
+        // finds none. A spec that declares no log region hashes to exactly
+        // what it hashed to before one could be declared, so every file
+        // written so far keeps its hash.
+        if matches!(self.log_storage, LogStorage::Region) {
             hash.write_bytes(b"log-region-v1");
+            // Blocks with a region of their own, in the order that numbers
+            // their regions: a record offset names its region by that
+            // number. A spec without one hashes as before.
+            if self.own_log_regions() > 0 {
+                hash.write_bytes(b"own-log-regions-v1");
+                for identity in self.block_identities {
+                    if identity.has_own_log_region() {
+                        hash.write_bytes(&identity.id().to_le_bytes());
+                    }
+                }
+            }
+        }
+        // Folded only when declared: a build that ignored the chain would
+        // append records no link covers. The blocks left out are part of
+        // what the chain claims, so they are folded too.
+        if let Some(chain) = self.hash_chain {
+            hash.write_bytes(b"hash-chain-v1");
+            hash.write_bytes(&[chain.function_id()]);
+            for identity in self.block_identities {
+                if !identity.in_hash_chain() {
+                    hash.write_bytes(&identity.id().to_le_bytes());
+                }
+            }
         }
         // Folded only when declared, like the growing dimension above: the
         // region is bytes in the header, so it moves `append_log_start` and
@@ -231,6 +274,19 @@ impl FormatSpec {
                     });
                     hash.write_u8(u8::from(identity.is_keyed()));
                     hash.write_bytes(&identity.fingerprint().to_le_bytes());
+                    // Folded only for a keyed block that a keyed-storage
+                    // format keeps in the log: its records are then log
+                    // records, and a reader looking in the heap finds none.
+                    // A block that follows its format hashes to what it
+                    // hashed to before placement could be declared, and so
+                    // does one that restates the format's choice.
+                    if identity.is_keyed()
+                        && self.keyed_storage.is_some()
+                        && !self.ring_host
+                        && matches!(identity.keyed_placement(), KeyedPlacement::Log)
+                    {
+                        hash.write_bytes(b"keyed-placement-log-v1");
+                    }
                 }
                 None => hash.write_u8(0),
             }

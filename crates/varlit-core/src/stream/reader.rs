@@ -27,21 +27,23 @@ impl VarlitStreamReader {
     /// Opens the confirmed prefix: the durable end the writer published, and
     /// every sync after it whose marker verifies. Nothing past the last
     /// verified marker is visible.
+    #[deprecated(since = "0.14.0", note = "read with the native handles (`VarlitReader::follow`, `snapshot_status`, `verify_all_with_progress`); convert stream files with `VarlitFile::convert_from_stream`")]
     pub fn open(spec: FormatSpec, path: impl AsRef<Path>, options: StreamOptions) -> Result<Self> {
         refuse_matrix_stream(spec)?;
-        let spec = stream_spec(spec, options, false)?;
+        let mut spec = stream_spec(spec, options, false)?;
         let path = std::fs::canonicalize(path.as_ref())?;
         let mut file = PrimaryFile::new(
             crate::primary_file::open_data_file(OpenOptions::new().read(true), &path)?,
             None,
         );
-        let (header_len, extensions) = read_primary_header(spec, &mut file)?;
+        let (header_len, extensions) = read_primary_header(&mut spec, &mut file)?;
         let root = RootSource {
             header_len,
             slots_at: crate::file::published_end_slots_at(header_len, &extensions)?,
         };
         let header = SnapshotFile::from_file_with_len(file, header_len)?;
         let (published, captured_len) = root.read(&header, || Ok(header.physical()?.len()))?;
+        spec.read_limits.check_file_len(captured_len)?;
         let physical = header.with_len(captured_len)?;
         let start = match published {
             StreamRoot::Published(end) => end,
@@ -49,7 +51,7 @@ impl VarlitStreamReader {
                 scan_root(spec, &physical, header_len, takeover, &mut NoPosition)?
             }
         };
-        let mut tail = crate::sync_marker::MarkedTail::new(start);
+        let mut tail = crate::sync_marker::MarkedTail::new(header_len, start);
         tail.advance(spec, &physical)?;
         Ok(Self {
             spec,
@@ -83,6 +85,9 @@ impl VarlitStreamReader {
         let (published, len) = self
             .root
             .read(&self.snapshot, || Ok(self.snapshot.physical()?.len()))?;
+        // As an open of the file as it is now: a length past the limit is
+        // not adopted, and the reader stays where it was.
+        self.spec.read_limits.check_file_len(len)?;
         let physical = self.snapshot.with_len(len)?;
         let mut tail = self.tail;
         // A newer published end lets the walk start there; otherwise the
@@ -90,7 +95,7 @@ impl VarlitStreamReader {
         if let StreamRoot::Published(end) = published
             && end > tail.committed()
         {
-            tail = crate::sync_marker::MarkedTail::new(end);
+            tail = crate::sync_marker::MarkedTail::new(self.root.header_len, end);
         }
         tail.advance(self.spec, &physical)?;
         let from = self.snapshot.len();
@@ -99,7 +104,14 @@ impl VarlitStreamReader {
             return Ok(None);
         }
         let mut added = CountPosition(0);
-        frame_until(self.spec, &physical, from, to, &mut added)?;
+        frame_until(
+            self.spec,
+            &physical,
+            self.root.header_len,
+            from,
+            to,
+            &mut added,
+        )?;
         Ok(Some(FollowedGeneration {
             snapshot: physical.with_len(to)?,
             tail,
@@ -159,10 +171,17 @@ impl VarlitStreamReader {
         self.snapshot.len()
     }
 
+    /// Verifies every record of the snapshot this reader holds and returns the number of
+    /// records; see [`Self::verify_all_with_progress`].
     pub fn verify_all(&self) -> Result<u64> {
         self.verify_all_with_progress(silent_scan_options(), |_| {})
     }
 
+    /// Verifies every record of the snapshot with strict read validation, reporting progress to
+    /// `observer`, and returns the number of records.
+    ///
+    /// Fails with the first record error, with [`Error::CorruptTail`] when the records end
+    /// before the snapshot does, and when the scan is cancelled through `scan`.
     pub fn verify_all_with_progress<F>(&self, scan: ScanOptions<'_>, mut observer: F) -> Result<u64>
     where
         F: FnMut(ScanProgress),
@@ -195,6 +214,7 @@ impl VarlitStreamReader {
         Ok(records)
     }
 
+    /// Returns a cursor over the records of the snapshot, from the first.
     pub fn events(&self) -> Result<StreamEvents> {
         Ok(StreamEvents {
             scanner: NativeStreamScanner::from_snapshot(self.spec, self.snapshot.clone())?,
@@ -204,6 +224,10 @@ impl VarlitStreamReader {
         })
     }
 
+    /// Returns a cursor that decodes the records of block `T` and skips the others.
+    ///
+    /// Fails when `T` is not a block of the format, and with [`Error::StreamingUnsupported`]
+    /// for a matrix block.
     pub fn blocks<T: VarlitBlock>(&self) -> Result<StreamingBlocks<T>> {
         ensure_registered_block::<T>(self.spec)?;
         if T::KIND == BlockKind::Matrix {
@@ -230,8 +254,14 @@ impl VarlitStreamReader {
         })
     }
 
+    /// Returns the counts of what this handle keeps in memory.
     pub fn resident_state(&self) -> StreamResidentState {
         resident_state(self.spec)
+    }
+
+    /// The confirmed prefix this reader holds, for crate-internal walks.
+    pub(crate) fn confirmed_snapshot(&self) -> &SnapshotFile {
+        &self.snapshot
     }
 }
 

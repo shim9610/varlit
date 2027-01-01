@@ -1,0 +1,5 @@
+error: expected in_place or log
+ --> tests/ui/fail_derive_keyed_storage_placement.rs:5:49
+  |
+5 | #[varlit(id = 1, kind = "variable", key = "id", keyed_storage = "sidecar")]
+  |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^

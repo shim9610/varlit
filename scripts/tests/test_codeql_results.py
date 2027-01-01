@@ -66,6 +66,26 @@ class CodeQLGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid SARIF'):
             gate.validate(value)
 
+    def test_only_the_named_false_positive_is_exempt(self):
+        def finding(uri, *sources):
+            return {'ruleId': 'rust/cleartext-logging', 'level': 'warning',
+                    'locations': [{'physicalLocation': {'artifactLocation': {'uri': uri}}}],
+                    'relatedLocations': [{'id': n + 1, 'message': {'text': text}}
+                                         for n, text in enumerate(sources)]}
+        gate.validate(report(results=[
+            finding('crates/varlit/tests/keyed_storage.rs', '__varlit_field_account', 'get_account(...)'),
+            finding('tools/format-bench/src/mixed/mod.rs', 'account'),
+        ]))
+        for blocked in [
+            finding('crates/varlit-core/src/file.rs', 'account'),
+            finding('crates/varlit/tests/keyed_storage.rs', 'account', 'password'),
+            finding('crates/varlit/tests/keyed_storage.rs'),
+            {'ruleId': 'rust/cleartext-logging', 'level': 'warning',
+             'relatedLocations': [{'id': 1, 'message': {'text': 'account'}}]},
+        ]:
+            with self.subTest(blocked=blocked), self.assertRaises(ValueError):
+                gate.validate(report(results=[blocked]))
+
     def test_invalid_metadata_and_error_results_fail_closed(self):
         for severity in ['NaN', 'inf', '-1', '11', 'invalid']:
             with self.subTest(severity=severity), self.assertRaises(ValueError):
